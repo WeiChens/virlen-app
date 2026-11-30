@@ -9,9 +9,9 @@
 //! （它可能在 `resources/read` 里做副作用），因此默认审批档 `ask` 的服务器仍然对 `tools/call`
 //! 逐次确认，而资源读取按其只读语义处理。
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::{NativeToolCtx, NativeToolOutcome};
+use super::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use crate::mcp::resources;
 
 /// 取一个非空字符串参数（去空白；缺失 / 空白 → `None`）
@@ -32,8 +32,9 @@ pub(crate) async fn list_mcp_resources_tool(
         Some(Value::String(text)) if text.trim().is_empty() => None,
         Some(Value::String(text)) => Some(text.trim().to_string()),
         Some(other) => {
-            return Ok(NativeToolOutcome::error(format!(
-                "Invalid \"server\": expected a string (MCP server name), got {other}"
+            return Ok(fail(ToolFailure::new(
+                "invalid_argument",
+                format!("Invalid \"server\": expected a string (MCP server name), got {other}"),
             )))
         }
     };
@@ -42,10 +43,7 @@ pub(crate) async fn list_mcp_resources_tool(
     let (content, ui) = resources::project_listing(&listings);
     // 指名道姓要某台服务器的资源、结果却是错误 → 必须是失败（红色），不能装成「列出来 0 个」
     if server.is_some() && listings.iter().any(|item| item.error.is_some()) {
-        return Ok(NativeToolOutcome::Error {
-            content,
-            ui_data: Some(ui),
-        });
+        return Ok(fail(ToolFailure::new("list_failed", content).with_ui(ui)));
     }
     Ok(NativeToolOutcome::Value {
         content,
@@ -58,13 +56,18 @@ pub(crate) async fn read_mcp_resource_tool(
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
     let Some(server) = arg_string(args, "server") else {
-        return Ok(NativeToolOutcome::error(
+        return Ok(fail(ToolFailure::new(
+            "invalid_argument",
             "read_mcp_resource requires a non-empty \"server\" (the MCP server name that owns the resource)",
-        ));
+        )));
     };
     let Some(uri) = arg_string(args, "uri") else {
-        return Ok(NativeToolOutcome::error(
-            "read_mcp_resource requires a non-empty \"uri\" (as returned by list_mcp_resources)",
+        return Ok(fail(
+            ToolFailure::new(
+                "invalid_argument",
+                "read_mcp_resource requires a non-empty \"uri\" (as returned by list_mcp_resources)",
+            )
+            .with_ui(json!({ "server": server })),
         ));
     };
 
@@ -76,7 +79,10 @@ pub(crate) async fn read_mcp_resource_tool(
                 ui_data: Some(ui),
             })
         }
-        Err(error) => Ok(NativeToolOutcome::error(error)),
+        Err(error) => Ok(fail(
+            ToolFailure::new("read_failed", error)
+                .with_ui(json!({ "server": server, "uri": uri })),
+        )),
     }
 }
 

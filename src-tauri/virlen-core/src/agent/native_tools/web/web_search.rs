@@ -3,12 +3,14 @@
 //! 配置来源：`searchProviders` / `defaultSearchProviderId` 在 `app_settings` 表，经 `ctx.settings` 直读
 //! —— GUI 与 CLI 天然一致（对比：`sandbox_ignore_rules` 随消息下发，因沙盒判定要求每条命令零 IO）。
 //!
-//! ⚠️ 与 TS `web-search.ts` + `search-providers/{tavily,bocha,deepseek}.ts` 逐字对齐（铁律 1）：三类文案、
-//! 结果文本（共读 golden）、`uiData` 形状、请求体与响应字段映射均一致。与 TS 一样只支持
-//! `tavily` / `bocha` / `deepseek`（`searxng` 未接入，两侧都表现为「未配置搜索源」）。
+//! ⚠️ 请求体 / 响应字段映射必须与前端搜索源适配器 `src/infrastructure/search-providers/*`（设置页
+//! 「测试连接」用它）保持一致；结果文本由 golden `web-search-format.golden.json` 锁定。工具侧只支持
+//! `tavily` / `bocha` / `deepseek`（`searxng` 适配器存在但工具未接入 → 视作「未配置搜索源」）。
 
 use crate::agent::cancellation::CancellationToken;
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{
+    NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
+};
 use serde_json::{json, Value};
 use std::time::Instant;
 
@@ -50,28 +52,77 @@ pub(crate) async fn web_search_tool(
     ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
-    // 1. 参数校验（TS：`!query || typeof query !== 'string' || query.trim() === ''`）
+    Ok(project::<WebSearch>(execute(ctx, args).await))
+}
+
+struct WebSearch;
+
+/// 搜索结果：命中列表 + 展示所需的来源/耗时
+struct SearchData {
+    query: String,
+    provider: String,
+    items: Vec<SearchItem>,
+    elapsed_ms: u64,
+}
+
+impl ToolSpec for WebSearch {
+    type Data = SearchData;
+
+    fn present(data: &SearchData) -> Presenter {
+        if data.items.is_empty() {
+            return Presenter {
+                text: format!("No search results found for \"{}\".", data.query),
+                ui_data: Some(json!({
+                    "query": data.query,
+                    "provider": data.provider,
+                    "length": 0,
+                    "items": [],
+                })),
+            };
+        }
+        Presenter {
+            text: format_search_results(
+                &data.items,
+                &data.query,
+                &data.provider,
+                Some(data.elapsed_ms),
+            ),
+            ui_data: Some(json!({
+                "length": data.items.len(),
+                "items": items_to_ui(&data.items),
+                "provider": data.provider,
+                "query": data.query,
+                // 对齐 `new Date().toISOString()`（UTC + 毫秒 + `Z`）
+                "timestamp": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            })),
+        }
+    }
+}
+
+async fn execute(ctx: &NativeToolCtx<'_>, args: &Value) -> ToolOutcome<SearchData> {
+    // 1. 参数校验（`!query || typeof query !== 'string' || query.trim() === ''`）
     let query = match args.get("query") {
         Some(Value::String(s)) => s.clone(),
-        // 非字符串（数字/对象…）在 TS 里同样命中「缺少参数」分支
+        // 非字符串（数字/对象…）同样命中「缺少参数」分支
         _ => String::new(),
     };
     if query.trim().is_empty() {
-        return Ok(NativeToolOutcome::Value {
-            content: MISSING_QUERY_MSG.to_string(),
-            ui_data: None,
-        });
+        // 参数缺失是工具级失败，不是「空结果」
+        return ToolOutcome::Fail(
+            ToolFailure::new("invalid_argument", MISSING_QUERY_MSG).with_ui(json!({})),
+        );
     }
 
     // 2. 取默认搜索源
-    let cfg = match load_search_provider(ctx).await? {
-        Some(cfg) => cfg,
-        None => {
-            return Ok(NativeToolOutcome::Value {
-                content: NO_PROVIDER_MSG.to_string(),
-                ui_data: None,
-            })
+    let cfg = match load_search_provider(ctx).await {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+            return ToolOutcome::Fail(
+                ToolFailure::new("no_provider", NO_PROVIDER_MSG)
+                    .with_ui(json!({ "query": query })),
+            )
         }
+        Err(e) => return ToolOutcome::Fail(ToolFailure::new("config_failed", e)),
     };
 
     // 3. 参数（TS：`Math.min(args.max_results ?? 10, 50)`）
@@ -85,45 +136,38 @@ pub(crate) async fn web_search_tool(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    // 4. 执行搜索（不支持的 type → 与 TS 一致地表现为「未配置」）
+    // 4. 执行搜索（不支持的 type → 与前端一致地表现为「未配置」）
     let started = Instant::now();
-    let items = match cfg.provider_type.as_str() {
-        "tavily" => search_tavily(&cfg, &query, max_results, time_range.as_deref(), ctx.cancel)
-            .await?,
-        "bocha" => search_bocha(&cfg, &query, max_results, time_range.as_deref(), ctx.cancel)
-            .await?,
+    let searched = match cfg.provider_type.as_str() {
+        "tavily" => search_tavily(&cfg, &query, max_results, time_range.as_deref(), ctx.cancel).await,
+        "bocha" => search_bocha(&cfg, &query, max_results, time_range.as_deref(), ctx.cancel).await,
         "deepseek" => {
-            search_deepseek(&cfg, &query, max_results, time_range.as_deref(), ctx.cancel).await?
+            search_deepseek(&cfg, &query, max_results, time_range.as_deref(), ctx.cancel).await
         }
         _ => {
-            return Ok(NativeToolOutcome::Value {
-                content: NO_PROVIDER_MSG.to_string(),
-                ui_data: None,
-            })
+            return ToolOutcome::Fail(
+                ToolFailure::new("no_provider", NO_PROVIDER_MSG)
+                    .with_ui(json!({ "query": query })),
+            )
+        }
+    };
+    let items = match searched {
+        Ok(items) => items,
+        Err(e) => {
+            return ToolOutcome::Fail(
+                ToolFailure::new("search_failed", e)
+                    .with_ui(json!({ "provider": cfg.name, "query": query })),
+            )
         }
     };
     let elapsed_ms = started.elapsed().as_millis() as u64;
 
-    // 5. 无结果（TS 用的是原始 query —— 这里同样不做 trim）
-    if items.is_empty() {
-        return Ok(NativeToolOutcome::Value {
-            content: format!("No search results found for \"{}\".", query),
-            ui_data: Some(json!({ "length": 0, "items": [] })),
-        });
-    }
-
-    // 6. 格式化（与 TS 同一个函数形状 → 同一份 golden 契约）
-    let content = format_search_results(&items, &query, &cfg.name, Some(elapsed_ms));
-    Ok(NativeToolOutcome::Value {
-        content,
-        ui_data: Some(json!({
-            "length": items.len(),
-            "items": items_to_ui(&items),
-            "provider": cfg.name,
-            "query": query,
-            // 对齐 TS `new Date().toISOString()`（UTC + 毫秒 + `Z`）
-            "timestamp": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-        })),
+    // 5. 无结果也是正常结果（交给 present 拼那句「No search results found」）
+    ToolOutcome::Data(SearchData {
+        query,
+        provider: cfg.name,
+        items,
+        elapsed_ms,
     })
 }
 
@@ -333,8 +377,7 @@ async fn search_deepseek(
 
 /// 给 query 拼时间限定：DeepSeek 没有 freshness 参数，只有 `after:YYYY-MM-DD` 搜索语法。
 ///
-/// ⚠️ 与 TS `withTimeRange` 逐字对齐（铁律 1）：日期一律按 UTC 算；拼完超过 128 字符就放弃限定
-/// （官方上限，超了直接 400）。
+/// 日期一律按 UTC 算；拼完超过 128 字符就放弃限定（官方上限，超了直接 400）。
 fn deepseek_query(query: &str, time_range: Option<&str>) -> String {
     let days = match time_range {
         Some("day") => 1,
@@ -458,26 +501,31 @@ mod tests {
         web_search_tool(&ctx, &args).await.expect("不应返回 Err")
     }
 
-    /// 缺 `query` → 与 TS 同一句文案
+    /// 缺 `query` → 失败（文本仍是同一句文案，只是不再伪装成成功）
     #[tokio::test]
-    async fn missing_query_message_matches_ts() {
+    async fn missing_query_is_a_failure() {
         let out = run_with(&NoopSettingsRepo, json!({})).await;
         match out {
-            NativeToolOutcome::Value { content, ui_data } => {
+            NativeToolOutcome::Error { content, ui_data } => {
                 assert_eq!(content, MISSING_QUERY_MSG);
-                assert!(ui_data.is_none());
+                assert_eq!(ui_data.unwrap()["errorKind"], json!("invalid_argument"));
             }
-            other => panic!("期望 Value，得到 {:?}", other),
+            other => panic!("期望 Error，得到 {:?}", other),
         }
     }
 
-    /// 无设置后端（= 未配置搜索源）→ 与 TS 同一句文案
+    /// 无设置后端（= 未配置搜索源）→ 失败，且带 `errorKind` 供界面本地化
     #[tokio::test]
-    async fn no_provider_message_matches_ts() {
+    async fn no_provider_is_a_failure_with_error_kind() {
         let out = run_with(&NoopSettingsRepo, json!({ "query": "rust" })).await;
         match out {
-            NativeToolOutcome::Value { content, .. } => assert_eq!(content, NO_PROVIDER_MSG),
-            other => panic!("期望 Value，得到 {:?}", other),
+            NativeToolOutcome::Error { content, ui_data } => {
+                assert_eq!(content, NO_PROVIDER_MSG);
+                let ui = ui_data.expect("失败应带 uiData");
+                assert_eq!(ui["errorKind"], json!("no_provider"));
+                assert_eq!(ui["query"], json!("rust"));
+            }
+            other => panic!("期望 Error，得到 {:?}", other),
         }
     }
 

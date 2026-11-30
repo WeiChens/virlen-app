@@ -3,8 +3,8 @@
 //! 会话隔离：只在本会话内按 id 查；跨会话的 id 一律回「本会话没有该服务」（不泄露别处是否存在）。
 //! 无审批（只读自己的资源）。
 
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
-use serde_json::Value;
+use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
+use serde_json::{json, Value};
 
 use super::common::{
     arg_clamped_i64, arg_trimmed, base_ui, cap_output, format_uptime, parse_read_mode,
@@ -21,14 +21,32 @@ pub(crate) async fn get_background_service_tool(
     ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
-    let id = arg_trimmed(args, "id")
-        .ok_or_else(|| "Missing required parameter: \"id\"".to_string())?;
-    let entry = registry::get(ctx.session_id, &id).ok_or_else(|| {
-        format!(
-            "No background service with id \"{id}\" in this conversation. \
-             Use list_background_services to see the ids that exist here."
-        )
-    })?;
+    let id = match arg_trimmed(args, "id") {
+        Some(id) => id,
+        None => {
+            return Ok(fail(ToolFailure::new(
+                "invalid_argument",
+                "Missing required parameter: \"id\"",
+            )))
+        }
+    };
+    // 跨会话 / 不存在的 id 一律「本会话没有它」（不泄露别处是否存在）——
+    // 走 `Error` 通道 + `errorKind: not_found`，界面才能按界面语言说这句
+    let entry = match registry::get(ctx.session_id, &id) {
+        Some(entry) => entry,
+        None => {
+            return Ok(fail(
+                ToolFailure::new(
+                    "not_found",
+                    format!(
+                        "No background service with id \"{id}\" in this conversation. \
+                         Use list_background_services to see the ids that exist here."
+                    ),
+                )
+                .with_ui(json!({ "id": id })),
+            ))
+        }
+    };
 
     // 可选的「先等一等」：等到进程退出（`waitMs` 到点为止），或等到输出里出现 `waitFor`。
     // 这是给 dev server 用的：「等它打印 ready / Local:」比盲等固定时间靠谱。
@@ -112,6 +130,15 @@ pub(crate) async fn get_background_service_tool(
         map.insert("mode".into(), Value::String(read_mode_name(&mode).into()));
         map.insert("unreadChars".into(), Value::Number(entry.unread().into()));
         map.insert("waitMatched".into(), Value::Bool(matched));
+        // 文本里的「在等哪个串」「更早的输出已被丢弃」界面同样要看得到
+        map.insert(
+            "waitFor".into(),
+            match &wait_for {
+                Some(needle) => Value::String(needle.clone()),
+                None => Value::Null,
+            },
+        );
+        map.insert("dropped".into(), Value::Bool(dropped));
     }
 
     Ok(NativeToolOutcome::Value {

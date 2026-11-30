@@ -2,12 +2,6 @@
 //!
 //! 协议约定（前端对应 `rust-engine-bridge.ts`）：
 //!
-//! ## 工具执行（Rust → JS）
-//! - `agent:tool-request` { requestId, sessionId, toolCallId, toolName, args, skills } → JS 执行后调
-//!   `agent_tool_response(requestId, payload)`
-//! - payload: { __kind: "value"|"error"|"interaction", value?, uiData?, message?, interactionType?, interactionData? }
-//!   ⚠️ `__kind: "error"` 也允许携带 `uiData`：失败文案同样是「模型侧英文 + UI 侧结构化」两用。
-//!
 //! ## 用户交互（Rust → JS）
 //! - `agent:user-interaction-request` { requestId, type, data } → JS 弹窗后调
 //!   `agent_user_interaction_response(requestId, payload)`
@@ -40,18 +34,6 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 
 /// 轮次边界回执超时 —— JS 侧没装监听器（前端版本不匹配）时不能拖死整个 agent 循环
 const ROUND_BOUNDARY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolRequestPayload {
-    pub request_id: String,
-    pub session_id: String,
-    pub tool_call_id: String,
-    pub tool_name: String,
-    pub args: serde_json::Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skills: Option<Vec<String>>,
-}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,7 +81,6 @@ pub enum ProviderBridgeMsg {
 /// 双向桥接状态（Tauri managed state）
 #[derive(Default)]
 pub struct AgentBridgeState {
-    pub pending_tools: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
     pub pending_interactions: Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
     pub pending_providers: Mutex<HashMap<String, mpsc::Sender<ProviderBridgeMsg>>>,
     /// 轮次边界请求（Rust → JS，等待回执）
@@ -110,51 +91,6 @@ pub struct AgentBridgeState {
 }
 
 impl AgentBridgeState {
-    /// 请求 JS 执行一个工具，等待回执
-    pub async fn request_tool(
-        &self,
-        sink: &dyn EventSink,
-        session_id: &str,
-        tool_call_id: &str,
-        tool_name: &str,
-        args: serde_json::Value,
-        skills: Option<Vec<String>>,
-    ) -> Result<serde_json::Value, String> {
-        let request_id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        self.pending_tools.lock().await.insert(request_id.clone(), tx);
-
-        let payload = ToolRequestPayload {
-            request_id: request_id.clone(),
-            session_id: session_id.to_string(),
-            tool_call_id: tool_call_id.to_string(),
-            tool_name: tool_name.to_string(),
-            args,
-            skills,
-        };
-        sink.emit_raw(
-            "agent:tool-request",
-            serde_json::to_value(&payload).map_err(|e| e.to_string())?,
-        );
-
-        let started = crate::telemetry::now_ms();
-        crate::telemetry::track(
-            "rust.bridge.request",
-            serde_json::json!({ "kind": "tool-request", "request_id": request_id.as_str() }),
-        );
-        let outcome = rx.await;
-        crate::telemetry::track(
-            "rust.bridge.response",
-            serde_json::json!({
-                "kind": "tool-request",
-                "request_id": request_id.as_str(),
-                "duration_ms": crate::telemetry::now_ms() - started,
-                "status": if outcome.is_ok() { "success" } else { "fail" },
-            }),
-        );
-        outcome.map_err(|_| format!("Tool request was dropped: {}", tool_name))
-    }
-
     /// 请求 JS 处理用户交互，等待回执
     ///
     /// ⚠️ **必须同时监听取消令牌**（2026-10 真机缺陷）：交互是「等用户点按钮」，本身没有时间上限；
@@ -305,16 +241,6 @@ impl AgentBridgeState {
 
 // ==================== 回执处理（Tauri 命令调用） ====================
 
-pub async fn handle_tool_response(
-    state: &AgentBridgeState,
-    request_id: &str,
-    payload: serde_json::Value,
-) {
-    if let Some(tx) = state.pending_tools.lock().await.remove(request_id) {
-        let _ = tx.send(payload);
-    }
-}
-
 pub async fn handle_user_interaction_response(
     state: &AgentBridgeState,
     request_id: &str,
@@ -409,53 +335,11 @@ pub fn parse_round_boundary_messages(payload: &serde_json::Value) -> Vec<Message
         .collect()
 }
 
-/// 将 JS 工具回执转换为统一的 Rust 侧结果
-#[derive(Debug, Clone)]
-pub enum BridgeToolResult {
-    Value { content: String, ui_data: Option<serde_json::Value> },
-    /// 失败：`content` = 模型侧固定英文；`ui_data` = 可选结构化描述（供 UI 按界面语言重建）
-    Error { content: String, ui_data: Option<serde_json::Value> },
-    Interaction { interaction_type: String, interaction_data: serde_json::Value },
-}
-
-impl BridgeToolResult {
-    /// 解析 JS 工具回执 payload
-    pub fn parse(payload: &serde_json::Value) -> BridgeToolResult {
-        let kind = payload.get("__kind").and_then(|v| v.as_str()).unwrap_or("value");
-        match kind {
-            "error" => BridgeToolResult::Error {
-                content: payload
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("tool error")
-                    .to_string(),
-                ui_data: payload.get("uiData").cloned().filter(|v| !v.is_null()),
-            },
-            "interaction" => BridgeToolResult::Interaction {
-                interaction_type: payload
-                    .get("interactionType")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                interaction_data: payload.get("interactionData").cloned().unwrap_or_default(),
-            },
-            _ => BridgeToolResult::Value {
-                content: payload
-                    .get("value")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                ui_data: payload.get("uiData").cloned().filter(|v| !v.is_null()),
-            },
-        }
-    }
-}
-
 /// 将 JS 用户交互回执转换为统一结果
 #[derive(Debug, Clone)]
 pub enum BridgeInteractionResult {
     Value { content: String, ui_data: Option<serde_json::Value> },
-    /// 失败：同 `BridgeToolResult::Error`（`ui_data` 可选）
+    /// 失败：`content` = 模型侧固定英文；`ui_data` = 可选结构化描述（供 UI 按界面语言重建）
     Error { content: String, ui_data: Option<serde_json::Value> },
     Shelved,
     Cancelled,
@@ -512,46 +396,6 @@ mod tests {
         assert!(parse_round_boundary_messages(&json!({})).is_empty());
         assert!(parse_round_boundary_messages(&json!({ "messages": null })).is_empty());
         assert!(parse_round_boundary_messages(&json!({ "messages": [] })).is_empty());
-    }
-
-    /// D2 的失败侧：`__kind: "error"` 也能带 `uiData`
-    /// （UI 按界面语言重建，而不是把模型侧英文报告直接贴给用户，见遗留项 L6）
-    #[test]
-    fn parse_error_payload_carries_ui_data() {
-        let parsed = BridgeToolResult::parse(&json!({
-            "__kind": "error",
-            "message": "Exit code: 2",
-            "uiData": { "exitCode": 2, "stdout": "", "stderr": "" },
-        }));
-        match parsed {
-            BridgeToolResult::Error { content, ui_data } => {
-                assert_eq!(content, "Exit code: 2");
-                assert_eq!(ui_data.expect("uiData 应保留")["exitCode"], json!(2));
-            }
-            other => panic!("expected Error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_error_payload_without_ui_data_is_tolerated() {
-        let parsed = BridgeToolResult::parse(&json!({ "__kind": "error", "message": "boom" }));
-        match parsed {
-            BridgeToolResult::Error { content, ui_data } => {
-                assert_eq!(content, "boom");
-                assert!(ui_data.is_none());
-            }
-            other => panic!("expected Error, got {other:?}"),
-        }
-        // `uiData: null` 与缺失等价
-        let parsed = BridgeToolResult::parse(&json!({
-            "__kind": "error",
-            "message": "boom",
-            "uiData": null,
-        }));
-        match parsed {
-            BridgeToolResult::Error { ui_data, .. } => assert!(ui_data.is_none()),
-            other => panic!("expected Error, got {other:?}"),
-        }
     }
 
     #[test]

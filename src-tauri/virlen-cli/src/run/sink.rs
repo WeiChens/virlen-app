@@ -110,34 +110,8 @@ impl EventSink for CliEventSink {
                     .await;
                 });
             }
-            // 以下两类在 CLI 里都不该发生（工具全原生化；BridgedProvider 已在装配期拒绝）。
+            // 下面这类在 CLI 里不该发生（BridgedProvider 已在装配期拒绝）。
             // 仍然应答：宁可给出可读失败，也不要挂起。
-            "agent:tool-request" => {
-                let tool_name = payload
-                    .get("toolName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string();
-                eprintln!(
-                    "[bridge] 工具 `{}` 未原生化，CLI 无 JS 执行环境 → 失败",
-                    tool_name
-                );
-                let bridge = self.bridge.clone();
-                self.spawn_reply(async move {
-                    bridge::handle_tool_response(
-                        &bridge,
-                        &request_id,
-                        json!({
-                            "__kind": "error",
-                            "message": format!(
-                                "CLI has no JS runtime: tool `{}` is not natively implemented",
-                                tool_name
-                            ),
-                        }),
-                    )
-                    .await;
-                });
-            }
             "agent:provider-request" => {
                 eprintln!("[bridge] 该 Provider 需要前端 JS 桥，CLI 不支持 → 失败");
                 let bridge = self.bridge.clone();

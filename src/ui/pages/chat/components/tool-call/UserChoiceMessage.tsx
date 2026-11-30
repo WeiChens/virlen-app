@@ -1,5 +1,6 @@
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 import MarkdownRenderer from '../message/markdown-renderer'
 import type { UserChoiceResult } from '../modals/user-choice'
 
@@ -40,7 +41,13 @@ class UserChoiceMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // 缺 `question` / `options` 现在走 `Error` 通道（`errorKind: invalid_argument`），不再下发坏弹窗
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     try {
       const { multi, options, question } = props.useContent.input

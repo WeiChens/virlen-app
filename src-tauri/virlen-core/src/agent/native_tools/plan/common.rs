@@ -1,10 +1,7 @@
 //! plan — 任务清单纯函数（无状态 / 无 IO）
 //!
-//! ⚠️ 与 TS `domain/todo/state.ts` 逐字对齐（铁律 1）：Rust 原生路径（默认引擎）与 JS 回退路径
-//! 必须产出同一份 `content` / `uiData`。
-//!
 //! 只移植工具执行用到的那部分（归一化 / 统计 / 软校验 / 渲染）；`diffTodos` / `pickCurrentTodos`
-//! 等只服务「用户编辑清单」的逻辑仍留在 TS 侧。
+//! 等只服务「用户编辑清单」的逻辑仍留在前端（`src/domain/todo/state.ts`）。
 
 use serde_json::{json, Map, Value};
 
@@ -18,7 +15,7 @@ const MAX_NOTE_LEN: usize = 120;
 const VALID_STATUS: [&str; 3] = ["pending", "in_progress", "completed"];
 
 /// 按 **UTF-16 code unit** 截断 —— 与 JS `String.prototype.slice(0, max)` 同一计数口径。
-/// ⚠️ 不能用 `chars().take(max)`：那是 Unicode 标量值计数，含 emoji 时切点会与 TS 不同（铁律 1）。
+/// ⚠️ 不能用 `chars().take(max)`：那是 Unicode 标量值计数，含 emoji 时切点会与前端 JS 不同。
 fn clip_utf16(s: &str, max: usize) -> String {
     let mut units = 0usize;
     let mut out = String::new();

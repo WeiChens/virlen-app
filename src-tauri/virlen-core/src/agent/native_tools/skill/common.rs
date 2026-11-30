@@ -1,9 +1,8 @@
 //! skill — 技能分类公共（元信息解析 / 目录扫描 / 文件树）。
 //!
-//! ⚠️ 与 TS 逐字对齐（铁律 1）：`parse_skill_entry`↔`parseSkillMdMeta`/`parseSkillMeta`（frontmatter
-//! 优先，无则退回「`# 标题` + `> 描述`」）；`normalize_skill_name`↔`normalizeSkillName`；
-//! `render_file_tree`↔`renderFileTree`；`read_file_tree`↔`getSkillFileTree`；`scan_skills`↔
-//! `scanAndRegisterSkills`。TS 读 localStorage 注册表，原生侧每次直接扫盘（无 JS 的 CLI 的唯一做法）。
+//! SKILL.md 元信息解析与前端（`src/skill/*` + `src/utils/mdYamlFrontmatter.ts`）同一套规则：
+//! frontmatter 优先，无则退回「`# 标题` + `> 描述`」。原生侧每次直接扫盘（不复用前端 localStorage
+//! 注册表）—— CLI / headless 没有 WebView。
 
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -68,7 +67,7 @@ static RE_NON_NAME_CHAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"[^a-z0-9-]").un
 static RE_BLOCKQUOTE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?m)^>\s*(.+)$").unwrap());
 static RE_BOLD_PREFIX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\*\*.*?\*\*\s*").unwrap());
 /// 版本号：`**Version:** x.y.z` / `**Version**: x.y.z` / `Version: x.y.z`
-///（与 TS `utils/mdYamlFrontmatter.ts` 逐字一致 —— `**` 允许落在冒号外侧，铁律 1）
+///（与 `src/utils/mdYamlFrontmatter.ts` 一致 —— `**` 允许落在冒号外侧）
 static RE_VERSION: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?:\*\*)?[Vv]ersion(?:\*\*)?:?\s*(?:\*\*)?\s*(\d+\.\d+\.\d+)").unwrap()
 });
@@ -283,8 +282,7 @@ pub(crate) fn parse_skill_entry(folder: &str, md: &str) -> Option<SkillEntry> {
 
 /// 扫描技能目录：`skills_dir/<folder>/SKILL.md` → 元信息（同名以先扫到的为准）。
 ///
-/// 与 TS 的差异（已在结论中记录、不影响语义）：目录按名字**排序**后再处理，
-/// 让输出稳定（TS 用 `readDir` 的 OS 顺序）。
+/// 清单目录按名字**排序**后再处理，让输出稳定（不依赖 OS 的目录枚举顺序）。
 pub(crate) fn scan_skills(skills_dir: &str) -> Vec<SkillEntry> {
     if skills_dir.is_empty() {
         return Vec::new();
@@ -359,7 +357,7 @@ pub(crate) fn read_file_tree(dir: &Path) -> Result<Vec<SkillFileEntry>, String> 
     Ok(out)
 }
 
-/// 把目录树渲染成 `├──` / `└──` 风格文本行（追加到 `lines`）—— 与 TS `renderFileTree` 一致。
+/// 把目录树渲染成 `├──` / `└──` 风格文本行（追加到 `lines`）。
 pub(crate) fn render_file_tree(entries: &[SkillFileEntry], prefix: &str, lines: &mut Vec<String>) {
     for (i, entry) in entries.iter().enumerate() {
         let is_last = i + 1 == entries.len();
@@ -420,8 +418,8 @@ mod tests {
         let entry = parse_skill_entry("fallback", md).unwrap();
         assert_eq!(entry.name, "resume-assistant", "标题 → 小写 + 空格转中划线");
         assert_eq!(entry.description, "AI-powered skill for resumes.");
-        // ⚠️ 逐字对齐 TS：`**Version:** x.y.z` 这种写法（`AGENTS.md` §9.2 与 TS `importService` 错误提示
-        //    共用的示例）两侧都必须取到版本号 —— 历史缺陷（正则与注释不符）已在两侧同时修正（铁律 1）。
+        // ⚠️ `**Version:** x.y.z` 这种写法必须取到版本号（`AGENTS.md` §9.2 与前端 `importService`
+        //    的错误提示共用的示例）：正则与注释不符的历史缺陷已修正，此用例防回归。
         assert_eq!(
             entry.version.as_deref(),
             Some("1.0.0"),

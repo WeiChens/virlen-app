@@ -237,10 +237,13 @@ async fn batch_keeps_denied_entries_in_place() {
 #[tokio::test]
 async fn missing_parameters_are_protocol_errors() {
     let dir = tmp_dir("missing");
-    let err = call(test_security(dir.to_str().unwrap()), json!({}))
-        .await
-        .unwrap_err();
-    assert!(err.contains("Missing required parameter"), "{err}");
+    // 参数缺失走 `Error` 通道（不再是 `Err`）：模型侧拿原句，界面可本地化
+    match call(test_security(dir.to_str().unwrap()), json!({})).await {
+        Ok(NativeToolOutcome::Error { content, .. }) => {
+            assert!(content.contains("Missing required parameter"), "{content}");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

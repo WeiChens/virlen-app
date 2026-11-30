@@ -1,7 +1,6 @@
 //! chat — 消息查询公共（文本格式化 / 输出上限 / 单会话字符预算）。
 //!
-//! ⚠️ 与 TS `chat/common.ts` 逐字对齐（铁律 1）：原生路径与 JS 回退路径产出同一份 `content`（英文，
-//! 不进 i18n）。硬上限三处一致：本文件 ↔ TS `common.ts` ↔ `session_db::types::MSG_QUERY_*`（服务端权威）。
+//! `content` 固定英文、不进 i18n。硬上限两处一致：本文件 ↔ `session_db::types::MSG_QUERY_*`（服务端权威）。
 
 use crate::session_db::{MessageTimelinePage, MessageWindow};
 use once_cell::sync::Lazy;
@@ -53,7 +52,7 @@ pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(|c| c.len_utf16()).sum()
 }
 
-/// 取前 `max` 个 UTF-16 码元（代理对安全）—— 与 TS `sliceHead` 同语义：截断点落在代理对中间时少取
+/// 取前 `max` 个 UTF-16 码元（代理对安全）：截断点落在代理对中间时少取
 /// 一个字符，绝不产出半个 emoji。
 pub(crate) fn slice_head(text: &str, max: usize) -> String {
     let mut units = 0usize;
@@ -107,7 +106,7 @@ pub(crate) fn consume_budget(session_id: &str, chars: usize) -> bool {
     true
 }
 
-/// 惰性清理过期会话，避免 Map 随会话数无限增长（与 TS `pruneBudgets` 同：少于 64 条直接返回）
+/// 惰性清理过期会话，避免 Map 随会话数无限增长（少于 64 条直接返回）
 fn prune_budgets(map: &mut HashMap<String, (i64, usize)>, now: i64) {
     if map.len() < 64 {
         return;

@@ -1,5 +1,4 @@
-//! memory — 长期记忆分类（分类 id: memory），含 `memory_search` / `memory_recall` /
-//! `memory_write`（与 JS 回退路径 `infrastructure/tools/memory/` 对应）。
+//! memory — 长期记忆分类（分类 id: memory），含 `memory_search` / `memory_recall` / `memory_write`。
 //!
 //! 语义实现在 core 的 `agent::memory::tools`（与 GUI 命令 `cmd_memory_*` 共用），本目录只做
 //! 「取依赖 + 转 [`NativeToolOutcome`]」。

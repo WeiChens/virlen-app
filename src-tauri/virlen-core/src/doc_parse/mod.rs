@@ -2,7 +2,7 @@
 //!
 //! 谁在用：
 //! - `agent::native_tools::file::parse_document`（`parse_document` 工具，Rust 引擎的默认路径）
-//! - GUI 命令 `cmd_parse_document`（TS 回退路径的转发目标，与工具同一个 `parse`）
+//! - GUI 命令 `cmd_parse_document`（手动解析入口，与工具同一个 `parse`）
 //! - GUI 命令 `cmd_preview_document`（右侧文件面板，[`preview`]：与工具同一套 Office 抽取，
 //!   只是输出「行 × 列 / Markdown」而不是一段连续正文）
 //! - `rag::document`（知识库导入的 PDF 抽文字，走 [`pdf::extract_text`]）
@@ -139,7 +139,7 @@ pub enum ParseError {
 }
 
 impl ParseError {
-    /// 模型侧固定英文（**不进 i18n**，否则 Rust 与 TS 回退路径会产出不同文本，见铁律 1）
+    /// 模型侧固定英文（**不进 i18n**：同一份错误在工具与 GUI 命令下必须文本一致）
     pub fn message(&self) -> String {
         match self {
             Self::Unsupported { ext } => format!("Document parsing is not supported for .{ext}"),

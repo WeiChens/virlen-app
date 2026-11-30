@@ -15,7 +15,7 @@ import { createRoot } from 'react-dom/client'
 import AgentEditModal from '@/ui/pages/Settings/agent-edit-modal'
 import { useMessageBox } from '@/ui/components/shared/MessageBox'
 import { setToolDefinitionsLoader, toolRegistry } from '@/domain/tools'
-import type { ResolvedToolDefinition, ToolExecutor } from '@/domain/tools/types'
+import type { ResolvedToolDefinition } from '@/domain/tools/types'
 import { agentStore } from '@/ui/store'
 import { mcpStore } from '@/ui/store/mcpStore'
 import type { Agent } from '@/types'
@@ -23,8 +23,8 @@ import type { Agent } from '@/types'
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
 /**
- * 测试用假契约（机制 C：定义来自权威源，注册中心只存执行器 + label）
- * 注册进真实注册中心，让「工具选择」Tab 有东西可过滤
+ * 测试用假契约（机制 C：定义来自权威源，注册中心只存 UI 文案）
+ * 注入进真实注册中心，让「工具选择」Tab 有东西可过滤
  */
 const fakeDef = (name: string, description: string): ResolvedToolDefinition => ({
   name,
@@ -35,7 +35,6 @@ const TEST_DEFS: ResolvedToolDefinition[] = [
   fakeDef('alpha_tool', 'Fetches alpha data from the network'),
   fakeDef('beta_tool', 'Writes beta content to disk'),
 ]
-const noopExecutor = (async () => '') as ToolExecutor
 
 const AGENT: Agent = {
   id: 'agent-1',
@@ -83,8 +82,8 @@ describe('AgentEditModal', () => {
     root = createRoot(container)
     // 定义走权威源（注入假契约），label 走注册（i18n 文案）
     setToolDefinitionsLoader(async () => TEST_DEFS)
-    await toolRegistry.register('alpha_tool', noopExecutor, 'alpha_tool')
-    await toolRegistry.register('beta_tool', noopExecutor, 'beta_tool')
+    toolRegistry.registerLabel('alpha_tool', () => 'alpha_tool')
+    toolRegistry.registerLabel('beta_tool', () => 'beta_tool')
   })
 
   afterEach(() => {

@@ -4,24 +4,69 @@
  * 多文件原先给每个文件各挂一个 CodeBlock（N 个块纵向堆叠）：长文件把消息拉得极长，而且
  * 要读每个块的头才知道是哪个文件。现在只留一个块，文件名换成下拉（Select），点它切换 ——
  * 切换只改 props（fileName / children / actions），CodeBlock 的全屏态与 Monaco 实例都保留。
+ *
+ * 窗口被 `max_lines` 截断时（`uiData.truncated` + `remainingLines`），模型侧那句「还有 N 行
+ * 未显示」界面也要看得到：正文下方一行说明，位置就在被截断的地方。
  */
 import { useState } from 'react'
-import { t } from '@/ui/i18n'
+import { t, tpl } from '@/ui/i18n'
 import { getFileParentDir, getUrlFileName, toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import CodeBlock, { type Action } from '../message/code-block'
 import Select from '@/ui/components/shared/Select'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 import { editorService } from '@/services/editor-service'
 import { openPath } from '@tauri-apps/plugin-opener'
 import FolderSvg from '@/ui/components/icons/FolderSvg'
 
-/** uiData.files 的一项（字段见 infrastructure/tools/file/read-file.ts::readSingleFile） */
+/** uiData.files 的一项（字段见 Rust `native_tools/file/read_file.rs::ReadFileEntry::to_ui`） */
 interface ReadFileEntry {
   content?: string
   fullPath?: string
   startLine?: number
   endLine?: number
+  truncated?: boolean
+  remainingLines?: number
+}
+
+/** 批量读取里读失败的文件（`uiData.failed`；成功的那份照常显示，失败的也要说出来） */
+interface ReadFileFailure {
+  path?: string
+  message?: string
+}
+
+function failedOf(ui: any): ReadFileFailure[] {
+  return Array.isArray(ui?.failed)
+    ? (ui.failed as ReadFileFailure[]).filter((f) => f && typeof f.path === 'string')
+    : []
+}
+
+/** 截断说明（无 `truncated` 时返回空串，旧消息不受影响） */
+function truncationNote(ui: any): string {
+  if (ui?.truncated !== true) return ''
+  const remaining = typeof ui.remainingLines === 'number' ? ui.remainingLines : 0
+  const next = typeof ui.endLine === 'number' ? ui.endLine + 1 : 1
+  return tpl('✂️ 内容已截断，还有 $__n__ 行（用 start_line=$__next__ 继续读取）', {
+    n: remaining,
+    next,
+  })
+}
+
+/** 正文之外的说明行（截断提示 / 批量里读失败的文件）：灰字，不当正文读 */
+function NoteLine({ text }: { text: string }) {
+  return <div className="code-block-note">{text}</div>
+}
+
+/** 读失败的文件清单（`path — 原因`，原因保留后端原句：它说的就是具体哪里不行） */
+function FailedList({ failed }: { failed: ReadFileFailure[] }) {
+  if (failed.length === 0) return null
+  return (
+    <div className="code-block-note is-failed">
+      {tpl('⚠️ 有 $__count__ 个文件读取失败：', { count: failed.length })}
+      {failed.map((f) => `\n  - ${f.path} — ${f.message ?? ''}`)}
+    </div>
+  )
 }
 
 /** 「编辑器打开」图标 */
@@ -87,6 +132,7 @@ function MultiFileCodeView({
   const file = files[index]
 
   return (
+    <>
     <CodeBlock
       autoCenter
       maxHeight={'55vh'}
@@ -116,6 +162,9 @@ function MultiFileCodeView({
       actions={previewActions(file.fullPath, file.startLine)}>
       {file.content ?? ''}
     </CodeBlock>
+    {/* 截断说明跟着**当前这个文件**的窗口字段（下拉切换时一并换） */}
+    {truncationNote(file) && <NoteLine text={truncationNote(file)} />}
+    </>
   )
 }
 
@@ -150,15 +199,21 @@ class ReadFileMessage implements IToolCallMessage {
       // 单文件模式
       const { path } = input
       const content = toShortPath(path, workspace)
+      const ui = props.message?.uiData
       return (
         <div className="tool-short-row">
           <span className="tool-short-em">{content}</span>
-          {props.message?.uiData?.startLine &&
-            props.message?.uiData?.endLine && (
-              <span className="tool-short-muted">
-                {`${props.message.uiData.startLine}-${props.message.uiData.endLine}`}
-              </span>
-            )}
+          {ui?.startLine && ui?.endLine && (
+            <span className="tool-short-muted">
+              {`${ui.startLine}-${ui.endLine}`}
+            </span>
+          )}
+          {/* 窗口被截断：不说的话得展开才知道后面还有内容 */}
+          {ui?.truncated === true && (
+            <span className="tool-short-muted">
+              {tpl('还有 $__n__ 行', { n: Number(ui.remainingLines ?? 0) })}
+            </span>
+          )}
         </div>
       )
     } catch {
@@ -168,11 +223,19 @@ class ReadFileMessage implements IToolCallMessage {
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (!props.expand) return null
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // 读失败（批量里一个都没读成）：`read_failed` / `invalid_argument` 按 `errorKind` 本地化
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     const workspace =
       sessionStore.getSession(chatState.value.currentSessionId)?.workspace ||
       settingsState.value.defaultWorkspace
+    // 批量里部分失败：成功的照常显示，失败的也在下面列出来（原只在模型侧文本里）
+    const failed = failedOf(props.message?.uiData)
 
     // 多文件模式：uiData.files → 一个代码块 + 文件名下拉（不再每个文件堆一个代码块）
     const files = props.message?.uiData?.files
@@ -180,14 +243,16 @@ class ReadFileMessage implements IToolCallMessage {
       return (
         <div className="code-block-shell">
           <MultiFileCodeView files={files} workspace={workspace} />
+          <FailedList failed={failed} />
         </div>
       )
     }
 
     // 单文件模式（原有逻辑）
-    const value = props.message?.uiData?.content || props.message?.content
-    const name = getUrlFileName(props.message?.uiData?.fullPath)
-    const startLine = props.message?.uiData?.startLine || 1
+    const ui = props.message?.uiData
+    const value = ui?.content || props.message?.content as any
+    const name = getUrlFileName(ui?.fullPath)
+    const startLine = ui?.startLine || 1
     return (
       <div className="code-block-shell">
         <CodeBlock
@@ -197,13 +262,12 @@ class ReadFileMessage implements IToolCallMessage {
           fileName={name}
           showLineNumbers
           startLineNumber={startLine}
-          actions={previewActions(
-            props.message?.uiData?.fullPath,
-            props.message?.uiData?.startLine,
-          )}
+          actions={previewActions(ui?.fullPath, ui?.startLine)}
         >
           {value as any}
         </CodeBlock>
+        {truncationNote(ui) && <NoteLine text={truncationNote(ui)} />}
+        <FailedList failed={failed} />
       </div >
     )
   }

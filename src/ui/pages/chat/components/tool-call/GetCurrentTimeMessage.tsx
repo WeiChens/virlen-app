@@ -1,21 +1,16 @@
 import { t, tpl, getCurrentLanguage } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason, FailureBody } from './failure-text'
 
 /**
- * 失败文案：优先按结构化 `uiData.errorKind` 用界面语言重建（D2 的失败侧）；
+ * 失败文案：优先按结构化 `uiData.errorKind` 用界面语言重建（映射表只有一份：`failure-text.tsx`）；
  * 旧消息 / 无结构化信息 → 回退 `content`（模型侧固定英文原文，不做语言猜测）。
- *
- * 目前只有一种失败：非法时区（TS 侧预校验抛 `ToolError`，Rust 侧 `Tz::from_str` 失败，
- * 两侧文案同形，见 `infrastructure/tools/system/get-current-time.ts`）。
  */
 function formatErrorBody(props: ToolMessageProps): string {
   const ui = props.message?.uiData as
     | { errorKind?: string; timezone?: string }
     | undefined
-  if (ui?.errorKind === 'invalid_timezone') {
-    return tpl('无效的时区: $__tz__', { tz: ui.timezone ?? '' })
-  }
-  return (props.message?.content as string) || ''
+  return failureReason(ui) ?? ((props.message?.content as string) || '')
 }
 
 /**
@@ -64,7 +59,13 @@ class GetCurrentTimeMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{formatErrorBody(props)}</div>
+      // 时区名属于用户数据，原因里原样回显（不再重复贴英文原句，见 `REASON_ONLY_KINDS`）
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     try {
       const body = formatTimeBody(props)

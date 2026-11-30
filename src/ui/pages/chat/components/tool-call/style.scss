@@ -278,6 +278,27 @@
   margin: 0 20px;
 }
 
+/**
+ * 正文之外的说明行（read_file 的截断提示 / 批量里读失败的清单）。
+ *
+ * 灰字 + 左细线：是注释，不是正文（与 `.mcp-note` 同一种语气）；`is-failed` 换警示色。
+ */
+.code-block-note {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border-color);
+  color: var(--text-tertiary, #9ca3af);
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &.is-failed {
+    border-left-color: var(--color-error, #ef4444);
+    color: var(--text-secondary, #6b7280);
+  }
+}
+
 .tool-cmd-running {
   display: flex;
   flex-direction: column;
@@ -1259,6 +1280,53 @@
   }
 }
 
+/* 检索结果的查询条件行（query / top_k / 命中数）：一条灰字，不当结果条目读 */
+.kb-results-meta {
+  padding: 0 4px 2px;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* 知识库条目里的文档标题清单（与文本同一个预算：最多前 20 个） */
+.kb-list-item .kb-list-item-titles {
+  margin: 4px 0 0;
+  padding-left: 1.2em;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+
+  li {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* 「仅列出前 N 个（共 M 个）」：标题被预算截断时的一句话 */
+.kb-list-item .kb-list-item-more {
+  margin-top: 2px;
+  font-size: var(--font-size-xs);
+  color: var(--text-tertiary);
+}
+
+/* 读文档列表失败：不是「这个库没有文档」，必须说出来 */
+.kb-list-item .kb-list-item-error {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--color-error, #ef4444);
+  font-size: var(--font-size-xs);
+  color: var(--color-error-text, #b91c1c);
+  overflow-wrap: anywhere;
+}
+
+/* 文档索引失败的原因（`uiData.documents[i].error`） */
+.kb-doc-item .kb-doc-item-error {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--color-error, #ef4444);
+  font-size: var(--font-size-xs);
+  color: var(--color-error-text, #b91c1c);
+  overflow-wrap: anywhere;
+}
+
 /* ==================== read_skill_source（技能源码） ====================
    视觉语言对齐 message/code-block 与 terminal 卡：**标题条（sticky）+ 分区主体**，
    全部走主题令牌；整卡只留**一个**滚动区（max-height + overflow），
@@ -1580,6 +1648,14 @@
     color: var(--text-secondary, #666);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  /* 失败原因（`FailureBody`）：与上面那块“原文照贴”的区别是——抬头先按界面语言说清原因 */
+  .service-failure {
+    margin: 6px 10px 10px;
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -2097,5 +2173,53 @@
     &[open] summary {
       margin-bottom: 6px;
     }
+  }
+}
+
+/* ==================== 工具失败正文（failure-text.tsx） ==================== */
+/**
+ * 所有卡片共用：原因抬头（界面语言）+ 原文细节（模型侧固定英文，灰字）。
+ *
+ * 调用方仍带 `.error`（旧的边框 / 间距 / 着色规则继续生效），这里只补内部两段的排版。
+ */
+.tool-failure {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+
+  .tool-failure-reason {
+    font-weight: 500;
+    color: var(--color-error, #ef4444);
+    overflow-wrap: anywhere;
+  }
+
+  /* 技术细节：不当正文读，但一个字都不删（定位问题全靠它） */
+  .tool-failure-detail {
+    color: var(--text-tertiary, #9ca3af);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+/**
+ * 终端类卡片的失败横幅（原因在终端窗口之上，输出区的原文照旧保留在自己的位置）。
+ * 只给终端 / 后台服务这两种「结果本体是一块终端」的卡片用。
+ */
+.tool-failure-banner {
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--color-error, #ef4444);
+  border-radius: 4px;
+  background: var(--color-error-bg, rgba(239, 68, 68, 0.08));
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  min-width: 0;
+
+  /* 横幅里的原因不用再描一遍红（左边那道竖线已经说明是失败） */
+  .tool-failure .tool-failure-reason {
+    color: inherit;
   }
 }

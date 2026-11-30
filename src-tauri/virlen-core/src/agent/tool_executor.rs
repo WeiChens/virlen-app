@@ -1,11 +1,10 @@
-//! Tool 执行器 — 逐步骤执行 tool calls（通过 JS 桥）、处理用户交互、管理 result 消息
+//! Tool 执行器 — 逐步骤执行 tool calls（Rust 原生 / MCP）、处理用户交互、管理 result 消息
 //!
-//! 移植自 `src/domain/engine/tool-executor.ts`。
-//! 工具本体仍由 JS 侧 `toolRegistry` 提供，Rust 通过双向桥请求执行。
+//! ⚠️ **没有 JS 桥路径**：39 个工具全部在 `native_tools` 里原生执行，前端不再有执行器
+//! （`agent:tool-request` 通道已于 2026-10 删除）。`exec_path` 只剩 `native` / `mcp` 两种，
+//! `security` 缺失时 fail-closed（回一条明确的工具级失败，绝不静默假成功）。
 
-use super::bridge::{
-    AgentBridgeState, BridgeInteractionResult, BridgeToolResult,
-};
+use super::bridge::{AgentBridgeState, BridgeInteractionResult};
 use super::cancellation::CancellationToken;
 use super::event_sink::EventSink;
 use super::host::HostEnv;
@@ -87,16 +86,13 @@ pub async fn execute_tool_steps(
             step.started_at = Some(now_ms());
 
             notify_step_start(step, sink, &session_id);
-            // exec_path：mcp=MCP 工具（Rust 侧直调外部服务器）；native=Rust 原生工具；
-            // bridge=委托 JS 桥执行。
+            // exec_path：mcp=MCP 工具（Rust 侧直调外部服务器）；native=Rust 原生工具。
             // ⚠️ mcp 判定**不看 security**：MCP 的授权来自它自己的 per-server 审批配置，
             //    不是本机权限模型。工具名已不带前缀 → 归属只能问 MCP 路由表（`owns`）。
             let exec_path = if crate::mcp::owns(&step.tool_name) {
                 "mcp"
-            } else if security.is_some() && native_tools::is_native_tool(&step.tool_name) {
-                "native"
             } else {
-                "bridge"
+                "native"
             };
             emit_tool_call_start(step, round, &session_id, &trace_id, exec_path);
             tool_result = execute_single_step(
@@ -352,7 +348,7 @@ fn notify_step_start(step: &ToolStep, sink: &dyn EventSink, session_id: &str) {
 }
 
 /// 执行单个 tool step，返回结果字符串或特殊标记 "__SHELVED__"
-/// 工具**全部**原生 Rust 执行（`is_native_tool` 已是全集 —— S5 后没有桥接工具）。
+/// 工具**全部**原生 Rust 执行（`is_native_tool` 已是全集 —— 没有桥接工具）。
 ///
 /// `#[allow(too_many_arguments)]`：同上，参数为装配链上的独立依赖，收结构体无收益。
 #[allow(clippy::too_many_arguments)]
@@ -526,54 +522,18 @@ async fn execute_single_step(
         }
     }
 
-    let payload = match bridge
-        .request_tool(
-            sink,
-            session_id,
-            &step.tool_call_id,
-            &step.tool_name,
-            step.input.clone(),
-            skills,
-        )
-        .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            step.status = ToolStepStatus::Failed;
-            step.error = Some(e.clone());
-            return format!("error: {}", e);
-        }
-    };
-
-    match BridgeToolResult::parse(&payload) {
-        BridgeToolResult::Value { content, ui_data } => {
-            step.status = ToolStepStatus::Completed;
-            step.result = Some(content.clone());
-            step.ui_data = ui_data;
-            content
-        }
-        BridgeToolResult::Error { content, ui_data } => {
-            step.status = ToolStepStatus::Failed;
-            step.error = Some(content.clone());
-            step.ui_data = ui_data;
-            content
-        }
-        BridgeToolResult::Interaction {
-            interaction_type,
-            interaction_data,
-        } => {
-            handle_user_interaction(
-                session_id,
-                step,
-                &interaction_type,
-                interaction_data,
-                sink,
-                bridge,
-                cancel,
-            )
-            .await
-        }
-    }
+    // ===== 走到这里只可能是「原生工具但 security 缺失」（或不在原生表里的名字）=====
+    // 以前这里会回退到 JS 桥执行器；执行器已随 39 个原生实现一起删除（2026-10）。
+    // fail-closed 并且**如实告诉模型**：静默假成功比报错糟得多 —— 模型会以为工具跑过了。
+    step.status = ToolStepStatus::Failed;
+    let msg = format!(
+        "error: tool \"{}\" could not run — the security context is missing \
+         (the desktop shell failed to resolve the workspace / permissions). \
+         Do not retry this call; tell the user to restart the app.",
+        step.tool_name
+    );
+    step.error = Some(msg.clone());
+    msg
 }
 
 /// 处理用户交互（等待 / 暂存 / 取消）— 通过 JS 桥弹窗

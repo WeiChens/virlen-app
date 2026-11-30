@@ -28,7 +28,7 @@ pub(crate) use runner::{pty_available, sandbox_mode, SandboxMode};
 
 // 后台服务（`native_tools/service`）复用项：沙盒会话准备 / 实际沙盒模式下发 / 终端输出处理 /
 // 流式解码器 / 运行中命令注册（前端「终止」按钮）/ 进程树强杀 / 终止器。
-// 服务与命令走**同一份**实现，避免「两套沙盒 / 两套 ANSI 处理 / 两套解码」（铁律 1）。
+// 服务与命令走**同一份**实现，避免「两套沙盒 / 两套 ANSI 处理 / 两套解码」。
 pub(crate) use decode::TerminalDecoder;
 pub(crate) use registry::{
     kill_process_tree, register_running_command, unregister_running_command, Terminator,
@@ -39,8 +39,10 @@ pub(crate) use terminal::process_terminal_output;
 // 「忽略沙盒命令」规则（随 security 快照下发，Rust 本地判定；原「问 JS」路径已删除）。
 pub(crate) use rules::{apply_rule_clearance, match_sandbox_ignore_rule, with_rule_hint};
 
-// 供 `execute::mod` 再导出；`run_command_native` 另供 TS 引擎路径复用。
+// 供 `execute::mod` 再导出；`run_command_native` 另供前端 `pty_run_command` 复用。
 pub use registry::kill_running_command;
 pub(crate) use runner::run_command_native;
-// 跨 crate 供 TS 引擎入口 `run_command_for_ts_engine` 构造。
+// 工具层用的入口：运行器级错误 | 折成 `Error` 通道（`errorKind: run_failed`）。
+pub(crate) use runner::run_command_or_fail;
+// 跨 crate 供 GUI 命令入口 `run_command_for_ts_engine` 构造。
 pub use runner::SandboxBypass;

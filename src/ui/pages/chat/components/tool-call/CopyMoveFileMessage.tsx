@@ -8,6 +8,7 @@ import { t } from '@/ui/i18n'
 import { toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 class CopyMoveFileMessage implements IToolCallMessage {
   getToolName(): string {
@@ -66,7 +67,12 @@ class CopyMoveFileMessage implements IToolCallMessage {
 
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     return null
   }

@@ -13,7 +13,7 @@ use crate::agent::native_tools::execute::common::{
     permission_label, resolve_decision, risk_info, sandbox_mode, with_bypass_hint, with_rule_hint,
     PermissionDecision, SandboxBypass, SandboxMode, PERM_SANDBOX_COMMAND, PERM_TERMINAL_BACKGROUND,
 };
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
 use super::common::{
@@ -23,18 +23,43 @@ use super::common::{
 use super::registry::{self, ServiceEntry, ServiceState};
 use super::runner::{self, WaitOutcome};
 
+/// 服务名上限（超过就是 AI 在把描述当名字写：直接拒，不默默截断）
+const MAX_NAME_CHARS: usize = 80;
+
 /// 起一个后台服务。
 pub(crate) async fn start_background_service_tool(
     ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
-    let name = arg_trimmed(args, "name")
-        .ok_or_else(|| "Missing required parameter: \"name\"".to_string())?;
-    if name.chars().count() > 80 {
-        return Err("\"name\" is too long (max 80 characters)".to_string());
+    // 参数校验 / 权限 / 容量这些「一行未跑」的拒绝都走 `Error` 通道（`errorKind` 让界面本地化），
+    // 不再是裸 `Err` —— 后者经 `tool_executor` 包成 `error: …` 后 `ui_data` 整份丢掉。
+    let name = match arg_trimmed(args, "name") {
+        Some(name) => name,
+        None => {
+            return Ok(fail(ToolFailure::new(
+                "invalid_argument",
+                "Missing required parameter: \"name\"",
+            )))
+        }
+    };
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Ok(fail(
+            ToolFailure::new(
+                "invalid_argument",
+                format!("\"name\" is too long (max {MAX_NAME_CHARS} characters)"),
+            )
+            .with_ui(json!({ "name": name })),
+        ));
     }
-    let cmd = arg_trimmed(args, "cmd")
-        .ok_or_else(|| "Missing required parameter: \"cmd\"".to_string())?;
+    let cmd = match arg_trimmed(args, "cmd") {
+        Some(cmd) => cmd,
+        None => {
+            return Ok(fail(
+                ToolFailure::new("invalid_argument", "Missing required parameter: \"cmd\"")
+                    .with_ui(json!({ "name": name })),
+            ))
+        }
+    };
     let wait_ms = arg_clamped_i64(args, "defaultWaitTime", DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
 
     // sandbox:"off" → 申请无沙盒执行（与 execute_command 同语义、同一份权限门禁）。
@@ -46,10 +71,13 @@ pub(crate) async fn start_background_service_tool(
         "off" | "none"
     );
     if ai_requested_bypass && sandbox_mode(ctx) == SandboxMode::Readonly {
-        return Err(
-            "The sandbox is in read-only mode, so bypassing it to run a command is not allowed; switch the sandbox mode in settings first (or use a regular terminal)"
-                .to_string(),
-        );
+        return Ok(fail(
+            ToolFailure::new(
+                "sandbox_readonly",
+                "The sandbox is in read-only mode, so bypassing it to run a command is not allowed; switch the sandbox mode in settings first (or use a regular terminal)",
+            )
+            .with_ui(json!({ "name": name, "cmd": cmd })),
+        ));
     }
 
     // 「忽略沙盒命令」规则（设置 → 安全）：命中即免脱壳审批 + 强制无沙盒执行。
@@ -101,19 +129,38 @@ pub(crate) async fn start_background_service_tool(
         } else {
             PERM_TERMINAL_BACKGROUND
         };
-        return Err(format!(
-            "Operation denied by the permission settings: {}",
-            denied
+        return Ok(fail(
+            ToolFailure::new(
+                "permission_denied",
+                format!("Operation denied by the permission settings: {}", denied),
+            )
+            .with_ui(json!({ "name": name, "cmd": cmd, "permission": denied })),
         ));
     }
 
     // 容量 / 重名检查**放在审批之前**：不想让用户先点「允许」再被告知放不下。
-    registry::ensure_capacity(ctx.session_id)?;
+    if let Err(e) = registry::ensure_capacity(ctx.session_id) {
+        return Ok(fail(
+            ToolFailure::new("capacity_exceeded", e)
+                .with_ui(json!({ "name": name, "cmd": cmd })),
+        ));
+    }
     if let Some(existing) = registry::find_running_by_name(ctx.session_id, &name) {
-        return Err(format!(
-            "A background service named \"{name}\" is already running in this conversation (id: {}, pid {}). \
-             Use get_background_service to read its output, or kill_background_service to stop it first.",
-            existing.id, existing.pid
+        return Ok(fail(
+            ToolFailure::new(
+                "name_conflict",
+                format!(
+                    "A background service named \"{name}\" is already running in this conversation (id: {}, pid {}). \
+                     Use get_background_service to read its output, or kill_background_service to stop it first.",
+                    existing.id, existing.pid
+                ),
+            )
+            .with_ui(json!({
+                "name": name,
+                "cmd": cmd,
+                "existingId": existing.id,
+                "existingPid": existing.pid,
+            })),
         ));
     }
 
@@ -159,7 +206,9 @@ pub(crate) async fn start_background_service_tool(
             }
         }
 
-        let payload = ctx
+        // ⚠️ 这里原来写的是 `format!("error: {e}")`，再经 `tool_executor` 又包一层
+        // → 模型看到「error: error: …」。失败原因原样交给 `ToolFailure`，前缀由渠道统一。
+        let payload = match ctx
             .bridge
             .request_user_interaction(
                 ctx.sink,
@@ -169,12 +218,23 @@ pub(crate) async fn start_background_service_tool(
                 ctx.cancel,
             )
             .await
-            .map_err(|e| format!("error: {e}"))?;
+        {
+            Ok(payload) => payload,
+            Err(e) => {
+                return Ok(fail(
+                    ToolFailure::new("interaction_failed", e)
+                        .with_ui(json!({ "name": name, "cmd": cmd })),
+                ))
+            }
+        };
         match BridgeInteractionResult::parse(&payload) {
             BridgeInteractionResult::Value { content, .. } => {
                 if !is_approved(&content) {
                     // 用户没放行 → 一行都没跑，按失败回报（与 execute_command 同口径）
-                    return Ok(NativeToolOutcome::error(content));
+                    return Ok(fail(
+                        ToolFailure::new("denied", content)
+                            .with_ui(json!({ "name": name, "cmd": cmd })),
+                    ));
                 }
                 if bypass_sandbox {
                     crate::telemetry::track(
@@ -187,7 +247,9 @@ pub(crate) async fn start_background_service_tool(
                 return Ok(NativeToolOutcome::Error { content, ui_data })
             }
             BridgeInteractionResult::Shelved => return Ok(NativeToolOutcome::Shelved),
-            BridgeInteractionResult::Cancelled => return Ok(NativeToolOutcome::error("[User cancelled]")),
+            BridgeInteractionResult::Cancelled => {
+                return Ok(fail(ToolFailure::new("cancelled", "[User cancelled]")))
+            }
         }
     }
 
@@ -317,23 +379,29 @@ pub(crate) async fn start_background_service_tool(
         map.insert("mode".into(), Value::String("start".into()));
         map.insert("waitedMs".into(), Value::Number(wait_ms.into()));
         map.insert("unreadChars".into(), Value::Number(entry.unread().into()));
+        // 文本里那句「更早的输出已被丢弃」界面也要能拿到（原来只在 text 里）
+        map.insert("dropped".into(), Value::Bool(dropped));
     }
 
     // 用户取消 / 点了「终止」：服务已被杀（cancel 路径要自己补一刀），不能报成功 ——
     // 否则模型会以为它还在跑，往后一直去 get 一个已经死掉的服务。
     if matches!(outcome, WaitOutcome::Cancelled) {
         entry.terminate_quietly();
-        return Ok(NativeToolOutcome::error_with_ui(
-            format!(
-                "Background service \"{name}\" (id: {id}) was terminated before the wait finished.\nCommand: {cmd}"
-            ),
-            ui,
+        return Ok(fail(
+            ToolFailure::new(
+                "terminated",
+                format!(
+                    "Background service \"{name}\" (id: {id}) was terminated before the wait finished.\nCommand: {cmd}"
+                ),
+            )
+            .with_ui(ui),
         ));
     }
     // 等待窗口内就退出且退出码非 0 / 被终止 → 启动失败，按失败回报
     //（与 execute_command 的「退出码 >= 2 → Error」同口径）。
     if status == super::common::status::EXITED && (killed || code.unwrap_or(0) != 0) {
-        return Ok(NativeToolOutcome::error_with_ui(content, ui));
+        let code_kind = if killed { "terminated" } else { "exited_nonzero" };
+        return Ok(fail(ToolFailure::new(code_kind, content).with_ui(ui)));
     }
 
     Ok(NativeToolOutcome::Value {

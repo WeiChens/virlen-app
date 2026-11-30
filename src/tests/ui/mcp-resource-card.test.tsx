@@ -190,7 +190,7 @@ describe('McpResourceMessage —— MCP 资源卡片', () => {
         expand: true,
       }),
     )
-    expect(out).toContain('class="error"')
+    expect(out).toContain('error tool-failure')
     expect(out).toContain('not configured')
   })
 

@@ -281,8 +281,8 @@ export default function AgentEditModal({
     }
     // 新建 Agent：默认全选所有工具（异步）。补齐后要一并刷新基线快照，否则工具一到位
     // 就变成「有未保存修改」，点取消会被无谓地拦一次。
-    toolRegistry.listAll().then((res) => {
-      const names = res.map((t) => t.definition.name)
+    toolRegistry.listDefinitions().then((res) => {
+      const names = res.map((t) => t.name)
       setAllowTools(names)
       initialRef.current = JSON.stringify({ ...init, allowTools: names })
       setReady(true)

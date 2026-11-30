@@ -7,8 +7,6 @@
  * - ToolResult 结构
  * - ToolDefinition 结构
  * - ToolParameterProperty 结构
- * - ToolContext 结构
- * - ToolExecutor 函数签名
  */
 import { describe, it, expect } from 'vitest'
 import {
@@ -17,9 +15,7 @@ import {
 import type {
   ToolDefinition,
   ToolResult,
-  ToolContext,
   ToolParameterProperty,
-  ToolExecutor,
 } from '@/domain/tools/types'
 
 describe('UserInteractionRequired', () => {
@@ -115,78 +111,5 @@ describe('ToolResult 类型结构', () => {
     }
     expect(result.content).toBe('操作成功')
     expect(result.uiData).toBeUndefined()
-  })
-})
-
-describe('ToolContext 类型结构', () => {
-  it('应能构建 ToolContext', () => {
-    const abortController = new AbortController()
-    const writeFn = vi.fn()
-
-    const ctx: ToolContext = {
-      sessionId: 'session-1',
-      toolCallId: 'call-1',
-      abortSignal: abortController.signal,
-      write: writeFn,
-      skills: ['code-reviewer', 'doc-writer'],
-    }
-
-    expect(ctx.sessionId).toBe('session-1')
-    expect(ctx.toolCallId).toBe('call-1')
-    expect(ctx.skills).toHaveLength(2)
-    expect(typeof ctx.write).toBe('function')
-  })
-
-  it('skills 为可选项', () => {
-    const ctx: ToolContext = {
-      sessionId: 's1',
-      toolCallId: 'c1',
-      abortSignal: new AbortController().signal,
-      write: vi.fn(),
-    }
-    expect(ctx.skills).toBeUndefined()
-  })
-})
-
-describe('ToolExecutor 类型签名', () => {
-  it('应支持返回 string 类型', async () => {
-    const executor: ToolExecutor = async (_args, _ctx) => 'simple string result'
-    const result = await executor({}, {
-      sessionId: 's1',
-      toolCallId: 'c1',
-      abortSignal: new AbortController().signal,
-      write: vi.fn(),
-    })
-    expect(result).toBe('simple string result')
-  })
-
-  it('应支持返回 UserInteractionRequired', async () => {
-    const executor: ToolExecutor = async (_args, _ctx) =>
-      new UserInteractionRequired('user_choice', { options: ['A', 'B'] })
-    const result = await executor({}, {
-      sessionId: 's1',
-      toolCallId: 'c1',
-      abortSignal: new AbortController().signal,
-      write: vi.fn(),
-    })
-    expect(result).toBeInstanceOf(UserInteractionRequired)
-  })
-
-  it('应支持返回 ToolResult 对象', async () => {
-    const executor: ToolExecutor = async (_args, _ctx) => ({
-      content: 'result with UI data',
-      uiData: { key: 'value' },
-    })
-    const result = await executor({}, {
-      sessionId: 's1',
-      toolCallId: 'c1',
-      abortSignal: new AbortController().signal,
-      write: vi.fn(),
-    })
-    expect(typeof result).toBe('object')
-    if (typeof result !== 'string' && !(result instanceof UserInteractionRequired)) {
-      expect(result.content).toBe('result with UI data')
-      expect(result.uiData!.key).toBe('value')
-    }
   })
 })

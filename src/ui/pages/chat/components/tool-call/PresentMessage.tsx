@@ -16,6 +16,7 @@ import FileChip from '@/ui/components/shared/FileChip'
 import { revealPresented } from '@/services/present-service'
 import { openUrlInSidePanelBrowser } from '@/services/browser-open-service'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /** 展示用的一个交付文件（uiData.files 的一项；工具还没跑完时退化为入参路径） */
 interface PresentedFile {
@@ -142,7 +143,13 @@ class PresentMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // `nothing_presented` / 缺参等失败：按 `errorKind` 本地化
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     if (!props.expand) return null
 

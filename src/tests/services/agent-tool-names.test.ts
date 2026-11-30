@@ -11,7 +11,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Agent } from '@/types'
 import { initDefaultAgent, migrateAgentToolNames } from '@/services/agent-service'
-import { toolRegistry } from '@/domain/tools'
+import { setToolDefinitionsLoader } from '@/domain/tools'
+import type { ResolvedToolDefinition } from '@/domain/tools/types'
 import { DEFAULT_AGENT_ID } from '@/ui/constants'
 
 const STORAGE_KEY = 'virlen-store'
@@ -30,6 +31,15 @@ function agent(id: string, allowTools: string[], updatedAt = 1): Agent {
     createdAt: 1,
     updatedAt,
   } as Agent
+}
+
+/** 一条最小可用的工具定义（只关心的字段） */
+function def(name: string): ResolvedToolDefinition {
+  return {
+    name,
+    description: name,
+    parameters: { type: 'object', properties: {}, required: [] },
+  }
 }
 
 function seed(agents: Agent[]): void {
@@ -56,11 +66,10 @@ describe('initDefaultAgent · 只建不补', () => {
 
   it('不存在时按当时可用的工具建一份', async () => {
     seed([])
-    // `listDefinitions()` = 契约 ∩ 已注册执行器：不注册的话默认 Agent 会是空的（启动时由 toolsInit 负责）
-    await toolRegistry.register('read_file', async () => 'ok')
+    // 定义来自权威源（契约）；这里注入一份假契约，把「可用工具」控成 read_file 一个
+    await setToolDefinitionsLoader(async () => [def('read_file')])
 
     await initDefaultAgent()
-    await toolRegistry.unregister('read_file')
 
     const stored = read()
     expect(stored).toHaveLength(1)

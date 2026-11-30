@@ -4,12 +4,14 @@ import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { formatSize } from '@/infrastructure/tools/file/common'
 import CodeBlock from '../message/code-block'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason, FailureBody } from './failure-text'
 
 /**
  * 把语言无关的目录树 uiData 渲染成本地化树状文本。
  *
- * P4b：模型侧 `content` 固定英文，UI 侧改为按界面语言渲染结构化 `uiData`，
- * 避免中文界面下展示英文结果。
+ * 三处事实（`nodes` 树 / `totalItems` 总数 / `truncated` 是否被预算截断）都从同一份快照出：
+ * 文本末尾那句「仅显示前 N 项（共 M 项）」就是 `truncated` + `maxItems` + `totalItems`，
+ * 不再像以前那样只存在于模型侧文本里。
  */
 function renderTree(ui: any): string {
   const lines: string[] = [String(ui.rootPath ?? '')]
@@ -59,14 +61,22 @@ class ListFilesMessage implements IToolCallMessage {
         sessionStore.getSession(chatState.value.currentSessionId)?.workspace ||
         settingsState.value.defaultWorkspace
       const shortPath = toShortPath(`${input}`, workspace)
-      const count = props.message?.uiData?.count || 0
+      // 失败（目录不存在 / 不在允许范围 / 被取消）：折叠行说原因，而不是「找到 0 项」
+      const reason = props.message?.isError
+        ? failureReason(props.message.uiData as any)
+        : null
+      const count = reason ? null : props.message?.uiData?.count
       return (
         <div className="tool-short-row">
           <span className="tool-short-em">{shortPath}</span>
-          {count !== null && (
-            <span className="tool-short-muted">
-              {tpl('找到 $__count__ 项', { count })}
-            </span>
+          {reason ? (
+            <span className="tool-short-muted">{reason}</span>
+          ) : (
+            count != null && (
+              <span className="tool-short-muted">
+                {tpl('找到 $__count__ 项', { count })}
+              </span>
+            )
           )}
         </div>
       )
@@ -79,7 +89,12 @@ class ListFilesMessage implements IToolCallMessage {
       return <></>
     }
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData as any}
+          content={props.message.content}
+        />
+      )
     }
     try {
       const ui = props.message?.uiData as any

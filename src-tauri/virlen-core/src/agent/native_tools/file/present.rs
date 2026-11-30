@@ -12,9 +12,14 @@
 //! 4. **权限判定与其它文件工具同源**（`resolve_safe_path(.., "r", ..)`）：本工具不写盘，
 //!    所以只要读得到就不该拒；唯一副作用在 UI（打开标签），由前端按 `uiData.type = "present"` 触发；
 //! 5. **模型侧固定英文 + `uiData` 给 UI**（D2 语义，与其余工具一致）。
+//!
+//! 结构：`execute` 只负责「哪些能交、哪些为什么不能交」（[`PresentData`]），两套投影都从它出 ——
+//! 跳过名单既进正文也进 `uiData.skipped`，界面才能说清「为什么一个都没打开」。
 
 use crate::agent::native_tools::common::{arg_str, arg_str_array, resolve_safe_path};
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{
+    NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
+};
 use serde_json::{json, Value};
 
 use super::common::format_size;
@@ -42,17 +47,10 @@ fn requested_paths(args: &Value) -> Vec<String> {
     requested
 }
 
-/// `skipped` 每条都长这样；拼模型侧正文与 uiData 共用一份口径
-fn skip_entry(path: &str, reason: impl Into<String>) -> Value {
-    json!({ "path": path, "reason": reason.into() })
-}
-
-/// 解析 `http(s)://…` → `(原地址, 主机标签)`。
+/// 解析一个 http(s) 网址：返回（完整 url, 主机名）。
 ///
-/// **故意不引 `url` crate**：全仓只有这一处要判格式，为它加一个依赖不值当。这里只做
-/// 「够用且安全」的三条——**协议白名单**（http(s)）、**主机非空**、**不带 `user:pass@`**
-/// （凭据会泄进标签标题 / 右键菜单）。真正的规范化在前端地址栏那一侧
-/// （`side-panel/browser/url.ts::normalizeAddress`），它拿到的已经是这里筛过的字符串。
+/// 只放行 http/https（面板的网页标签对地址有同一道红线），带凭据的地址一并拒掉 ——
+/// 它会泄进标签标题与右键菜单。
 fn parse_http_link(raw: &str) -> Result<(String, String), String> {
     let text = raw.trim();
     let lower = text.to_ascii_lowercase();
@@ -79,36 +77,139 @@ fn parse_http_link(raw: &str) -> Result<(String, String), String> {
     }
     Ok((text.to_string(), authority.to_string()))
 }
+/// 一个能打开的交付物（文件）
+struct PresentFile {
+    path: String,
+    name: String,
+    size_bytes: u64,
+}
 
-fn skip_line(entry: &Value) -> String {
-    format!(
-        "- {} — {}",
-        entry.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-        entry.get("reason").and_then(|v| v.as_str()).unwrap_or("")
-    )
+/// 一个能打开的交付物（网页）
+struct PresentLink {
+    url: String,
+    name: String,
+}
+
+/// 被跳过的路径 + 理由（正文与 `uiData` 共用这一份）
+struct PresentSkip {
+    path: String,
+    reason: String,
+}
+
+impl PresentSkip {
+    fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
+
+    fn render_line(&self) -> String {
+        format!("- {} — {}", self.path, self.reason)
+    }
+
+    fn to_ui(&self) -> Value {
+        json!({ "path": self.path, "reason": self.reason })
+    }
+}
+
+struct Present;
+
+/// 一次声明的结果：能打开的（文件 / 网址）+ 没打开的（含理由）
+struct PresentData {
+    files: Vec<PresentFile>,
+    links: Vec<PresentLink>,
+    skipped: Vec<PresentSkip>,
+}
+
+impl PresentData {
+    fn skipped_ui(&self) -> Vec<Value> {
+        self.skipped.iter().map(PresentSkip::to_ui).collect()
+    }
+}
+
+/// 文件 / 网址列表的 `uiData` 形状（成功与「全被跳过」的失败共用）
+fn deliverables_ui(data: &PresentData) -> Value {
+    json!({
+        "type": "present",
+        "files": data
+            .files
+            .iter()
+            .map(|f| json!({ "path": f.path, "name": f.name, "sizeBytes": f.size_bytes }))
+            .collect::<Vec<_>>(),
+        "links": data
+            .links
+            .iter()
+            .map(|l| json!({ "url": l.url, "name": l.name }))
+            .collect::<Vec<_>>(),
+        "skipped": data.skipped_ui(),
+    })
+}
+
+impl ToolSpec for Present {
+    type Data = PresentData;
+
+    fn present(data: &PresentData) -> Presenter {
+        let mut lines = vec![format!(
+            "Presented {} deliverable(s) to the user (opened in the side panel on desktop; contents are not copied):",
+            data.files.len() + data.links.len()
+        )];
+        for file in &data.files {
+            lines.push(format!(
+                "- {} ({})",
+                file.path,
+                format_size(file.size_bytes as usize)
+            ));
+        }
+        for link in &data.links {
+            lines.push(format!(
+                "- {} (web page, opened in the side panel browser)",
+                link.url
+            ));
+        }
+        if !data.skipped.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("Skipped {} path(s):", data.skipped.len()));
+            lines.extend(data.skipped.iter().map(PresentSkip::render_line));
+        }
+
+        Presenter {
+            text: lines.join("\n"),
+            // `type = "present"`：前端（事件处理器 / 工具卡片）据此认出「这些文件要上右侧面板」，
+            // 与 `todo` 的 uiData.type 同一套约定
+            ui_data: Some(deliverables_ui(data)),
+        }
+    }
 }
 
 pub(crate) async fn present_tool(
     ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
+    Ok(project::<Present>(execute(ctx, args).await))
+}
+
+async fn execute(ctx: &NativeToolCtx<'_>, args: &Value) -> ToolOutcome<PresentData> {
     let requested = requested_paths(args);
     if requested.is_empty() {
-        return Ok(NativeToolOutcome::error(
+        return ToolOutcome::Fail(ToolFailure::new(
+            "invalid_argument",
             "Error: \"path\" or \"paths\" is required — pass the file(s) to present.",
         ));
     }
 
-    let mut files: Vec<Value> = Vec::new();
-    let mut links: Vec<Value> = Vec::new();
-    let mut skipped: Vec<Value> = Vec::new();
+    let mut data = PresentData {
+        files: Vec::new(),
+        links: Vec::new(),
+        skipped: Vec::new(),
+    };
     // 已经收下的绝对路径：同一个文件只开一个标签（标签 id 就是路径），重复声明是模型的小失误
     let mut accepted: Vec<String> = Vec::new();
 
     for input in requested {
-        if files.len() + links.len() >= MAX_DELIVERABLES {
-            skipped.push(skip_entry(
-                &input,
+        if data.files.len() + data.links.len() >= MAX_DELIVERABLES {
+            data.skipped.push(PresentSkip::new(
+                input,
                 format!("at most {} deliverables per call", MAX_DELIVERABLES),
             ));
             continue;
@@ -119,15 +220,12 @@ pub(crate) async fn present_tool(
         if input.contains("://") {
             match parse_http_link(&input) {
                 Ok((url, host)) => {
-                    if links
-                        .iter()
-                        .any(|l| l.get("url").and_then(|v| v.as_str()) == Some(url.as_str()))
-                    {
+                    if data.links.iter().any(|l| l.url == url) {
                         continue;
                     }
-                    links.push(json!({ "url": url, "name": host }));
+                    data.links.push(PresentLink { url, name: host });
                 }
-                Err(reason) => skipped.push(skip_entry(&input, reason)),
+                Err(reason) => data.skipped.push(PresentSkip::new(input, reason)),
             }
             continue;
         }
@@ -135,7 +233,7 @@ pub(crate) async fn present_tool(
         let full_path = match resolve_safe_path(&input, "r", ctx.security) {
             Ok(p) => p,
             Err(reason) => {
-                skipped.push(skip_entry(&input, reason));
+                data.skipped.push(PresentSkip::new(input, reason));
                 continue;
             }
         };
@@ -146,13 +244,14 @@ pub(crate) async fn present_tool(
         let metadata = match std::fs::metadata(&full_path) {
             Ok(m) => m,
             Err(_) => {
-                skipped.push(skip_entry(&full_path, "file does not exist"));
+                data.skipped
+                    .push(PresentSkip::new(full_path, "file does not exist"));
                 continue;
             }
         };
         if metadata.is_dir() {
-            skipped.push(skip_entry(
-                &full_path,
+            data.skipped.push(PresentSkip::new(
+                full_path,
                 "is a directory; present a file instead",
             ));
             continue;
@@ -161,8 +260,8 @@ pub(crate) async fn present_tool(
         // 那不是交付物 —— 如实报错，让模型换成受支持的格式再交
         if !is_previewable(&full_path) {
             let ext = crate::doc_parse::extension_of(&full_path);
-            skipped.push(skip_entry(
-                &full_path,
+            data.skipped.push(PresentSkip::new(
+                full_path,
                 format!(
                     "file type .{ext} cannot be previewed in the side panel; export it to a supported format first"
                 ),
@@ -171,52 +270,35 @@ pub(crate) async fn present_tool(
         }
 
         accepted.push(full_path.clone());
-        files.push(json!({
-            "path": full_path,
-            "name": file_name_of(&full_path),
-            "sizeBytes": metadata.len(),
-        }));
+        data.files.push(PresentFile {
+            name: file_name_of(&full_path),
+            size_bytes: metadata.len(),
+            path: full_path,
+        });
     }
 
     // 全被跳过 → 当成失败（is_error）：否则模型会以为「已经给用户了」，用户那边什么都没开
-    if files.is_empty() && links.is_empty() {
-        let detail = skipped.iter().map(skip_line).collect::<Vec<_>>().join("\n");
-        return Ok(NativeToolOutcome::error(format!(
-            "Error: no deliverable was presented; nothing was opened in the side panel.\n{}",
-            detail
-        )));
+    if data.files.is_empty() && data.links.is_empty() {
+        let detail = data
+            .skipped
+            .iter()
+            .map(PresentSkip::render_line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return ToolOutcome::Fail(
+            ToolFailure::new(
+                "nothing_presented",
+                format!(
+                    "Error: no deliverable was presented; nothing was opened in the side panel.\n{}",
+                    detail
+                ),
+            )
+            // 失败侧也带完整 skipped：界面要能说清「为什么一个都没打开」
+            .with_ui(deliverables_ui(&data)),
+        );
     }
 
-    let mut lines = vec![format!(
-        "Presented {} deliverable(s) to the user (opened in the side panel on desktop; contents are not copied):",
-        files.len() + links.len()
-    )];
-    for file in &files {
-        let path = file.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        let size = file.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0);
-        lines.push(format!("- {} ({})", path, format_size(size as usize)));
-    }
-    for link in &links {
-        let url = link.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        lines.push(format!("- {} (web page, opened in the side panel browser)", url));
-    }
-    if !skipped.is_empty() {
-        lines.push(String::new());
-        lines.push(format!("Skipped {} path(s):", skipped.len()));
-        lines.extend(skipped.iter().map(skip_line));
-    }
-
-    Ok(NativeToolOutcome::Value {
-        content: lines.join("\n"),
-        // `type = "present"`：前端（事件处理器 / 工具卡片）据此认出「这些文件要上右侧面板」，
-        // 与 `todo` 的 uiData.type 同一套约定
-        ui_data: Some(json!({
-            "type": "present",
-            "files": files,
-            "links": links,
-            "skipped": skipped,
-        })),
-    })
+    ToolOutcome::Data(data)
 }
 
 #[cfg(test)]
@@ -307,7 +389,16 @@ mod tests {
                     "content: {content}"
                 );
                 assert!(content.contains("file does not exist"), "content: {content}");
-                assert!(ui_data.is_none());
+                // 失败侧同样带 skipped 名单：界面要说清「为什么一个都没打开」
+                let ui = ui_data.expect("失败也应带 uiData");
+                assert_eq!(ui["type"], json!("present"));
+                assert_eq!(ui["files"].as_array().unwrap().len(), 0);
+                let skipped = ui["skipped"].as_array().expect("应带 skipped");
+                assert_eq!(skipped.len(), 1);
+                assert!(skipped[0]["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("does not exist"));
             }
             other => panic!("expected Error, got {other:?}"),
         }

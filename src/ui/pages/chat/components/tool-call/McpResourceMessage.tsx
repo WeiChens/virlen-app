@@ -10,6 +10,7 @@
  */
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason, FailureBody } from './failure-text'
 
 /** 一行摘要最多多少字符 */
 const SHORT_TEXT_CHARS = 80
@@ -98,7 +99,8 @@ class McpResourceMessage implements IToolCallMessage {
       }
       const content = String(props.message.content ?? '')
       if (props.message.isError) {
-        return firstLine(content)
+        // 折叠行：`errorKind` 能分就本地化（缺 `server` / `uri`、读资源失败等）
+        return failureReason(props.message.uiData) ?? firstLine(content)
       }
       if (type === 'read_mcp_resource') {
         const data = props.message.uiData as ReadUiData | undefined
@@ -118,7 +120,7 @@ class McpResourceMessage implements IToolCallMessage {
   getExpandView(props: ToolMessageProps): React.ReactNode {
     const content = String(props.message?.content ?? '')
     if (props.message?.isError) {
-      return <div className="error">{content}</div>
+      return <FailureBody ui={props.message.uiData} content={content} />
     }
     if (props.useContent?.name === 'read_mcp_resource') {
       return this.renderRead(props.message?.uiData)

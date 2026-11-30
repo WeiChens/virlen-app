@@ -150,7 +150,7 @@ describe('McpToolMessage —— 通用 MCP 工具卡片', () => {
         expand: true,
       }),
     )
-    expect(out).toContain('class="error"')
+    expect(out).toContain('error tool-failure')
     expect(out).toContain('ENOENT: no such file')
 
     const short = inst.getShortText({

@@ -7,6 +7,7 @@
  */
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 class QueryMessagesMessage implements IToolCallMessage {
   getToolName(): string {
@@ -66,7 +67,9 @@ class QueryMessagesMessage implements IToolCallMessage {
   getExpandView(props: ToolMessageProps): React.ReactNode {
     const content = props.message?.content as string | undefined
     if (props.message?.isError) {
-      return <div className="error">{content}</div>
+      return (
+        <FailureBody ui={props.message.uiData} content={content} />
+      )
     }
     if (!content) return null
     return (

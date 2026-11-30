@@ -4,8 +4,6 @@
 //! 与窗口 `[-10,0]` / `[0,10]` / `[-5,5]`。
 //! 硬约束：只覆盖「已压缩区间」（触及边界即停止）；深度思考永不返回；工具调用只给「工具名 + 参数摘要」
 //! （≤100 字符）；单条正文 ≤ 4000 字符、单次窗口 ≤ 21 条、单次输出 ≤ 30000 字符。
-//!
-//! ⚠️ 与 TS `read-messages.ts` 逐字对齐（铁律 1）。
 
 use super::common::{
     WINDOW_DEFAULT_SPAN, WINDOW_MAX_BACK, WINDOW_MAX_FWD, cap_output, consume_budget, format_window,
@@ -41,7 +39,8 @@ pub(crate) async fn read_messages_tool(
     if session_id.is_empty() {
         return Ok(NativeToolOutcome::Value {
             content: "No active conversation is available.".to_string(),
-            ui_data: None,
+            // 每条早退都带 `status`：界面按它本地化，不用贴英文原句
+            ui_data: Some(json!({ "mode": "window", "status": "no_session" })),
         });
     }
 
@@ -55,7 +54,7 @@ pub(crate) async fn read_messages_tool(
     let (before, after) = parse_window(args.get("window"));
 
     let started = crate::telemetry::now_ms();
-    // 与 TS `try { sessionRepo.getMessageWindow(...) } catch { null }` 等价
+    // 查询报错 → `ok()` 成 `None`（按「不可用」处理）
     let window = if ctx.repo.is_available() {
         ctx.repo
             .get_message_window(session_id, anchor_id.as_deref(), anchor_seq, before, after)
@@ -78,14 +77,14 @@ pub(crate) async fn read_messages_tool(
             content:
                 "Message history is unavailable in this environment (local storage not accessible)."
                     .to_string(),
-            ui_data: None,
+            ui_data: Some(json!({ "mode": "window", "status": "unavailable" })),
         });
     };
 
     if win.total == 0 {
         return Ok(NativeToolOutcome::Value {
             content: "This conversation has no messages yet.".to_string(),
-            ui_data: None,
+            ui_data: Some(json!({ "mode": "window", "status": "empty_conversation", "total": 0 })),
         });
     }
 
@@ -159,7 +158,7 @@ pub(crate) async fn read_messages_tool(
         );
         return Ok(NativeToolOutcome::Value {
             content: "[Message-query budget exceeded. Stop querying history and answer with the information you already have.]".to_string(),
-            ui_data: None,
+            ui_data: Some(json!({ "mode": "window", "status": "budget_exceeded" })),
         });
     }
 

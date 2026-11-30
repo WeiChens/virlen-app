@@ -250,7 +250,8 @@ describe('read_file 多文件：一个代码块 + 文件名下拉', () => {
         }) as any}
       </>,
     )
-    expect(html).toContain('class="error"')
+    // 失败正文现在走 `FailureBody`：外壳仍是 `.error`（旧规则继续生效），内层才是原因 / 细节
+    expect(html).toContain('error tool-failure')
     expect(html).toContain('读失败了')
   })
 })

@@ -6,13 +6,13 @@
  *   - Rust 侧 `agent::tool_defs` 用 `include_str!` 引用**同一份文件**
  *   - 前端：Tauri 走 `cmd_list_tool_definitions`；浏览器 dev / vitest 直读本文件
  *
- * 步骤 ④（摘除 TS 定义体）之后，`toolRegistry` 只剩执行器，因此这里守三条线：
- *   1. 契约本身完整（三平台各 36 个、schema 结构齐全、平台描述确实区分、不含 label）；
- *   2. **契约 ↔ 执行器一一对应**（契约里有定义就必须有执行器；注册了执行器就必须在契约里）；
- *   3. 前端真能取到契约（走 infrastructure 的真实适配器，而不是把 JSON 直接塞进去）。
+ * 前端已经**没有执行器**（39 个工具全是 Rust 原生实现，`agent:tool-request` 桥已移除），
+ * 所以这里守两条线：
+ *   1. 契约本身完整（三平台各 39 个、schema 结构齐全、平台描述确实区分、不含 label）；
+ *   2. 前端真能取到契约 + 每个工具都有 i18n 文案（走真实适配器与真实 toolsInit）。
  *
- * 第 2 条是 ④ 之前「TS 定义 vs 契约逐字比对」的接替者：定义体摘除后，
- * 唯一还可能出错的形态就是「两边名单不一致」。
+ * ⚠️ 「契约 ↔ 实现名单一致」这条守卫已搬到 Rust（`native_tools/mod.rs` 的单测：原生表与
+ * definitions.json 双向比对 + 数量相等），因为实现就在那边；这里不再跨语言拷一份静态对账。
  */
 import { describe, expect, it, vi } from 'vitest'
 import DEFINITIONS_RAW from '../../../src-tauri/virlen-core/src/agent/tool_defs/definitions.json?raw'
@@ -87,22 +87,15 @@ describe('工具契约（权威源结构）', () => {
 })
 
 /**
- * 契约 ↔ 执行器一一对应 —— 每个用例都走 `freshRegistry()`：
- * `vi.resetModules()` + 动态 import 整个模块图 + 真跑 `toolsInit()`，是本文件里最重的一组。
+ * 真实适配器 + 真实 toolsInit。
  *
  * ⚠️ **超时已放宽**：并行负载下实测从 ~2s 涨到 12s，会撞上 vitest 默认 5s 超时产生**假失败**
- * （单独跑全绿、复跑也全绿）。这里验的是「契约与执行器名单是否一致」，不是「多快能导入」。
+ * （单独跑全绿、复跑也全绿）。这里验的是「契约与前端能不能接上」，不是「多快能导入」。
  */
-describe('契约 ↔ 执行器一一对应（真实适配器 + 真实 toolsInit）', { timeout: 30_000 }, () => {
-  it('所有契约定义都有执行器，且没有多余执行器', async () => {
-    const registry = await freshRegistry()
-
-    // 走真实适配器：非 Tauri 环境下应能取到内嵌契约（并给出 39 个工具）
-    const defs = await registry.listDefinitions()
+describe('契约 → 前端（真实适配器 + 真实 toolsInit）', { timeout: 30_000 }, () => {
+  it('非 Tauri 环境也能取到内嵌契约的 39 个工具', async () => {
+    const defs = await (await freshRegistry()).listDefinitions()
     expect(defs).toHaveLength(EXPECTED_TOOLS)
-
-    expect(await registry.missingExecutorNames()).toEqual([])
-    expect(await registry.missingDefinitionNames()).toEqual([])
   })
 
   it('定义顺序以契约为准（相同平台两次读取顺序一致）', async () => {
@@ -123,11 +116,11 @@ describe('契约 ↔ 执行器一一对应（真实适配器 + 真实 toolsInit�
     expect(first).toContain('read_mcp_resource')
   })
 
-  it('label 来自注册（i18n），且每个工具都有', async () => {
+  it('label 来自 label 注册表（i18n），且每个工具都有', async () => {
     const registry = await freshRegistry()
     const defs = await registry.listDefinitions()
     for (const def of defs) {
-      expect(def.label, `${def.name} 缺少 label（注册时应传 i18n 文案）`).toBeTruthy()
+      expect(def.label, `${def.name} 缺少 label（labels.ts 应覆盖全部工具）`).toBeTruthy()
     }
   })
 })

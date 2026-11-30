@@ -3,6 +3,7 @@ import { toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import CodeBlock from '../message/code-block'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 class SearchTextInFileMessage implements IToolCallMessage {
   diyWrapper(): boolean {
@@ -42,7 +43,13 @@ class SearchTextInFileMessage implements IToolCallMessage {
       return <></>
     }
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // `search_failed` / `cancelled` / 缺参：按 `errorKind` 本地化
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     return (
       <CodeBlock showLineNumbers={false} width={'100%'} style={{ marginLeft: 30 }}>

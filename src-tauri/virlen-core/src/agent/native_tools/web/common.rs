@@ -1,13 +1,13 @@
 //! web — 网络分类公共函数（分类 id: web），供 `web_fetch` / `web_search` 复用的纯函数与常量。
 //!
-//! ⚠️ 与 TS `web/common.ts` 逐字对齐（铁律 1）：`format_search_results` 输出直接进模型上下文，
-//! 一字之差即「默认引擎与回退引擎格式不同」；收敛靠两侧共读 golden `web-search-format.golden.json`。
-//! 字符计数差异：TS `String.length` 是 UTF-16 码元数，Rust `chars().count()` 是 Unicode 标量数
-//! （emoji 在 TS 算 2、Rust 算 1）—— 只影响截断阈值附近，两侧都按字符边界切。
+//! `format_search_results` 输出直接进模型上下文，格式由 golden
+//! `src/tests/fixtures/web-search-format.golden.json` 锁定（单测读它，防止格式漂移）。截断按字符边界
+//! 切；`chars().count()` 是 Unicode 标量数（与 JS 的 UTF-16 码元数在 emoji 上差 1），只影响阈值附近的
+//! 取舍。
 
 use serde_json::Value;
 
-/// `web_fetch` 返回内容的最大字符数（与 TS `MAX_LENGTH` 一致）
+/// `web_fetch` 返回内容的最大字符数
 pub(crate) const MAX_LENGTH: usize = 20_000;
 
 /// 搜索结果单条（Rust 内部表示 —— 由各搜索源适配成统一形状）
@@ -24,11 +24,11 @@ pub(crate) struct SearchItem {
     pub score: Option<f64>,
 }
 
-/// `is_html` 用的 ASCII 空白集合（显式列出，与 TS 同一集合）。不用 `char::is_whitespace`：Rust 含
-/// `U+0085`、JS 的 `\s` 含 `U+FEFF`，两侧定义不等价，显式枚举才能逐字一致。
+/// `is_html` 用的 ASCII 空白集合（显式枚举）。不用 `char::is_whitespace`：Rust 含 `U+0085`，
+/// 显式枚举才能与 `trim()` 的集合逐字一致。
 const ASCII_WHITESPACE: [char; 6] = [' ', '\t', '\n', '\r', '\x0B', '\x0C'];
 
-/// 剥掉首尾 BOM（`U+FEFF`）：JS 的 `trim()` 视其为空白、Rust 不视，两侧都显式剥以避免分叉。
+/// 剥掉首尾 BOM（`U+FEFF`）：`trim()` 不把它当空白，显式剥一处才不会让形状判定左右分叉。
 fn strip_bom(s: &str) -> &str {
     s.trim_matches('\u{FEFF}')
 }
@@ -46,7 +46,7 @@ fn starts_with_tag_boundary(lower: &str, prefix: &str) -> bool {
 }
 
 /// 判断响应体是否应按 HTML 处理（调用方的 `htmlToMd` 是否生效）。
-/// ⚠️ 与 TS `isHtml` 逐字对齐（契约 golden `web-html-detect.golden.json`）：① Content-Type 优先
+/// ⚠️ 判定规则由 golden `web-html-detect.golden.json` 锁定（单测读它）：① Content-Type 优先
 /// （`text/html` / `application/xhtml+xml`）；② 否则形状判定：剥 BOM + `trim()` 后以 `<!doctype html…`
 /// 或 `<html…`（后接标签边界）开头且以 `</html>` 结尾。加 Content-Type 这层是因为真实站点普遍返回小写
 /// `<!doctype html>`，旧实现只认大写会让 `htmlToMd` 形同虚设。
@@ -91,9 +91,9 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
     &CLIENT
 }
 
-/// 格式化搜索结果供 LLM 阅读 —— **逐字镜像 TS `formatSearchResults`**。
+/// 格式化搜索结果供 LLM 阅读（格式由 golden `web-search-format.golden.json` 锁定）。
 ///
-/// 形状（与 TS 完全一致，含缩进与空行）：
+/// 形状（含缩进与空行）：
 /// ```text
 /// 🔍 Search results for "q" (via Provider) in 123ms:
 ///
@@ -168,7 +168,7 @@ pub(crate) fn format_search_results(
     lines.join("\n")
 }
 
-/// 搜索结果 → `uiData.items`（与 TS 侧同形：`title / url / snippet / icon`）
+/// 搜索结果 → `uiData.items`（单条形状：`title / url / snippet / icon`）
 pub(crate) fn items_to_ui(items: &[SearchItem]) -> Vec<Value> {
     items
         .iter()
@@ -199,7 +199,7 @@ mod tests {
         assert!(!is_html("{\"ok\":true}", "application/json"));
     }
 
-    /// golden 契约：`isHtml` 判定必须与 TS 侧**完全一致**（fixture 两侧共读）
+    /// golden 契约：`isHtml` 判定必须始终命中 fixture 里的期望值（防止行为漂移）
     #[test]
     fn golden_html_detect_matches_ts() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -233,8 +233,7 @@ mod tests {
         assert_eq!(char_count("中文abc"), 5);
     }
 
-    /// golden 契约：同一批输入必须与 TS 侧产出**逐字相同**
-    /// （fixture 由两侧共读，见模块头注释）
+    /// golden 契约：搜索结果文本必须逐字命中 fixture（格式一改，模型侧上下文跟着变）
     #[test]
     fn golden_matches_ts_implementation() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

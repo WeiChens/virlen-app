@@ -1,9 +1,11 @@
 /**
  * Rust 引擎适配器（实现 AgentEnginePort）。chat-service 无感知调用，事件契约与 agent:event 一致。
- * 工具执行 / 用户交互 / Gemini 走双向桥回 JS；原生 OpenAI / Anthropic 由 Rust 直调 HTTP。
+ * 工具执行全部在 Rust（`agent/native_tools/*`）；前端只剩用户交互（提问 / 审批）与 Gemini provider 两条回路。
  *
- * 桥协议：Rust → JS: agent:tool-request / user-interaction-request / provider-request；
- * JS → Rust: agent_tool_response / agent_user_interaction_response / provider_stream_*。
+ * 桥协议：Rust → JS: `agent:user-interaction-request` / `agent:round-boundary` / `agent:provider-request`；
+ * JS → Rust: `agent_user_interaction_response` / `agent_round_boundary_response` / `provider_stream_*`。
+ * ⚠️ `agent:tool-request` 已随 TS 执行器一起移除（2026-10）：39 个工具全是原生实现，
+ * 前端再没有执行器可回调，也就不再需要这条双向通道。
  */
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -116,9 +118,6 @@ function ensureBridgeStarted(): Promise<void> {
   if (bridgeStarted) return Promise.resolve()
   if (bridgeStartPromise) return bridgeStartPromise
   bridgeStartPromise = (async () => {
-    await listen('agent:tool-request', (e) => {
-      handleToolRequest(e.payload as any).catch(() => {})
-    })
     await listen('agent:user-interaction-request', (e) => {
       handleUserInteractionRequest(e.payload as any).catch(() => {})
     })
@@ -167,84 +166,6 @@ function ensureBridgeStarted(): Promise<void> {
 }
 
 // 桥接处理
-
-async function handleToolRequest(payload: {
-  requestId: string
-  sessionId: string
-  toolCallId: string
-  toolName: string
-  args: Record<string, any>
-  skills?: string[]
-}): Promise<void> {
-  const { requestId, sessionId, toolCallId, toolName, args, skills } = payload
-  try {
-    const tool = await toolRegistry.get(toolName)
-    if (!tool) {
-      await invoke('agent_tool_response', {
-        requestId,
-        payload: {
-          __kind: 'error',
-          message: `Tool "${toolName}" not found`,
-        },
-      })
-      return
-    }
-    const result = await tool.executor(args, {
-      sessionId,
-      toolCallId,
-      // 取消由 Rust 层控制（在步骤间检查）
-      abortSignal: new AbortController().signal,
-      // 支持 execute_command 回退到 JS 桥执行时也能推送实时输出
-      write: (chunk: string) => {
-        toolOutputStore.append(toolCallId, chunk)
-      },
-      skills,
-    })
-    await invoke('agent_tool_response', {
-      requestId,
-      payload: serializeToolResult(result),
-    })
-  } catch (e: any) {
-    trackError('error.bridge', e, {
-      props: {
-        direction: 'js2rust',
-        kind: 'tool-request',
-        tool_name: toolName,
-        request_id: requestId,
-      },
-    })
-    await invoke('agent_tool_response', {
-      requestId,
-      payload: {
-        __kind: 'error',
-        message: e?.message || String(e),
-        // 失败也把结构化 uiData 带回 Rust，否则中文界面下只能贴英文错误
-        uiData: e instanceof ToolError ? e.uiData : undefined,
-      },
-    })
-  }
-}
-
-function serializeToolResult(result: any): Record<string, any> {
-  if (result instanceof UserInteractionRequired) {
-    return {
-      __kind: 'interaction',
-      interactionType: result.interactionType,
-      interactionData: result.interactionData,
-    }
-  }
-  if (result instanceof Error) {
-    return {
-      __kind: 'error',
-      message: result.message,
-      uiData: result instanceof ToolError ? result.uiData : undefined,
-    }
-  }
-  if (result && typeof result === 'object' && 'content' in result) {
-    return { __kind: 'value', value: result.content, uiData: result.uiData }
-  }
-  return { __kind: 'value', value: String(result) }
-}
 
 /**
  * 轮次边界回执：无论成败都立即回执（失败回空数组），超时兜底在 Rust 侧。

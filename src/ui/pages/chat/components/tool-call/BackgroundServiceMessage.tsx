@@ -4,6 +4,7 @@ import { copyText } from '@/utils/clipboard'
 import { showToast } from '@/ui/components/shared/Toast'
 import { processTerminalOutput } from '@/infrastructure/tools/execute/common'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason, FailureBody } from './failure-text'
 import { SandboxBadge } from './SandboxBadge'
 import { serviceStatusLabel } from './service-status'
 import { XtermTerminalBlock } from './XtermTerminal'
@@ -77,8 +78,30 @@ function ServiceMeta({ ui }: { ui: ServiceUi }) {
       {ui.waitedMs != null && ui.waitedMs > 0 && (
         <span>{tpl('等待 $__ms__ms 内的输出', { ms: String(ui.waitedMs) })}</span>
       )}
+      {/* 这次在等哪个串、等到没有：以前界面上只剩一个孤零零的 waitMatched */}
+      {!!ui.waitFor && (
+        <span>
+          {tpl('等待输出「$__needle__」· $__result__', {
+            needle: String(ui.waitFor),
+            result: ui.waitMatched ? t('已匹配') : t('未匹配'),
+          })}
+        </span>
+      )}
     </>
   )
+}
+
+/**
+ * 终端窗口末尾的说明：空输出 / 本次输出被上限截断 / 更早的输出被环形缓冲丢弃。
+ *
+ * 三件事实都在 `uiData` 里（`truncated` / `dropped`），文本里写着而界面以前只能靠猜。
+ */
+function serviceNotes(ui: ServiceUi, stream: string): string | undefined {
+  const notes: string[] = []
+  if (!stream.trim()) notes.push(t('暂无输出'))
+  if (ui.truncated === true) notes.push(t('输出过长，仅保留了末尾部分'))
+  if (ui.dropped === true) notes.push(t('更早的输出已被丢弃'))
+  return notes.length > 0 ? notes.join(' · ') : undefined
 }
 
 /** 卡片标题栏右侧的两个动作：打开终端 / 复制全部输出（复制成**纯文本**，不带 ANSI） */
@@ -133,8 +156,8 @@ function ServiceCard({ ui, toolCallId }: { ui: ServiceUi; toolCallId: string }) 
       stream={stream}
       running={false}
       toolCallId={toolCallId}
-      // 空输出时说一句「暂无输出」：一块纯黑的终端看着像渲染坏了
-      note={stream.trim() ? undefined : t('暂无输出')}
+      // 空输出 / 截断 / 丢开头：都在这里说一句，免得一块纯黑（或截了一半）的终端看不懂
+      note={serviceNotes(ui, stream)}
     />
   )
 }
@@ -174,19 +197,21 @@ function ServicePending({
  *
  * 两个来源：① spawn 就失败（连 shell 都没起来）；② **工具已返回但结果里没有 `uiData`**
  * （调用级异常 / 旧消息）—— 这两种都不能套一个空终端：黑屏 + 「启动中…」会被读成「还在起」。
+ *
+ * `failure` 走 `FailureBody`：`errorKind` → 界面语言，原文作技术细节。
  */
 function ServiceErrorCard({
   name,
   cmd,
   sandbox,
   label,
-  body,
+  failure,
 }: {
   name?: string
   cmd?: string
   sandbox?: string
   label: string
-  body?: string
+  failure?: React.ReactNode
 }) {
   return (
     <div className="service-view">
@@ -196,7 +221,7 @@ function ServiceErrorCard({
         <SandboxBadge kind={sandbox} />
       </div>
       {cmd && <div className="service-cmd">$ {cmd}</div>}
-      {body && <pre className="service-output">{body}</pre>}
+      {failure && <div className="service-failure">{failure}</div>}
     </div>
   )
 }
@@ -283,6 +308,11 @@ class BackgroundServiceMessage implements IToolCallMessage {
           </span>
         )
       }
+      // get / kill：失败时只摆一个 id 等于什么都没说，改为说原因（`not_found` / 缺参）
+      const failed = props.message?.isError
+        ? failureReason(props.message.uiData, { subject: t('后台服务') })
+        : null
+      if (failed) return failed
       return <span className="service-id-short">{String(id ?? '')}</span>
     } catch {
       return t('解析异常')
@@ -305,13 +335,17 @@ class BackgroundServiceMessage implements IToolCallMessage {
         // 已经返回却没有 uiData（调用级异常 / 旧消息）：如实把结果正文当错误报出来，
         // 不能继续画「启动中」—— 那会让用户一直等在一条已经结束的工具上
         if (props.message) {
-          const body = props.message.content
           return (
             <ServiceErrorCard
               name={input.name ? String(input.name) : undefined}
               cmd={input.cmd ? String(input.cmd) : undefined}
               label={t('失败')}
-              body={typeof body === 'string' ? body : undefined}
+              failure={
+                <FailureBody
+                  ui={props.message.uiData}
+                  content={props.message.content}
+                />
+              }
             />
           )
         }
@@ -327,13 +361,19 @@ class BackgroundServiceMessage implements IToolCallMessage {
         return <ServiceList services={ui.services} />
       }
       if (!ui.id && ui.status === 'failed') {
+        // spawn 就失败（`spawn_failed`）：原因在 `ui.error`，原文细节照给
         return (
           <ServiceErrorCard
             name={ui.name ? String(ui.name) : undefined}
             cmd={ui.cmd ? String(ui.cmd) : undefined}
             sandbox={ui.sandbox}
             label={t('启动失败')}
-            body={ui.error ? String(ui.error) : undefined}
+            failure={
+              <FailureBody
+                ui={ui}
+                content={ui.error ? String(ui.error) : props.message?.content}
+              />
+            }
           />
         )
       }

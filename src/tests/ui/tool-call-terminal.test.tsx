@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { invoke } from '@tauri-apps/api/core'
 import * as xtermModule from '@xterm/xterm'
 import { toolOutputStore } from '@/infrastructure/tools/output-store'
-import { CmdError } from '@/infrastructure/tools/execute/common'
 import { ToolError } from '@/domain/tools/types'
 import { settingsState } from '@/ui/store'
 import {
@@ -99,7 +98,7 @@ vi.mock('@xterm/addon-fit', () => ({
 
 /**
  * execute_command / execute_script 终端块的字段显示：
- *  - 命令失败（CmdError，无 uiData）不能被当成绿色成功输出
+ *  - 命令失败（ToolError，无 uiData）不能被当成绿色成功输出
  *  - 运行态/完成态共用同一套片段渲染，避免结束瞬间文字跳变
  *  - 自动跟随必须落在「真正的滚动容器」(.code-pre-warpper) 上
  */
@@ -148,7 +147,7 @@ describe('buildFinishedSegments（完成态）', () => {
     ).toEqual([])
   })
 
-  it('CmdError（退出码 >= 2，无 uiData）：content 整体按失败报告渲染（红）', () => {
+  it('命令失败且无 uiData（Rust 只回英文报告）：content 整体按失败报告渲染（红）', () => {
     // P4b：失败报告是**模型侧**文案（固定英文），无结构化流字段时原样展示
     expect(
       buildFinishedSegments(
@@ -160,7 +159,7 @@ describe('buildFinishedSegments（完成态）', () => {
   })
 
   it('失败但带 uiData（L6 修复后）：用结构化流字段渲染，不再直显英文报告', () => {
-    // 退出码 >= 2 时 CmdError.uiData / Rust NativeToolOutcome::Error.ui_data 同样下发
+    // Rust NativeToolOutcome::Error 带 ui_data 时同样下发（失败侧也有结构化字段）
     expect(
       buildFinishedSegments(
         { stdout: 'partial\n', stderr: 'boom\n', exitCode: 2, pty: false },
@@ -190,25 +189,24 @@ describe('buildFinishedSegments（完成态）', () => {
  * L6（失败侧）的载荷契约：失败也要能携带结构化 `uiData`。
  *
  * 引擎与桥都靠「是不是 Error 实例」判定工具失败，而裸 `Error` 带不了结构化字段 →
- * 失败文案在中文界面下只能直显英文。`CmdError extends ToolError`、`ToolError.uiData`
- * 就是那条通路（TS 引擎 → `step.uiData`；JS 桥 → Rust → `tool_result_created` 消息）。
+ * 失败文案在中文界面下只能直显英文。`ToolError.uiData` 就是那条通路
+ * （Rust → `tool_result_created` 消息的 `uiData`）。
  */
-describe('失败载荷（ToolError / CmdError）', () => {
-  it('CmdError 是 Error 且保留 uiData（退出码 / 流字段）', () => {
-    const err = new CmdError('Exit code: 2\nboom', {
+describe('失败载荷（ToolError）', () => {
+  it('ToolError 是 Error 且保留 uiData（退出码 / 流字段）', () => {
+    const err = new ToolError('Exit code: 2\nboom', {
       stdout: '',
       stderr: 'boom\n',
       exitCode: 2,
     })
     expect(err).toBeInstanceOf(Error)
     expect(err).toBeInstanceOf(ToolError)
-    expect(err.name).toBe('CmdError')
+    expect(err.name).toBe('ToolError')
     expect(err.message).toContain('Exit code: 2')
     expect(err.uiData).toEqual({ stdout: '', stderr: 'boom\n', exitCode: 2 })
   })
 
   it('无结构化信息的失败仍可用（uiData 为 undefined）', () => {
-    expect(new CmdError('boom').uiData).toBeUndefined()
     expect(new ToolError('boom').uiData).toBeUndefined()
   })
 })

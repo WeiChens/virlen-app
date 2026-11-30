@@ -9,6 +9,7 @@
  */
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /** 与 list-skills.ts 的 `SkillBrief` 对应（语言无关结构） */
 interface SkillBrief {
@@ -74,7 +75,12 @@ class ListSkillsMessage implements IToolCallMessage {
 
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     const skills = (props.message?.uiData as any)?.skills as
       | SkillBrief[]

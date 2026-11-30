@@ -2,6 +2,7 @@ import { t, tpl } from '@/ui/i18n'
 import { getFileParentDir, getUrlFileName, toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 import {
   buildDiffRows,
   diffStats,
@@ -294,7 +295,13 @@ class EditFileMessage implements IToolCallMessage {
     const name = getUrlFileName(path, '')
 
     if (props.message?.isError) {
-      return <div className="error">{props.message?.content as string}</div>
+      // `edit_failed`（没找到 old_string / 冲突）/ `invalid_argument` 都带 `errorKind`
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
 
     if (Array.isArray(uiData?.edits) && uiData.edits.length > 0) {

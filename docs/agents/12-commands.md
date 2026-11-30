@@ -55,30 +55,43 @@ pnpm cli agent add               # 交互式配一个 Agent（逐步录入；需
 
 1. **先写定义（Rust 侧权威源）**：在 `src-tauri/virlen-core/src/agent/tool_defs/definitions.json` 的**三个平台变体**里都补上该工具（`name` / `description` / `parameters`）；平台无关的工具三份内容相同，平台相关描述参考 `execute_command`。Rust 侧不用改代码（`include_str!` 自动带上），见 `docs/rust-engine.md` §12。
 
-2. **再写执行器**（在所属分类目录新建文件；**不写定义**）：
+2. **再写实现（Rust 原生）**：在 `src-tauri/virlen-core/src/agent/native_tools/<分类>/<工具>.rs` 实现，并在 `mod.rs` 的 `NATIVE_TOOL_NAMES` + `execute_native_tool` 两处分派。**结果只有一个来源**：先算出完整的领域数据，再从它投影出两份：
+   - `content`：给模型的正文（**固定英文**、有 token 预算、带“还有 N 行没读”之类的行动提示）；
+   - `ui_data`：给界面的结构化数据（语言无关，**会落进 `messages.ui_data` 长期保存** → 只放界面要渲染的字段，全量明细走 id 回查或实时输出缓存）。
+   ⚠️ 两边都不能是「随手拼」的：文本里有、`uiData` 里没有的事实（如「还有 N 行未显示」）界面就渲染不出来；反之亦然。**投影只写一次**：在 `presenter.rs` 里声明 `ToolSpec`（`Data` + `present`），工具只产出 `ToolOutcome`，由 `project` 落地 —— 不要在 `execute` 里拼文案，也不要在两个投影里各算一次统计。
 
-   ```ts
-   toolRegistry.register(
-     'my_tool',
-     (async (args, ctx: ToolContext) => {
-       // ctx: { sessionId, toolCallId, abortSignal, write, skills }
-       // 需要用户交互 → return new UserInteractionRequired('my_interaction', {...})
-       return '给 LLM 的结果文本' | { content: string, uiData?: Record<string, any> }
-     }) as ToolExecutor,
-     t('我的工具'), // 可选：UI 文案（i18n），不进契约
-   )
+   ```rust
+   // 一个工具 = 一份数据 + 一套投影（native_tools/presenter.rs）
+   struct ReadFile;
+   struct ReadFileData { path: String, requested: usize, file: FileMeta, window: String, truncated: bool, remaining_lines: usize }
+
+   impl ToolSpec for ReadFile {
+       type Data = ReadFileData;
+       fn present(d: &ReadFileData) -> Presenter {
+           Presenter {
+               text: /* 模型侧：固定英文、有界、带下一步提示 */,
+               ui_data: Some(json!({ "path": d.path, "truncated": d.truncated, "remainingLines": d.remaining_lines })),
+           }
+       }
+   }
+
+   // 工具入口：只产出 Data / Fail，落地形状由 project 统一
+   Ok(project::<ReadFile>(execute(ctx, args).await))
    ```
 
-3. **挂进启动注册链**：分类 `index.ts` 加 `import './my-tool'`（新分类还需在 `tools/index.ts::toolsInit()` 加 `await import(...)`，并在 `domain/tools/category.ts` 的 `TOOL_CATEGORIES` 登记）。
-4. **公共函数**：同分类 ≥2 工具复用 → 抽到分类 `common.ts`。
-5. **UI 渲染**：`tool-call/` 新建 `XxxMessage.tsx` 实现 `IToolCallMessage` 并 `register(...)`（未注册落 `DefaultMessage`）。
-6. **是否原生化**：在 `native_tools/mod.rs` 的 `is_native_tool` + `execute_native_tool` 加分派，对应分类目录新建 `<工具>.rs`（复用 `common.rs`）；需要会话库的工具从 `ctx.repo` 取（先看 `is_available()`），需要长期记忆的从 `ctx.memory` 取（同有 `is_available()`），需要安全配置的从 `ctx.security` 取。⚠️ 新增 `NativeToolCtx` 字段要同步改所有构造点（引擎链：`tool_executor` → `llm_loop` / `iteration` → `engine` → GUI `init_agent_engine` / CLI `run`|`tui`）。
-7. **测试**：`src/tests/infrastructure/*.test.ts`（JS）；Rust 加内联单测。契约与执行器的名单一致性由 `src/tests/contracts/tool-defs-contract.test.ts` 守（契约里有定义 → 必须有执行器，反之亦然）。
+   ⚠️ **失败一律走 `ToolFailure`（`Error` 通道），不要用 `Err(String)`**：`Err` 会被 `tool_executor` 包成 `error: …`，`uiData` 整份丢掉，界面只剩一句英文。`code`（`invalid_argument` / `not_found` / `permission_denied` / `cancelled` …）由 `present_failure` 兜底写进 `uiData.errorKind`，界面据它本地化；`ToolFailure::with_ui` 可附带定位字段（`path` / `query` / `command` …）。已整体一处组装的工具（`service` / `execute` 这类围绕活进程的）可以不拆 `Data` 层，但尾错仍用 `fail(ToolFailure)` 落地（见 `run_command_or_fail`）。
+
+3. **登记 UI 文案**：`src/infrastructure/tools/labels.ts` 加一行 `my_tool: () => t('我的工具')`（唯一一处；`t()` 惰性求值，切语言后卡片标题跟着变）。
+4. **UI 渲染**：`tool-call/` 新建 `XxxMessage.tsx` 实现 `IToolCallMessage` 并 `register(...)`（未注册落 `DefaultMessage`）。
+   - 失败态一律渲染 `<FailureBody ui={message.uiData} content={message.content} />`（`tool-call/failure-text.tsx` 是 `errorKind` → 界面语言的**唯一**映射表），不要自己写 `{message.content}`。新增 `errorKind` 必须在那里补一条 —— `src/tests/ui/tool-failure-text.test.tsx` 会把 Rust 侧所有码与映射逐一对表。
+   - 终端 / 后台服务这类「结果本体是一块终端」的卡片例外：原文明细留在输出区，上面加一条 `.tool-failure-banner` 只放原因（`nonzero_exit` 连横幅也不给 —— 退出码徽标已经说完了）。
+5. **上下文能力**：需要会话库的工具从 `ctx.repo` 取（先看 `is_available()`），需要长期记忆的从 `ctx.memory` 取，需要安全配置的从 `ctx.security` 取。⚠️ 新增 `NativeToolCtx` 字段要同步改所有构造点（引擎链：`tool_executor` → `llm_loop` / `iteration` → `engine` → GUI `init_agent_engine` / CLI `run`|`tui`）。
+6. **测试**：Rust 加内联单测（同一份 `data` 分别断言 `content` 与 `ui_data`；失败断言 `errorKind`）。契约与实现名单的一致性由 `native_tools/mod.rs` 的名单对账单测 + `src/tests/contracts/tool-defs-contract.test.ts` 两边守。
 
 ### 9.2 新增 / 修改 Provider、搜索源、Skill
 
 - **LLM Provider**：实现 `IProvider` → `provider/index.ts::createProviderInstance` 注册 → 模板放 `domain/provider/config.ts`。要 Rust 原生支持需在 `agent/provider.rs` 加实现，否则自动走 `BridgedProvider`。
-- **搜索源**：实现 `ISearchProvider` → 放 `infrastructure/search-providers/` → `factory.ts` 注册 → 配置存 `SettingsStore.searchProviders`（已下沉 `app_settings`）。⚠️ **若要被默认引擎（Rust）+ CLI 使用，还要在 `src-tauri/virlen-core/src/agent/native_tools/web/web_search.rs` 里加同名分支**（当前只有 `tavily` / `bocha`）——否则该搜索源只在浏览器 dev / JS 执行器路径生效。
+- **搜索源**：实现 `ISearchProvider` → 放 `infrastructure/search-providers/` → `factory.ts` 注册 → 配置存 `SettingsStore.searchProviders`（已下沉 `app_settings`）。⚠️ **必须同时在 `src-tauri/virlen-core/src/agent/native_tools/web/web_search.rs` 里加同名分支**（当前只有 `tavily` / `bocha`）—— 现在只有这一条实现路径（TS 执行器已删除）。
 - **内置 Skill**：`src-tauri/resources/default-skills/<name>/SKILL.md`，frontmatter 至少 `name` / `description`（也兼容纯 Markdown：`# 标题` + `> 描述` + `**Version:** x.y.z`，解析器 `utils/mdYamlFrontmatter.ts`）；目录名应与 `name` 一致；脚本放 `scripts/`。
 
 ---

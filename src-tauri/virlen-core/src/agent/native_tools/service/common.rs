@@ -5,7 +5,7 @@
 //! 由 `get_background_service` / `kill_background_service` / `list_background_services` 管理。
 //!
 //! 本文件集中放常量、参数/文本辅助与「模型侧文案 + uiData」组装，供四个工具共用。
-//! ⚠️ 模型侧文案固定英文（与 TS / UI 无关）；UI 只读 `uiData` 按界面语言重建（铁律 1）。
+//! ⚠️ 模型侧文案固定英文（不进 i18n）；UI 只读 `uiData` 按界面语言重建。
 
 use serde_json::{json, Value};
 
@@ -175,7 +175,7 @@ pub(super) fn with_output(mut ui: Value, stdout: &str, stderr: &str, truncated: 
 /// 「服务结束」通知的**消息本体**（模型侧英文正文 + `uiData`）—— 队列 / 注入 / 落库 / 上屏用的都是这一条。
 ///
 /// 模型要能一眼拿到四件事：**哪个**服务（name + id）、**怎么**结束的（自行退出 / 被终止）、
-/// **退出码**、**下一步**（输出还在，别干等）。界面只读 `uiData`（铁律 1）。
+/// **退出码**、**下一步**（输出还在，别干等）。界面只读 `uiData`。
 ///
 /// `role = "feedback"`：与「用户更新了任务清单」同一类载体 —— 三个 Provider 都把它映射成 user，
 /// 模型天然可见；界面按 `uiData.type` 决定怎么渲染（不是用户发言，所以不进会话时间）。

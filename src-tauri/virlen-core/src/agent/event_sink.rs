@@ -1,7 +1,8 @@
 //! 事件出口 — 将引擎事件转发到宿主
 //!
 //! - `agent:event` — 标准 AgentEvent（与前端 `onEvent` 载荷一致）
-//! - `agent:tool-request` / `agent:user-interaction-request` / `agent:provider-request` — 双向桥请求
+//! - `agent:user-interaction-request` / `agent:provider-request` — 双向桥请求（`agent:tool-request`
+//!   已于 2026-10 随 TS 执行器一并删除）
 //!
 //! ⚠️ 本文件（core）只有 trait 与测试实现；Tauri 实现（`TauriEventSink`，走 `app.emit`）在 `virlen-app`
 //! 的 `src/commands/agent.rs` —— 否则 core 会引入 `tauri::`。

@@ -1,9 +1,9 @@
 //! `read_skill_source` 工具（原生）— 读取技能源码目录结构 + SKILL.md 全文（只读）；同时返回技能文件夹
 //! 绝对路径，AI 可据此用 `read_file` 读其他文件。
 //!
-//! ⚠️ 与 TS `read-skill-source.ts` 逐字对齐（铁律 1）：`content` 固定英文，`uiData: { skillPath, tree,
-//! md }` 为语言无关的结构化数据。语义：必须给 `name`；`ctx.skills` 非空时才校验「是否已启用」（空 = 不
-//! 限制）；未注册 → 报错；结果分段先过滤空串再拼接（复刻 TS `.filter(Boolean)`）。
+//! `content` 固定英文，`uiData: { skillPath, tree, md }` 为语言无关的结构化数据。语义：必须给
+//! `name`；`ctx.skills` 非空时才校验「是否已启用」（空 = 不限制）；未注册 → 报错；结果分段先过滤
+//! 空串再拼接（避免多出空行）。
 
 use super::common::{read_file_tree, render_file_tree, scan_skills};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
@@ -11,10 +11,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 fn error_result(content: String) -> NativeToolOutcome {
-    NativeToolOutcome::Value {
-        content,
-        ui_data: None,
-    }
+    // 失败走 `Error` 通道：以前是「内容是 Error 的成功」，界面上会画成绿色
+    NativeToolOutcome::error(content)
 }
 
 pub(crate) async fn read_skill_source_tool(
@@ -159,9 +157,11 @@ mod tests {
             .expect("read_skill_source 不应返回 Err")
     }
 
+    /// 成功与失败都能取文本（失败已改走 `Error` 通道）
     fn content_of(outcome: &NativeToolOutcome) -> String {
         match outcome {
             NativeToolOutcome::Value { content, .. } => content.clone(),
+            NativeToolOutcome::Error { content, .. } => content.clone(),
             other => panic!("unexpected outcome: {other:?}"),
         }
     }

@@ -1,5 +1,6 @@
 import { t } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 class DefaultMessage implements IToolCallMessage {
   getToolName(): string {
@@ -32,7 +33,13 @@ class DefaultMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // 失败：`errorKind` → 界面语言的原因；模型侧原文留作技术细节（见 failure-text.tsx）
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     return t('暂无详情')
   }

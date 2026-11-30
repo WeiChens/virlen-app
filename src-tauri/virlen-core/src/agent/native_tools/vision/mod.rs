@@ -1,4 +1,4 @@
-//! vision — 视觉分类（分类 id: vision），与 JS 侧 `infrastructure/tools/vision/` 对应。
+//! vision — 视觉分类（分类 id: vision）。
 //!
 //! 两条路：
 //! - **本地图片伪视觉分析开启**（`app_settings.imageVisionAnalyzeOptimize = true`，默认）：

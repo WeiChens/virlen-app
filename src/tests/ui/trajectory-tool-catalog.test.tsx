@@ -12,7 +12,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { TrajectoryInspector } from '@/ui/pages/chat/components/trajectory/trajectory-inspector'
 import { setToolDefinitionsLoader, toolRegistry } from '@/domain/tools'
-import type { ResolvedToolDefinition, ToolExecutor } from '@/domain/tools/types'
+import type { ResolvedToolDefinition,  } from '@/domain/tools/types'
 import type { TrajectoryRecord } from '@/domain/trajectory'
 
 // monaco 在 jsdom 里跑不起来（缺 CSS.escape）：替换成结构等价的最小替身
@@ -49,7 +49,6 @@ const DEFS: ResolvedToolDefinition[] = [
   def('write_file', 'Write content to a file.'),
   def('present', 'Declare existing files as deliverables for the user.'),
 ]
-const noopExecutor = (async () => '') as ToolExecutor
 
 function systemRecord(patch: Partial<TrajectoryRecord> = {}): TrajectoryRecord {
   return {
@@ -103,9 +102,9 @@ function tab(el: HTMLElement, label: string): HTMLButtonElement | undefined {
 
 beforeEach(async () => {
   setToolDefinitionsLoader(async () => DEFS)
-  await toolRegistry.register('read_file', noopExecutor, '读取文件')
-  await toolRegistry.register('write_file', noopExecutor, '写入文件')
-  await toolRegistry.register('present', noopExecutor, '交付文件')
+  toolRegistry.registerLabel('read_file', () => '读取文件')
+  toolRegistry.registerLabel('write_file', () => '写入文件')
+  toolRegistry.registerLabel('present', () => '交付文件')
 })
 
 afterEach(() => {

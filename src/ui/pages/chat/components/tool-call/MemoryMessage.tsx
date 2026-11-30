@@ -8,6 +8,7 @@
  */
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /** 一行里摘要最多显示多少字符（超出截断，完整内容在展开视图） */
 const SHORT_SUMMARY_CHARS = 30
@@ -67,7 +68,9 @@ class MemoryMessage implements IToolCallMessage {
   getExpandView(props: ToolMessageProps): React.ReactNode {
     const content = props.message?.content as string | undefined
     if (props.message?.isError) {
-      return <div className="error">{content}</div>
+      return (
+        <FailureBody ui={props.message.uiData} content={content} />
+      )
     }
     if (!content) return null
     return <pre className="tool-plain-text">{content}</pre>

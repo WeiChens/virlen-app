@@ -80,8 +80,7 @@ pub(crate) fn decode_tail(buf: &[u8], truncated: bool) -> String {
 /// 流式解码器：跨 8KB 分块保留多字节序列尾部，避免字符在块边界被切断成乱码。
 /// 内部区分三态：全部合法 UTF-8 / 尾部是跨块的不完整 UTF-8 序列 / 出现非 UTF-8 字节（GBK 等）。
 ///
-/// `pub(crate)`：后台服务（`native_tools/service`）的常驻读任务复用同一份解码，
-/// 不另写一份增量解码（铁律 1）。
+/// `pub(crate)`：后台服务（`native_tools/service`）的常驻读任务复用同一份解码（唯一源，不另写一份）。
 pub(crate) struct TerminalDecoder {
     pending: Vec<u8>,
 }

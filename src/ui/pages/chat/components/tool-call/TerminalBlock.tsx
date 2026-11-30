@@ -11,6 +11,7 @@ import ExitFullScreenSvg from '@/ui/components/icons/ExitFullScreenSvg'
 import { XtermTerminalBlock } from './XtermTerminal'
 import { TerminalConfirmBlock } from './TerminalConfirmBlock'
 import { SandboxBadge } from './SandboxBadge'
+import { failureReason, FailureBody } from './failure-text'
 import { useAutoCenter } from '@/ui/hooks/useAutoCenter'
 import { showToast } from '@/ui/components/shared/Toast'
 
@@ -78,25 +79,33 @@ export function followBottomIfPinned(
 }
 
 /**
- * 终端输出末尾的附加说明（目前只有 execute_script 的脚本删除提示）。
+ * 终端输出末尾的附加说明：脚本删除提示（`execute_script`）+ 输出是否被截断。
  * 模型侧 note 固定英文，UI 侧按界面语言渲染结构化字段；旧消息缺这些字段 → 回退 note 原文。
  */
 export function displayNote(
   ui: Record<string, any> | undefined,
 ): string | undefined {
   if (!ui) return undefined
+  const parts: string[] = []
   const kind = ui.noteKind
   const path = ui.notePath
   if (kind === 'deleted' && path) {
-    return tpl('🗑️ 已删除脚本文件: $__path__', { path })
+    parts.push(tpl('🗑️ 已删除脚本文件: $__path__', { path }))
+  } else if (kind === 'delete_failed' && path) {
+    parts.push(
+      tpl('⚠️ 脚本文件删除失败: $__path__ — $__error__', {
+        path,
+        error: ui.noteError ?? '',
+      }),
+    )
+  } else if (ui.note) {
+    parts.push(String(ui.note))
   }
-  if (kind === 'delete_failed' && path) {
-    return tpl('⚠️ 脚本文件删除失败: $__path__ — $__error__', {
-      path,
-      error: ui.noteError ?? '',
-    })
+  // 文本里那句「(truncated, N characters total)」界面同样要知道（否则以为全文都在）
+  if (ui.truncated === true) {
+    parts.push(t('✂️ 输出过长，已截断（仅保留了开头部分）'))
   }
-  return ui.note
+  return parts.length > 0 ? parts.join('\n') : undefined
 }
 
 /** 完成态状态徽标：退出码 / 失败标识 */
@@ -405,6 +414,27 @@ export function TerminalView({
    * 运行中用 entry.pty 预判；完成态以 uiData.pty 为准 —— 伪控制台不可用时后端降级回管道并下发 pty:false。
    */
   const isPty = running ? !!entry?.pty : !!(message?.uiData?.pty ?? entry?.pty)
+
+  /**
+   * 失败横幅：结果本体是终端，原文细节留在输出区（`segments` / `stream`），这里只补一句
+   * 按界面语言说的原因（`sandbox_readonly` / `permission_denied` / `run_failed` / `cancelled` …）。
+   *
+   * `nonzero_exit` 不出横幅 —— 退出码徽标已经把结论说完了，再贴一句是重复。
+   */
+  const failure =
+    message?.isError && message.uiData?.errorKind !== 'nonzero_exit'
+      ? failureReason(message.uiData)
+      : null
+  const failureBanner = failure ? (
+    <div className="tool-failure-banner">
+      <FailureBody
+        ui={message?.uiData}
+        content={message?.content}
+        showDetail={false}
+      />
+    </div>
+  ) : null
+
   if (isPty) {
     // 完成态优先用后端原样回传的 stdout（xterm 需要原始流）；退出码 >= 2 的失败只有 content，用它兜底
     const stream = running
@@ -415,6 +445,7 @@ export function TerminalView({
    
     return (
       <div className="tool-cmd-running" ref={rootRef}>
+        {!running && failureBanner}
         <XtermTerminalBlock
           title={title}
           cmd={cmd}
@@ -442,6 +473,7 @@ export function TerminalView({
 
   return (
     <div className="tool-cmd-running" ref={rootRef}>
+      {!running && failureBanner}
       <TerminalBlock
         title={title}
         cmd={cmd}

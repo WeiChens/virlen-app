@@ -90,7 +90,7 @@ pub(crate) fn pty_available() -> bool {
 /// 为什么不复用 `bool`：命中「忽略沙盒命令」规则 与 AI 显式申请 `sandbox:"off"` 是
 /// **两种不同的授权来源**，UI 需据实区分（前者是用户预授权，后者是本轮审批）。
 ///
-/// `pub`：TS 引擎入口 [`crate::agent::native_tools::run_command_for_ts_engine`]
+/// `pub`：GUI 命令入口 [`crate::agent::native_tools::run_command_for_ts_engine`]
 /// 经 `pty_run_command`（GUI 壳）接收本类型，跨 crate 传递（§7 #14）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SandboxBypass {
@@ -116,7 +116,7 @@ pub(crate) async fn run_command_native(
     bypass: SandboxBypass,
 ) -> Result<NativeToolOutcome, String> {
     let bypass_sandbox = bypass.is_bypass();
-    // 只读模式的最后一道闸：禁止绕过沙盒（覆盖所有调用路径，含 TS 引擎入口 pty_run_command）。
+    // 只读模式的最后一道闸：禁止绕过沙盒（覆盖所有调用路径，含前端 `pty_run_command`）。
     // 工具层在审批之前已做同样判定（避免「弹窗批准后又被拒」），这里兜底。
     if bypass_sandbox && sandbox_mode(ctx) == SandboxMode::Readonly {
         return Err(
@@ -131,6 +131,27 @@ pub(crate) async fn run_command_native(
     #[cfg(not(target_os = "windows"))]
     {
         pipes::run_command_native_pipes(ctx, cmd_str, timeout_secs, bypass).await
+    }
+}
+
+/// 工具层入口：执行命令，并把「运行器级错误」折成 `Error` 通道。
+///
+/// 运行器的 `Err` 只有两类 —— 只读模式下申请脱壳的兜底闸、沙盒会话启动失败。直接往上传会让
+/// `tool_executor` 把它包成 `error: …` 并**丢掉整份 `uiData`**（界面只剩一句英文）。
+///
+/// `failure_ui`：失败侧的定位字段（`command` / `file_path` …），与成功侧的 `uiData` 同名同义。
+pub(crate) async fn run_command_or_fail(
+    ctx: &NativeToolCtx<'_>,
+    cmd_str: &str,
+    timeout_secs: i64,
+    bypass: SandboxBypass,
+    failure_ui: Value,
+) -> NativeToolOutcome {
+    match run_command_native(ctx, cmd_str, timeout_secs, bypass).await {
+        Ok(outcome) => outcome,
+        Err(e) => crate::agent::native_tools::fail(
+            crate::agent::native_tools::ToolFailure::new("run_failed", e).with_ui(failure_ui),
+        ),
     }
 }
 
@@ -200,7 +221,8 @@ pub(super) fn build_command_result(
     }
 
     const MAX: usize = 32000;
-    let out = if result.len() > MAX {
+    let truncated = result.len() > MAX;
+    let out = if truncated {
         format!("{}...(truncated, {} characters total)", &result[..MAX], result.len())
     } else {
         result
@@ -215,6 +237,8 @@ pub(super) fn build_command_result(
         "pty": pty,
         // Step 2 ④：结束原因（exit | timeout | cancelled）
         "waitReason": wait_reason,
+        // 文本里那句「(truncated, N characters total)」界面同样要知道（否则以为全文都在）
+        "truncated": truncated,
     });
     if let Value::Object(map) = &mut ui {
         // ② 用户干预摘要（只记计数，不记内容，D4）
@@ -236,6 +260,10 @@ pub(super) fn build_command_result(
 
     if let Some(code) = exit_code {
         if code >= 2 {
+            // 失败侧同样带结构化字段（D2），并给一个稳定 `errorKind` 让界面本地化
+            if let Value::Object(map) = &mut ui {
+                map.insert("errorKind".into(), Value::String("nonzero_exit".into()));
+            }
             return NativeToolOutcome::error_with_ui(out, ui);
         }
     }

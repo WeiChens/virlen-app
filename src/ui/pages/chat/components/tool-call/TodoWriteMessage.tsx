@@ -7,6 +7,7 @@
  */
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason } from './failure-text'
 import { isTodoUiData } from '@/domain/todo/state'
 
 class TodoWriteMessage implements IToolCallMessage {
@@ -21,6 +22,11 @@ class TodoWriteMessage implements IToolCallMessage {
   getShortText(props: ToolMessageProps): string {
     try {
       const ui = props.message?.uiData
+      // 校验失败（`todos_not_array` / `too_many_todos` / `no_valid_task`）：折叠行直接说原因。
+      // 本卡片没有展开视图（清单只在标题栏浮层），不在这里说就只剩一个红点。
+      if (props.message?.isError) {
+        return failureReason(ui) ?? String(props.message.content ?? '')
+      }
       if (isTodoUiData(ui)) {
         const stats = ui.stats
         if (stats.total === 0) return t('清单已清空')

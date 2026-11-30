@@ -323,11 +323,15 @@ it('spawn 就失败（没有 id / 没有输出）：如实报错，不硬套一�
     name: 'dev',
     cmd: 'npm run dev',
     error: 'Failed to spawn shell',
+    // 真实字段见 Rust `service/runner.rs::failed_outcome`
+    errorKind: 'spawn_failed',
     sandbox: 'write_isolation',
   })
 
   expect(text('.service-view')).toContain('启动失败')
-  expect(text('.service-output')).toBe('Failed to spawn shell')
+  // spawn 失败现在是「原因抬头（界面语言）+ 原文细节」：`errorKind: spawn_failed`
+  expect(text('.service-failure')).toContain('进程启动失败')
+  expect(text('.service-failure')).toContain('Failed to spawn shell')
   expect(document.querySelector('.pty-terminal-body')).toBeNull()
 })
 
@@ -365,7 +369,8 @@ it('工具已返回但没有 uiData（调用级异常）：如实报错，不继
   )
 
   expect(text('.service-view')).toContain('失败')
-  expect(text('.service-output')).toContain('No background service with id')
+  // 没有 uiData（旧消息 / 调用级异常）：`FailureBody` 分不了类时原文照旧
+  expect(text('.service-failure')).toContain('No background service with id')
   expect(document.querySelector('.pty-terminal-body')).toBeNull()
 })
 

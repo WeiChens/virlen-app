@@ -1,6 +1,13 @@
 //! knowledge_base — 知识库分类公共函数（分类 id: knowledge_base），供本分类 6 个工具复用。
 
-/// 调用 RAG 服务的阻塞任务包装
+/// 取全局 RAG 服务。
+///
+/// 失败时调用方一律映射成 `rag_unavailable` 失败（`errorKind` 供界面本地化）—— 原先是裸 `Err`，
+/// 经 `tool_executor` 包成 `error: …` 后 `ui_data` 整份丢掉。
+///
+/// 注：这里只读已经初始化的服务（`get_service`）；宿主启动时没初始化（当前 CLI 就没初始化）
+/// → 知识库工具在这里失败，文案是「请重启应用」。是否改成 `ensure_service(ctx.host.data_dir())`
+/// 懒初始化属于行为变更（会顺带拉起嵌入模型），待单独决定。
 pub(super) fn rag_service() -> Result<&'static crate::rag::rag_service::RagService, String> {
     crate::rag::get_service()
 }

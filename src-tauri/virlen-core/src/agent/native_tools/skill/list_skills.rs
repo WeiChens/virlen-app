@@ -1,7 +1,7 @@
 //! `list_skills` 工具（原生）— 列出本 agent 启用的技能元信息（只读）。
 //!
-//! ⚠️ 与 TS `list-skills.ts` 逐字对齐（铁律 1）：`content` 固定英文，`uiData.skills` 为语言无关的结构化
-//! 数据。语义：`ctx.skills` 为空 → 「未启用任何技能」；技能目录不可用 → 视作「无技能」，不报错。
+//! `content` 固定英文，`uiData.skills` 为语言无关的结构化数据。语义：`ctx.skills` 为空 →「未启用任何
+//! 技能」；技能目录不可用 → 视作「无技能」，不报错。
 
 use super::common::{SkillEntry, scan_skills};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 fn skill_brief(entry: &SkillEntry) -> Value {
     let mut brief = Map::new();
     brief.insert("name".into(), json!(entry.name));
-    // TS 侧 description 恒为字符串（可能为空串）→ 始终下发
+    // `description` 恒为字符串（可能为空串）→ 始终下发
     brief.insert("description".into(), json!(entry.description));
     if let Some(version) = &entry.version {
         brief.insert("version".into(), json!(version));

@@ -1,8 +1,9 @@
 //! `vision_analyze` 工具（原生）— 端侧视觉分析（UI 元素 + OCR + 图标 + 物体检测）。
 //!
-//! ⚠️ 与 TS `vision-analyze.ts` 逐字对齐（铁律 1）：缺 `path` 两侧都失败；路径不存在两侧都正常
-//! 返回 `Error: source path does not exist — <p>`；模型目录缺失 / 推理失败两侧都回 `Vision Error: <msg>`。
-//! 失败走 `NativeToolOutcome::error(...)` 而非 `Err(...)`（后者会被前缀成 `error: …`，与桥路径不一致）。
+//! 失败形状：全部走 `Error` 通道 + `errorKind`，**不用 `Err`**（后者会被 `tool_executor` 前缀成
+//! `error: …` 并丢掉整份 `uiData`）：缺 `path` → `invalid_argument`；路径越权 → `path_not_allowed`；
+//! 路径不存在 → `not_found`（文本仍是 `Error: source path does not exist — <p>`，以前它是「成功 + Error 开头
+//! 的正文」，界面标绿）；模型目录缺失 / 推理失败 → `Vision Error: <msg>`（`models_missing` / `analyze_failed`）。
 //! UI 直接渲染 `content`（tree text 语言无关）故不下发 uiData；推理是秒级同步调用，必须 `spawn_blocking`，
 //! 且**必须可取消**（用户点「停止」要立刻有反馈；两层取消的说明见 `vision_analyze_tool` 内注释）。
 //!
@@ -17,9 +18,9 @@ use crate::agent::native_tools::common::{arg_str, resolve_safe_path};
 use crate::agent::native_tools::heavy;
 use crate::agent::native_tools::vision::encode::Plan;
 use crate::agent::native_tools::vision::image_send;
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use crate::vision;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// 「本地图片伪视觉分析」开关在 `app_settings` 里的键名（与前端 `settingStore` 同名字段）。
 ///
@@ -42,10 +43,13 @@ async fn send_image_plan(ctx: &NativeToolCtx<'_>) -> Option<Plan> {
 
 /// 取消时的统一结果（文案与 `web_fetch` 同口径：`<工具名> was cancelled: <目标>`）
 fn cancelled(source_path: &str) -> Result<NativeToolOutcome, String> {
-    Ok(NativeToolOutcome::error(format!(
-        "vision_analyze was cancelled: {}",
-        source_path
-    )))
+    Ok(fail(
+        ToolFailure::new(
+            "cancelled",
+            format!("vision_analyze was cancelled: {}", source_path),
+        )
+        .with_ui(json!({ "path": source_path })),
+    ))
 }
 
 pub(crate) async fn vision_analyze_tool(
@@ -54,23 +58,36 @@ pub(crate) async fn vision_analyze_tool(
 ) -> Result<NativeToolOutcome, String> {
     let path = arg_str(args, "path").unwrap_or_default();
     if path.is_empty() {
-        return Err("Missing required parameter: \"path\"".to_string());
+        return Ok(fail(ToolFailure::new(
+            "invalid_argument",
+            "Missing required parameter: \"path\"",
+        )));
     }
 
     // 安全路径校验（对齐 `securityService.resolveSafePath(path, 'r', sessionId)`）
-    let source_path = resolve_safe_path(&path, "r", ctx.security)?;
+    let source_path = match resolve_safe_path(&path, "r", ctx.security) {
+        Ok(path) => path,
+        Err(e) => {
+            return Ok(fail(
+                ToolFailure::new("path_not_allowed", e).with_ui(json!({ "path": path })),
+            ))
+        }
+    };
 
     // 取消预检放最前：已经点了停止就不该再产出「路径不存在 / 模型缺失」这类无关结果
     if ctx.cancel.is_cancelled() {
         return cancelled(&source_path);
     }
 
-    // 与 TS 的 `tauriFs.exists` 等价：不存在时**不是错误**，而是一条正常结果
+    // 不存在时是**失败**（原来是一条 `Content` 以 `Error:` 开头的「成功」→ 界面标绿）
     if !std::path::Path::new(&source_path).exists() {
-        return Ok(NativeToolOutcome::Value {
-            content: format!("Error: source path does not exist — {}", source_path),
-            ui_data: None,
-        });
+        return Ok(fail(
+            ToolFailure::new(
+                "not_found",
+                format!("Error: source path does not exist — {}", source_path),
+            )
+            .with_ui(json!({ "path": source_path })),
+        ));
     }
 
     // 关闭「本地图片伪视觉分析」→ 不跑端侧模型，直接把图片本身交给模型看
@@ -82,7 +99,12 @@ pub(crate) async fn vision_analyze_tool(
     // 模型目录来自宿主（GUI = resource_dir，CLI = exe 同级 / $VIRLEN_RESOURCE_DIR）
     let models_dir = match vision::models_dir(ctx.host) {
         Ok(d) => d,
-        Err(e) => return Ok(NativeToolOutcome::error(format!("Vision Error: {}", e))),
+        Err(e) => {
+            return Ok(fail(
+                ToolFailure::new("models_missing", format!("Vision Error: {}", e))
+                    .with_ui(json!({ "path": source_path })),
+            ))
+        }
     };
 
     let is_web = vision::is_web_hint(&source_path);
@@ -102,10 +124,13 @@ pub(crate) async fn vision_analyze_tool(
         // 被取消：结果按丢弃处理
         heavy::Heavy::Cancelled => return cancelled(&source_path),
         heavy::Heavy::Panicked(e) => {
-            return Ok(NativeToolOutcome::error(format!(
-                "Vision Error: internal error: {}",
-                e
-            )))
+            return Ok(fail(
+                ToolFailure::new(
+                    "internal_error",
+                    format!("Vision Error: internal error: {}", e),
+                )
+                .with_ui(json!({ "path": source_path })),
+            ))
         }
         heavy::Heavy::Done(v) => v,
     };
@@ -117,7 +142,10 @@ pub(crate) async fn vision_analyze_tool(
         }),
         // 阻塞线程内的检查点先命中：沿用取消文案，不要退化成 `Vision Error: …`
         Err(e) if e == vision::CANCELLED_MSG => cancelled(&source_path),
-        Err(e) => Ok(NativeToolOutcome::error(format!("Vision Error: {}", e))),
+        Err(e) => Ok(fail(
+            ToolFailure::new("analyze_failed", format!("Vision Error: {}", e))
+                .with_ui(json!({ "path": source_path })),
+        )),
     }
 }
 
@@ -164,10 +192,13 @@ async fn send_image(
 
     match result {
         heavy::Heavy::Cancelled => cancelled(source_path),
-        heavy::Heavy::Panicked(e) => Ok(NativeToolOutcome::error(format!(
-            "Vision Error: internal error: {}",
-            e
-        ))),
+        heavy::Heavy::Panicked(e) => Ok(fail(
+            ToolFailure::new(
+                "internal_error",
+                format!("Vision Error: internal error: {}", e),
+            )
+            .with_ui(json!({ "path": source_path })),
+        )),
         heavy::Heavy::Done(Ok((message, envelope))) => {
             // 先把 UI 要的引用摘出来（message 接下来要移交给队列）
             let ui_data = image_send::sent_ui_data(&message);
@@ -178,7 +209,10 @@ async fn send_image(
             })
         }
         // 读盘失败 / 不是支持的图片 / 超出体积上限：工具级错误（模型可据此换路径或先压缩）
-        heavy::Heavy::Done(Err(e)) => Ok(NativeToolOutcome::error(format!("Vision Error: {}", e))),
+        heavy::Heavy::Done(Err(e)) => Ok(fail(
+            ToolFailure::new("image_send_failed", format!("Vision Error: {}", e))
+                .with_ui(json!({ "path": source_path })),
+        )),
     }
 }
 
@@ -380,18 +414,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_path_param_is_an_error() {
+    async fn missing_path_param_is_a_failure() {
         let dir = tmp_dir("nopath");
         let sec = test_security(&dir.to_string_lossy());
         let host = EmptyHost { root: dir.clone() };
-        let r = run_with_host(&host, &sec, &CancellationToken::new(), json!({})).await;
-        assert!(r.is_err(), "缺 path 应为 Err，实得 {r:?}");
+        let r = run_with_host(&host, &sec, &CancellationToken::new(), json!({}))
+            .await
+            .expect("不应是调用级错误");
+        match r {
+            NativeToolOutcome::Error { content, ui_data } => {
+                assert_eq!(content, "Missing required parameter: \"path\"");
+                assert_eq!(ui_data.unwrap()["errorKind"], json!("invalid_argument"));
+            }
+            other => panic!("缺 path 应为失败，实得 {other:?}"),
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 路径不存在 → **正常结果**（与 TS 一致，不是 isError）
+    /// 路径不存在 → 失败（`not_found`）：以前是「成功 + 以 `Error:` 开头的正文」，界面标绿
     #[tokio::test]
-    async fn nonexistent_path_returns_value_with_exact_text() {
+    async fn nonexistent_path_is_a_not_found_failure() {
         let dir = tmp_dir("missing");
         let sec = test_security(&dir.to_string_lossy());
         let host = EmptyHost { root: dir.clone() };
@@ -405,21 +447,23 @@ mod tests {
         .await
         .expect("不应是调用级错误");
         match r {
-            NativeToolOutcome::Value { content, ui_data } => {
+            NativeToolOutcome::Error { content, ui_data } => {
                 // `resolve_safe_path` 不做 canonicalize，只把入参的 `\` 换成 `/` 后拼到 workspace 后；
                 // 因此断言「前缀 + 结尾」而不写死整体分隔符风格（跨平台安全）。
                 assert!(
                     content.starts_with("Error: source path does not exist — ") && content.ends_with("/nope.png"),
                     "content: {content}"
                 );
-                assert!(ui_data.is_none(), "与 TS 一致：无 uiData");
+                let ui = ui_data.expect("失败应带 uiData");
+                assert_eq!(ui["errorKind"], json!("not_found"));
+                assert!(ui["path"].as_str().unwrap().ends_with("/nope.png"), "ui: {ui}");
             }
-            other => panic!("expected Value, got {other:?}"),
+            other => panic!("expected Error, got {other:?}"),
         }
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 图片存在但模型目录缺失 → 失败文本与桥路径同形（`Vision Error: …`，无 `error: ` 前缀）
+    /// 图片存在但模型目录缺失 → 失败文本固定为 `Vision Error: …`（无 `error: ` 前缀）
     #[tokio::test]
     async fn missing_models_dir_yields_vision_error_text() {
         let dir = tmp_dir("nomodels");
@@ -436,12 +480,16 @@ mod tests {
         .await
         .expect("不应是调用级错误");
         match r {
-            NativeToolOutcome::Error { content, .. } => {
+            NativeToolOutcome::Error { content, ui_data } => {
                 assert!(
                     content.starts_with("Vision Error: quasivision models directory not found."),
                     "content: {content}"
                 );
                 assert!(!content.starts_with("error: "), "不应带 error: 前缀: {content}");
+                assert_eq!(
+                    ui_data.expect("失败应带 uiData")["errorKind"],
+                    json!("models_missing")
+                );
             }
             other => panic!("expected Error, got {other:?}"),
         }
@@ -462,10 +510,14 @@ mod tests {
             .await
             .expect("取消不是调用级错误");
         match r {
-            NativeToolOutcome::Error { content, .. } => {
+            NativeToolOutcome::Error { content, ui_data } => {
                 assert!(
                     content.starts_with("vision_analyze was cancelled:"),
                     "content: {content}"
+                );
+                assert_eq!(
+                    ui_data.expect("失败应带 uiData")["errorKind"],
+                    json!("cancelled")
                 );
             }
             other => panic!("expected Error, got {other:?}"),

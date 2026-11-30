@@ -3,6 +3,7 @@ import { getFileParentDir, getUrlFileName, toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import CodeBlock from '../message/code-block'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 import FolderSvg from '@/ui/components/icons/FolderSvg'
 import { openPath } from '@tauri-apps/plugin-opener'
 import { editorService } from '@/services/editor-service'
@@ -38,7 +39,12 @@ class WriteFileMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     if (!props.expand) return null
     const value = props.useContent.input.content

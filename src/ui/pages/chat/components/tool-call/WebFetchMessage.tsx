@@ -1,6 +1,7 @@
 import { t, tpl } from '@/ui/i18n'
 import { MessageBox } from '@/ui/components/shared/MessageBox'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 import { openUrl } from '@tauri-apps/plugin-opener'
 class WebFetchMessage implements IToolCallMessage {
   getToolName(): string {
@@ -19,7 +20,12 @@ class WebFetchMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     try {
       const body = props.useContent.input.body

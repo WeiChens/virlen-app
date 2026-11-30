@@ -3,8 +3,7 @@
 //! 只覆盖「已压缩区间」（时序 < 最后一个 summary）；该区间之后的对话已在模型当前上下文中，不重复下发。
 //! AI 用它拿时序 + 消息 id（或按关键词定位），再用 `read_messages` 读正文。
 //!
-//! ⚠️ 与 TS `list-messages.ts` 逐字对齐（铁律 1）。查询直走 `SessionRepo`（SQLite）；无本地存储时回与
-//! JS 路径一致的「不可用」文案。
+//! 查询直走 `SessionRepo`（SQLite）；无本地存储时回「不可用」文案。
 
 use super::common::{
     LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, cap_output, consume_budget, format_timeline,
@@ -29,7 +28,8 @@ pub(crate) async fn list_messages_tool(
     if session_id.is_empty() {
         return Ok(NativeToolOutcome::Value {
             content: "No active conversation is available.".to_string(),
-            ui_data: None,
+            // 每条早退都带 `status`：界面按它本地化，不用贴英文原句
+            ui_data: Some(json!({ "mode": "list", "status": "no_session" })),
         });
     }
 
@@ -43,8 +43,7 @@ pub(crate) async fn list_messages_tool(
     let limit = clamp_limit(args.get("limit"));
 
     let started = crate::telemetry::now_ms();
-    // 与 TS `try { sessionRepo.getMessageTimeline(...) } catch { null }` 等价：
-    // 无本地存储（Noop）或查询报错 → 一律按「不可用」处理
+    // 查询报错 → `ok()` 成 `None`，与「无本地存储（Noop）」一样按「不可用」处理
     let page = if ctx.repo.is_available() {
         ctx.repo
             .get_message_timeline(session_id, keyword.as_deref(), cursor, limit)
@@ -67,14 +66,14 @@ pub(crate) async fn list_messages_tool(
             content:
                 "Message history is unavailable in this environment (local storage not accessible)."
                     .to_string(),
-            ui_data: None,
+            ui_data: Some(json!({ "mode": "list", "status": "unavailable" })),
         });
     };
 
     if page.total == 0 {
         return Ok(NativeToolOutcome::Value {
             content: "This conversation has no messages yet.".to_string(),
-            ui_data: None,
+            ui_data: Some(json!({ "mode": "list", "status": "empty_conversation", "total": 0 })),
         });
     }
 
@@ -130,7 +129,7 @@ pub(crate) async fn list_messages_tool(
         );
         return Ok(NativeToolOutcome::Value {
             content: "[Message-query budget exceeded. Stop querying history and answer with the information you already have.]".to_string(),
-            ui_data: None,
+            ui_data: Some(json!({ "mode": "list", "status": "budget_exceeded" })),
         });
     }
 

@@ -498,17 +498,6 @@ pub async fn cmd_generate_title(
 
 // ==================== 桥接回执 ====================
 
-/// JS 工具执行回执
-#[tauri::command]
-pub async fn agent_tool_response(
-    state: tauri::State<'_, Arc<AgentBridgeState>>,
-    request_id: String,
-    payload: serde_json::Value,
-) -> Result<(), String> {
-    bridge::handle_tool_response(state.inner().as_ref(), &request_id, payload).await;
-    Ok(())
-}
-
 /// JS 用户交互回执
 #[tauri::command]
 pub async fn agent_user_interaction_response(

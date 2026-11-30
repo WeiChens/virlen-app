@@ -604,6 +604,8 @@ pub(super) fn register_call(
 }
 
 /// 组装「启动失败」结果（spawn 都没成功；无 pid、无输出）。
+///
+/// `errorKind` 直接写进 `ui_data`：这条结果不经 presenter，界面靠它本地化。
 pub(super) fn failed_outcome(name: &str, cmd: &str, error: &str) -> NativeToolOutcome {
     NativeToolOutcome::error_with_ui(
         format!("Background service \"{name}\" failed to start.\nCommand: {cmd}\nError: {error}"),
@@ -612,6 +614,7 @@ pub(super) fn failed_outcome(name: &str, cmd: &str, error: &str) -> NativeToolOu
             "cmd": cmd,
             "status": status::FAILED,
             "error": error,
+            "errorKind": "spawn_failed",
         }),
     )
 }

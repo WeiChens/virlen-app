@@ -19,6 +19,7 @@ import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { openPath } from '@tauri-apps/plugin-opener'
 import MarkdownRenderer from '../message/markdown-renderer'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /** 目录结构分段标记（与 read-skill-source.ts 的拼装顺序一致） */
 const TREE_MARK = '# 📂 目录结构'
@@ -224,7 +225,9 @@ class ReadSkillSourceMessage implements IToolCallMessage {
     const content =
       typeof props.message?.content === 'string' ? props.message.content : ''
     if (props.message?.isError) {
-      return <div className="error">{content}</div>
+      return (
+        <FailureBody ui={props.message.uiData} content={content} />
+      )
     }
     if (!content) return null
 

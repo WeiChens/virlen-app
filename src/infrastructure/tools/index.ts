@@ -1,24 +1,16 @@
 /**
- * 注册工具 —— 按分类聚合（目录与 src/domain/tools/category.ts 的 TOOL_CATEGORIES 一一对应）。
- * 每分类目录内：一个工具一个文件 + common.ts；分类 index.ts import 各工具文件（注册副作用）。
+ * 工具初始化 —— 前端只剩「注册 UI 文案」这一件事。
  *
- * 一次并发而不是逐个 await：这些分类彼此不依赖，串行只是把 12 次模块求值排成队
- * （dev 下每次都是一轮请求/编译）；启动白屏时长会直接反映在它们的**和**上。
+ * 39 个工具**全部**是 Rust 原生实现（`src-tauri/virlen-core/src/agent/native_tools/*`），
+ * 定义来自同一份权威契约（`agent/tool_defs/definitions.json`）。前端既不再有执行器，
+ * 也不再需要按分类 `import` 一遍去触发注册副作用 —— 那份镜像（每个工具一份「英文正文 + uiData」
+ * 的手写投影，与 Rust 逐字对齐）已于 2026-10 删除，见 docs/AGENTS.md §6 铁律 5。
+ *
+ * 保留这个入口而不是让 `main.ts` 直接调 `registerToolLabels()`：启动序列里它仍然是一个
+ * 独立的 step（失败可见、顺序可控），换成 label 之后调用点无需再改。
  */
+import { registerToolLabels } from './labels'
+
 export const toolsInit = async () => {
-  await Promise.all([
-    import('@/infrastructure/tools/file'),
-    import('@/infrastructure/tools/search'),
-    import('@/infrastructure/tools/execute'),
-    import('@/infrastructure/tools/service'),
-    import('@/infrastructure/tools/knowledge-base'),
-    import('@/infrastructure/tools/web'),
-    import('@/infrastructure/tools/vision'),
-    import('@/infrastructure/tools/skill'),
-    import('@/infrastructure/tools/system'),
-    import('@/infrastructure/tools/plan'),
-    import('@/infrastructure/tools/chat'),
-    import('@/infrastructure/tools/memory'),
-    import('@/infrastructure/tools/mcp'),
-  ])
+  registerToolLabels()
 }

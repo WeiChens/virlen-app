@@ -177,10 +177,20 @@ async fn readonly_mode_rejects_sandbox_bypass() {
         settings: crate::agent::native_tools::noop_settings(),
     };
     let args = serde_json::json!({ "command": "echo hi", "sandbox": "off" });
-    let err = execute_command_tool(&ctx, &args)
+    // 拒绝走 `Error` 通道（不再用调用级 `Err`）：文本不变，但界面拿得到 `errorKind`
+    let outcome = execute_command_tool(&ctx, &args)
         .await
-        .expect_err("readonly + sandbox:off 必须被拒绝");
-    assert!(err.contains("read-only mode"), "unexpected error: {err}");
+        .expect("不应是调用级错误");
+    match outcome {
+        NativeToolOutcome::Error { content, ui_data } => {
+            assert!(content.contains("read-only mode"), "content: {content}");
+            assert_eq!(
+                ui_data.expect("失败应带 uiData")["errorKind"],
+                serde_json::json!("sandbox_readonly")
+            );
+        }
+        other => panic!("readonly + sandbox:off 必须被拒绝，得到 {other:?}"),
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -538,17 +548,27 @@ async fn test_execute_command_rule_does_not_override_deny() {
             execute_native_tool(&ctx, "execute_command", &args),
         )
         .await
-        .expect("execute_command 不应挂死");
+        .expect("execute_command 不应挂死")
+        .expect("不应是调用级错误");
 
         assert!(
             interaction_types(&sink).is_empty(),
             "mode={mode} 规则判定必须完全在本地完成（零交互请求）"
         );
-        let err = outcome.expect_err("命令权限禁止时，命中规则也不得放行");
-        assert!(
-            err.contains("denied by the permission settings"),
-            "mode={mode} err: {err}"
-        );
+        match outcome {
+            NativeToolOutcome::Error { content, ui_data } => {
+                assert!(
+                    content.contains("denied by the permission settings"),
+                    "mode={mode} content: {content}"
+                );
+                assert_eq!(
+                    ui_data.expect("失败应带 uiData")["errorKind"],
+                    json!("permission_denied"),
+                    "mode={mode}"
+                );
+            }
+            other => panic!("mode={mode} 命令权限禁止时，命中规则也不得放行，得到 {other:?}"),
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }

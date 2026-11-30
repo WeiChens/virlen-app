@@ -188,11 +188,6 @@ impl EventSink for UiEventSink {
                 };
                 let bridge = self.bridge.clone();
                 let name = event_name.to_string();
-                let tool_name = payload
-                    .get("toolName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string();
                 let spawned = tokio::runtime::Handle::try_current().map(|h| {
                     h.spawn(async move {
                         match name.as_str() {
@@ -205,18 +200,8 @@ impl EventSink for UiEventSink {
                                 .await;
                             }
                             "agent:tool-request" => {
-                                bridge::handle_tool_response(
-                                    &bridge,
-                                    &request_id,
-                                    json!({
-                                        "__kind": "error",
-                                        "message": format!(
-                                            "CLI has no JS runtime: tool `{}` is not natively implemented",
-                                            tool_name
-                                        ),
-                                    }),
-                                )
-                                .await;
+                                // 不该发生：工具全部 Rust 原生，引擎不再发这条请求。
+                                // 真收到也不应答（没槽位可填），直接当未知事件丢掉。
                             }
                             _ => {
                                 bridge::handle_provider_stream_done(

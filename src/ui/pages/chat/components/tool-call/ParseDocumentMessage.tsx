@@ -24,6 +24,7 @@ import { useAutoCenter } from '@/ui/hooks/useAutoCenter'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { openPath } from '@tauri-apps/plugin-opener'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason } from './failure-text'
 
 /** `uiData.outTxtFile`（全文落盘结果，字段见 Rust `parse_document/mod.rs::OutFile::ui`） */
 interface OutFileUi {
@@ -95,28 +96,12 @@ function copyText(text: string) {
     })
 }
 
-/** 失败原因：分类串 → 界面语言；分不了类的（含 `denied` / `backend`）原样给技术原文 */
+/**
+ * 失败原因：分类串 → 界面语言。映射表只有一份（`failure-text.tsx`）；
+ * 分不了类的（含 `denied` / `internal` 带技术原文的）原样给解析器的话。
+ */
 function failureText(ui: DocUi): string {
-  const fileType = asString(ui.fileType)
-  switch (ui.errorKind) {
-    case 'unsupported':
-      return tpl('不支持的文档格式：$__ext__', {
-        ext: fileType ? `.${fileType}` : '',
-      })
-    case 'too_large':
-      return tpl('文件过大（$__size__ > $__limit__）', {
-        size: formatSize(asNumber(ui.byteSize) ?? 0),
-        limit: formatSize(asNumber(ui.limit) ?? 0),
-      })
-    case 'no_text':
-      return t('未提取到文本，可能是扫描件或纯图片文档')
-    case 'sheet_not_found':
-      return tpl('工作表「$__name__」不存在', {
-        name: asString(ui.requestedSheet),
-      })
-    default:
-      return asString(ui.error) || t('解析失败')
-  }
+  return failureReason(ui) ?? (asString(ui.error) || t('解析失败'))
 }
 
 /** OCR 说明（结构化字段 → 界面语言；分类外的原因原文照给） */

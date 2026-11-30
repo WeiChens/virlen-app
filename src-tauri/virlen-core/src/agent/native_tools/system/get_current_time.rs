@@ -1,31 +1,56 @@
 //! `get_current_time` 工具（原生）— 返回当前时间（支持 IANA 时区参数）。
 //!
-//! ⚠️ 与 TS 侧 `get-current-time.ts` 逐字对齐（铁律 1）：`content` 固定英文，形状取自
-//! `Intl.DateTimeFormat('en-US', …)` 实测输出；`uiData` 只下发 `{ timestamp, timezone }`（D2）。
-//! 时区用 `chrono-tz`（内置 IANA，与 `Intl` 同源）—— 纯 Rust CLI 没有 `Intl`，固定偏移会在
-//! DST 切换日出错。
+//! 结构：`execute` 算出 [`CurrentTimeData`]（本地时间文本 + 时间戳 + 时区）→ `present` 出两套投影。
+//! `text` 固定英文，形状取自 `Intl.DateTimeFormat('en-US', …)` 实测输出；`uiData` 只下发
+//! `{ timestamp, timezone }`（界面自己本地化，不需要模型那句英文）。时区用 `chrono-tz`
+//! （内置 IANA）—— 纯 Rust CLI 没有 `Intl`，写死偏移会在 DST 切换日出错。
 
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{
+    NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
+};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 use std::str::FromStr;
 
-/// 默认时区（与 TS `(args.timezone as string) || 'Asia/Shanghai'` 一致）
+/// 工具标记（无字段）：`present` 挂在它身上
+struct GetCurrentTime;
+
+/// 结果数据：模型读 `formatted`，界面读 `timestamp_ms` + `timezone`
+struct CurrentTimeData {
+    formatted: String,
+    timestamp_ms: i64,
+    timezone: String,
+}
+
+impl ToolSpec for GetCurrentTime {
+    type Data = CurrentTimeData;
+
+    fn present(data: &CurrentTimeData) -> Presenter {
+        Presenter {
+            text: data.formatted.clone(),
+            ui_data: Some(json!({
+                "timestamp": data.timestamp_ms,
+                "timezone": data.timezone,
+            })),
+        }
+    }
+}
+
+/// 默认时区（`args.timezone` 缺省时用它）
 const DEFAULT_TIMEZONE: &str = "Asia/Shanghai";
 
 /// 模型侧时间格式：`%A, %m/%d/%Y, %I:%M:%S %p` ↔ `Intl` en-US 组合输出。
-/// ⚠️ 与 `Intl` 一一对应（改一处必须改另一处）：`weekday:'long'`→`%A`、`month/day`→`%m/%d`、
-/// `year`→`%Y`、`hour`→`%I`（12 小时制补零）、`minute/second`→`%M/%S`、AM/PM→`%p`。
+/// 字段对应关系：`weekday:'long'`→`%A`、`month/day`→`%m/%d`、`year`→`%Y`、`hour`→`%I`（12 小时制
+/// 补零）、`minute/second`→`%M/%S`、AM/PM→`%p`。
 const TIME_FORMAT: &str = "%A, %m/%d/%Y, %I:%M:%S %p";
 
 pub(crate) async fn get_current_time_tool(
     _ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
-    // 取值语义与 JS `(args.timezone as string) || 'Asia/Shanghai'` 对齐：
-    // JS 里 `''` / `null` / `undefined` / `0` / `false` 都是 falsy → 回落默认时区，
-    // 其余（非空字符串、非零数字、true、对象…）原样交给时区库判定。
+    // 假值（`''` / `null` / `undefined` / `0` / `false`）一律视为「不指定」→ 回落默认时区，
+    // 其余（非空字符串、非零数字、true、对象…）原样交给时区库判定（非法 → `invalid_timezone`）。
     let tz_name = match args.get("timezone") {
         None | Some(Value::Null) => DEFAULT_TIMEZONE.to_string(),
         Some(Value::String(s)) if s.is_empty() => DEFAULT_TIMEZONE.to_string(),
@@ -40,29 +65,28 @@ pub(crate) async fn get_current_time_tool(
     let tz = match Tz::from_str(&tz_name) {
         Ok(tz) => tz,
         Err(_) => {
-            // 与 TS 侧同样的失败文案（TS 显式做 `Intl` 预校验，见 get-current-time.ts），
-            // 并下发结构化 uiData 供 UI 按界面语言重建（D2 的失败侧）
-            return Ok(NativeToolOutcome::error_with_ui(
+            // 非法时区：模型拿到英文原句，界面拿 `errorKind` + 时区名自己组文案
+            let failure = ToolFailure::new(
+                "invalid_timezone",
                 format!("Invalid time zone: \"{}\"", tz_name),
-                json!({ "timezone": tz_name, "errorKind": "invalid_timezone" }),
-            ));
+            )
+            .with_ui(json!({ "timezone": tz_name }));
+            return Ok(project::<GetCurrentTime>(ToolOutcome::Fail(failure)));
         }
     };
 
     // 同一个 `now` 同时用于格式化与时间戳，避免两次取时产生擦边不一致
-    Ok(render(tz, tz_name, Utc::now()))
+    Ok(project::<GetCurrentTime>(render(tz, tz_name, Utc::now())))
 }
 
 /// 按 [`TIME_FORMAT`] 渲染（`now` 由调用方给出 → 单测可固定时刻，与 `Intl` 逐字比对）
-fn render(tz: Tz, tz_name: String, now: DateTime<Utc>) -> NativeToolOutcome {
+fn render(tz: Tz, tz_name: String, now: DateTime<Utc>) -> ToolOutcome<CurrentTimeData> {
     let local = now.with_timezone(&tz);
-    NativeToolOutcome::Value {
-        content: local.format(TIME_FORMAT).to_string(),
-        ui_data: Some(json!({
-            "timestamp": now.timestamp_millis(),
-            "timezone": tz_name,
-        })),
-    }
+    ToolOutcome::Data(CurrentTimeData {
+        formatted: local.format(TIME_FORMAT).to_string(),
+        timestamp_ms: now.timestamp_millis(),
+        timezone: tz_name,
+    })
 }
 
 #[cfg(test)]
@@ -88,6 +112,16 @@ mod tests {
         }
     }
 
+    /// 固定时刻 + 时区 → 投影后的（文本, uiData）
+    fn rendered(tz: &str, now: DateTime<Utc>) -> (String, Value) {
+        let outcome = project::<GetCurrentTime>(render(
+            Tz::from_str(tz).unwrap(),
+            tz.to_string(),
+            now,
+        ));
+        content_and_ui(&outcome)
+    }
+
     /// ground truth 由 Node/ICU 实测得到（node 24.10 / ICU 77.1）：
     /// `new Date('2025-09-25T02:03:04Z').toLocaleString('en-US', { timeZone:'Asia/Shanghai',`
     /// `year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit',`
@@ -95,11 +129,7 @@ mod tests {
     #[test]
     fn format_matches_intl_en_us() {
         let now = rfc3339("2025-09-25T02:03:04Z");
-        let (content, ui) = content_and_ui(&render(
-            Tz::from_str("Asia/Shanghai").unwrap(),
-            "Asia/Shanghai".to_string(),
-            now,
-        ));
+        let (content, ui) = rendered("Asia/Shanghai", now);
         assert_eq!(content, "Thursday, 09/25/2025, 10:03:04 AM");
         assert_eq!(ui["timezone"], json!("Asia/Shanghai"));
         assert_eq!(ui["timestamp"], json!(now.timestamp_millis()));
@@ -109,7 +139,7 @@ mod tests {
     #[test]
     fn midnight_is_twelve_am() {
         let now = rfc3339("2025-06-01T00:00:00Z");
-        let (utc, _) = content_and_ui(&render(Tz::from_str("UTC").unwrap(), "UTC".to_string(), now));
+        let (utc, _) = rendered("UTC", now);
         assert_eq!(utc, "Sunday, 06/01/2025, 12:00:00 AM");
     }
 
@@ -117,11 +147,7 @@ mod tests {
     #[test]
     fn shanghai_offset_and_zero_padding() {
         let now = rfc3339("2025-01-09T00:05:07Z");
-        let (content, _) = content_and_ui(&render(
-            Tz::from_str("Asia/Shanghai").unwrap(),
-            "Asia/Shanghai".to_string(),
-            now,
-        ));
+        let (content, _) = rendered("Asia/Shanghai", now);
         assert_eq!(content, "Thursday, 01/09/2025, 08:05:07 AM");
     }
 
@@ -129,11 +155,7 @@ mod tests {
     #[test]
     fn dst_is_handled_by_the_timezone_database() {
         let now = rfc3339("2025-03-09T12:30:00Z");
-        let (content, _) = content_and_ui(&render(
-            Tz::from_str("America/New_York").unwrap(),
-            "America/New_York".to_string(),
-            now,
-        ));
+        let (content, _) = rendered("America/New_York", now);
         assert_eq!(content, "Sunday, 03/09/2025, 08:30:00 AM");
     }
 

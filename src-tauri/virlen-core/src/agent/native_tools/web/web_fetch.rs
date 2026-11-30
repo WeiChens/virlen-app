@@ -1,24 +1,24 @@
 //! `web_fetch` 工具（原生）— 抓取 URL 并（可选）把 HTML 转成 Markdown。
 //!
-//! ⚠️ 与 TS `web-fetch.ts` 逐字对齐（铁律 1）：参数默认值（`method=GET` / `htmlToMd=true` /
-//! `timeout=10s`）、二进制 Content-Type 清单、截断阈值 `MAX_LENGTH=20000` 与文案、HTML 判定
-//! （Content-Type 优先，否则形状判定；两侧共读 golden `web-html-detect.golden.json`）。
+//! 参数默认值（`method=GET` / `htmlToMd=true` / `timeout=10s`）、二进制 Content-Type 清单、截断阈值
+//! `MAX_LENGTH=20000` 与文案、HTML 判定（Content-Type 优先，否则形状判定；golden
+//! `web-html-detect.golden.json` 锁定）。
 //!
-//! 已知差异（HTML→Markdown 细节，见 `rust-engine.md`）：Rust 用 `htmd`，TS 用 `cheerio + turndown`。
 //! ⚠️ htmd 不跳过 `script`/`style` 的文本（`skip_tags` 拦不住）→ 转换前用正则整块剥离
 //! `script/style/iframe/noscript/footer/header`；正则只能近似 DOM，边界（未闭合标签 / 注释伪标签）
-//! 保守放行，宁可多留不吞正文；TS 按 `class="hidden"` 移除节点，Rust 无法按类名判断 → 保留。
-//! 差异只影响模型读到的正文格式，不影响结构化字段或安全判定。转换是纯 CPU 工作，放 `spawn_blocking`。
+//! 保守放行，宁可多留不吞正文。转换是纯 CPU 工作，放 `spawn_blocking`。
 
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{
+    NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
+};
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::time::Duration;
 
 use super::common::{char_count, is_html, slice_head, http_client, MAX_LENGTH};
 
-/// 与 TS 逐字一致的二进制类型前缀清单（命中即拒绝整次抓取）
+/// 二进制类型前缀清单（命中即拒绝整次抓取）
 const BINARY_CONTENT_TYPES: [&str; 10] = [
     "application/octet-stream",
     "application/pdf",
@@ -32,10 +32,49 @@ const BINARY_CONTENT_TYPES: [&str; 10] = [
     "application/vnd",
 ];
 
+struct WebFetch;
+
+/// 抓取结果：正文（可能已截断）+ 元信息
+struct WebFetchData {
+    url: String,
+    method: String,
+    status: u16,
+    content_type: String,
+    /// 响应体原始字符数（截断前）
+    total_chars: usize,
+    truncated: bool,
+    /// 模型侧正文（截断时已带提示）
+    body: String,
+}
+
+impl ToolSpec for WebFetch {
+    type Data = WebFetchData;
+
+    fn present(data: &WebFetchData) -> Presenter {
+        Presenter {
+            text: data.body.clone(),
+            // 正文只进模型侧（`uiData` 会落库，20k 字的网页不能整份存）；
+            // 但「被截断了」这个事实必须两边都说
+            ui_data: Some(json!({
+                "url": data.url,
+                "method": data.method,
+                "status": data.status,
+                "contentType": data.content_type,
+                "totalChars": data.total_chars,
+                "truncated": data.truncated,
+            })),
+        }
+    }
+}
+
 pub(crate) async fn web_fetch_tool(
     ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
+    Ok(project::<WebFetch>(execute(ctx, args).await))
+}
+
+async fn execute(ctx: &NativeToolCtx<'_>, args: &Value) -> ToolOutcome<WebFetchData> {
     let url = args
         .get("url")
         .and_then(|v| v.as_str())
@@ -63,10 +102,13 @@ pub(crate) async fn web_fetch_tool(
     let method = match reqwest::Method::from_bytes(method_str.as_bytes()) {
         Ok(m) => m,
         Err(e) => {
-            return Ok(NativeToolOutcome::error(format!(
-                "web_fetch failed: invalid HTTP method \"{}\": {}",
-                method_str, e
-            )))
+            return ToolOutcome::Fail(ToolFailure::new(
+                "invalid_argument",
+                format!(
+                    "web_fetch failed: invalid HTTP method \"{}\": {}",
+                    method_str, e
+                ),
+            ))
         }
     };
 
@@ -78,24 +120,31 @@ pub(crate) async fn web_fetch_tool(
     // ---- 1. 发请求（取消 / 超时）----
     let resp = tokio::select! {
         _ = ctx.cancel.cancelled() => {
-            return Ok(NativeToolOutcome::error(format!("web_fetch was cancelled: {}", url)));
+            return ToolOutcome::Fail(ToolFailure::new(
+                "cancelled",
+                format!("web_fetch was cancelled: {}", url),
+            ));
         }
         r = req.timeout(Duration::from_secs(timeout_secs as u64)).send() => match r {
             Ok(r) => r,
             Err(e) => {
                 // TS 区分「手动取消」与「超时」两种 AbortError；这里按 reqwest 的错误类型分派
                 if e.is_timeout() {
-                    return Ok(NativeToolOutcome::error(format!(
-                        "web_fetch timed out after {}s: {}",
-                        timeout_secs, url
-                    )));
+                    return ToolOutcome::Fail(ToolFailure::new(
+                        "timeout",
+                        format!("web_fetch timed out after {}s: {}", timeout_secs, url),
+                    ));
                 }
-                return Ok(NativeToolOutcome::error(format!("web_fetch failed: {}", e)));
+                return ToolOutcome::Fail(ToolFailure::new(
+                    "fetch_failed",
+                    format!("web_fetch failed: {}", e),
+                ));
             }
         },
     };
 
     // ---- 2. 拒绝明显的二进制响应 ----
+    let status = resp.status();
     let content_type = resp
         .headers()
         .get("content-type")
@@ -107,21 +156,24 @@ pub(crate) async fn web_fetch_tool(
         .iter()
         .any(|t| normalized_ct.starts_with(t))
     {
-        return Ok(NativeToolOutcome::error(format!(
-            "web_fetch: response has binary Content-Type \"{}\" for {}. \
-             This tool only supports text-based responses (HTML, JSON, XML, plain text, etc.).",
-            content_type, url
-        )));
+        return ToolOutcome::Fail(ToolFailure::new(
+            "binary_response",
+            format!(
+                "web_fetch: response has binary Content-Type \"{}\" for {}. \
+                 This tool only supports text-based responses (HTML, JSON, XML, plain text, etc.).",
+                content_type, url
+            ),
+        ));
     }
 
     // ---- 3. 读响应体 ----
     let mut result = match resp.text().await {
         Ok(t) => t,
         Err(e) => {
-            return Ok(NativeToolOutcome::error(format!(
-                "web_fetch failed to read response body: {}",
-                e
-            )))
+            return ToolOutcome::Fail(ToolFailure::new(
+                "fetch_failed",
+                format!("web_fetch failed to read response body: {}", e),
+            ))
         }
     };
 
@@ -131,17 +183,18 @@ pub(crate) async fn web_fetch_tool(
         match tokio::task::spawn_blocking(move || convert_html_to_markdown(&html)).await {
             Ok(md) => result = md,
             Err(e) => {
-                return Ok(NativeToolOutcome::error(format!(
-                    "web_fetch failed to convert HTML to Markdown: {}",
-                    e
-                )))
+                return ToolOutcome::Fail(ToolFailure::new(
+                    "convert_failed",
+                    format!("web_fetch failed to convert HTML to Markdown: {}", e),
+                ))
             }
         }
     }
 
     // ---- 5. 截断 ----
     let total = char_count(&result);
-    if total > MAX_LENGTH {
+    let truncated = total > MAX_LENGTH;
+    if truncated {
         result = format!(
             "{}\n\n... [truncated: response body was {} chars, showing first {}]",
             slice_head(&result, MAX_LENGTH),
@@ -150,14 +203,19 @@ pub(crate) async fn web_fetch_tool(
         );
     }
 
-    Ok(NativeToolOutcome::Value {
-        content: result,
-        ui_data: None,
+    ToolOutcome::Data(WebFetchData {
+        url,
+        method: method_str,
+        status: status.as_u16(),
+        content_type,
+        total_chars: total,
+        truncated,
+        body: result,
     })
 }
 
-/// 「不可见内容」节点：整块剥离（含子节点文本）—— 等价于 TS 侧 cheerio 的
-/// `$('script, style, .hidden, footer, header, iframe, noscript').remove()`。
+/// 「不可见内容」节点：整块剥离（含子节点文本）—— `script / style / iframe / noscript /
+/// footer / header` 六种。
 ///
 /// 不用 `htmd::skip_tags`：实测（htmd 0.5.5）它只跳过标签本身的 handler，元素内的文本仍会进
 /// Markdown（`<script>alert(1)</script>` → `alert(1)`）。
@@ -175,7 +233,7 @@ fn strip_invisible_blocks(html: &str) -> String {
     INVISIBLE_BLOCK.replace_all(html, "").into_owned()
 }
 
-/// HTML → Markdown（`htmd`；先剥离不可见块，与 TS 的 cheerio 预处理对齐）
+/// HTML → Markdown（`htmd`；先剔除不可见块再转换）
 fn convert_html_to_markdown(html: &str) -> String {
     let cleaned = strip_invisible_blocks(html);
     // 每次调用新建转换器（构建成本只是装配 handler 表，相对解析网页可忽略）
@@ -222,7 +280,7 @@ mod tests {
         }
     }
 
-    /// 二进制 Content-Type 一律拒绝，且文案与 TS 逐字一致
+    /// 二进制 Content-Type 一律拒绝，且文案固定
     #[tokio::test]
     async fn binary_content_type_is_rejected_with_same_wording() {
         // 用 data: URL 不可行（reqwest 不支持）；改为直接断言清单匹配逻辑
@@ -254,7 +312,7 @@ mod tests {
         }
     }
 
-    /// 无 url / 非法 URL → 失败但**不 panic**（与 TS 的「throw → 工具失败」等价）
+    /// 无 url / 非法 URL → 失败但**不 panic**
     #[tokio::test]
     async fn invalid_url_reports_failure() {
         let out = run(json_utils_args("not a url")).await;

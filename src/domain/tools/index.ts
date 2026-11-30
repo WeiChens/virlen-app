@@ -1,21 +1,17 @@
 /**
- * Tool 注册中心 — 「工具定义权威源」与「执行器」的汇合点。
+ * Tool 注册中心 —— 「工具定义」与「UI 文案」的汇合点。
  *
  * - 定义不在前端编写：来自权威源（Rust `agent/tool_defs/definitions.json`），经
- *   `ToolDefinitionsLoader` 注入；本注册中心只保存**执行器**（+ i18n 文案 `label`）；
- * - `listDefinitions()` 返回「契约 ∩ 已注册执行器」，**顺序以契约为准**（模型既不会看到没实现的工具，
- *   也不会漏掉契约新增的）；
- * - **MCP 工具是例外**：它们是运行期动态定义、执行在 Rust（没有 JS 执行器），因此只要定义存在
- *   就进 `listDefinitions()`，不参与「契约 ∩ 执行器」的相交（看 `origin === 'mcp'`）；
+ *   `ToolDefinitionsLoader` 注入；本注册中心只说存 **UI 文案**；
+ * - `listDefinitions()` 返回「契约 + label」，顺序以契约为准；
+ * - **执行器不在前端**：39 个工具全部是 Rust 原生实现（`agent/native_tools/*`），
+ *   `agent:tool-request` 桥已于 2026-10 移除。这里不再有「契约 ∩ 执行器」这一步 ——
+ *   以前那份交集只会遮住「契约新增了工具但没实现」的问题，现在这条守卫在 Rust 侧
+ *   （`native_tools::is_native_tool` 与 `tool_defs` 的契约测试）；
  * - 所有读取接口都是异步的（首次读取时才载入定义）。
  */
 import { ToolRegistry } from '../ports/ToolRegistry'
-import type {
-  RegisteredExecutor,
-  ResolvedRegisteredTool,
-  ResolvedToolDefinition,
-  ToolExecutor,
-} from './types'
+import type { ResolvedToolDefinition } from './types'
 import type { ToolDefinitionsLoader } from './definitions'
 
 export { filterAllowedToolDefs } from './allowed'
@@ -35,8 +31,8 @@ export function setToolDefinitionsLoader(
 // ==================== 注册中心 ====================
 
 export class ToolRegistryImpl implements ToolRegistry {
-  /** 执行器表：定义**不在**这里（定义由契约提供，避免第 2、3 份副本） */
-  private executors: Map<string, RegisteredExecutor> = new Map()
+  /** UI 文案表：定义里没有 label（Rust 不翻译），只有这里能补 */
+  private labels: Map<string, () => string> = new Map()
   /** 权威定义缓存（已按平台选好） */
   private definitions: ResolvedToolDefinition[] | null = null
   /** 进行中的载入（并发去重，避免同时发起多次 IPC / 解析） */
@@ -73,89 +69,33 @@ export class ToolRegistryImpl implements ToolRegistry {
     return this.definitions ?? []
   }
 
-  /** 注册执行器（定义来自权威源） */
-  async register(
-    name: string,
-    executor: ToolExecutor,
-    label?: string,
-  ): Promise<void> {
-    this.executors.set(name, { name, label, executor })
+  /** 注册 UI 文案（惰性：切语言后卡片标题跟着变） */
+  registerLabel(name: string, label: () => string): void {
+    this.labels.set(name, label)
   }
 
-  /** 注销一个 tool */
-  async unregister(name: string): Promise<boolean> {
-    return this.executors.delete(name)
+  /** 注销 UI 文案（分类目录整体下线时用；未注册也无事发生） */
+  unregisterLabel(name: string): boolean {
+    return this.labels.delete(name)
   }
 
-  /** 检查 tool 是否已注册执行器 */
-  async has(name: string): Promise<boolean> {
-    return this.executors.has(name)
-  }
-
-  /** 清空所有 tools（含定义缓存） */
+  /** 清空所有 label（含定义缓存） */
   async clear(): Promise<void> {
-    this.executors.clear()
+    this.labels.clear()
     this.invalidateDefinitions()
   }
 
-  /** 契约 ∩ 执行器，顺序以契约为准；`label` 用注册时传入的 i18n 文案补齐 */
+  /** 契约全量（顺序以契约为准），label 用注册的 i18n 文案补齐 */
   async listDefinitions(): Promise<ResolvedToolDefinition[]> {
     const defs = await this.ensureDefinitions()
-    const out: ResolvedToolDefinition[] = []
-    for (const def of defs) {
-      const exec = this.executors.get(def.name)
-      if (exec) {
-        out.push(withLabel(def, exec))
-      } else if (def.origin === 'mcp') {
-        // MCP 工具由 Rust 执行（`tool_executor` 的 `exec_path = "mcp"`），前端没有执行器
-        out.push(def)
-      }
-    }
-    return out
+    return defs.map((def) => this.withLabel(def))
   }
 
-  /** 获取单个 tool（定义与执行器缺一即 undefined） */
-  async get(name: string): Promise<ResolvedRegisteredTool | undefined> {
-    const exec = this.executors.get(name)
-    if (!exec) return undefined
-    const def = (await this.ensureDefinitions()).find((d) => d.name === name)
-    if (!def) return undefined
-    return { definition: withLabel(def, exec), executor: exec.executor }
+  /** 只补 UI 文案，其余字段原样使用契约（契约里没有 label） */
+  private withLabel(def: ResolvedToolDefinition): ResolvedToolDefinition {
+    const label = this.labels.get(def.name)
+    return label ? { ...def, label: label() } : def
   }
-
-  /** 列出所有可用的已注册工具（契约顺序） */
-  async listAll(): Promise<ResolvedRegisteredTool[]> {
-    const defs = await this.ensureDefinitions()
-    const out: ResolvedRegisteredTool[] = []
-    for (const def of defs) {
-      const exec = this.executors.get(def.name)
-      if (exec) out.push({ definition: withLabel(def, exec), executor: exec.executor })
-    }
-    return out
-  }
-
-  /** 诊断：契约里有定义、但没有执行器（正常为空；MCP 工具由 Rust 执行，不在此列） */
-  async missingExecutorNames(): Promise<string[]> {
-    const defs = await this.ensureDefinitions()
-    return defs
-      .filter((d) => !this.executors.has(d.name) && d.origin !== 'mcp')
-      .map((d) => d.name)
-  }
-
-  /** 诊断：注册了执行器、但契约里没有定义（正常为空） */
-  async missingDefinitionNames(): Promise<string[]> {
-    const defs = await this.ensureDefinitions()
-    const names = new Set(defs.map((d) => d.name))
-    return [...this.executors.keys()].filter((n) => !names.has(n))
-  }
-}
-
-/** 只补 UI 文案，其余字段原样使用契约（契约里没有 label） */
-function withLabel(
-  def: ResolvedToolDefinition,
-  exec: RegisteredExecutor,
-): ResolvedToolDefinition {
-  return exec.label ? { ...def, label: exec.label } : def
 }
 
 /** 全局 tool 注册中心 */

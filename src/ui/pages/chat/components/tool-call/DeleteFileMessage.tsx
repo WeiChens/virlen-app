@@ -2,6 +2,7 @@ import { t, tpl } from '@/ui/i18n'
 import { toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /**
  * 把 delete_file 的结构化结果按界面语言渲染。
@@ -81,9 +82,13 @@ class DeleteFileMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
-    if (!props.expand) return null
 
     const paths = this.getPaths(props.useContent.input as any)
 

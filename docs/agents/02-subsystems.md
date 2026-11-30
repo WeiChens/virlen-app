@@ -22,22 +22,23 @@
 | 方向 | 通道 | 说明 |
 |---|---|---|
 | Rust → JS | `agent:event` | 载荷 `{ sessionId, event }`，`event` 与 TS `AgentEvent` 完全一致，前端直接转发 `onEvent` |
-| Rust → JS | `agent:tool-request` | 未原生化工具交 JS 执行，JS 用 `toolRegistry` 跑完回 `agent_tool_response`（`payload.__kind: value \| error \| interaction`；**`error` 也可带 `uiData`** → 失败文案同样是「模型侧英文 + UI 侧结构化」） |
 | Rust → JS | `agent:user-interaction-request` | 用户交互（`user_choice` / 终端内确认），走 `chat-service` 注册的 session handler → `agent_user_interaction_response` |
 | Rust → JS | `agent:provider-request` | 未原生化的 Provider（目前 Gemini）交 JS，流式用 `agent_provider_stream_event` 逐条回传，结束 `agent_provider_stream_done` |
 | Rust → JS | `agent:round-boundary` | **轮次边界注入**：上一批工具已回复、下一次 LLM 请求尚未发出时回问 JS「有没有要注入的消息」（AI 回复期间用户**已应用**的任务清单变更），JS 用 `agent_round_boundary_response` 回 `{ messages }`；Rust 落库后追加进本轮消息列表，模型**这一轮**就能看到（超时 5s 兼底，失败降级为不注入） |
 | JS → Rust | `agent_send_message` / `agent_cancel` / `agent_get_run_snapshot` / `agent_clear_run_snapshot` / `agent_dispose` / `agent_kill_command` / `pty_*` | 生命周期、取消、终端交互 |
 
-**未原生化的部分**（仍委托 TS）：Gemini Provider（`agent:provider-request` 桥）。
-> **39 个工具已全部原生化**（S5 补齐 `web_fetch` / `web_search`，P1 补齐 `memory_*`，后台服务补齐 `service` 四件套，文档解析补齐 `parse_document`，交付物补齐 `present`）——`is_native_tool` 就是全集，**没有工具再走 JS 桥**。
+**未原生的部分**（仍委托 TS）：Gemini Provider（`agent:provider-request` 桥）。
+> **39 个工具已全部原生化**（S5 补齐 `web_fetch` / `web_search`，P1 补齐 `memory_*`，后台服务补齐 `service` 四件套，文档解析补齐 `parse_document`，交付物补齐 `present`）——`is_native_tool` 就是全集。
+> ⚠️ **`agent:tool-request` 通道已于 2026-10 删除**：前端不再有 JS 执行器，`exec_path` 只剩 `native` / `mcp`；`security` 缺失时 fail-closed（回一条明确的工具级失败，绝不静默假成功）。
 Rust 只使用前端组装好的 `session.systemPrompt`（为空时回退 `"你是一个有用的 AI 助手。"`）。完整清单见 `docs/rust-engine.md`。
 
-> ⚠️ **改引擎语义（LLM 轮次 / 工具执行 / 暂停恢复 / 迭代验证 / 撤销）只需改 Rust**（`virlen-core`）；但**被 Rust 回调的 TS 部分**（工具执行器 / Gemini provider / 提示词组装 / 事件契约）仍须与 Rust 同语义（铁律 1）。
+> ⚠️ **改引擎语义（LLM 轮次 / 工具执行 / 暂停恢复 / 迭代验证 / 撤销）只需改 Rust**（`virlen-core`）；但**被 Rust 回调的 TS 部分**（Gemini provider / 提示词组装 / 事件契约）仍须与 Rust 同语义（铁律 1）。
 
 ### 5.2 工具系统——能力扩展的唯一入口
 
-- **注册制**：`toolRegistry.register(name, executor, label?)`；不写全局函数表。
-- **定义与执行器分离，且定义只有一份（机制 C）**：工具定义在 **Rust 侧权威源** `src-tauri/virlen-core/src/agent/tool_defs/definitions.json`（39 工具 × 三平台变体 `windows`/`macos`/`linux`，键名与 `std::env::consts::OS` 同词表）；前端只注册执行器 + UI 文案（`label` 走 i18n，**不进契约**）。读取一律 `await toolRegistry.listDefinitions()`（**异步**接口），返回「契约 ∩ 已注册执行器」。详见 `docs/rust-engine.md` §12。
+- **不再是注册制**：执行器全在 Rust（`agent/native_tools/*`），前端只注册 **UI 文案**（`toolRegistry.registerLabel(name, () => t('…'))`，唯一一处集中定义在 `src/infrastructure/tools/labels.ts`）。
+- **定义只有一份（机制 C）**：工具定义在 **Rust 侧权威源** `src-tauri/virlen-core/src/agent/tool_defs/definitions.json`（39 工具 × 三平台变体 `windows`/`macos`/`linux`，键名与 `std::env::consts::OS` 同词表）；**契约不含 `label`**（Rust 不翻译，进了契约会把英文界面顶成中文）。读取一律 `await toolRegistry.listDefinitions()`（**异步**接口），返回「契约全量 + 已注册的 label」。
+- **契约 ↔ 实现的一致性守卫在 Rust**：`native_tools/mod.rs` 的单测双向对账 `NATIVE_TOOL_NAMES` 与 `definitions.json`（含数量相等）。以前这条由前端 `toolRegistry.missingExecutorNames()` 兼职，执行器删除后跟着搬到了 Rust。
 - **会话工具白名单**：`session.allowedTools` 的三态语义（`undefined` = 全部 / `[]` = 一个都不给 / 名单 = 按名单、顺序仍以契约为准）只在 `src/domain/tools/allowed.ts::filterAllowedToolDefs` 实现一份 —— 引擎组装请求（`services/rust-engine.ts::resolveToolDefs`）与轨迹检查器的「工具」页（`components/trajectory/trajectory-tool-catalog.tsx`）共用，禁止另写一份过滤。
 - **13 大分类 / 39 个工具**（`src/domain/tools/category.ts` ↔ `src/infrastructure/tools/<分类>/`）：
 
@@ -118,7 +119,7 @@ Rust 只使用前端组装好的 `session.systemPrompt`（为空时回退 `"你�
 > 启动入口是 `securityStore.hydrate()`：表里**有**该键 → 读进内存快照；表里**没有** → 一次性迁移 localStorage 的历史副本进表。
 > 两条分支随后都**清掉** localStorage 的规则字段 —— 因此「删掉表里的行」= 真正清空规则（不会被迁回）。
 > - **Rust 引擎路径**（默认）在 `native_tools/execute/{execute_command,execute_script}.rs` 里**本地判定**（规则随 `NativeToolSecurity.sandbox_ignore_rules` 下发，零 IPC、零 IO）；
-> - **JS 执行器路径**在 `infrastructure/tools/execute/{execute-command,execute-script}.ts` 里定 `bypassSandbox`；
+> - （**TS 执行器已删除**，`bypassSandbox` 只在 Rust 侧决定）；
 > - **CLI** 没有前端，用 `security::load_sandbox_ignore_rules(&db.settings)` 读**同一个键**。
 > ⚠️ 原「内部交互 `sandbox_rule_check` 问 JS」已**删除**（它要求存在 JS 宿主，纯 Rust CLI 问不到，只能白等超时后按未命中）。
 > `js` 规则的输入是代码编辑器 `ui/components/code-editor/CodeEditor`（可编辑的精简版 Monaco，见 `monaco/setupMonaco.ts`：只有词法高亮，**无语言服务/无诊断**）；

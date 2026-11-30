@@ -20,6 +20,7 @@ import type { ImageContent, Message } from '@/types'
 import { imageDisplaySrc } from '@/domain/files/attachment-src'
 import { showImagePreview } from '@/ui/components/shared/ImagePreview'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /** 模型分析模式下工具结果 uiData 的形态（Rust `image_send::sent_ui_data`） */
 interface SentImageData {
@@ -163,7 +164,14 @@ class VisionAnalyzeMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // 路径不存在（`not_found`）/ 越权（`path_not_allowed`）/ 模型缺失（`models_missing`）…
+      // 都有 `errorKind`，不再贴一句以 `Error:` 开头的英文
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     // 模型分析模式：只给「真正发出去的那张图」+ 事实（那段给模型看的文本不再重复）
     const sent = sentImageData(props.message)

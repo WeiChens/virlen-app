@@ -4,11 +4,10 @@
 //! 历史里，工具执行器读不到）。本工具不保存状态：清单随 tool_result 的 `content`（给模型）+
 //! `uiData`（给 UI）一起落库。
 //!
-//! ⚠️ 与 TS `plan/todo-write.ts` 逐字对齐（铁律 1）：三条校验错误文本 / `content` / `uiData` 两侧
-//! 一致。错误一律走 `NativeToolOutcome::Error`（原文），不要用 `Err()`（会被前缀成 `error: …`）。
+//! 错误一律走 `NativeToolOutcome::Error`（原文），不要用 `Err()`（会被前缀成 `error: …`）。
 
 use crate::agent::native_tools::plan::common::{
-    check_todo_limit, compute_stats, render_todo_content, sanitize_todos, validate_todos,
+    MAX_TODOS, check_todo_limit, compute_stats, render_todo_content, sanitize_todos, validate_todos,
 };
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{json, Value};
@@ -18,11 +17,13 @@ pub(crate) async fn todo_write_tool(
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
     let raw = args.get("todos");
-    // 传了内容但不是数组 → 报错（`null` / 缺失等同「清空」，与 TS `args?.todos` 判定一致）
+    // 传了内容但不是数组 → 报错（`null` / 缺失等同「清空」）
     if let Some(v) = raw {
         if !v.is_null() && !v.is_array() {
-            return Ok(NativeToolOutcome::error(
+            // 失败也带 `type` / `errorKind`：界面按它本地化，不贴英文原句
+            return Ok(NativeToolOutcome::error_with_ui(
                 "Error: \"todos\" must be an array",
+                json!({ "type": "todo", "errorKind": "todos_not_array" }),
             ));
         }
     }
@@ -34,15 +35,24 @@ pub(crate) async fn todo_write_tool(
 
     // 数量超限直接报错（不静默截断：残缺清单会让模型做出错误决策）
     if let Some(err) = check_todo_limit(raw_count) {
-        return Ok(NativeToolOutcome::error(err));
+        return Ok(NativeToolOutcome::error_with_ui(
+            err,
+            json!({
+                "type": "todo",
+                "errorKind": "too_many_todos",
+                "count": raw_count,
+                "max": MAX_TODOS,
+            }),
+        ));
     }
 
     let empty = Value::Null;
     let todos = sanitize_todos(raw.unwrap_or(&empty));
     // 传了内容但全部无效（缺 content）→ 报错，避免模型以为写进去了
     if raw_count > 0 && todos.is_empty() {
-        return Ok(NativeToolOutcome::error(
+        return Ok(NativeToolOutcome::error_with_ui(
             "Error: no valid task in \"todos\" (content must not be empty)",
+            json!({ "type": "todo", "errorKind": "no_valid_task" }),
         ));
     }
 
@@ -166,7 +176,7 @@ mod tests {
         }
     }
 
-    /// 三条校验错误都必须走 Error（content = 原文），与 TS 侧抛出的 message 逐字一致
+    /// 三条校验错误都必须走 Error（content = 原文），模型拿到的是可直接纠正的英文原句
     #[tokio::test]
     async fn validation_errors_match_ts() {
         // 非数组

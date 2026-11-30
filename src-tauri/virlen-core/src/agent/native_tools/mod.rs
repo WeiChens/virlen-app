@@ -1,6 +1,5 @@
-//! 原生工具执行器 — 高价值工具在 Rust 侧直接执行（无需 JS 桥往返）
+//! 原生工具执行器 — 高价值工具在 Rust 侧直接执行
 //!
-//! 目录结构与 JS 侧工具注册表 `src/infrastructure/tools/` 一一对应：
 //! 一个工具一个文件，分类内公共函数下沉到 `<分类>/common.rs`。
 //!
 //! ```text
@@ -43,13 +42,13 @@
 //! │   ├── search_files_by_name.rs
 //! │   └── search_text_in_files.rs
 //! ├── plan/                  任务清单（1）
-//! │   ├── common.rs          清单归一化 / 统计 / 软校验 / 渲染（对齐 TS `domain/todo/state.ts`）
+//! │   ├── common.rs          清单归一化 / 统计 / 软校验 / 渲染（与 `domain/todo/state.ts` 同一套口径）
 //! │   └── todo_write.rs
 //! ├── system/                系统（2）
 //! │   ├── user_choice.rs     交互请求（无执行逻辑，仅经交互通道交给 UI）
 //! │   └── get_current_time.rs 当前时间（IANA 时区，chrono-tz）
 //! ├── chat/                  会话消息（2）
-//! │   ├── common.rs          文本格式化 / 输出上限 / 单会话字符预算（对齐 TS `tools/chat/common.ts`）
+//! │   ├── common.rs          文本格式化 / 输出上限 / 单会话字符预算
 //! │   ├── list_messages.rs   列出「已压缩区间」的消息时序
 //! │   └── read_messages.rs   按锚点读窗口内消息正文
 //! ├── mcp/                  MCP 资源（2）—— 服务器声明的可读数据（P3）
@@ -72,14 +71,19 @@
 //! │   ├── memory_recall.rs   取详情正文（无详情 → 如实回「摘要即全文」）
 //! │   └── memory_write.rs    写入记忆（`detail` 非空 → 详情落专用知识库）
 //! ├── web/                   网络（2）
-//! │   ├── common.rs          MAX_LENGTH / is_html / format_search_results（对齐 TS `tools/web/common.ts`）
+//! │   ├── common.rs          MAX_LENGTH / is_html / format_search_results
 //! │   ├── web_fetch.rs       抓 URL（reqwest + htmd；二进制拒绝 / 超时·取消 / 截断）
 //! │   └── web_search.rs      经已配置搜索源检索（tavily / bocha；直读 `app_settings`）
 //! ```
 //!
-//! **39 个工具全部有 Rust 原生实现**（不再有走 JS 桥的工具）。安全策略与前端
-//! `securityService.resolveSafePath` / `securityPort.isPathAllowed` 对齐；各工具的模型侧
-//! `content` / `uiData` 与 TS 回退路径逐字对齐（铁律 1）。
+//! **39 个工具全部是 Rust 原生实现 —— 这就是唯一实现**（不再有走 JS 桥的工具）。安全策略与前端
+//! `securityService.resolveSafePath` / `securityPort.isPathAllowed` 对齐。
+//!
+//! ⚠️ **每个工具的两种投影必须同源**（2026-10 起的纪律，原来的 TS 镜像已删除）：先算出完整的
+//! 领域数据，再从它分别投影出给模型的 `content`（固定英文、有 token 预算、带下一步该干什么的提示）
+//! 和给界面的 `ui_data`（语言无关、**会落进 `messages.ui_data` 长期保存**，所以要有界）。
+//! 只在一边出现的事实就是缺陷：文本里说「还有 N 行未显示」而 `ui_data` 没有 `remainingLines`，
+//! 界面就永远渲染不出这句话。
 
 mod chat;
 mod common;
@@ -90,6 +94,7 @@ mod knowledge_base;
 mod mcp;
 mod memory;
 pub(crate) mod plan;
+mod presenter;
 mod search;
 mod service;
 mod skill;
@@ -104,6 +109,9 @@ pub(crate) mod test_util;
 // 保持原有公开路径不变：crate::agent::native_tools::{is_path_allowed, resolve_safe_path}
 #[allow(unused_imports)]
 pub use common::{is_path_allowed, resolve_safe_path};
+// 工具结果的两套投影（`text` / `ui_data` 同源）：工具只产出数据，投影集中在 `ToolSpec::present`。
+// `fail`：不经 `Data` 层的失败出口（整体已一处组装的工具 / 早返的校验分支），`errorKind` 同样落地。
+pub(crate) use presenter::{fail, project, Presenter, ToolFailure, ToolOutcome, ToolSpec};
 // 文档解析（`parse_document` 工具）：组装入口导出给 GUI 命令 `cmd_parse_document` ——
 // 工具与命令必须走同一条链（含 `outTxtFile` 的落盘、默认预览长度与 `ocrImages` 三态语义），
 // 否则两条路径的版式 / 失败语义会静默分叉。
@@ -132,7 +140,7 @@ pub use user_shell::{
     list_terminals, read_terminal, resize_terminal, start_terminal, write_terminal, ConsoleDelta,
     ShellInfo, ShellKind, TerminalOutputHost,
 };
-// `SandboxBypass`：TS 引擎入口 `run_command_for_ts_engine` 的脱壳原因入参（跨 crate）。
+// `SandboxBypass`：GUI 命令入口 `run_command_for_ts_engine` 的脱壳原因入参（跨 crate）。
 pub use execute::SandboxBypass;
 // 「把图片交给模型」的注入队列（`role = vision_image`）：
 // - `drain_image_messages` —— `tool_executor` 在本轮工具结束后排空并落库；
@@ -156,13 +164,13 @@ use serde_json::Value;
 
 // ==================== 统一结果 ====================
 
-/// 原生工具结果 — 与 `BridgeToolResult` 对齐，便于下游统一处理
+/// 原生工具结果 — 引擎与 `tool_executor` 的唯一入口形状
 #[derive(Debug, Clone)]
 pub enum NativeToolOutcome {
     Value { content: String, ui_data: Option<Value> },
     Error { content: String, ui_data: Option<Value> },
     /// 原生工具要求用户交互（如 `user_choice`）—— 由 `tool_executor` 转成
-    /// `agent:user-interaction-request` 交给 UI（与 TS 引擎 `UserInteractionRequired` 同一通道）
+    /// `agent:user-interaction-request` 交给 UI（与前端 `UserInteractionRequired` 同一通道）
     Interaction { interaction_type: String, interaction_data: Value },
     /// 用户暂存交互 — 由 `execute_single_step` 转换为 `__SHELVED__` 暂停标记
     Shelved,
@@ -197,7 +205,7 @@ pub struct NativeToolCtx<'a> {
     pub bridge: &'a AgentBridgeState,
     pub security: &'a NativeToolSecurity,
     /// 会话持久化后端（消息查询工具用）。显式注入：Agent 引擎路径传入真实 `SessionRepo`；
-    /// TS 引擎路径与测试用 [`noop_repo`]（可用性 false）。
+    /// 测试 / 无库环境用 [`noop_repo`]（可用性 false）。
     pub repo: &'a dyn SessionRepo,
     /// 本 agent 启用的技能名（`session.skills`）—— 技能工具用它做过滤与授权判断。
     pub skills: Option<&'a [String]>,
@@ -206,11 +214,11 @@ pub struct NativeToolCtx<'a> {
     /// ⚠️ 引擎核心里 `tauri::` 命中数必须保持 0，宿主差异全收在 `HostEnv` 后端。
     pub host: &'a dyn HostEnv,
     /// 应用配置仓储（`app_settings` 表）—— 需要读配置的原生工具用。显式注入：GUI / CLI 用
-    /// 与会话库共连接的 `SqliteSettingsRepo`；TS 引擎路径与测试用 [`noop_settings`]（空表 →
+    /// 与会话库共连接的 `SqliteSettingsRepo`；测试用 [`noop_settings`]（空表 →
     /// 工具按「未配置」处理）。用途：`web_search` 读 `searchProviders` / `defaultSearchProviderId`。
     pub settings: &'a dyn SettingsRepo,
     /// 长期记忆仓储（`memories` 表）。与会话库共用同一把连接锁，写入天然互斥。
-    /// 回退路径（TS 引擎入口 / 无库环境）→ [`noop_memory`]：记忆工具如实回「本地存储不可用」。
+    /// 回退（无库环境）→ [`noop_memory`]：记忆工具如实回「本地存储不可用」。
     pub memory: &'a dyn MemoryRepo,
 }
 
@@ -222,7 +230,7 @@ pub fn noop_repo() -> &'static NoopSessionRepo {
     &REPO
 }
 
-/// 无持久化后端的 `SettingsRepo` 占位（TS 引擎路径与测试用）。`get_all()` 返回空表（不是 Err），
+/// 无持久化后端的 `SettingsRepo` 占位（测试用）。`get_all()` 返回空表（不是 Err），
 /// 依赖配置的工具因此得到「未配置」这种正常结论，而非误报工具失败。
 pub fn noop_settings() -> &'static NoopSettingsRepo {
     static SETTINGS: once_cell::sync::Lazy<NoopSettingsRepo> =
@@ -353,10 +361,10 @@ pub async fn execute_native_tool(
     }
 }
 
-/// 供 **TS 引擎路径** 执行命令（`docs/pty-research.md` §7 #14）：把执行下沉到原生运行器
-/// （沙盒优先 + ConPTY + 超时/取消/接管），经 `EventSink` 流式回传。
+/// 供 GUI / CLI 的「直接执行命令」入口（`commands/agent.rs`，`docs/pty-research.md` §7 #14）：把执行
+/// 下沉到原生运行器（沙盒优先 + ConPTY + 超时/取消/接管），经 `EventSink` 流式回传。
 ///
-/// 与 `execute_native_tool` 的**唯一区别**：**不做风险分类与审批**（那由 TS 侧负责），
+/// 与 `execute_native_tool` 的**唯一区别**：**不做风险分类与审批**（审批已由调用方在调用前完成），
 /// 本入口只执行一条已获批准的命令。`bypass` 用枚举而非两个 `bool`，避免非法组合。
 pub async fn run_command_for_ts_engine(
     sink: &dyn EventSink,
@@ -367,7 +375,7 @@ pub async fn run_command_for_ts_engine(
     timeout_secs: i64,
     bypass: execute::SandboxBypass,
 ) -> Result<NativeToolOutcome, String> {
-    // TS 引擎的「终止」走 `agent_kill_command`（运行中命令注册表），不依赖这个 token，
+    // GUI 的「终止」走 `agent_kill_command`（运行中命令注册表），不依赖这个 token，
     // 故用一个永不触发的 token（`run_command_native` 内部另有独立 kill 通道）。
     let cancel = CancellationToken::new();
     let bridge = AgentBridgeState::default();
@@ -380,8 +388,8 @@ pub async fn run_command_for_ts_engine(
         security,
         repo: noop_repo(),
         skills: None,
-        // TS 引擎路径不经过 AgentEngine，拿不到构造期注入的宿主；execute_command 也不用
-        // 宿主信息，故用进程级默认宿主。
+        // 本入口不经过 AgentEngine，拿不到构造期注入的宿主；execute_command 也不用宿主信息，
+        // 故用进程级默认宿主。
         host: crate::host::default_host().as_ref(),
         settings: crate::agent::native_tools::noop_settings(),
         memory: crate::agent::native_tools::noop_memory(),
@@ -484,16 +492,17 @@ mod tests {
         if !outside_str.starts_with(&dir.to_string_lossy().replace('\\', "/")) {
             let args = json!({ "path": outside_str, "content": "x" });
             let outcome = execute_native_tool(&ctx, "write_file", &args).await;
+            // 失败走 `Error` 通道（带 uiData），不是 `Err` —— 后者会把 uiData 整份丢掉
             assert!(
-                outcome.is_err(),
-                "write outside workspace should fail"
+                matches!(outcome, Ok(NativeToolOutcome::Error { .. })),
+                "write outside workspace should fail: {outcome:?}"
             );
         }
 
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// §7 #14：TS 引擎路径的执行入口必须复用原生运行器（沙盒 + PTY + uiData 标记）。
+    /// §7 #14：GUI 命令入口必须复用原生运行器（沙盒 + PTY + uiData 标记）。
     /// 这里用「裸跑」security 避开沙盒 ACL 的前置开销，只验证「结果形状」。
     #[tokio::test]
     async fn test_ts_engine_runner_shares_native_runner() {
@@ -515,7 +524,7 @@ mod tests {
             execute::SandboxBypass::None,
         )
         .await
-        .expect("TS 引擎执行入口不应报错");
+        .expect("命令执行入口不应报错");
 
         match outcome {
             NativeToolOutcome::Value { content, ui_data } => {

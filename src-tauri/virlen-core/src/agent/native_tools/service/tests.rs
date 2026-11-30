@@ -233,6 +233,8 @@ async fn wait_for_matches_streamed_output() {
     let content = content_of(got.clone());
     assert!(content.contains("matched"), "content: {content}");
     assert!(ui_of(&got)["waitMatched"].as_bool().unwrap());
+    // 文本里写着「等的是哪个串」，界面同样要看得到（否则只能显示一个孤零零的 true）
+    assert_eq!(ui_of(&got)["waitFor"], json!("ready on 3000"));
 
     registry::kill_session_services("s_wait");
 }
@@ -260,12 +262,29 @@ async fn services_are_isolated_per_session() {
     );
     assert!(list_b.contains("No background services"), "list_b: {list_b}");
 
-    let get_b = execute_native_tool(&ctx_b, "get_background_service", &json!({ "id": id })).await;
-    assert!(get_b.is_err(), "跨会话 get 应报错");
-    assert!(get_b.unwrap_err().contains("in this conversation"));
+    let get_b = execute_native_tool(&ctx_b, "get_background_service", &json!({ "id": id }))
+        .await
+        .expect("不应是调用级错误");
+    match &get_b {
+        NativeToolOutcome::Error { content, ui_data } => {
+            assert!(
+                content.contains("in this conversation"),
+                "content: {content}"
+            );
+            // 跨会话服务是**工具失败**（Error 通道 + `errorKind`），不是调用级 `Err`：
+            // 后者会把 uiData 整份丢掉，界面只能贴英文原句。
+            assert_eq!(ui_data.as_ref().unwrap()["errorKind"], json!("not_found"));
+        }
+        other => panic!("跨会话 get 应报失败，得到 {other:?}"),
+    }
 
-    let kill_b = execute_native_tool(&ctx_b, "kill_background_service", &json!({ "id": id })).await;
-    assert!(kill_b.is_err(), "跨会话 kill 应报错");
+    let kill_b = execute_native_tool(&ctx_b, "kill_background_service", &json!({ "id": id }))
+        .await
+        .expect("不应是调用级错误");
+    assert!(
+        matches!(kill_b, NativeToolOutcome::Error { .. }),
+        "跨会话 kill 应报失败，得到 {kill_b:?}"
+    );
 
     // A 会话：能看到、能杀
     let list_a = content_of(
@@ -329,9 +348,17 @@ async fn duplicate_running_name_is_rejected() {
         "start_background_service",
         &json!({ "name": "same", "cmd": CMD_LONG, "defaultWaitTime": 200 }),
     )
-    .await;
-    assert!(second.is_err(), "同名运行中服务应被拒");
-    assert!(second.unwrap_err().contains(&id), "报错应带上既有 id");
+    .await
+    .expect("不应是调用级错误");
+    match &second {
+        NativeToolOutcome::Error { content, ui_data } => {
+            let ui = ui_data.as_ref().expect("失败应带 uiData");
+            assert_eq!(ui["errorKind"], json!("name_conflict"));
+            assert_eq!(ui["existingId"], json!(id));
+            assert!(content.contains(&id), "报错应带上既有 id: {content}");
+        }
+        other => panic!("同名运行中服务应被拒，得到 {other:?}"),
+    }
 
     registry::kill_session_services("s_dup");
 }
@@ -356,21 +383,29 @@ async fn kill_session_services_stops_everything_in_that_session() {
 }
 
 #[tokio::test]
-async fn missing_params_are_rejected() {
+async fn missing_params_are_reported_as_tool_failures() {
     let env = TestEnv::new();
     let ctx = env.ctx_default("s_params", "tc_params");
-    assert!(execute_native_tool(&ctx, "start_background_service", &json!({ "cmd": "x" }))
-        .await
-        .is_err());
-    assert!(execute_native_tool(&ctx, "start_background_service", &json!({ "name": "x" }))
-        .await
-        .is_err());
-    assert!(execute_native_tool(&ctx, "get_background_service", &json!({}))
-        .await
-        .is_err());
-    assert!(execute_native_tool(&ctx, "kill_background_service", &json!({}))
-        .await
-        .is_err());
+    // 缺参是**工具级失败**（进 `Error` 通道 + `errorKind`），不再伪装成调用级 `Err`：
+    // 模型看到的文案不变，但界面拿得到 `errorKind` 与已解析出的上下文。
+    for (tool, args) in [
+        ("start_background_service", json!({ "cmd": "x" })),
+        ("start_background_service", json!({ "name": "x" })),
+        ("get_background_service", json!({})),
+        ("kill_background_service", json!({})),
+    ] {
+        let outcome = execute_native_tool(&ctx, tool, &args)
+            .await
+            .expect("不应是调用级错误");
+        match outcome {
+            NativeToolOutcome::Error { ui_data, .. } => assert_eq!(
+                ui_data.expect("失败应带 uiData")["errorKind"],
+                json!("invalid_argument"),
+                "{tool} {args}"
+            ),
+            other => panic!("{tool} {args} 应报失败，得到 {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -401,14 +436,23 @@ async fn sandbox_mode_is_reflected_in_result() {
     sec.sandbox_mode = "readonly".to_string();
     let ctx = env.ctx("s_sandbox", "tc_sandbox", &sec);
     // readonly 下申请脱壳 → 直接拒绝（与 execute_command 同一条红线）
-    let err = execute_native_tool(
+    let outcome = execute_native_tool(
         &ctx,
         "start_background_service",
         &json!({ "name": "x", "cmd": CMD_QUICK, "sandbox": "off" }),
     )
     .await
-    .unwrap_err();
-    assert!(err.contains("read-only mode"), "err: {err}");
+    .expect("不应是调用级错误");
+    match outcome {
+        NativeToolOutcome::Error { content, ui_data } => {
+            assert!(content.contains("read-only mode"), "content: {content}");
+            assert_eq!(
+                ui_data.expect("失败应带 uiData")["errorKind"],
+                json!("sandbox_readonly")
+            );
+        }
+        other => panic!("只读沙盒下申请脱壳应被拒，得到 {other:?}"),
+    }
 }
 
 /// 前端「终止」按钮（`agent_kill_command` 走的注册表）在等待窗口内必须能杀掉服务。

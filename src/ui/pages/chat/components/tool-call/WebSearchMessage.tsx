@@ -7,6 +7,7 @@
  */
 import { t, tpl } from '@/ui/i18n'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { sidePanelUrlOf } from '@/ui/pages/chat/components/message/markdown-link'
 import { openUrlInSidePanelBrowser } from '@/services/browser-open-service'
@@ -67,7 +68,13 @@ class WebSearchMessage implements IToolCallMessage {
 
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      // 无搜索源 / 缺参数等失败：按 `errorKind` 本地化（原来一律贴英文原文）
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     try {
       const uiData = props.message?.uiData as

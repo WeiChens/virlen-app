@@ -447,7 +447,6 @@ pub fn run() {
             // 上下文压缩 / 标题生成（与 CLI 共用 core）
             commands::agent::cmd_compress_context,
             commands::agent::cmd_generate_title,
-            commands::agent::agent_tool_response,
             commands::agent::agent_user_interaction_response,
             commands::agent::agent_round_boundary_response,
             commands::agent::agent_provider_stream_event,

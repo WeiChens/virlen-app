@@ -45,20 +45,18 @@ export type ToolParameterProperty = ToolParameterPropertyLike<ResolvableString>
 /** 对外参数属性：description 保证为字符串。 */
 export type ResolvedToolParameterProperty = ToolParameterPropertyLike<string>
 
-export type ToolExecutor = (
-  args: Record<string, any>,
-  ctx: ToolContext,
-) => Promise<ToolExecutorResponse>
+/**
+ * 一次工具调用的应答（引擎 ↔ 工具层）。三种归宿：纯文本、需要用户交互、结构化结果。
+ *
+ * 执行全部在 Rust 侧（`agent/native_tools/*`），前端只有「用户交互」这一条回路 —— 用户的回答
+ * （`user_choice` / 授权）也是以这个形状回到引擎。故 `ToolResult.content` 的消费方是引擎与消息流，
+ * 不是某个执行器。
+ */
 export type ToolExecutorResponse = string | UserInteractionRequired | ToolResult
-export interface ToolContext {
-  sessionId: string
-  toolCallId: string
-  abortSignal: AbortSignal
-  write: (chunk: string) => void
-  skills?: string[]
-}
 export interface ToolResult {
+  /** 模型侧文本（固定英文，与 Rust 同形） */
   content: string
+  /** 界面侧结构化数据（语言无关；成功与失败同一套语义） */
   uiData?: Record<string, any>
 }
 
@@ -86,16 +84,4 @@ export class ToolError extends Error {
     this.name = 'ToolError'
     this.uiData = uiData
   }
-}
-/** 注册中心内部保存的形态（机制 C：**只存执行器**，定义来自权威源）。 */
-export interface RegisteredExecutor {
-  name: string
-  /** UI 文案（i18n）。**不进契约**：Rust 不翻译，契约里存了会把英文界面顶成中文 */
-  label?: string
-  executor: ToolExecutor
-}
-/** 已注册的工具（定义来自权威源，执行器来自注册）：`get` / `listAll` 的返回值 */
-export interface ResolvedRegisteredTool {
-  definition: ResolvedToolDefinition
-  executor: ToolExecutor
 }

@@ -2,6 +2,7 @@ import { t, tpl } from '@/ui/i18n'
 import { toShortPath } from '@/utils/common'
 import { chatState, sessionStore, settingsState } from '@/ui/store'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { FailureBody } from './failure-text'
 
 /**
  * 把 mkdir 的结构化结果按界面语言渲染。
@@ -76,7 +77,12 @@ class MkdirMessage implements IToolCallMessage {
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
     if (props.message?.isError) {
-      return <div className="error">{props.message.content as string}</div>
+      return (
+        <FailureBody
+          ui={props.message.uiData}
+          content={props.message.content}
+        />
+      )
     }
     const ui = props.message?.uiData as any
     // 有结构化结果 → UI 侧本地化渲染；旧数据无 uiData → 回退模型侧文本

@@ -4,20 +4,20 @@ use crate::agent::event_sink::EventSink;
 use crate::agent::types::Goal;
 use serde_json::{json, Value};
 
-/// 自动回执事件收集器 — 收到 tool-request 立即用固定结果回复
+/// 自动回执事件收集器 — 收到用户交互请求立即用固定结果回复
+///
+/// （工具执行不再走桥：39 个工具全在 Rust 原生路径，没有 `agent:tool-request` 可接）
 struct AutoRespondSink {
     bridge: Arc<AgentBridgeState>,
     events: std::sync::Mutex<Vec<(String, Value)>>,
-    response: Value,
     interaction_response: Value,
 }
 
 impl AutoRespondSink {
-    fn new(bridge: Arc<AgentBridgeState>, response: Value) -> Self {
+    fn new(bridge: Arc<AgentBridgeState>, _response: Value) -> Self {
         Self {
             bridge,
             events: std::sync::Mutex::new(Vec::new()),
-            response,
             interaction_response: json!({ "__kind": "value", "value": "ok" }),
         }
     }
@@ -31,19 +31,7 @@ impl EventSink for AutoRespondSink {
             .push(("event".into(), serde_json::to_value(event).unwrap()));
     }
     fn emit_raw(&self, event_name: &str, payload: Value) {
-        if event_name == "agent:tool-request" {
-            let rid = payload["requestId"].as_str().unwrap_or("").to_string();
-            let bridge = self.bridge.clone();
-            let resp = self.response.clone();
-            tokio::spawn(async move {
-                crate::agent::bridge::handle_tool_response(
-                    &bridge,
-                    &rid,
-                    resp,
-                )
-                .await;
-            });
-        } else if event_name == "agent:user-interaction-request" {
+        if event_name == "agent:user-interaction-request" {
             let rid = payload["requestId"].as_str().unwrap_or("").to_string();
             let bridge = self.bridge.clone();
             let resp = self.interaction_response.clone();

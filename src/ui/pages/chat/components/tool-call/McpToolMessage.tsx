@@ -12,6 +12,7 @@
 import { t, tpl } from '@/ui/i18n'
 import { mcpToolServer } from '@/domain/mcp/naming'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
+import { failureReason, FailureBody } from './failure-text'
 
 /** 一行摘要最多显示多少字符（完整内容在展开视图里） */
 const SHORT_TEXT_CHARS = 80
@@ -82,6 +83,9 @@ class McpToolMessage implements IToolCallMessage {
         return raw.length > SHORT_TEXT_CHARS ? `${raw.slice(0, SHORT_TEXT_CHARS)}…` : raw
       }
       if (props.message.isError) {
+        // 折叠行：`errorKind` 能分就本地化，否则退回原文首个非空行
+        const reason = failureReason(props.message.uiData)
+        if (reason) return reason
         const content = String(props.message.content ?? '')
         const line = content.split('\n').find((l) => l.trim())?.trim() ?? ''
         return line.length > SHORT_TEXT_CHARS ? `${line.slice(0, SHORT_TEXT_CHARS)}…` : line
@@ -104,7 +108,7 @@ class McpToolMessage implements IToolCallMessage {
   getExpandView(props: ToolMessageProps): React.ReactNode {
     const content = String(props.message?.content ?? '')
     if (props.message?.isError) {
-      return <div className="error">{content}</div>
+      return <FailureBody ui={props.message.uiData} content={content} />
     }
     const blocks = blocksOf(props.message?.uiData)
     // 没有结构化块（宿主 / 旧会话）：退回与下发给模型的文本同构的纯文本

@@ -21,7 +21,7 @@ pub struct ParsedDocumentResult {
     pub ok: bool,
 }
 
-/// 解析一份或多份文档（TS 回退路径 / 浏览器 dev；默认引擎走原生工具）。
+/// 解析一份或多份文档（前端附件面板 / 工具外的手动解析；工具本身走原生实现）。
 /// 参数即前端 `invoke` 的载荷字段，合结构体会同时改前端调用形状。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]

@@ -2,6 +2,9 @@
 //!
 //! 会话隔离的直接体现：只列 `ctx.session_id` 名下的服务（其它会话的一个都不出现）。
 //! 无审批（只读自己的资源）。
+//!
+//! 没有失败分支：文本与 `ui_data` 都从 `base_ui`（同一条目快照）投影 —— 状态 / 退出码 / pid /
+//! 运行时长 / 未读字数两边是同一批数字。新增字段时改 `common::base_ui`，不要在这里另算一份。
 
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{json, Value};

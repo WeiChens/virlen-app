@@ -6,7 +6,9 @@
 //!
 //! 三层分工（改任何一层都别把另外两层的内容搬过来）：
 //! 1. **解析**：`crate::doc_parse`（唯一实现，知识库导入 PDF 也走它）；
-//! 2. **组装**：[`parse_targets`] —— 模型侧文本 + `uiData`，工具与 Tauri 命令**同一条链**；
+//! 2. **组装**：[`parse_targets`] —— 模型侧文本 + `uiData` 在**同一处**产出（工具与 Tauri 命令共用
+//!    同一条链，不可能一边有一个字段、另一边没有）；
+//!    同一条链，不可能一边有一个字段、另一边没有）；
 //! 3. **安全 + 参数**：工具走 [`resolve_safe_path`]（黑名单 > 白名单 > 工作目录）；
 //!    GUI 命令的安全性由前端 `securityService` 先做完（与 `read_file_with_hash` 同一种约定）。
 //!
@@ -57,8 +59,7 @@ pub const OUT_FILE_PREVIEW_CHARS: usize = 2_000;
 
 /// 默认预览长度：要落盘 → [`OUT_FILE_PREVIEW_CHARS`]，否则 → [`doc_parse::DEFAULT_MAX_CHARS`]
 ///
-/// ⚠️ 工具与 GUI 命令都必须用它兜底：两边各写一个默认值 = 同一句调用在引擎路径与回退路径下
-/// 返回的长度不同（铁律 1）。
+/// ⚠️ 工具与 GUI 命令都必须用它兜底：两边各写一个默认值 → 同一份文档在两条入口下返回的长度不同。
 pub fn default_max_chars(out_txt_file: Option<&str>) -> usize {
     if out_txt_file.is_some() {
         OUT_FILE_PREVIEW_CHARS
@@ -401,7 +402,10 @@ pub(crate) async fn parse_document_tool(
     let targets: Vec<ParseTarget> = if paths.is_empty() {
         let path = arg_str(args, "path").unwrap_or_default();
         if path.is_empty() {
-            return Err("Missing required parameter: \"path\" or \"paths\"".to_string());
+            // 走 Error 通道而不是 `Err`：后者会被引擎前缀成 `error: `，且 uiData 全丢
+            return Ok(NativeToolOutcome::error(
+                "Missing required parameter: \"path\" or \"paths\"",
+            ));
         }
         vec![resolve_target(ctx, &path)]
     } else {

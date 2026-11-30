@@ -4,13 +4,13 @@
 
 use crate::agent::bridge::BridgeInteractionResult;
 use crate::agent::native_tools::common::{arg_i64, arg_str};
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
 use super::common::{
     apply_rule_clearance, match_sandbox_ignore_rule, classify_command, command_decision,
     permission_for_risk, permission_label, pty_available, resolve_decision, risk_info,
-    run_command_native, sandbox_mode, with_bypass_hint, with_rule_hint, PermissionDecision,
+    run_command_or_fail, sandbox_mode, with_bypass_hint, with_rule_hint, PermissionDecision,
     SandboxBypass, SandboxMode, PERM_SANDBOX_COMMAND,
 };
 
@@ -21,7 +21,10 @@ pub(crate) async fn execute_command_tool(
 ) -> Result<NativeToolOutcome, String> {
     let cmd_str = arg_str(args, "command").unwrap_or_default();
     if cmd_str.trim().is_empty() {
-        return Err("Missing required parameter: \"command\"".to_string());
+        return Ok(fail(ToolFailure::new(
+            "invalid_argument",
+            "Missing required parameter: \"command\"",
+        )));
     }
     let mut timeout = arg_i64(args, "timeout").unwrap_or(30);
     if timeout < 0 {
@@ -42,10 +45,13 @@ pub(crate) async fn execute_command_tool(
         "off" | "none"
     );
     if ai_requested_bypass && sandbox_mode(ctx) == SandboxMode::Readonly {
-        return Err(
-            "The sandbox is in read-only mode, so bypassing it to run a command is not allowed; switch the sandbox mode in settings first (or use a regular terminal)"
-                .to_string(),
-        );
+        return Ok(fail(
+            ToolFailure::new(
+                "sandbox_readonly",
+                "The sandbox is in read-only mode, so bypassing it to run a command is not allowed; switch the sandbox mode in settings first (or use a regular terminal)",
+            )
+            .with_ui(json!({ "command": cmd_str })),
+        ));
     }
 
     // confirm:"terminal" → 终端内确认（Step 2 ①）。仅在伪控制台可用时走终端呈现，否则前端回落弹窗。
@@ -121,11 +127,13 @@ pub(crate) async fn execute_command_tool(
         } else {
             perm
         };
-        // 只报**权限 name**（稳定 key，与设置页一一对应）：语言无关，
-        // 且与 TS 执行器（`tools/execute/execute-command.ts`）逐字对齐（铁律 1）。
-        return Err(format!(
-            "Operation denied by the permission settings: {}",
-            denied
+        // 只报**权限 name**（稳定 key，与设置页一一对应）：语言无关，UI 据此本地化。
+        return Ok(fail(
+            ToolFailure::new(
+                "permission_denied",
+                format!("Operation denied by the permission settings: {}", denied),
+            )
+            .with_ui(json!({ "command": cmd_str, "permission": denied })),
         ));
     }
 
@@ -176,11 +184,21 @@ pub(crate) async fn execute_command_tool(
             }
         }
 
-        let payload = ctx
+        // ⚠️ 这里原来写的是 `format!("error: {}", e)`，再经 `tool_executor` 又包一层
+        // → 模型看到「error: error: …」。失败原因原样交给 `ToolFailure`，前缀由渠道统一。
+        let payload = match ctx
             .bridge
             .request_user_interaction(ctx.sink, ctx.session_id, "confirm_command_native", data, ctx.cancel)
             .await
-            .map_err(|e| format!("error: {}", e))?;
+        {
+            Ok(payload) => payload,
+            Err(e) => {
+                return Ok(fail(
+                    ToolFailure::new("interaction_failed", e)
+                        .with_ui(json!({ "command": cmd_str })),
+                ))
+            }
+        };
 
         match BridgeInteractionResult::parse(&payload) {
             BridgeInteractionResult::Value { content, .. } => {
@@ -206,11 +224,21 @@ pub(crate) async fn execute_command_tool(
                             json!({ "tool_name": "execute_command", "risk": risk, "status": "approved" }),
                         );
                     }
-                    return run_command_native(ctx, &exec_cmd, timeout, bypass).await;
+                    return Ok(run_command_or_fail(
+                        ctx,
+                        &exec_cmd,
+                        timeout,
+                        bypass,
+                        json!({ "command": exec_cmd }),
+                    )
+                    .await);
                 }
                 // 用户没有放行（既非「批准」也不是「允许」）→ 命令一行都没跑，
                 // 必须按失败回报：否则 tool 消息 is_error=false，工具卡片显示成绿色「成功」。
-                Ok(NativeToolOutcome::error(content))
+                Ok(fail(
+                    ToolFailure::new("denied", content)
+                        .with_ui(json!({ "command": cmd_str })),
+                ))
             }
             BridgeInteractionResult::Error { content, ui_data } => {
                 Ok(NativeToolOutcome::Error { content, ui_data })
@@ -218,14 +246,20 @@ pub(crate) async fn execute_command_tool(
             BridgeInteractionResult::Shelved => Ok(NativeToolOutcome::Shelved),
             // 用户拒绝授权 / Esc 取消 / **本次运行被取消**（用户在等待期间点了「停止」，见
             // `bridge::request_user_interaction` 的取消分支）→ 未执行任何命令。
-            // ⚠️ 同样走 Error 通道（status=failed），与 JS 桥路径（`tool_executor.rs::handle_user_interaction`）
-            // 和前端回退路径保持一致 —— 避免「拒绝授权」被渲染成绿色成功。
+            // ⚠️ 同样走 Error 通道（status=failed）—— 避免「拒绝授权」被 UI 渲染成绿色成功。
             BridgeInteractionResult::Cancelled => {
-                Ok(NativeToolOutcome::error("[User cancelled]"))
+                Ok(fail(ToolFailure::new("cancelled", "[User cancelled]")))
             }
         }
     } else {
-        run_command_native(ctx, &cmd_str, timeout, bypass).await
+        Ok(run_command_or_fail(
+            ctx,
+            &cmd_str,
+            timeout,
+            bypass,
+            json!({ "command": cmd_str }),
+        )
+        .await)
     }
 }
 

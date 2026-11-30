@@ -5,7 +5,7 @@
 //! 对已结束的服务是幂等的：不杀，只把现状 + 未读输出回给模型。
 //! 会话隔离：只在本会话内按 id 查。无审批（回收自己的资源）。
 
-use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
+use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
 use super::common::{
@@ -19,14 +19,30 @@ pub(crate) async fn kill_background_service_tool(
     ctx: &NativeToolCtx<'_>,
     args: &Value,
 ) -> Result<NativeToolOutcome, String> {
-    let id = arg_trimmed(args, "id")
-        .ok_or_else(|| "Missing required parameter: \"id\"".to_string())?;
-    let entry = registry::get(ctx.session_id, &id).ok_or_else(|| {
-        format!(
-            "No background service with id \"{id}\" in this conversation. \
-             Use list_background_services to see the ids that exist here."
-        )
-    })?;
+    let id = match arg_trimmed(args, "id") {
+        Some(id) => id,
+        None => {
+            return Ok(fail(ToolFailure::new(
+                "invalid_argument",
+                "Missing required parameter: \"id\"",
+            )))
+        }
+    };
+    let entry = match registry::get(ctx.session_id, &id) {
+        Some(entry) => entry,
+        None => {
+            return Ok(fail(
+                ToolFailure::new(
+                    "not_found",
+                    format!(
+                        "No background service with id \"{id}\" in this conversation. \
+                         Use list_background_services to see the ids that exist here."
+                    ),
+                )
+                .with_ui(json!({ "id": id })),
+            ))
+        }
+    };
 
     let (state_before, _, _) = entry.snapshot();
     let mut waited = false;
@@ -92,6 +108,8 @@ pub(crate) async fn kill_background_service_tool(
         map.insert("mode".into(), Value::String(read_mode_name(&mode).into()));
         map.insert("unreadChars".into(), Value::Number(entry.unread().into()));
         map.insert("killConfirmed".into(), Value::Bool(waited));
+        // 文本里的「更早的输出已被丢弃」界面也要能拿到
+        map.insert("dropped".into(), Value::Bool(dropped));
     }
     // 已确认退出 → 条目没必要再占会话名额（收尾输出已经随本次结果交给模型）。
     // ⚠️ 只在「本次真的杀了且已确认」时清；「发给信号但没等到」还得留着让模型复查。
