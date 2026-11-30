@@ -11,9 +11,28 @@
  */
 import { getSessionTrace, trackError } from '@/utils/telemetry'
 import { transformApiError } from './common'
+import { MSG_SESSION_BUSY } from './busy'
+import type { ChatServiceEvents } from './types'
 
 /** 错误产生点（进埋点 `props.source`） */
 export type ChatErrorSource = 'engine' | 'invoke' | 'guard' | 'resume' | 'goal'
+
+/**
+ * 「会话忙」这类**瞬时拒绝**的唯一出口：只上报埋点 + 交给 `onRejection`（界面给 toast）。
+ *
+ * ⚠️ 与 `reportChatError` 的分界不是「严重程度」，而是**要不要留住**：错误条会被写进
+ * `sessionRuntime.error`，而它跨会话长期留存、切回会话时由 `handleSelectSession` 复原 ——
+ * 把「你重复点了一下」放进去，就会在早已空闲的会话上弹「该会话正在回复中」。
+ */
+export function rejectSessionBusy(
+  sessionId: string,
+  events: ChatServiceEvents | undefined,
+  source: ChatErrorSource,
+  props: Record<string, any> = {},
+): void {
+  const message = reportChatError(sessionId, MSG_SESSION_BUSY, source, { props })
+  events?.onRejection?.(sessionId, message)
+}
 
 /**
  * 上报一条用户可见的错误，返回**应当展示的文案**（调用方据此 `events.onError(...)`）。

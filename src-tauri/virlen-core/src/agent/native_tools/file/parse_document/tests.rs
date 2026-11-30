@@ -85,8 +85,8 @@ async fn parses_a_csv_with_header_and_ui_data() {
 
     let outcome = run(dir.to_str().unwrap(), json!({ "path": "数据.csv" })).await;
     let content = content_of(&outcome);
-    assert!(content.contains("📄"), "头部要有路径：{content}");
-    assert!(content.contains("🔢 csv"), "头部要标格式：{content}");
+    assert!(content.contains("File: "), "头部要有路径：{content}");
+    assert!(content.contains("csv · "), "头部要标格式：{content}");
     assert!(content.contains("姓名,年龄"), "正文要在：{content}");
     assert!(matches!(outcome, NativeToolOutcome::Value { .. }));
 
@@ -128,7 +128,7 @@ async fn parses_a_legacy_doc_file() {
         content.contains("This is a simple file created with Word 97"),
         "{content}"
     );
-    assert!(content.contains("🔢 doc"), "头部要标格式：{content}");
+    assert!(content.contains("doc · "), "头部要标格式：{content}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -278,7 +278,7 @@ async fn out_txt_file_saves_the_full_text_and_only_previews() {
     )
     .await;
     let content = content_of(&outcome);
-    assert!(content.contains("💾 Full text saved to"), "{content}");
+    assert!(content.contains("Full text saved to"), "{content}");
     assert!(
         content.contains("Use offset=2000 to read more"),
         "默认预览应为 2000 字：{content}"
@@ -551,8 +551,8 @@ fn ocr_facts_reach_both_the_model_text_and_the_ui_data() {
     let opts = ParseOptions::default();
 
     let rendered = render_block("C:/ws/scan.pdf", 1024, &opts, &doc);
-    assert!(rendered.contains("🔢 pdf · 1.0 KB · 40 chars · ocr: 2 image(s)"), "{rendered}");
-    assert!(rendered.contains("💡 no text layer"), "{rendered}");
+    assert!(rendered.contains("pdf · 1.0 KB · 40 chars · ocr: 2 image(s)"), "{rendered}");
+    assert!(rendered.contains("Note: no text layer"), "{rendered}");
 
     let ui = ui_data("C:/ws/scan.pdf", 1024, &opts, &doc);
     assert_eq!(ui.pointer("/ocr/images"), Some(&json!(2)));

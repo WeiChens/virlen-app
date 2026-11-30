@@ -223,7 +223,7 @@ mod tests {
         .await;
         match outcome {
             NativeToolOutcome::Value { content, ui_data } => {
-                assert!(content.contains("⚠️ 2 items are in_progress"));
+                assert!(content.contains("Note: 2 items are in_progress"));
                 let ui = ui_data.unwrap();
                 // 数据未被静默篡改
                 assert_eq!(ui["stats"]["inProgress"], 2);

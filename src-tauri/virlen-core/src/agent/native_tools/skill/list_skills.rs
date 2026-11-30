@@ -52,7 +52,7 @@ pub(crate) async fn list_skills_tool(
 
     let mut lines: Vec<String> = vec![format!("Enabled skills ({})", skills.len()), String::new()];
     for s in &skills {
-        lines.push(format!("  📌 **{}**", s.name));
+        lines.push(format!("  - **{}**", s.name));
         if !s.description.is_empty() {
             lines.push(format!("     {}", s.description));
         }
@@ -66,7 +66,7 @@ pub(crate) async fn list_skills_tool(
         }
         lines.push(String::new());
     }
-    lines.push("💡 Use `read_skill_source` to inspect a skill's source code.".to_string());
+    lines.push("Tip: use `read_skill_source` to inspect a skill's source code.".to_string());
 
     Ok(NativeToolOutcome::Value {
         content: lines.join("\n"),
@@ -171,9 +171,9 @@ mod tests {
 
         let text = content_of(&outcome);
         assert!(text.starts_with("Enabled skills (2)\n\n"));
-        assert!(text.contains("  📌 **alpha**\n     A 描述\n     Version: 1.0.0\n     Tags: x, y\n"));
+        assert!(text.contains("  - **alpha**\n     A 描述\n     Version: 1.0.0\n     Tags: x, y\n"));
         assert!(text.contains(
-            "  📌 **beta-tool**\n     B 描述\n\n💡 Use `read_skill_source` to inspect a skill's source code."
+            "  - **beta-tool**\n     B 描述\n\nTip: use `read_skill_source` to inspect a skill's source code."
         ));
 
         let ui = ui_of(&outcome);

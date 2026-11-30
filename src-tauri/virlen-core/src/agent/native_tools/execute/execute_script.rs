@@ -408,7 +408,7 @@ async fn delete_script_file(full_path: &str) -> ScriptDeleteNote {
     let p = full_path.to_string();
     match tokio::task::spawn_blocking(move || trash::delete(&p)).await {
         Ok(Ok(_)) => ScriptDeleteNote {
-            text: format!("🗑️ Script file deleted: {}", full_path),
+            text: format!("Script file deleted: {}", full_path),
             kind: "deleted",
             path: full_path.to_string(),
             error: None,
@@ -422,7 +422,7 @@ async fn delete_script_file(full_path: &str) -> ScriptDeleteNote {
 fn script_delete_failure(full_path: &str, error: String) -> ScriptDeleteNote {
     ScriptDeleteNote {
         text: format!(
-            "⚠️ Failed to delete the script file: {} — {}",
+            "Failed to delete the script file: {} — {}",
             full_path, error
         ),
         kind: "delete_failed",
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(note.kind, "delete_failed");
         assert_eq!(
             note.text,
-            "⚠️ Failed to delete the script file: C:/ws/run.js — boom"
+            "Failed to delete the script file: C:/ws/run.js — boom"
         );
         assert_eq!(note.error.as_deref(), Some("boom"));
         assert_eq!(note.path, "C:/ws/run.js");

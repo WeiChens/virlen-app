@@ -60,6 +60,12 @@ pnpm cli agent add               # 交互式配一个 Agent（逐步录入；需
    - `ui_data`：给界面的结构化数据（语言无关，**会落进 `messages.ui_data` 长期保存** → 只放界面要渲染的字段，全量明细走 id 回查或实时输出缓存）。
    ⚠️ 两边都不能是「随手拼」的：文本里有、`uiData` 里没有的事实（如「还有 N 行未显示」）界面就渲染不出来；反之亦然。**投影只写一次**：在 `presenter.rs` 里声明 `ToolSpec`（`Data` + `present`），工具只产出 `ToolOutcome`，由 `project` 落地 —— 不要在 `execute` 里拼文案，也不要在两个投影里各算一次统计。
 
+   ⚠️ **模型侧文本不放装饰 emoji**（2026-10 已全部清掉）：仓库自带的 DeepSeek 分词器（`src-tauri/resources/deepseek_tokenizer`）里 `📄` / `🗑️` / `⚠️` / `✅` / `→` **一个都不在 vocab，也没有任何 merge 含它们** → 只能按 UTF-8 字节切：`📄`=4 token、`🗑️`=7、`⚠️`=6、`→`=3。一个 `📄 ` 前缀就顶两个 `File: `，而 `search_text_in_files` 是**每命中一行一个**（50 条 = 200 tokens 纯装饰）。所以 `text` 只用 `Label: 值` 纯文本：`File:` / `Lines:` / `hash10:` / `Showing:` / `Tip:` / `Note:` / `Failed to …`；**图标由界面自己加**（`uiData` 里已有同一份事实）。
+   ⚠️ 旧消息已在库里（当时正文是中文 + emoji）：**界面侧的回退解析必须两代都认**，见 `tool-call/ReadSkillSourceMessage.tsx` 的 `TREE_MARKS` / `PATH_PATTERNS`。
+
+   ⚠️ **模型侧目录树不用框线字符，只用 2 空格缩进**（2026-10 已改）：`├──` / `└──` / `│` 与「换成 ASCII 的 `|-- ` / `` `-- `` / `|`」**一样贵** —— 用仓库自带分词器实测真实目录（259 项 → 600 项外推）：框线树与 ASCII 树都是 **~6584 token**，纯缩进 **~3625 token**（省 45%）。原因：`├` 的 UTF-8 字节序列在 merges 里会合成单个 token，而 `|   ` 这种前缀本身就要 3 个 —— 换字符等于没动，只能**删掉连接符**。所以 `text` 是 `root` 一行 + `2 空格/层` 缩进 + 目录尾随 `/`；「谁是最后一个子项」这种信息模型用不到。
+   ✅ **界面不受影响**：`uiData.nodes` 是不带任何连接符的结构化树，`ListFilesMessage.tsx` 自己画框线树（不进上下文，随便好看）；`read_skill_source` 的 `uiData.tree` 只被界面当 `<pre>` 原样展示，不解析连接符 —— 历史消息里的框线树不会退化。
+
    ```rust
    // 一个工具 = 一份数据 + 一套投影（native_tools/presenter.rs）
    struct ReadFile;

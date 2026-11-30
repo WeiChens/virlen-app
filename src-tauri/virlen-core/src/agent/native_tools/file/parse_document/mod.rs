@@ -113,11 +113,11 @@ impl OutFile {
                 char_count,
                 byte_size,
             } => format!(
-                "💾 Full text saved to {path} ({char_count} chars · {})",
+                "Full text saved to {path} ({char_count} chars · {})",
                 format_size(*byte_size)
             ),
             Self::Failed { path, message } => {
-                format!("⚠️ Failed to write full text to {path} — {message}")
+                format!("Failed to write full text to {path} — {message}")
             }
         }
     }
@@ -245,7 +245,7 @@ pub async fn parse_targets(
     }
     if !errors.is_empty() {
         parts.push(format!(
-            "\n\n⚠️ Failed to parse {} file(s):\n{}",
+            "\n\nFailed to parse {} file(s):\n{}",
             errors.len(),
             errors
                 .iter()
@@ -453,22 +453,22 @@ fn render_block(full_path: &str, byte_size: u64, opts: &ParseOptions, doc: &DocT
         _ => String::new(),
     };
     let mut header = vec![
-        format!("📄 {full_path}"),
+        format!("File: {full_path}"),
         format!(
-            "🔢 {} · {} · {} chars{sheet_part}{ocr_part}",
+            "{} · {} · {} chars{sheet_part}{ocr_part}",
             doc.kind,
             format_size(byte_size as usize),
             doc.char_count,
         ),
     ];
     if let Some(note) = &doc.note {
-        header.push(format!("💡 {note}"));
+        header.push(format!("Note: {note}"));
     }
     if doc.truncated {
         let shown_end = opts.offset + doc.text.chars().count();
         let remaining = doc.char_count.saturating_sub(shown_end);
         header.push(format!(
-            "💡 Tip: content truncated, {remaining} chars remaining. Use offset={} to read more",
+            "Tip: content truncated, {remaining} chars remaining. Use offset={} to read more",
             doc.next_offset.unwrap_or(shown_end)
         ));
     }

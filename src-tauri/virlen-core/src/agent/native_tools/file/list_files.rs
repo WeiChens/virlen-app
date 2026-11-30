@@ -74,14 +74,25 @@ fn count_nodes(nodes: &[TreeNode]) -> usize {
 }
 
 /// 树 → 树形文本行（`budget` 与两个投影共用同一个剩余额度）
-fn render_tree(nodes: &[TreeNode], prefix: &str, lines: &mut Vec<String>, budget: &mut usize) {
-    for (i, node) in nodes.iter().enumerate() {
+///
+/// ⚠️ **模型侧不用框线字符**（`├──` / `└──` / `│`），只用 **2 空格缩进**。用仓库自带的
+/// DeepSeek 分词器实测（真实目录 259 项 → 600 项外推）：
+///
+/// | 写法 | token / 600 行 |
+/// |---|---|
+/// | 现在（2 空格缩进） | ~3625 |
+/// | 框线树 `├──` / `└──` / `│` | ~6584 |
+/// | 「换成 ASCII 树」`|--` / `` `-- `` / `|` | ~6584（**一分不省**） |
+///
+/// 「换 ASCII 更省」是错觉：`├` 的 UTF-8 字节序列在 merges 里能合成单个 token，而 `|   ` 这种
+/// 前缀本身就要 3 个 token —— 换字符等于没动。真正省 token 的是**删掉连接符**：层级靠缩进
+/// 表达（目录/文件靠尾随 `/` 区分），而「谁是最后一个子项」这种信息模型用不到。
+/// 界面侧另行渲染：`ListFilesMessage.tsx` 从 `uiData.nodes` 自己画框线树（不进上下文，随便好看）。
+fn render_tree(nodes: &[TreeNode], indent: &str, lines: &mut Vec<String>, budget: &mut usize) {
+    for node in nodes {
         if *budget == 0 {
             return;
         }
-        let is_last = i == nodes.len() - 1;
-        let connector = if is_last { "└── " } else { "├── " };
-        let next_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
         let size_str = if !node.is_dir {
             match node.size {
                 Some(sz) => format!("  ({})", format_size(sz as usize)),
@@ -91,9 +102,8 @@ fn render_tree(nodes: &[TreeNode], prefix: &str, lines: &mut Vec<String>, budget
             String::new()
         };
         lines.push(format!(
-            "{}{}{}{}{}{}",
-            prefix,
-            connector,
+            "{}{}{}{}{}",
+            indent,
             node.name,
             if node.is_dir { "/" } else { "" },
             size_str,
@@ -101,7 +111,8 @@ fn render_tree(nodes: &[TreeNode], prefix: &str, lines: &mut Vec<String>, budget
         ));
         *budget -= 1;
         if !node.children.is_empty() {
-            render_tree(&node.children, &next_prefix, lines, budget);
+            let next_indent = format!("{}  ", indent);
+            render_tree(&node.children, &next_indent, lines, budget);
         }
     }
 }
@@ -187,7 +198,7 @@ impl ToolSpec for ListFiles {
             render_tree(&data.tree, "", &mut lines, &mut budget);
             let summary = if data.truncated() {
                 format!(
-                    "\n\n⚠️ Too many files; showing only the first {} of {} item(s)",
+                    "\n\nToo many files; showing only the first {} of {} item(s)",
                     MAX_ITEMS, data.total_items
                 )
             } else {
@@ -353,6 +364,16 @@ mod tests {
         assert_eq!(node_names.len(), 4, "nodes 与 items 必须同预算同长度");
         assert_eq!(ui["truncated"], json!(false));
         assert!(text.contains("4 item(s) total"), "text: {text}");
+        // 模型侧只用缩进：框线字符（`├` / `└` / `│` / `─`）一个都不能出现
+        // （换 ASCII 也一样贵，只能删掉连接符 —— 见 `render_tree` 注释里的实测数据）
+        assert!(
+            !text.contains(['\u{251c}', '\u{2514}', '\u{2502}', '\u{2500}']),
+            "模型侧目录树不应含框线字符: {text}"
+        );
+        assert!(
+            text.contains("sub/\n  c.txt"),
+            "子项靠 2 空格缩进表达层级: {text}"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

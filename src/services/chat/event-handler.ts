@@ -13,7 +13,8 @@ import { settingsState } from '@/ui/store'
 import type { AgentEventCallback, Message, MessageContent } from '@/types'
 import { messageHasVisibleContent } from '@/utils/messageContent'
 import { extractText, getEngine, providerTypeOf } from './common'
-import { reportChatError } from './report-error'
+import { reportChatError, rejectSessionBusy } from './report-error'
+import { isSessionBusyMessage } from './busy'
 import { activeTraces, markErrored } from './trace'
 import {
   addSessionMessage,
@@ -278,9 +279,21 @@ export function createEventHandler(
       }
 
       case 'error': {
+        const errMsg = event.error || '未知错误'
+        /*
+         * 引擎闸的「忙」也是**瞬时拒绝**（`engine.rs` 的 `active_cancels` 里已有该会话）：
+         * 这是「上一次 run 还没退完」，不是本轮失败 —— 不能 `markErrored`（会让收尾以为是本轮出错、
+         * 托盘报 error），也不能上错误条（它会被写进 sessionRuntime.error 并跨会话长期留存）。
+         * 识别只能靠文案：两端刻意逐字相同（`busy.ts::MSG_SESSION_BUSY`）。
+         */
+        if (isSessionBusyMessage(errMsg)) {
+          rejectSessionBusy(sessionId, events, 'engine', {
+            reason: 'engine_busy',
+          })
+          break
+        }
         markErrored(sessionId)
         const errSess = sessionStore.getSession(sessionId)
-        const errMsg = event.error || '未知错误'
         const httpMatch = /API Error \((\d{3})\)/.exec(errMsg)
         // 埋点与展示同一出口：埋点里既有原始错误也有界面文案（见 report-error.ts）
         events?.onError?.(
@@ -404,18 +417,32 @@ export async function finishWorking(
   })
 
   if (!isPaused) {
+    const errored = !!tr?.errored
     updateSessionRuntime(sessionId, {
       pendingContent: '',
       streamingMessageId: null,
       // 本轮结束：工具进度必须一起收，否则界面会一直挂着「正在生成…」
       toolProgress: null,
     })
+    /*
+     * 本轮完整跑完（且**不是本节出错**）→ 把上一次失败的错误条清掉。
+     *
+     * 不清的后果不是「多苟一行字」：`sessionRuntime.error` 跨会话长期留存，切回该会话时
+     * `chat-view::handleSelectSession` 会把它重新贴回界面上 —— 于是早就恢复的会话仍然挂着一条旧报错
+     * （「该会话正在回复中」就是这么冒出来的，见 `report-error.ts::rejectSessionBusy`）。
+     * 只在 `!errored` 时清：本轮的错是 `error` 事件写的，`markErrored` 置位后这里跳过。
+     */
+    if (!errored) {
+      updateSessionRuntime(sessionId, { error: null })
+      if (chatState.value.currentSessionId === sessionId) {
+        chatState.setValue('error', null)
+      }
+    }
     events?.onWorkingChange?.(sessionId, false)
     events?.onMessagesUpdate?.(sessionId)
     // 一轮对话跑完：期间的工具调用很可能改过工作区文件 → 排期一次 git 刷新
     scheduleGitRefresh(sessionId)
     // 托盘提醒：真的跑完（含出错）才提醒；是否打扰、走哪条通道由 Rust 判断（窗口聚焦时不打扰）
-    const errored = !!tr?.errored
     trayNotifyCompleted(sessionId, {
       title: sessionStore.getSession(sessionId)?.title ?? '',
       // 空正文（只调工具、没输出文本）用 i18n 文案兜底 —— 系统通知正文不能是空的；

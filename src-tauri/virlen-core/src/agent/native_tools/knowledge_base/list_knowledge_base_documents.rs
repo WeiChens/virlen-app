@@ -64,7 +64,7 @@ impl ToolSpec for ListKnowledgeBaseDocuments {
 
         let mut lines = vec![
             format!(
-                "📄 Documents in knowledge base \"{}\" ({} total):",
+                "Documents in knowledge base \"{}\" ({} total):",
                 data.kb_id,
                 data.documents.len()
             ),

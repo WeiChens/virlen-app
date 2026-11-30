@@ -452,6 +452,18 @@ export function createDesktopHostSource(deps: DesktopHostSourceDeps): DesktopHos
     async resume(params: { sessionId: string }) {
       acl.assert('session.resume')
       requireSession(params.sessionId)
+      /*
+       * 并发预检 —— 与 `send` 同构。
+       *
+       * 为什么必须有：`resumePausedRun` 是 fire-and-forget，它的忙拒绝走 `onRejection`
+       *（瞬时拒绝，不写会话错误），所以不先拦会让手机端以为「点下去了」；更早的形态更糟：
+       * 拒绝被当成会话错误写进桌面运行时，于是电脑上凭空冒「该会话正在回复中」气泡。
+       * ⚠️ 判据必须排掉 paused：暂停态的 working 本来就是 true，而它正是本函数的合法入口。
+       */
+      const busyRt = sessionRuntimeState.value.sessions[params.sessionId]
+      if (busyRt && isSessionRuntimeBusy(busyRt) && !busyRt.paused) {
+        throw new BridgeError('E_BUSY', '该会话正在回复中，请稍后再试')
+      }
       void resumePausedRun(params.sessionId, {
         onError: (sid, error) => {
           updateSessionRuntime(sid, { error })

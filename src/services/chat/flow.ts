@@ -29,7 +29,7 @@ import {
   resolveReasoningEffort,
 } from './common'
 import { activeTraces, markErrored } from './trace'
-import { reportChatError } from './report-error'
+import { reportChatError, rejectSessionBusy } from './report-error'
 import {
   addSessionMessage,
   getSessionMessages,
@@ -69,9 +69,6 @@ function isSessionActivelyWorking(sessionId: string): boolean {
   const rt = sessionRuntimeState.value.sessions[sessionId]
   return rt?.working === true && rt.paused !== true
 }
-
-/** 会话忙时的统一提示 */
-const MSG_SESSION_BUSY = '该会话正在回复中，请等待完成或先取消'
 
 /**
  * 正在恢复中的会话（同步防重入闸）。resumePausedRun 与随后的 await 之间有窗口，
@@ -243,13 +240,12 @@ export async function sendMessage(
   }
 
   // 并发保护：同一会话同时只能有一个 run（手机端接入后的必备检查）
+  // 拒绝走瞬时通道：这是「重复触发」，不是本轮失败（见 `report-error.ts::rejectSessionBusy`）
   if (isSessionBusy(sessionId)) {
-    events?.onError?.(
-      sessionId,
-      reportChatError(sessionId, MSG_SESSION_BUSY, 'guard', {
-        props: { phase: 'send', reason: 'busy' },
-      }),
-    )
+    rejectSessionBusy(sessionId, events, 'guard', {
+      phase: 'send',
+      reason: 'busy',
+    })
     return
   }
 
@@ -415,12 +411,7 @@ export async function resumePausedRun(
   events?: ChatServiceEvents,
 ): Promise<void> {
   if (resumingSessions.has(sessionId)) {
-    events?.onError?.(
-      sessionId,
-      reportChatError(sessionId, MSG_SESSION_BUSY, 'resume', {
-        props: { reason: 'reentrant' },
-      }),
-    )
+    rejectSessionBusy(sessionId, events, 'resume', { reason: 'reentrant' })
     return
   }
   resumingSessions.add(sessionId)
@@ -449,12 +440,7 @@ async function resumePausedRunImpl(
 
   // 用「活跃执行」而非 isSessionBusy：暂停态的 working 仍为 true，但正是本函数的合法入口
   if (isSessionActivelyWorking(sessionId)) {
-    events?.onError?.(
-      sessionId,
-      reportChatError(sessionId, MSG_SESSION_BUSY, 'resume', {
-        props: { reason: 'working' },
-      }),
-    )
+    rejectSessionBusy(sessionId, events, 'resume', { reason: 'working' })
     return
   }
 
@@ -585,12 +571,10 @@ export async function sendMessageWithGoal(
 
   // 并发保护：与 sendMessage 同一判据
   if (isSessionBusy(sessionId)) {
-    events?.onError?.(
-      sessionId,
-      reportChatError(sessionId, MSG_SESSION_BUSY, 'goal', {
-        props: { reason: 'busy' },
-      }),
-    )
+    rejectSessionBusy(sessionId, events, 'goal', {
+      phase: 'goal',
+      reason: 'busy',
+    })
     return
   }
 
@@ -726,30 +710,41 @@ export async function cancelMessage(sessionId: string): Promise<void> {
 
 /**
  * 取消暂停态的 tool run：给未完成 step 注入空 tool_result（cancelled）并清快照。
+ *
+ * ⚠️ **解锁（`working=false`）写在函数末尾，调用方不得自己手写**：取消要落 N 条 tool 结果 +
+ * 清快照 + 下发取消，而 `agent_cancel` 并不删引擎闸的 token（它只置取消位）—— 早一步把前端
+ * `working` 置 false，紧接者的发送就会通过前端锁、然后在引擎闸那里拿到「该会话正在回复中」。
  */
 export async function cancelPausedRun(sessionId: string): Promise<void> {
   const snapshot = await getEngine().getRunSnapshot(sessionId)
-  if (!snapshot) {
-    await getEngine().cancel(sessionId)
-    return
-  }
-
-  for (const step of snapshot.steps) {
-    if (step.status !== 'completed') {
-      const toolResultMessage: Message = {
-        id: v4(),
-        role: 'tool',
-        content: 'cancelled',
-        toolCallId: step.toolCallId,
-        timestamp: Date.now(),
+  if (snapshot) {
+    for (const step of snapshot.steps) {
+      if (step.status !== 'completed') {
+        const toolResultMessage: Message = {
+          id: v4(),
+          role: 'tool',
+          content: 'cancelled',
+          toolCallId: step.toolCallId,
+          timestamp: Date.now(),
+        }
+        addSessionMessage(sessionId, toolResultMessage)
       }
-      addSessionMessage(sessionId, toolResultMessage)
     }
+    await getEngine().clearRunSnapshot(sessionId)
+    await getEngine().cancel(sessionId)
+    // 暂停态下用户主动取消：同样视为本轮结束
+    flushTodoDraft(sessionId, 'cancel')
+  } else {
+    await getEngine().cancel(sessionId)
   }
-  await getEngine().clearRunSnapshot(sessionId)
-  await getEngine().cancel(sessionId)
-  // 暂停态下用户主动取消：同样视为本轮结束
-  flushTodoDraft(sessionId, 'cancel')
+  // 收尾：本轮真正结束（快照已清、取消已下发）后才把会话置回空闲
+  updateSessionRuntime(sessionId, {
+    working: false,
+    paused: false,
+    pendingContent: '',
+    streamingMessageId: null,
+    toolProgress: null,
+  })
 }
 
 export async function getRunSnapshot(sessionId: string) {

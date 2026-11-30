@@ -9,7 +9,7 @@
  */
 import { useCallback } from 'react'
 import type { ClipboardEvent, DragEvent } from 'react'
-import { chatState, getSessionRuntime } from '@/ui/store'
+import { chatState, getSessionRuntime, updateSessionRuntime } from '@/ui/store'
 import { cancelPausedRun } from '@/services/chat-service'
 import { showToast } from '@/ui/components/shared/Toast'
 import { t } from '@/ui/i18n'
@@ -95,6 +95,11 @@ export function useInputHandlers(p: Params) {
     }
   }
 
+  /**
+   * 停止 / 取消：暂停态要先收起横幅（`paused:false` 让按钮不可再点），但**不解锁 working** ——
+   * 解锁交给 `cancelPausedRun` 的收尾（它要落 tool 结果 + 清快照 + 下发取消，`agent_cancel`
+   * 不删引擎闸的 token；早解锁会让紧接着的发送撞上「该会话正在回复中」）。
+   */
   function handleCancel() {
     const sid = chatState.value.currentSessionId
     if (!sid) {
@@ -103,11 +108,13 @@ export function useInputHandlers(p: Params) {
     }
     const rt = getSessionRuntime(sid)
     if (rt.paused) {
-      cancelPausedRun(sid)
-      rt.paused = false
-      rt.working = false
-      chatState.setValue('loading', false)
+      updateSessionRuntime(sid, { paused: false })
       p.onMessagesUpdate?.(sid)
+      void cancelPausedRun(sid).finally(() => {
+        chatState.setValue('loading', false)
+        chatState.setValue('loadingText', '')
+        p.onMessagesUpdate?.(sid)
+      })
     } else {
       p.onCancel?.()
     }

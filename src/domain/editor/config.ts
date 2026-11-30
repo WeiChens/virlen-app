@@ -32,4 +32,11 @@ export const EDITOR_PRESETS: EditorPreset[] = [
     command: 'subl "${filePath}:${line}"',
     iconPath: '/ide/sublime_text.svg',
   },
+  {
+    // Zed 的 CLI 用 `路径:行:列`（`zed a.ts:42:10`），与 VS Code 的 `-g` 风格不同；
+    // 见 https://zed.dev/docs/reference/cli
+    name: 'Zed',
+    command: 'zed "${filePath}:${line}:${column}"',
+    iconPath: '/ide/zed.svg',
+  },
 ]

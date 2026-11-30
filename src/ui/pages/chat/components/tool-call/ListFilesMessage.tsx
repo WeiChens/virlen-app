@@ -12,6 +12,10 @@ import { failureReason, FailureBody } from './failure-text'
  * 三处事实（`nodes` 树 / `totalItems` 总数 / `truncated` 是否被预算截断）都从同一份快照出：
  * 文本末尾那句「仅显示前 N 项（共 M 项）」就是 `truncated` + `maxItems` + `totalItems`，
  * 不再像以前那样只存在于模型侧文本里。
+ *
+ * ⚠️ 框线字符（`├──` / `└──` / `│`）**只在这里画**：模型侧文本（Rust `render_tree`）用 2 空格
+ * 缩进，实测 600 项时纯缩进 ~3625 token 而框线树 ~6584（换 ASCII 也一样贵），但 `uiData.nodes`
+ * 本身不带任何连接符 —— 所以界面可以随便用框线，模型一个 token 不为它付。
  */
 function renderTree(ui: any): string {
   const lines: string[] = [String(ui.rootPath ?? '')]

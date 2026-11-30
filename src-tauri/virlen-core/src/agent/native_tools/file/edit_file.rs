@@ -50,7 +50,7 @@ impl ToolSpec for EditFile {
         let replaced_total: usize = data.edits.iter().map(|e| e.replaced_count).sum();
         Presenter {
             text: format!(
-                "✅ File edited: {}\n  - Edits: {} block(s) ({} replacement(s) total)\n  - {} lines in file\n  - hash10: {}",
+                "File edited: {}\n  - Edits: {} block(s) ({} replacement(s) total)\n  - {} lines in file\n  - hash10: {}",
                 data.full_path,
                 data.edits.len(),
                 replaced_total,

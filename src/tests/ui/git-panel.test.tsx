@@ -73,7 +73,7 @@ vi.mock('@/services/git-service', () => ({
   loadCommitDetail: vi.fn(),
   removeBranch: vi.fn(),
   renameBranch: vi.fn(),
-  // 远程（凭据策略 = SSH）：三个直达菜单项
+  // 远程（凭据交给本机配置）：三个直达菜单项
   fetchRemote: vi.fn(),
   pullRemote: vi.fn(),
   pushRemote: vi.fn(),
@@ -949,7 +949,7 @@ it('分支重命名：右键进重命名模式，输入框带旧名字，回车�
   expect(renameBranch).toHaveBeenCalledWith('wip', 'wip2')
 })
 
-// ==================== 远程（凭据策略 = SSH） ====================
+// ==================== 远程（凭据交给本机配置） ====================
 
 /**
  * 三个远程动作各占一个菜单项、点下去直接跑（不再套一层浮层）：

@@ -95,7 +95,7 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
 ///
 /// 形状（含缩进与空行）：
 /// ```text
-/// 🔍 Search results for "q" (via Provider) in 123ms:
+/// Search results for "q" (via Provider) in 123ms:
 ///
 /// [1] Title
 ///     URL: https://…
@@ -120,7 +120,7 @@ pub(crate) fn format_search_results(
         _ => String::new(),
     };
     lines.push(format!(
-        "🔍 Search results for \"{}\" (via {}){}:",
+        "Search results for \"{}\" (via {}){}:",
         query, provider_name, elapsed_part
     ));
     lines.push(String::new());

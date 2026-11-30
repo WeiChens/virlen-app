@@ -103,7 +103,7 @@ fn file_name(path: &str) -> &str {
 
 /// 工具结果正文（模型可读英文，UI 侧按 `uiData` 重建，故不进 i18n）。
 ///
-/// 格式与 `read_file` 的 emoji 头保持一致，第二行给出「图片事实」，
+/// 版式与 `read_file` 的头一致（`Label: 值` 纯文本行，**不带 emoji 装饰**）：第二行给出「图片事实」，
 /// 第三行说明「这张图已经随本轮请求发出去了」—— 否则模型会拿路径去再读一遍文件。
 pub(crate) fn envelope_text(path: &str, mime: &str, bytes: usize, dims: Option<(u32, u32)>) -> String {
     let size = human_size(bytes);
@@ -112,7 +112,7 @@ pub(crate) fn envelope_text(path: &str, mime: &str, bytes: usize, dims: Option<(
         None => format!("{}, {} (dimensions unavailable)", mime, size),
     };
     format!(
-        "🖼️ {}\n📐 {}\n💡 The image itself is attached to this conversation turn — inspect it directly. Local pseudo-vision analysis is disabled, so no OCR/object text was produced for it.",
+        "Image: {}\nFacts: {}\nNote: The image itself is attached to this conversation turn — inspect it directly. Local pseudo-vision analysis is disabled, so no OCR/object text was produced for it.",
         path, facts
     )
 }
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn envelope_names_the_path_and_the_facts() {
         let text = envelope_text("/w/shot.png", "image/png", 2048, Some((640, 480)));
-        assert!(text.starts_with("🖼️ /w/shot.png\n"), "text: {text}");
+        assert!(text.starts_with("Image: /w/shot.png\n"), "text: {text}");
         assert!(text.contains("image/png, 640x480 px, 2.0 KB"), "text: {text}");
         assert!(text.contains("attached to this conversation turn"), "text: {text}");
     }

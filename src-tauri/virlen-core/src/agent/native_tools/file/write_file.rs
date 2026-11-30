@@ -34,7 +34,7 @@ impl ToolSpec for WriteFile {
         };
         Presenter {
             text: format!(
-                "✅ {} ({}): {}\n🔑 hash10: {}",
+                "{} ({}): {}\nhash10: {}",
                 action,
                 format_size(data.byte_size),
                 data.full_path,

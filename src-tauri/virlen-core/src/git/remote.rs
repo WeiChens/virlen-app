@@ -1,16 +1,21 @@
-//! 远程操作（fetch / pull / push / ls-remote）与**凭据策略 = SSH**。
+//! 远程操作（fetch / pull / push / ls-remote）与**凭据策略**。
 //!
-//! 策略只有一条：**认证全靠本机 ssh**（私钥 / ssh-agent / `~/.ssh/config`）。应用里没有凭据输入框，
-//! 也不保存任何密码或令牌。由此推出三条硬口径：
+//! 策略：**认证完全交给本机既有配置** —— SSH 走私钥 / ssh-agent / `~/.ssh/config`，
+//! HTTPS 走**系统 git 凭据助手**（Git Credential Manager / `credential.helper=store|cache` / 系统钥匙串）。
+//! 应用里**没有凭据输入框，也不保存任何密码或令牌**（红线：界面 / 埋点 / 日志都不得出现密钥）。
+//! 由此推出三条硬口径：
 //!
 //! 1. **必须能立刻失败**。非交互进程里的 `ssh` / `git` 一旦等输入就是永久卡住（界面上没有地方能回答它）。
 //!    所以网络命令一律带 `ssh -o BatchMode=yes`（agent 里已有密钥 → 成功；缺密钥 → 立即
 //!    `Permission denied (publickey)`），并把 `GIT_ASKPASS` / `SSH_ASKPASS` 清空、`GIT_TERMINAL_PROMPT=0`
-//!    （见 [`super::cli::GitCmd::network`]）。
+//!    （见 [`super::cli::GitCmd::network`]）。⚠️ 这三个**只关掉「在终端里问」**，不动 credential helper：
+//!    HTTPS 的令牌由 helper 在应用之外取好（GCM 会弹它自己的窗口），git 子进程只负责发请求。
 //! 2. **不替用户改配置**。`core.sshCommand` 与进程环境里的 `GIT_SSH_COMMAND` 是用户的显式选择，一律沿用
 //!    （只在其中**还没有** `BatchMode` 时补一个）—— 覆盖它就会造出「界面能 fetch、终端 fetch 不了」的反向分叉。
-//! 3. **HTTPS 远程只能当匿名的**。凭据策略是 SSH，我们不提供任何 https 认证；私有仓库会失败，
-//!    那时给的是「把远程改成 SSH 地址」的指引（[`hint_for`]），而不是去猜令牌。
+//!    同理**不覆盖 `credential.helper`**：用户配了什么就用什么。⚠️ 2026-10 之前这里强行塞过
+//!    `-c credential.helper=`（单方面禁用 HTTPS 认证），结果是 HTTPS 私有仓库必然失败。
+//! 3. **失败只给「下一步做什么」**，不猜令牌 / 密码。HTTPS 缺凭据时指引是「先在终端里 `git fetch` 一次，
+//!    让系统凭据助手把令牌存好」，而不是让用户把 token 塞进 URL（那会落进 `.git/config` 明文）。
 //!
 //! 其余口径与其它模块一致：cwd = 仓库根、stderr 原样透传、只识别**明确模式**才补一句指引（不猜原因）。
 
@@ -158,19 +163,20 @@ pub fn redact_url(url: &str) -> String {
 
 /// 网络命令（写）：fetch / pull / push 会改本地 refs，走 per-repo 写锁。
 fn net_write(root: &str) -> GitCmd {
-    with_ssh(GitCmd::write(root).network(), root)
+    with_net_env(GitCmd::write(root).network(), root)
 }
 
 /// 网络命令（读）：`ls-remote` 不动本地任何东西，别占写锁。
 fn net_read(root: &str) -> GitCmd {
-    with_ssh(GitCmd::read(root).network(), root)
+    with_net_env(GitCmd::read(root).network(), root)
 }
 
-fn with_ssh(mut cmd: GitCmd, root: &str) -> GitCmd {
-    // ⚠️ 凭据策略 = SSH：连 credential helper 一起停掉。否则 https 远程会悄悄拉起一个
-    //    本应用之外的弹窗（GCM / 存盘密码），用户不知道是谁弹的，也不知道为什么又回到交互。
-    //    停掉后失败会落到「改成 SSH 地址」那句指引（见 `hint_for`）。
-    cmd = cmd.arg("-c").arg("credential.helper=");
+/// 网络命令的公共姿势：SSH 侧补上 `BatchMode`，**不碰 `credential.helper`**。
+///
+/// ⚠️ 以前这里还塞 `-c credential.helper=`，那是「HTTPS 一律匿名」的强制：它会把用户自己装好的
+/// Git Credential Manager / store 一并停掉，于是 HTTPS 私有仓库永远不可能成功。凭据策略改成「沿用本机配置」
+/// 后，HTTPS 的认证完全由 helper 完成（应用不存任何凭据），我们只管 SSH 那一侧。
+fn with_net_env(cmd: GitCmd, root: &str) -> GitCmd {
     match ssh_command(root) {
         Some(ssh) => cmd.env("GIT_SSH_COMMAND", ssh),
         None => cmd,
@@ -237,7 +243,7 @@ pub fn hint_for(stderr: &str) -> Option<&'static str> {
     }
     if s.contains("permission denied (publickey") {
         return Some(
-            "SSH 认证失败：确认公钥已加到远程账户，且私钥已在 ssh-agent 里（ssh-add -l 能列出它）。本应用不会弹密码框（凭据策略 = SSH）。",
+            "SSH 认证失败：确认公钥已加到远程账户，且私钥已在 ssh-agent 里（ssh-add -l 能列出它）。本应用不弹密码框，也不会读写你的私钥。",
         );
     }
     if s.contains("no such identity") {
@@ -255,11 +261,15 @@ pub fn hint_for(stderr: &str) -> Option<&'static str> {
     }
     if s.contains("could not read username")
         || s.contains("could not read password")
-        || s.contains("authentication failed")
         || s.contains("terminal prompts disabled")
     {
         return Some(
-            "远程是 HTTPS 地址，而本应用的凭据策略是 SSH（不做凭据交互）：把远程改成 SSH 地址即可，例如 git remote set-url origin git@<主机>:<owner>/<repo>.git",
+            "这个 HTTPS 远程还没有可用凭据：先在本机终端里对该仓库 `git fetch` 一次，让系统凭据助手（Git Credential Manager / store）把令牌存好，再回来重试；本应用不在终端里问密码，也不保存令牌。",
+        );
+    }
+    if s.contains("authentication failed") || s.contains("invalid username or password") {
+        return Some(
+            "HTTPS 认证失败：系统凭据助手里的令牌可能已过期或无该仓库权限 —— 在终端里 `git fetch` 一次重新认证（必要时在 GCM / 凭据管理器里删掉旧条目），再回来重试。",
         );
     }
     None
@@ -398,4 +408,42 @@ pub fn test_connection(
         branch: None,
         output: head.join("\n"),
     })
+}
+
+#[cfg(test)]
+mod net_env_tests {
+    use super::*;
+
+    /// 护栏：网络命令**不得**覆盖 `credential.helper`。
+    ///
+    /// 2026-10 之前这里塞的是 `-c credential.helper=`（「HTTPS 一律匿名」），它会把用户装好的
+    /// Git Credential Manager / store 一并停掉 —— HTTPS 私有仓库必然失败，而提示只会让人去改 SSH 地址。
+    /// 凭据策略改成「沿用本机配置」后，这条必须一直被钉住（这是参数表上「少一个才算对」的口径）。
+    #[test]
+    fn network_commands_leave_credential_helper_alone() {
+        let dir = std::env::temp_dir().to_string_lossy().to_string();
+        for cmd in [
+            with_net_env(GitCmd::read(&dir).network(), &dir),
+            with_net_env(GitCmd::write(&dir).network(), &dir),
+        ] {
+            let args = cmd.debug_args();
+            assert!(
+                !args.iter().any(|a| a.contains("credential.helper")),
+                "网络命令不得动 credential.helper：{args:?}"
+            );
+        }
+    }
+
+    /// SSH 侧仍然强制 `BatchMode`：缺密钥要立刻失败，不能卡在等输入（那在 GUI 里就是永久卡住）。
+    #[test]
+    fn ssh_command_still_forces_batch_mode() {
+        let dir = std::env::temp_dir().to_string_lossy().to_string();
+        match ssh_command(&dir) {
+            Some(ssh) => assert!(ssh.contains("BatchMode=yes"), "ssh 命令缺 BatchMode: {ssh}"),
+            None => assert!(
+                std::env::var_os("GIT_SSH_COMMAND").is_some(),
+                "返回 None 只该来自「环境变量已设 → 完全不插手」"
+            ),
+        }
+    }
 }

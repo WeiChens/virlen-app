@@ -31,10 +31,10 @@ impl MkdirData {
         let mut parts: Vec<String> = Vec::new();
         if !self.created.is_empty() {
             if self.created.len() == 1 {
-                parts.push(format!("📁 Directory created: {}", self.created[0]));
+                parts.push(format!("Directory created: {}", self.created[0]));
             } else {
                 parts.push(format!(
-                    "📁 Created {} directories:\n{}",
+                    "Created {} directories:\n{}",
                     self.created.len(),
                     render_list(&self.created)
                 ));
@@ -42,10 +42,10 @@ impl MkdirData {
         }
         if !self.existed.is_empty() {
             if self.existed.len() == 1 {
-                parts.push(format!("ℹ️ Directory already exists: {}", self.existed[0]));
+                parts.push(format!("Directory already exists: {}", self.existed[0]));
             } else {
                 parts.push(format!(
-                    "ℹ️ {} directories already exist:\n{}",
+                    "{} directories already exist:\n{}",
                     self.existed.len(),
                     render_list(&self.existed)
                 ));
@@ -53,7 +53,7 @@ impl MkdirData {
         }
         if !self.errors.is_empty() {
             parts.push(format!(
-                "⚠️ Failed to create {} directories:\n{}",
+                "Failed to create {} directories:\n{}",
                 self.errors.len(),
                 render_list(&self.errors)
             ));

@@ -74,22 +74,22 @@ pub(crate) async fn read_skill_source_tool(
         }
     };
 
-    let mut lines: Vec<String> = vec![format!("📂 {}/", skill.name)];
+    let mut lines: Vec<String> = vec![format!("{}/", skill.name)];
     render_file_tree(&tree_entries, "  ", &mut lines);
     let tree = lines.join("\n");
 
     // 逐字复刻 TS：数组里的空串（原意是空行）会被 `.filter(Boolean)` 丢掉
     let parts: Vec<String> = vec![
-        format!("**📁 Skill path**: `{}`", skill.path),
+        format!("**Skill path**: `{}`", skill.path),
         String::new(),
         "---".to_string(),
         String::new(),
-        "# 📂 Directory structure".to_string(),
+        "# Directory structure".to_string(),
         tree.clone(),
         String::new(),
         "---".to_string(),
         String::new(),
-        "# 📄 SKILL.md".to_string(),
+        "# SKILL.md".to_string(),
         String::new(),
         md.clone(),
     ];
@@ -214,18 +214,18 @@ mod tests {
 
         let text = content_of(&outcome);
         // TS 的 `.filter(Boolean)` 把空行也过滤掉了 → 各段紧邻
-        assert!(text.starts_with("**📁 Skill path**: `"));
-        assert!(text.contains("`\n---\n# 📂 Directory structure\n📂 demo/\n  ├── SKILL.md\n  └── scripts/\n      └── run.js\n---\n# 📄 SKILL.md\n"));
+        assert!(text.starts_with("**Skill path**: `"));
+        assert!(text.contains("`\n---\n# Directory structure\ndemo/\n  SKILL.md\n  scripts/\n    run.js\n---\n# SKILL.md\n"));
         assert!(text.ends_with(MD), "SKILL.md 全文必须原样附上");
         assert!(!text.contains(".hidden"), "隐藏文件不出现");
         // 头部（SKILL.md 之前的各段）不应有连续空行 —— 复刻 TS `.filter(Boolean)` 的效果
         // （MD 自身可能含空行，所以只检查头部）
-        let head = &text[..text.find("# 📄 SKILL.md").unwrap()];
+        let head = &text[..text.find("# SKILL.md").unwrap()];
         assert!(!head.contains("\n\n"), "过滤空串后头部不应有连续空行: {head}");
 
         let ui = ui_of(&outcome);
         assert!(ui["skillPath"].as_str().unwrap().ends_with("/demo"));
-        assert_eq!(ui["tree"], "📂 demo/\n  ├── SKILL.md\n  └── scripts/\n      └── run.js");
+        assert_eq!(ui["tree"], "demo/\n  SKILL.md\n  scripts/\n    run.js");
         assert_eq!(ui["md"], MD);
 
         std::fs::remove_dir_all(Path::new(&dir)).ok();
@@ -236,7 +236,7 @@ mod tests {
     async fn empty_agent_skills_does_not_restrict() {
         let dir = fixture("open");
         let outcome = run(&dir, Some(&[]), json!({ "name": "demo" })).await;
-        assert!(content_of(&outcome).starts_with("**📁 Skill path**: `"));
+        assert!(content_of(&outcome).starts_with("**Skill path**: `"));
         std::fs::remove_dir_all(Path::new(&dir)).ok();
     }
 
@@ -245,7 +245,7 @@ mod tests {
     async fn lookup_is_case_insensitive() {
         let dir = fixture("case");
         let outcome = run(&dir, None, json!({ "name": "  DEMO  " })).await;
-        assert!(content_of(&outcome).starts_with("**📁 Skill path**: `"));
+        assert!(content_of(&outcome).starts_with("**Skill path**: `"));
         std::fs::remove_dir_all(Path::new(&dir)).ok();
     }
 }

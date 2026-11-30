@@ -123,7 +123,7 @@ export function checkRefFormat(dir: string, name: string): Promise<boolean> {
   return invoke<boolean>('git_check_ref_format', { dir, name })
 }
 
-// ==================== 远程（凭据策略 = SSH） ====================
+// ==================== 远程（凭据交给本机配置：SSH 密钥 / 系统凭据助手） ====================
 
 /** 远程列表（`git remote -v`） */
 export function remotes(dir: string): Promise<GitRemoteInfo[]> {

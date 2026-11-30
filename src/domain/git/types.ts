@@ -174,7 +174,8 @@ export interface GitStatReport {
 }
 
 /**
- * 远程地址的种类。只用于展示与提示，不参与任何认证决策 —— 凭据策略固定是 SSH。
+ * 远程地址的种类。只用于展示与提示，不参与任何认证决策 —— 认证交给本机既有配置
+ *（SSH 密钥 / 系统 git 凭据助手），应用自己不存令牌。
  */
 export type GitRemoteKind = 'ssh' | 'https' | 'http' | 'git' | 'file' | 'other'
 

@@ -29,13 +29,13 @@ impl ToolSpec for FileInfo {
 
     fn present(data: &FileInfoData) -> Presenter {
         let mut lines = vec![
-            format!("📋 {}", data.path),
+            data.path.clone(),
             format!(
                 "  Type: {}",
                 if data.is_directory {
-                    "📁 Directory"
+                    "Directory"
                 } else {
-                    "📄 File"
+                    "File"
                 }
             ),
             format!("  Size: {}", format_size(data.size as usize)),

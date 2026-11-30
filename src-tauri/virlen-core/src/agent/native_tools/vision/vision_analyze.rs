@@ -325,7 +325,7 @@ mod tests {
             .expect("不应是调用级错误");
         let ui_image_id = match r {
             NativeToolOutcome::Value { content, ui_data } => {
-                assert!(content.starts_with("🖼️ "), "content: {content}");
+                assert!(content.starts_with("Image: "), "content: {content}");
                 // 默认档位 = JPEG，所以发给模型的是转换后的 JPEG（原 120x80 PNG）
                 assert!(content.contains("image/jpeg, 120x80 px"), "content: {content}");
                 assert!(

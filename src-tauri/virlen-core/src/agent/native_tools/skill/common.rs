@@ -357,16 +357,18 @@ pub(crate) fn read_file_tree(dir: &Path) -> Result<Vec<SkillFileEntry>, String> 
     Ok(out)
 }
 
-/// 把目录树渲染成 `├──` / `└──` 风格文本行（追加到 `lines`）。
-pub(crate) fn render_file_tree(entries: &[SkillFileEntry], prefix: &str, lines: &mut Vec<String>) {
-    for (i, entry) in entries.iter().enumerate() {
-        let is_last = i + 1 == entries.len();
-        let connector = if is_last { "└── " } else { "├── " };
-        let next_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
-        lines.push(format!("{}{}{}", prefix, connector, entry.name));
+/// 把目录树渲染成**纯缩进**文本行（2 空格 / 层，追加到 `lines`）。
+///
+/// ⚠️ 不再用 `├──` / `└──` / `│` 框线字符：用仓库自带的 DeepSeek 分词器实测，框线前缀
+/// 与「换成 ASCII 的 `|-- `」**一样贵**（数量级见 `file/list_files.rs` 的 `render_tree`
+/// 注释），真正省 token 的只有去掉连接符 —— 层级靠缩进读。历史消息里的框线树由界面
+/// 原样展示（`ReadSkillSourceMessage` 只按分段标记切，不解析连接符）。
+pub(crate) fn render_file_tree(entries: &[SkillFileEntry], indent: &str, lines: &mut Vec<String>) {
+    for entry in entries {
+        lines.push(format!("{}{}", indent, entry.name));
         if let Some(children) = &entry.children {
             if !children.is_empty() {
-                render_file_tree(children, &next_prefix, lines);
+                render_file_tree(children, &format!("{}  ", indent), lines);
             }
         }
     }
@@ -516,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_tree_with_connectors() {
+    fn renders_tree_with_plain_indentation() {
         let root = tmp_dir("render");
         let demo = root.join("demo");
         std::fs::create_dir_all(demo.join("scripts")).unwrap();
@@ -524,11 +526,16 @@ mod tests {
         std::fs::write(demo.join("scripts/run.js"), "x").unwrap();
 
         let tree = read_file_tree(&demo).unwrap();
-        let mut lines = vec!["📂 demo/".to_string()];
+        let mut lines = vec!["demo/".to_string()];
         render_file_tree(&tree, "  ", &mut lines);
+        // 2 空格 / 层，**不带框线字符**（`├` / `└` / `│` 都不出现）
         assert_eq!(
             lines.join("\n"),
-            "📂 demo/\n  ├── SKILL.md\n  └── scripts/\n      └── run.js"
+            "demo/\n  SKILL.md\n  scripts/\n    run.js"
+        );
+        assert!(
+            !lines.join("\n").contains(['\u{251c}', '\u{2514}', '\u{2502}']),
+            "模型侧目录树不应含框线字符"
         );
 
         std::fs::remove_dir_all(&root).ok();

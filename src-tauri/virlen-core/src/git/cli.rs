@@ -217,10 +217,11 @@ impl GitCmd {
         self
     }
 
-    /// 标记为**网络操作**：超时放宽到 [`NETWORK_TIMEOUT`]，并关掉一切「问凭据」的通道。
+    /// 标记为**网络操作**：超时放宽到 [`NETWORK_TIMEOUT`]，并关掉一切「在终端里等输入」的通道。
     ///
-    /// ⚠️ 凭据策略是 SSH（见 [`super::remote`] 模块头）：应用内没有任何输入框，任何「等输入」
-    /// 在这里都等于永久卡住 —— 所以环境里的 askpass 通道会被移除（见 `run_inner`）。
+    /// ⚠️ 关的是**终端交互**，不是凭据助手（见 [`super::remote`] 模块头）：应用内没有任何输入框，
+    /// 任何「等输入」在这里都等于永久卡住 —— 所以 `GIT_TERMINAL_PROMPT=0` + 摘掉 askpass
+    /// （见 `run_inner`）。HTTPS 的真凭据由系统 git 凭据助手在应用之外取好，git 子进程只管发请求。
     pub fn network(mut self) -> Self {
         self.timeout = NETWORK_TIMEOUT;
         self.network = true;
@@ -231,6 +232,15 @@ impl GitCmd {
     pub fn stdin_bytes(mut self, data: Vec<u8>) -> Self {
         self.input = Some(data);
         self
+    }
+
+    /// 测试专用：看清楚最终会传给 git 的参数。
+    ///
+    /// 存在的理由：有几条口径是「**没有**某个参数」才算对（典型：网络命令不得塞
+    /// `-c credential.helper=`），只能从参数表上反向钉。
+    #[cfg(test)]
+    pub(crate) fn debug_args(&self) -> &[String] {
+        &self.args
     }
 
     /// 执行（写命令持 per-repo 锁）。
@@ -258,9 +268,10 @@ impl GitCmd {
             cmd.env(k, v);
         }
         if self.network {
-            // ⚠️ 凭据策略 = SSH（见 `git::remote` 模块头）：任何「问凭据」的通道都关掉 ——
-            //    界面上没有地方能回答它，等下去就是永久卡住。环境里的 askpass 一律**移除**
-            //    （置空串比不置更坏：git 会去 exec 一个空命令，报出一个更难懂的错）。
+            // ⚠️ 只关「在终端里问」的通道（凭据策略见 `git::remote` 模块头）：界面没有地方能回答它，
+            //    等下去就是永久卡住。askpass 一律**移除**（置空串比不置更坏：git 会去 exec 一个空命令，
+            //    报出一个更难懂的错）。⚠️ 这里**不动** `credential.helper`：HTTPS 的令牌由用户自己的
+            //    凭据助手（GCM / store / 钥匙串）提供，应用不保存任何凭据。
             cmd.env_remove("GIT_ASKPASS").env_remove("SSH_ASKPASS");
         }
         exec(cmd, self.timeout, self.cancel.as_deref(), self.input)

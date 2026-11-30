@@ -34,11 +34,11 @@ impl ToolSpec for SearchTextInFiles {
     type Data = SearchTextData;
 
     fn present(data: &SearchTextData) -> Presenter {
-        let mut output = format!("🔍 {} match(es) for \"{}\":\n", data.matches.len(), data.query);
+        let mut output = format!("{} match(es) for \"{}\":\n", data.matches.len(), data.query);
         let mut shown = 0usize;
         let mut truncated = false;
         for m in &data.matches {
-            let line = format!("  📄 {}:{}  {}", m.path, m.line_number, m.text.trim());
+            let line = format!("  {}:{}  {}", m.path, m.line_number, m.text.trim());
             if output.len() + line.len() + 1 > MAX_CHARS {
                 output.push_str(&format!(
                     "\n... (truncated, {} total matches)",

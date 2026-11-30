@@ -55,21 +55,23 @@ impl ReadFileEntry {
     }
 
     fn render_text(&self) -> String {
+        // ⚠️ 这里**不放 emoji 前缀**：\`uiData\` 已经是同一份事实的另一份投影，界面不需要靠字符认标题；
+        // 而 emoji 在 BPE 里没有任何 token / merge（\`📄\` 要 4 字节 4 token），每个前缀都是白烧。
         let mut header = vec![
-            format!("📄 {}", self.full_path),
-            format!("📝 {} lines / {}", self.total_lines, format_size(self.byte_size)),
-            format!("🔑 hash10: {}", self.hash10),
+            format!("File: {}", self.full_path),
+            format!("{} lines / {}", self.total_lines, format_size(self.byte_size)),
+            format!("hash10: {}", self.hash10),
             format!(
-                "🔢 Showing: lines {}-{} (total {} lines)",
+                "Showing: lines {}-{} (total {} lines)",
                 self.start_line, self.end_line, self.total_lines
             ),
         ];
         if self.start_line > 1 {
-            header.push(format!("💡 Tip: use start_line={} to read more", self.end_line + 1));
+            header.push(format!("Tip: use start_line={} to read more", self.end_line + 1));
         }
         if self.truncated {
             header.push(format!(
-                "💡 Tip: content truncated, {} lines remaining. Use start_line={} to read more",
+                "Tip: content truncated, {} lines remaining. Use start_line={} to read more",
                 self.remaining_lines,
                 self.end_line + 1
             ));
@@ -128,7 +130,7 @@ impl ToolSpec for ReadFile {
                 .collect::<Vec<_>>()
                 .join("\n");
             parts.push(format!(
-                "\n\n⚠️ Failed to read {} file(s):\n{}",
+                "\n\nFailed to read {} file(s):\n{}",
                 data.failures.len(),
                 listed
             ));

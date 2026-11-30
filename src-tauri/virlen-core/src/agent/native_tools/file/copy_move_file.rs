@@ -29,11 +29,11 @@ impl ToolSpec for CopyMoveFile {
         let text = if data.mode == "move" {
             let type_str = if data.is_directory { "directory" } else { "file" };
             format!(
-                "✅ Moved {}: {}\n   → {}",
+                "Moved {}: {}\n   -> {}",
                 type_str, data.source, data.destination
             )
         } else {
-            format!("✅ File copied: {}\n   → {}", data.source, data.destination)
+            format!("File copied: {}\n   -> {}", data.source, data.destination)
         };
         Presenter {
             text,

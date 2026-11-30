@@ -12,6 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message, Session } from '@/types'
+import type { SessionRepo } from '@/infrastructure/sessionRepo'
 
 vi.mock('@/services/chat/flow', () => ({
   compressContext: vi.fn(async () => undefined),
@@ -27,10 +28,24 @@ const dbPage: { messages: Message[]; hasMore: boolean; oldestRowid: number | nul
   hasMore: false,
   oldestRowid: null,
 }
+/**
+ * 只 mock `sessionStore` 真会碰到的方法，一个都不能少：
+ *
+ * - `getMessagePage`：本测试的占用口径来源；
+ * - `saveDiff`：`saveSession()` / `clear()` 都会经 `persist()` 回写元数据 ——
+ *   漏掉它，`beforeEach` 的 `saveSession` 与 `afterEach` 的 `clear()` 直接
+ *   `this.repo.saveDiff is not a function`，本文件会整片红而不是某一条红；
+ * - `persistSession`：消息变更防抖落库（`messagesChanged` → 300ms 后调）。
+ *
+ * `satisfies` 是护栏：`SessionRepo` 改签名时这里会编译期报错，
+ * 而不是等到运行时才炸出 “is not a function”。
+ */
 vi.mock('@/infrastructure/sessionRepo', () => ({
   sessionRepo: {
     getMessagePage: vi.fn(async () => dbPage),
-  },
+    saveDiff: vi.fn(),
+    persistSession: vi.fn(async () => undefined),
+  } satisfies Pick<SessionRepo, 'getMessagePage' | 'saveDiff' | 'persistSession'>,
 }))
 
 import { maybeAutoCompress } from '@/services/chat/auto-compress'

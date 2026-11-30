@@ -20,7 +20,7 @@ impl DeleteFileData {
     fn render_text(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.deleted.len() == 1 {
-            parts.push(format!("🗑️ Moved to trash: {}", self.deleted[0]));
+            parts.push(format!("Moved to trash: {}", self.deleted[0]));
         } else if self.deleted.len() > 1 {
             let list = self
                 .deleted
@@ -29,7 +29,7 @@ impl DeleteFileData {
                 .collect::<Vec<_>>()
                 .join("\n");
             parts.push(format!(
-                "🗑️ Moved {} item(s) to trash:\n{}",
+                "Moved {} item(s) to trash:\n{}",
                 self.deleted.len(),
                 list
             ));
@@ -42,7 +42,7 @@ impl DeleteFileData {
                 .collect::<Vec<_>>()
                 .join("\n");
             parts.push(format!(
-                "⚠️ Failed to delete {} item(s):\n{}",
+                "Failed to delete {} item(s):\n{}",
                 self.errors.len(),
                 list
             ));

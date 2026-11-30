@@ -48,7 +48,7 @@ impl ToolSpec for ListKnowledgeBases {
 
         let mut lines = vec![
             format!(
-                "📚 Available Knowledge Bases ({} total):",
+                "Available Knowledge Bases ({} total):",
                 data.knowledge_bases.len()
             ),
             String::new(),

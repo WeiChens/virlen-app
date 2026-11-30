@@ -251,18 +251,33 @@ export function useChatMessageList({
           chatState.setValue('error', error)
         }
       },
+      /*
+       * 「继续」被重复触发（连点 / 手机端也在点）只是重复操作，不上错误条 ——
+       * 横幅会在 `paused:false` 落下后自己消失，这里只需要告诉用户「没丢，等着」。
+       */
+      onRejection: (_sid, message) => showToast(message, 2000),
     })
   }
 
-  function handleCancelPaused() {
+  /**
+   * 取消暂停态（丢弃暂存）：解锁交给 `cancelPausedRun` 的收尾。
+   *
+   * ⚠️ 以前是「点完就手写 `rt.paused/working = false`」：取消其实要落 N 条 tool 结果 + 清快照 + 下发取消，
+   * 而 `agent_cancel` 并不删引擎闸的 token —— 这段窗口里前端已认为空闲、引擎仍认为在跑，
+   * 紧接着的发送就会拿到「该会话正在回复中」。现在只先收起横幅（按钮不可再点），`working` 等收尾。
+   */
+  async function handleCancelPaused() {
     const sid = chatState.value.currentSessionId
     if (!sid) return
-    cancelPausedRun(sid)
-    const rt = getSessionRuntime(sid)
-    rt.paused = false
-    rt.working = false
-    chatState.setValue('loading', false)
+    updateSessionRuntime(sid, { paused: false })
     syncMessagesToUI(sid)
+    try {
+      await cancelPausedRun(sid)
+    } finally {
+      chatState.setValue('loading', false)
+      chatState.setValue('loadingText', '')
+      syncMessagesToUI(sid)
+    }
   }
 
   const closeError = useCallback(() => {

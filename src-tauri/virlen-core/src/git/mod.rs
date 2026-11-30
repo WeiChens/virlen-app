@@ -262,8 +262,8 @@ pub struct BranchInfo {
 
 /// 远程地址的种类。
 ///
-/// **只用于展示与给提示**（浮层里标一个「SSH」/「HTTPS」，以及 https 失败时改成 SSH 的指引），
-/// **不参与任何认证决策** —— 本应用的凭据策略固定是 SSH，见 [`remote`] 模块头。
+/// **只用于展示与给提示**（浮层里标一个「SSH」/「HTTPS」），**不参与任何认证决策** ——
+/// 认证交给本机既有配置（SSH 密钥 / 系统 git 凭据助手），见 [`remote`] 模块头。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RemoteKind {

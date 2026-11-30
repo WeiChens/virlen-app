@@ -28,6 +28,25 @@ import {
 
 const BUSY_MSG = '该会话正在回复中，请等待完成或先取消'
 
+/**
+ * 两个通道分开收：**「忙」走 `onRejection`**（瞬时拒绝，界面给 toast，不写错误条），
+ * 真失败（无模型等）走 `onError`。混在一起就会回到底部的回归缺陷：
+ * 忙被写进 `sessionRuntime.error` → 切回该会话时 `handleSelectSession` 复原成错误条，
+ * 早已空闲的会话仍然挂着「该会话正在回复中」。
+ */
+function collect() {
+  const rejections: string[] = []
+  const errors: string[] = []
+  return {
+    events: {
+      onRejection: (_s: string, m: string) => rejections.push(m),
+      onError: (_s: string, m: string) => errors.push(m),
+    },
+    rejections,
+    errors,
+  }
+}
+
 /** 构造一个最小可用会话（默认**不带** modelId / providerConfigId） */
 function makeSession(id: string, over: Partial<Session> = {}): Session {
   return {
@@ -61,12 +80,15 @@ afterEach(() => {
 })
 
 describe('会话并发保护（E_BUSY）', () => {
-  it('会话正在回复时：sendMessage 被拒绝，并说明原因', async () => {
+  it('会话正在回复时：sendMessage 被拒绝，且不落到错误条', async () => {
     const id = seed()
     updateSessionRuntime(id, { working: true })
-    const errors: string[] = []
-    await sendMessage(id, 'hello', { onError: (_s, m) => errors.push(m) })
-    expect(errors).toEqual([BUSY_MSG])
+    const c = collect()
+    await sendMessage(id, 'hello', c.events)
+    expect(c.rejections).toEqual([BUSY_MSG])
+    // 错误条（`onError`）与 `sessionRuntime.error` 一条都不能沾：那是持久层
+    expect(c.errors).toEqual([])
+    expect(getSessionRuntime(id).error).toBeNull()
   })
 
   it('被拒绝时不写入用户消息（不污染会话内容）', async () => {
@@ -80,9 +102,10 @@ describe('会话并发保护（E_BUSY）', () => {
     // 该会话故意不带 modelId：若检查顺序颠倒，这里会报「未选择模型」
     const id = seed()
     updateSessionRuntime(id, { working: true })
-    const errors: string[] = []
-    await sendMessage(id, 'hello', { onError: (_s, m) => errors.push(m) })
-    expect(errors).toEqual([BUSY_MSG])
+    const c = collect()
+    await sendMessage(id, 'hello', c.events)
+    expect(c.rejections).toEqual([BUSY_MSG])
+    expect(c.errors).toEqual([])
   })
 
   it('空闲时不会被并发检查误拦（继续走到下一道校验）', async () => {
@@ -96,14 +119,13 @@ describe('会话并发保护（E_BUSY）', () => {
   it('resumePausedRun / sendMessageWithGoal 受同一判据保护', async () => {
     const id = seed()
     updateSessionRuntime(id, { working: true })
-    const resumeErrors: string[] = []
-    const goalErrors: string[] = []
-    await resumePausedRun(id, { onError: (_s, m) => resumeErrors.push(m) })
-    await sendMessageWithGoal(id, 'hello', 'goal', {
-      onError: (_s, m) => goalErrors.push(m),
-    })
-    expect(resumeErrors).toEqual([BUSY_MSG])
-    expect(goalErrors).toEqual([BUSY_MSG])
+    const resume = collect()
+    const goal = collect()
+    await resumePausedRun(id, resume.events)
+    await sendMessageWithGoal(id, 'hello', 'goal', goal.events)
+    expect(resume.rejections).toEqual([BUSY_MSG])
+    expect(goal.rejections).toEqual([BUSY_MSG])
+    expect([...resume.errors, ...goal.errors]).toEqual([])
   })
 
   it('暂停态（working+paused）不是「忙」：「继续」能进入恢复流程', async () => {
@@ -147,6 +169,7 @@ describe('会话并发保护（E_BUSY）', () => {
       onError: (_s, m) => goalErrors.push(m),
     })
     await resumePausedRun(id, { onError: (_s, m) => resumeErrors.push(m) })
+    // preparing 不算忙 → 走到下一道校验（真失败，进错误条）
     expect(goalErrors).toEqual(['未选择模型'])
     // 恢复路径用的是「活跃执行」判据（working && !paused），preparing 同样不算
     expect(resumeErrors).toEqual(['没有可恢复的暂停任务'])
@@ -156,9 +179,9 @@ describe('会话并发保护（E_BUSY）', () => {
     const id = seed()
     // 识别结束 → 引擎开跑：此时必须重新拦住手机端 / 第二个操作源
     updateSessionRuntime(id, { preparing: false, working: true })
-    const errors: string[] = []
-    await sendMessage(id, 'hello', { onError: (_s, m) => errors.push(m) })
-    expect(errors).toEqual([BUSY_MSG])
+    const c = collect()
+    await sendMessage(id, 'hello', c.events)
+    expect(c.rejections).toEqual([BUSY_MSG])
   })
 })
 
@@ -208,14 +231,16 @@ describe('resumePausedRun 同步防重入（并发恢复回归）', () => {
      */
     const id = seed()
     updateSessionRuntime(id, { working: true, paused: true })
-    const e1: string[] = []
-    const e2: string[] = []
-    const p1 = resumePausedRun(id, { onError: (_s, m) => e1.push(m) })
-    const p2 = resumePausedRun(id, { onError: (_s, m) => e2.push(m) })
+    const first = collect()
+    const second = collect()
+    const p1 = resumePausedRun(id, first.events)
+    const p2 = resumePausedRun(id, second.events)
     await Promise.all([p1, p2])
     // 第一个进入实现（测试环境无 Tauri 引擎 → 「无快照」），第二个被防重入闸拦下
-    expect(e1).toEqual(['没有可恢复的暂停任务'])
-    expect(e2).toEqual([BUSY_MSG])
+    expect(first.errors).toEqual(['没有可恢复的暂停任务'])
+    // 重复点击是**瞬时拒绝**，不是本轮失败 —— 别让它变成常驻错误条
+    expect(second.rejections).toEqual([BUSY_MSG])
+    expect(second.errors).toEqual([])
   })
 
   it('恢复结束后闸门释放（后续「继续」不再被误报「忙」）', async () => {

@@ -1219,7 +1219,7 @@ fn root_relative_invariant_is_enforced() {
     );
 }
 
-// ==================== 四、远程（凭据策略 = SSH） ====================
+// ==================== 四、远程（凭据交给本机配置） ====================
 
 /// 地址分类：SSH 的两种写法都得认，盘符不能被当成 scp 风格
 #[test]
@@ -1307,7 +1307,9 @@ fn hint_for_maps_known_failures() {
     assert!(hint("Host key verification failed.").contains("ssh -T"));
     assert!(hint("ssh: Could not resolve hostname github.com").contains("域名解析"));
     assert!(hint("fatal: could not read Username for 'https://x': terminal prompts disabled")
-        .contains("SSH"));
+        .contains("凭据助手"));
+    assert!(hint("remote: HTTP Basic: Access denied\nfatal: Authentication failed for 'https://x/'")
+        .contains("令牌"));
     assert_eq!(hint("fatal: something unexpected"), "", "没把握的错不补话");
 }
 

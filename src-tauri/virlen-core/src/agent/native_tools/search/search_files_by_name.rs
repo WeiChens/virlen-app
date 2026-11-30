@@ -34,12 +34,12 @@ impl ToolSpec for SearchFilesByName {
             )
         } else {
             format!(
-                "🔍 {} file(s) matching \"{}\":\n{}",
+                "{} file(s) matching \"{}\":\n{}",
                 data.results.len(),
                 data.query,
                 data.results
                     .iter()
-                    .map(|p| format!("  📄 {}", p))
+                    .map(|p| format!("  - {}", p))
                     .collect::<Vec<_>>()
                     .join("\n")
             )

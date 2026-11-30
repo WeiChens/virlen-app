@@ -186,7 +186,7 @@ pub(crate) fn render_todo_content(todos: &[Value], warnings: &[String]) -> Strin
     parts.extend(lines);
     if !warnings.is_empty() {
         parts.push(String::new());
-        parts.push(format!("⚠️ {}", warnings.join("; ")));
+        parts.push(format!("Note: {}", warnings.join("; ")));
     }
     parts.push(String::new());
     parts.push(
@@ -319,6 +319,6 @@ mod tests {
             { "content": "b", "status": "in_progress" },
         ]));
         let text2 = render_todo_content(&many, &validate_todos(&many));
-        assert!(text2.contains("\n\n⚠️ 2 items are in_progress"));
+        assert!(text2.contains("\n\nNote: 2 items are in_progress"));
     }
 }

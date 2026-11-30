@@ -52,6 +52,32 @@ pub struct AgentEngine {
     active_cancels: Mutex<HashMap<String, CancellationToken>>,
 }
 
+/// 并发闸的占位令牌 —— **Drop 时释放**。
+///
+/// 为什么不能用「`send_message` 末尾手写 remove」：那行 remove 写在 `send_message_inner().await`
+/// **之后**，而 panic / future 被丢弃（窗口重载、IPC 中途断开、上层超时）都会跳过它 —— token
+/// 于是永久留在 `active_cancels` 里，该会话此后**每次**发送都报「该会话正在回复中」，
+/// 只能重启进程（前端 `working` 是 false，所以界面上还看不出漏锁，只会莫名其妙地发不出去）。
+/// Drop 不管是正常返回、`?` 早退还是 panic 展开，都会把位置放掉。
+struct RunSlot<'a> {
+    cancels: &'a Mutex<HashMap<String, CancellationToken>>,
+    session_id: String,
+}
+
+impl Drop for RunSlot<'_> {
+    fn drop(&mut self) {
+        // 锁中毒（另一个线程刚 panic）也要放：`unwrap()` 在这条路上会再把会话永久锁死
+        let mut map = match self.cancels.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.cancels.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        map.remove(&self.session_id);
+    }
+}
+
 impl AgentEngine {
     /// 仅测试使用（生产走 with_deps）
     #[allow(dead_code)]
@@ -121,23 +147,8 @@ impl AgentEngine {
             crate::telemetry::set_session_trace(&session_id, t);
         }
         let cancel = CancellationToken::new();
-        // 同一会话同时只允许一个 run —— **原子 check-and-set**。
-        //
-        // 为什么必须在引擎侧也拦：前端 `resumePausedRun` 的忙判据
-        // （`isSessionActivelyWorking`）与随后的 `await getEngine().getRunSnapshot()`
-        // 之间存在 await 窗口（非原子），桌面 + 手机（或重复触发）可能**都**通过检查、
-        // 各拿同一份快照恢复一次。引擎侧原先只是 `insert`（覆盖）而非拒绝，两个 run 于是
-        // 并发跑同一步 → 同一 `tool_call_id` 产出两条 tool 结果 → 服务端 400：
-        // `Messages with role 'tool' must be a response to a preceding message with 'tool_calls'`。
-        // 前端那把锁只是第一道防线，引擎侧必须有权威闸（手机 / 托盘 / CLI 都经这里）。
-        {
-            let mut cancels = self.active_cancels.lock().unwrap();
-            if cancels.contains_key(&session_id) {
-                // 文案与前端 `MSG_SESSION_BUSY` 一致，保证两端提示同一句话（铁律 7）
-                return Err("该会话正在回复中，请等待完成或先取消".to_string());
-            }
-            cancels.insert(session_id.clone(), cancel.clone());
-        }
+        // 同一会话同时只允许一个 run（权威闸，不变量见 `acquire_run_slot`）
+        let slot = self.acquire_run_slot(&session_id, &cancel)?;
         // 「AI 正在工作」的权威标记（后台服务结束通知的时机判据）：在跑时结束的服务存队列，
         // 到下一次请求前注入；空闲时结束的立刻上屏（见 `native_tools::service::notice`）。
         // 与并发闸同一处下笔：CLI / 手机 / 托盘都经这里，前端那份 `working` 不是权威。
@@ -154,7 +165,8 @@ impl AgentEngine {
 
         let result = self.send_message_inner(options, &cancel).await;
 
-        self.active_cancels.lock().unwrap().remove(&session_id);
+        // 正常路径立刻释放（与旧的手写 remove 同一时机）；异常路径（panic / future 丢弃）由 Drop 兜底
+        drop(slot);
         clear_tool_call_history(&session_id);
         // 本轮结束 → 回到空闲：把这一轮里攒下的「服务结束」通知交给宿主（界面立刻上屏）；
         // 没接管（CLI / headless）的留回队列，下一次请求前注入。
@@ -175,6 +187,36 @@ impl AgentEngine {
         crate::telemetry::clear_session_trace(&session_id);
 
         result
+    }
+
+    /// 占并发闸（同一会话同时只允许一个 run）—— **原子 check-and-set**。
+    ///
+    /// 为什么必须在引擎侧也拦：前端 `resumePausedRun` 的忙判据（`isSessionActivelyWorking`）
+    /// 与随后的 `await getEngine().getRunSnapshot()` 之间存在 await 窗口（非原子），桌面 + 手机
+    ///（或重复触发）可能**都**通过检查、各拿同一份快照恢复一次 → 同一 `tool_call_id` 产出两条
+    /// tool 结果 → 服务端 400（`Messages with role 'tool' must be a response to a preceding
+    /// message with 'tool_calls'`）。前端那把锁只是第一道防线，引擎侧必须有权威闸
+    ///（手机 / 托盘 / CLI 都经这里）。
+    ///
+    /// 返回的 [`RunSlot`] 保管着取消令牌的占位，**Drop 即释放**：正常返回、`?` 早退、
+    /// panic 展开三条路都不会漏。
+    fn acquire_run_slot(
+        &self,
+        session_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<RunSlot<'_>, String> {
+        let mut cancels = self.active_cancels.lock().unwrap();
+        if cancels.contains_key(session_id) {
+            // 文案与前端 `MSG_SESSION_BUSY` 一致，保证两端提示同一句话（铁律 7）；
+            // 前端靠这句文案把它归类成「瞬时拒绝」而不是本轮失败（见 `services/chat/busy.ts`）
+            return Err("该会话正在回复中，请等待完成或先取消".to_string());
+        }
+        cancels.insert(session_id.to_string(), cancel.clone());
+        drop(cancels);
+        Ok(RunSlot {
+            cancels: &self.active_cancels,
+            session_id: session_id.to_string(),
+        })
     }
 
     async fn send_message_inner(

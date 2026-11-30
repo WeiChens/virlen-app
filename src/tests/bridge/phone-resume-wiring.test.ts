@@ -11,7 +11,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Endpoint, createCaller, createMemoryPair, type HostApi } from 'virlen-remote'
 import { startPhoneBridge, type Capability } from '@/bridge'
 import { resumePausedRun } from '@/services/chat-service'
-import { getSessionRuntime, sessionStore } from '@/ui/store'
+import {
+  dropSessionRuntime,
+  getSessionRuntime,
+  sessionStore,
+  updateSessionRuntime,
+} from '@/ui/store'
 import type { Session } from '@/types'
 
 vi.mock('@/services/chat-service', () => ({
@@ -71,6 +76,7 @@ function setup(capabilities?: Capability[]) {
 beforeEach(() => {
   vi.clearAllMocks()
   sessionStore.clear()
+  dropSessionRuntime(['s-r-4', 's-r-5'])
 })
 
 describe('host.session.resume —— 接线', () => {
@@ -118,6 +124,34 @@ describe('host.session.resume —— 接线', () => {
     const h = setup()
     await h.caller.call('host.session.resume', { sessionId: 's-r-3' })
     expect(getSessionRuntime('s-r-3').error).toBe('没有可恢复的暂停任务')
+    h.dispose()
+  })
+
+  /*
+   * 忙预检（与 `host.session.send` 同构）。
+   *
+   * 为什么必须有：`resumePausedRun` 是 fire-and-forget，它的忙拒绝走 `onRejection`
+   *（瞬时拒绝，不写会话错误）—— 不先拦，手机端就会以为「点下去了」却什么都不发生。
+   */
+  it('电脑侧正在跑（working 且非暂停）→ E_BUSY，且不会触达服务层', async () => {
+    sessionStore.saveSession(makeSession('s-r-4'))
+    updateSessionRuntime('s-r-4', { working: true, paused: false })
+    const h = setup()
+    await expect(
+      h.caller.call('host.session.resume', { sessionId: 's-r-4' }),
+    ).rejects.toMatchObject({ code: 'E_BUSY' })
+    expect(mockedResume).not.toHaveBeenCalled()
+    h.dispose()
+  })
+
+  it('暂停态（working + paused）照旧放行：「继续」本来就是它唯一的合法入口', async () => {
+    sessionStore.saveSession(makeSession('s-r-5'))
+    updateSessionRuntime('s-r-5', { working: true, paused: true })
+    const h = setup()
+    await expect(
+      h.caller.call('host.session.resume', { sessionId: 's-r-5' }),
+    ).resolves.toEqual({ ok: true })
+    expect(mockedResume).toHaveBeenCalledTimes(1)
     h.dispose()
   })
 })

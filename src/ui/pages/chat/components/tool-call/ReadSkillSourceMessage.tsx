@@ -8,7 +8,8 @@
  * 故展开视图拆成 `SkillSourceView` 函数组件承载。
  *
  * 新数据走结构化 `uiData`（`{ skillPath, tree, md }`，语言无关），旧数据回退解析 `content` 的
- * 中文分段标记；两条路都取不到时不做猜测、整段回退 `<pre>` 原文，以免把 SKILL.md 正文错当目录树。
+ * 分段标记（两代都认：旧产出的中文 + emoji 版，与现在 Rust 侧的纯 ASCII 版）；
+ * 两条路都取不到时不做猜测、整段回退 `<pre>` 原文，以免把 SKILL.md 正文错当目录树。
  */
 import { t } from '@/ui/i18n'
 import { toShortPath } from '@/utils/common'
@@ -21,12 +22,47 @@ import MarkdownRenderer from '../message/markdown-renderer'
 import { IToolCallMessage, ToolMessageProps } from './IToolCallMessage'
 import { FailureBody } from './failure-text'
 
-/** 目录结构分段标记（与 read-skill-source.ts 的拼装顺序一致） */
-const TREE_MARK = '# 📂 目录结构'
-/** SKILL.md 分段标记 */
-const MD_MARK = '# 📄 SKILL.md'
-/** 技能路径行：`**📁 技能路径**: \`C:/...\`` */
-const PATH_RE = /\*\*📁\s*技能路径\*\*\s*[:：]\s*`([^`]+)`/
+/**
+ * 目录结构分段标记。
+ *
+ * ⚠️ 两个都要留：**旧消息已在库里**（当时工具正文是中文 + emoji），而 Rust 侧现在产出纯 ASCII。
+ * 只认新标记 = 历史会话的源码卡片全部退化成 `<pre>` 原文。
+ */
+const TREE_MARKS = ['# 📂 目录结构', '# Directory structure']
+/** SKILL.md 分段标记（同上，两代并存） */
+const MD_MARKS = ['# 📄 SKILL.md', '# SKILL.md']
+/**
+ * 技能路径行：旧 `**📁 技能路径**: \`C:/...\`` / 新 `**Skill path**: \`C:/...\``。
+ * 同样两代并存，旧消息不能因这次改动失去路径。
+ */
+const PATH_PATTERNS = [
+  /\*\*📁\s*技能路径\*\*\s*[:：]\s*`([^`]+)`/,
+  /\*\*Skill path\*\*\s*:\s*`([^`]+)`/,
+]
+
+/** 从多个候选标记里取**最早出现**的那一个（返回位置与长度；都没有则 null） */
+function firstMark(
+  text: string,
+  marks: string[],
+  from = 0,
+): { index: number; length: number } | null {
+  let best: { index: number; length: number } | null = null
+  for (const mark of marks) {
+    const index = text.indexOf(mark, from)
+    if (index === -1) continue
+    if (!best || index < best.index) best = { index, length: mark.length }
+  }
+  return best
+}
+
+/** 技能路径：按 PATH_PATTERNS 依次匹配，取第一个非空结果 */
+function parseSkillPath(text: string): string {
+  for (const re of PATH_PATTERNS) {
+    const hit = text.match(re)?.[1]?.trim()
+    if (hit) return hit
+  }
+  return ''
+}
 
 export interface SkillSourceParts {
   /** 技能文件夹绝对路径（解析不到时为空串） */
@@ -67,22 +103,28 @@ export function parseSkillSourceContent(
 ): SkillSourceParts | null {
   if (!content) return null
 
-  const skillPath = content.match(PATH_RE)?.[1]?.trim() || ''
+  const skillPath = parseSkillPath(content)
 
-  const treeIdx = content.indexOf(TREE_MARK)
-  const mdIdx =
-    treeIdx === -1
-      ? content.indexOf(MD_MARK)
-      : content.indexOf(MD_MARK, treeIdx + TREE_MARK.length)
+  const treeMark = firstMark(content, TREE_MARKS)
+  // SKILL.md 标记从目录结构标记之后找（正文里也可能出现同名标题）
+  const mdMark = firstMark(
+    content,
+    MD_MARKS,
+    treeMark ? treeMark.index + treeMark.length : 0,
+  )
 
   const tree =
-    treeIdx !== -1 && mdIdx > treeIdx
-      ? trimTreeSection(content.slice(treeIdx + TREE_MARK.length, mdIdx))
+    treeMark && mdMark && mdMark.index > treeMark.index
+      ? trimTreeSection(
+        content.slice(treeMark.index + treeMark.length, mdMark.index),
+      )
       : ''
-  const skillMd =
-    mdIdx !== -1
-      ? content.slice(mdIdx + MD_MARK.length).replace(/^\s+/, '').trimEnd()
-      : ''
+  const skillMd = mdMark
+    ? content
+      .slice(mdMark.index + mdMark.length)
+      .replace(/^\s+/, '')
+      .trimEnd()
+    : ''
 
   if (!skillPath && !tree && !skillMd) return null
   return { skillPath, tree, skillMd }
@@ -190,7 +232,7 @@ class ReadSkillSourceMessage implements IToolCallMessage {
           : ''
       const skillPath =
         partsFromUiData(props.message?.uiData)?.skillPath ||
-        head.match(PATH_RE)?.[1]?.trim() ||
+        parseSkillPath(head) ||
         ''
 
       // 入参缺失（如工具直接报错）时没有技能名可展示，退回结果开头的一句话

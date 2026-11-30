@@ -112,7 +112,8 @@ class DeleteFileMessage implements IToolCallMessage {
       sessionStore.getSession(chatState.value.currentSessionId)?.workspace ||
       settingsState.value.defaultWorkspace
 
-    // 工具正文已包含删除清单（例如 "🗑️ 已移至回收站 3 项: ..."）
+    // 兜底：没有结构化字段（旧消息）时直接展示工具正文
+    //（模型侧固定英文，形如 `Moved 3 item(s) to trash:` —— 旧消息可能是中文 + emoji，不解析、原样展示）
     const content = props.message?.content as string | undefined
     return (
       <div className="tool-call-expand-view">

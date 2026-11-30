@@ -1570,6 +1570,20 @@ function ChatView() {
           chatState.setValue('error', error)
         }
       },
+      /**
+       * 瞬时拒绝（「该会话正在回复中」）：**不是失败** → 只提示一下，不写运行时错误条。
+       *
+       * 写进 `sessionRuntime.error` 的后果是过期气泡：切回该会话时 `handleSelectSession` 会把它复原，
+       * 于是早就空闲的会话仍然说「正在回复中」。同时把 doSend 开头点亮的 loading 收回去
+       *（忙被拒的那一支不会再走到 `onWorkingChange(false)`，不收会留下一个假「工作中」状态）。
+       */
+      onRejection: (sid: string, message: string) => {
+        if (sid === chatState.value.currentSessionId) {
+          chatState.setValue('loading', false)
+          chatState.setValue('loadingText', '')
+        }
+        showToast(message, 2000)
+      },
       onStreamEnd: () => { },
     }
 

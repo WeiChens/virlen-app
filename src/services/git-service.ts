@@ -822,7 +822,7 @@ export async function abortPick(kind: GitPickKind): Promise<boolean> {
   return true
 }
 
-// ==================== 远程（凭据策略 = SSH） ====================
+// ==================== 远程（凭据交给本机配置：SSH 密钥 / 系统凭据助手） ====================
 
 /**
  * 一次网络操作的公共流程：busy 串行 → 落输出 → toast → 刷新状态与分支。
