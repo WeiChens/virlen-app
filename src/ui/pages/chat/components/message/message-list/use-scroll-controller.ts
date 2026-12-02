@@ -40,6 +40,18 @@ function viewOf(el: HTMLElement): ScrollView {
 }
 
 /**
+ * 让虚拟库放弃「正在追的目标」（用户已动手）。
+ * 库把「滚到某处」当持续目标（私有 `scrollState`）：之后最多 5s 内容总高每变一次就重发，
+ * 贴底的目标就是「滚到底部」—— 用户上滚时每量到一行就被拽回去。库不因用户滚动而放弃，只能我们清。
+ */
+function abandonPendingScroll(
+  rowVirtualizer: Virtualizer<HTMLDivElement, Element>,
+) {
+  const inst = rowVirtualizer as unknown as { scrollState?: unknown }
+  if (inst.scrollState !== undefined) inst.scrollState = null
+}
+
+/**
  * 复位窗口最长跑多少帧（约 2s）：窗口恢复 / 行重测分几拍回来时要连续纠正，
  * 但不能无限跑 —— 到点还在动就说明有别的东西在抢（这时让位比硬拉更安全）。
  */
@@ -207,21 +219,17 @@ export function useScrollController({
         (index) => rowVirtualizer.measurementsCache[index]?.start,
       )
       if (target === null) return false
-      if (target === 'end') {
-        const count = rowsRef.current.length
-        if (count === 0) return false
-        rowVirtualizer.scrollToIndex(count - 1, {
-          align: 'end',
-          behavior: 'auto',
-        })
-        return true
-      }
-      el.scrollTop = target
+      // 贴底也直接写 scrollTop：`scrollToIndex` 会留下一个「追到底部」的库内目标
+      // （见 `abandonPendingScroll`），用户切回窗口后一上翻就被拽回去。
+      el.scrollTop =
+        target === 'end'
+          ? Math.max(0, el.scrollHeight - el.clientHeight)
+          : target
       // 库内部偏移跟着走：否则下一帧会按旧偏移算渲染范围（视口空一块 / 渲染错行）
       rowVirtualizer.scrollOffset = el.scrollTop
       return true
     },
-    [rowVirtualizer, rowsRef],
+    [rowVirtualizer],
   )
 
   /**
@@ -333,10 +341,13 @@ export function useScrollController({
 
   /**
    * 用户一动手就收手：复位窗口期间意图是冻结的，继续拉会跟手打架。
-   * 自下而上滚动的入口只有这些（滚轮 / 触摸 / 拖滚动条 / 键盘），监听在捕获前即可。
+   * 同时作废库内的待追目标（贴底 / 跳转 / 「回到底部」按钮都会留下一个，见 `abandonPendingScroll`）。
    */
   useEffect(() => {
-    const cancel = () => stopRestoreHold()
+    const cancel = () => {
+      stopRestoreHold()
+      abandonPendingScroll(rowVirtualizer)
+    }
     const el = containerRef.current
     const passive = { passive: true }
     el?.addEventListener('wheel', cancel, passive)
@@ -349,7 +360,7 @@ export function useScrollController({
       el?.removeEventListener('pointerdown', cancel)
       window.removeEventListener('keydown', cancel)
     }
-  }, [stopRestoreHold])
+  }, [stopRestoreHold, rowVirtualizer])
 
   // 卸载时把复位窗口停掉（否则帧回调会在组件没了之后继续写 DOM）
   useEffect(() => stopRestoreHold, [stopRestoreHold])

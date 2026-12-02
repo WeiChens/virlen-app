@@ -226,3 +226,10 @@
 ⚠️ 契约别绑文案：`tests/ui/memory-settings-style-contract.test.ts` 曾断言 `listTsx` 里那句「点一行就能改内容」，用户一删就**跑红**。现在改绑结构（`onClick={() => openEdit(item)}`）+ 反向断言（`memory-list-hint` / `memory-pager-info` 既不进组件也不进样式）。
 
 **(f) 结论句太口语（用户点名「引用完整：272 条记忆、235 篇正文都对得上」）**：报告文案改成书面语 —— 通过写「检查通过：$N$ 条记忆、$M$ 篇正文的引用均有效」，有异常写「检查结果：…」，没跑成写「未执行：<原因>」，批次没合并写「该批次未合并：<原因>」。一并清掉的口语：「对得上 / 指得着 / 凑不齐 / 不敢 / 没能 / 跑（要跑几十秒→预计需要数十秒）/ 关掉了 / 这批 / 这次 / 当时没跑 / 有点多 / 东西」。术语统一：注入（与 Rust `select_for_inject` 同词，替代「带上」）、合并、归档、清理、检查。
+
+**11.82 切窗回来上翻消息列表「抽搐着回到原处」—— 虚拟库的待追目标在跟用户抢滚动手势（用户报「切回窗口时 AI 已回复完，上翻看前面内容会抽搐、回到原位」→ 已修，2026-12-02）** —— 成因：`@tanstack/virtual-core` 3.17 把「滚到某处」当成一个**持续追的目标**（私有 `scrollState`）。`scrollToIndex/scrollToOffset/scrollBy` 之后最长 5s（`MAX_RECONCILE_MS`）内，每次 `getMaxScrollOffset()`（= 容器 `scrollHeight - clientHeight`）变化就**重发一次**目标 —— `align:'end'` + 最后一行时目标就是 `getMaxScrollOffset()`，即「滚到底部」；而**用户滚动不会取消它**（库里没有「用户接管」这条分支，只有「目标已达成」或 5s 超时才清）。所以：贴底状态的复位写一次目标 → 用户上翻 → 新挂载的行从估算换成实测（或回补历史前插）→ 总高变化 → 重发「滚到底部」→ 人又被拽回去，如此往复几秒。切窗那一步只是让「上翻」正好落在这 5s 窗口里（`restoreLostPosition` 的 focus 复位 + 该会话在后台一直流式增长，位置离底部很远 → 它一定会写一次）。两处修（均在 `message-list/use-scroll-controller.ts`）：
+
+- **复位窗口的贴底不再走库的滚动命令**：`applyRestoreTarget` 的 `'end'` 分支原来 `scrollToIndex(count-1, {align:'end'})`，现在直接写 `scrollTop = scrollHeight - clientHeight` + 同步库内部 `scrollOffset`（与旁边的中段分支同一套）—— 一个待追目标都不留。`restoreTargetOf` 本来就只在离底部 > `AT_BOTTOM_THRESHOLD`(120px) 时才给 `'end'`，所以到位后天然是空操作。
+- **用户一动手就作废库里的待追目标**：`abandonPendingScroll()`（清私有 `scrollState`，字段没了就退回旧行为，不报错）挂在已有的 wheel / touchstart / pointerdown / keydown 监听上，跟收复位窗口同一处。要它是因为**别的路径也会留下目标**：贴底跟随 `followOnAppend`、「回到底部」按钮、切会话的 `settleToBottom`。
+
+口径：① 别用 `scrollToOffset(当前值)` 当「取消」，那会真写一次 `scrollTo`（可能掐掉触控板惯性）；② 「贴不贴底」有两套口径别混 —— `isAtEnd()` 看 DOM 的 `getMaxScrollOffset()`，`resizeItem` 里的 `wasAtEnd` 看内部 `getVirtualDistanceFromEnd()`（虚拟总高 - `scrollRect.height` - 内部偏移，`scrollRect` 由 RO 给，窗口藏着时是 0）；③ 守卫 `src/tests/ui/message-list-user-scroll-wins.test.tsx` 两条各钉一处：第一条**只发 scroll 事件**（模拟拖滚动条这类没有 wheel / pointerdown 的上翻，钉住「复位不留目标」），第二条走 wheel（钉住「动手即作废」）；撤掉对应那处修复，各自会红。
