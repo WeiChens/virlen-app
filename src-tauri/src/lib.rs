@@ -482,6 +482,13 @@ pub fn run() {
             commands::mcp::cmd_mcp_test,
             commands::mcp::cmd_mcp_import,
             commands::mcp::cmd_mcp_instructions,
+            // Hook 插件（request.before）：清单 / 脚本正文 / 启停
+            commands::hooks::cmd_hooks_list,
+            commands::hooks::cmd_hooks_upsert,
+            commands::hooks::cmd_hooks_remove,
+            commands::hooks::cmd_hooks_set_enabled,
+            commands::hooks::cmd_hooks_read_script,
+            commands::hooks::cmd_hooks_write_script,
             // 长期记忆：面板 CRUD + 建会话注入段
             commands::memory::cmd_memory_list,
             commands::memory::cmd_memory_upsert,

@@ -19,7 +19,7 @@
 use super::blocks::{process_vision_content, responses_user_content, slice_messages, text_of_content};
 use super::sse::{read_sse_lines, SseItem};
 use super::Provider;
-use super::{json_body_bytes, RequestMetrics};
+use super::{apply_extra_headers, json_body_bytes, RequestMetrics};
 use super::super::cancellation::CancellationToken;
 use super::super::types::{
     ChatRequest, Message, ProgressThrottle, StreamEvent, TokenUsage, ToolUseContent,
@@ -362,7 +362,7 @@ impl NativeResponsesProvider {
         *self.metrics.lock().unwrap() = Some(metrics);
     }
 
-    fn headers(&self) -> reqwest::header::HeaderMap {
+    fn headers(&self, request: &ChatRequest) -> reqwest::header::HeaderMap {
         let mut h = reqwest::header::HeaderMap::new();
         h.insert(
             reqwest::header::CONTENT_TYPE,
@@ -373,6 +373,8 @@ impl NativeResponsesProvider {
             reqwest::header::HeaderValue::from_str(&format!("Bearer {}", self.api_key))
                 .unwrap_or_else(|_| reqwest::header::HeaderValue::from_static("")),
         );
+        // hook 插件注入的额外头（保留头会被拒绝，见 `apply_extra_headers`）
+        apply_extra_headers(&mut h, &request.extra_headers);
         h
     }
 
@@ -619,7 +621,7 @@ impl Provider for NativeResponsesProvider {
         let started = crate::telemetry::now_ms();
         let resp = tokio::select! {
             _ = cancel.cancelled() => return Err("cancelled".into()),
-            r = self.http.post(self.endpoint()).headers(self.headers()).json(&body).send()
+            r = self.http.post(self.endpoint()).headers(self.headers(request)).json(&body).send()
                 => r.map_err(|e| format!("API Error: {}", e))?,
         };
         let response_start_ms = (crate::telemetry::now_ms() - started).max(1);
@@ -656,7 +658,7 @@ impl Provider for NativeResponsesProvider {
         let started = crate::telemetry::now_ms();
         let resp = tokio::select! {
             _ = cancel.cancelled() => return Err("cancelled".into()),
-            r = self.http.post(self.endpoint()).headers(self.headers()).json(&body).send()
+            r = self.http.post(self.endpoint()).headers(self.headers(request)).json(&body).send()
                 => r.map_err(|e| format!("API Error: {}", e))?,
         };
         let response_start_ms = (crate::telemetry::now_ms() - started).max(1);
@@ -721,6 +723,7 @@ mod tests {
             tool_choice: String::new(),
             reasoning_effort: None,
             thinking: None,
+            extra_headers: Vec::new(),
         }
     }
 

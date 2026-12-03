@@ -21,6 +21,15 @@ import {
  */
 // ⚠️ 只能经别名引：包的 exports 把任意子路径重写成 esm/vs/*.js（别名见 vite.config.ts）
 import '@mono-codicon/codicon.css'
+/**
+ * 补全面板（SuggestController）走 DI 取 `ISuggestMemories`，而这个单例由 `suggestMemory.js` 注册。
+ *
+ * ⚠️ `StandaloneServices` 只在**首次初始化时**读一遍单例注册表 —— 本文件底部的 `defineTheme`
+ *    就会把它初始化掉。所以这行必须挂在**这里**（早于 `defineTheme`），不能写在用补全的页面里：
+ *    晚一步就是 `[createInstance] SuggestController depends on UNKNOWN service ISuggestMemories`，
+ *    补全面板永远不弹，而且只在控制台丢一句异步错误。
+ */
+import 'monaco-editor/editor/contrib/suggest/browser/suggestMemory.js'
 // 通用 editor worker（差异计算用）；子入口写法与 editor.api.js 同理（见 monacoInternal.d.ts）
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 

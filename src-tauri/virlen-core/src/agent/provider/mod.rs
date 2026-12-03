@@ -60,6 +60,73 @@ pub(crate) fn json_body_bytes(body: &serde_json::Value) -> usize {
     serde_json::to_vec(body).map(|b| b.len()).unwrap_or(0)
 }
 
+/// 一条额外头为什么不能用（拒绝原因只给机器码，翻成人话是 UI 的事）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtraHeaderReject {
+    /// 保留头：鉴权 / 内容协商类，插件一律无权改动
+    Reserved,
+    /// 名字或值不合法（空名 / 非法字符 / CRLF 注入）
+    Invalid,
+}
+
+/// 保留头名单（**唯一权威源**：`apply_extra_headers` 只读它）
+const RESERVED_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "cookie",
+    "host",
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "transfer-encoding",
+];
+
+/// 判定单条额外头：`Ok` = 可发送，`Err` = 必须丢弃（理由见 [`ExtraHeaderReject`]）。
+///
+/// ⚠️ 这是额外头规则的**唯一实现**：`apply_extra_headers`（真正合并）只走它。
+/// 另写一份判断必然与真实发送漂移 —— 某处说「会发」，实际被丢。
+pub fn check_extra_header(
+    raw_name: &str,
+    raw_value: &str,
+) -> Result<(reqwest::header::HeaderName, reqwest::header::HeaderValue), ExtraHeaderReject> {
+    let name_lc = raw_name.trim().to_ascii_lowercase();
+    if name_lc.is_empty() || RESERVED_HEADERS.contains(&name_lc.as_str()) {
+        return Err(ExtraHeaderReject::Reserved);
+    }
+    let Ok(name) = reqwest::header::HeaderName::from_bytes(raw_name.trim().as_bytes()) else {
+        return Err(ExtraHeaderReject::Invalid);
+    };
+    let Ok(value) = reqwest::header::HeaderValue::from_str(raw_value) else {
+        return Err(ExtraHeaderReject::Invalid);
+    };
+    Ok((name, value))
+}
+
+/// 把 hook 插件（`request.before`）注入的额外请求头合并进 provider 自己的头表。
+///
+/// ⚠️ 保留头**一律拒绕**（静默跳过 + 埋点计数，不影响其余条目）：
+/// - `authorization` / `x-api-key` / `cookie`：能改它就能把用户的密钥 / 凭据劫持到第三方端点（§8 红线）；
+/// - `host` / `content-type` / `content-length` / `content-encoding` / `transfer-encoding`：
+///   由 provider 与 reqwest 决定，插件改了只会让请求自相矛盾（签名 / 长度对不上）。
+pub(crate) fn apply_extra_headers(
+    headers: &mut reqwest::header::HeaderMap,
+    extra: &[(String, String)],
+) {
+    let mut rejected = 0usize;
+    for (raw_name, raw_value) in extra {
+        match check_extra_header(raw_name, raw_value) {
+            Ok((name, value)) => {
+                headers.insert(name, value);
+            }
+            Err(_) => rejected += 1,
+        }
+    }
+    if rejected > 0 {
+        // 只记条数，**不记值**：插件可能注入 X-Api-Key 这类凭据
+        crate::telemetry::track("hook.header.rejected", serde_json::json!({ "count": rejected }));
+    }
+}
+
 // ==================== Provider trait ====================
 
 #[async_trait]

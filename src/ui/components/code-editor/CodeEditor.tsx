@@ -9,9 +9,12 @@
  * 典型用途：设置 → 安全 → 忽略沙盒命令的 JS 规则。
  *
  * 精简构建只注册 Monarch 词法高亮（见 `src/monaco/setupMonaco.ts`），不打包语言服务（无 Worker），
- * 所以没有补全、没有语法诊断 —— 错误由业务侧自行校验（如 `security/sandbox-ignore-rules.ts`）。
+ * 所以**没有语法诊断** —— 错误由业务侧自行校验（如 `security/sandbox-ignore-rules.ts`）。
+ * 补全也不是白送的：需要调用方先 `registerCompletions()` 注册一份补全表（见 `@/monaco/completions`），
+ * 再给本组件传 `suggest` —— 否则补全面板打开后只有「无建议」（故默认不开）。
  *
  * 用法：<CodeEditor value={code} onChange={setCode} language="javascript" height={160} />
+ *       <CodeEditor value={code} onChange={setCode} suggest height={280} />
  */
 import type { OnMount } from '@monaco-editor/react'
 import Editor from '@monaco-editor/react'
@@ -58,6 +61,13 @@ export interface CodeEditorProps {
   fontSize?: number
   /** 只读（默认 false） */
   readOnly?: boolean
+  /**
+   * 打开补全（默认 false）。
+   *
+   * ⚠️ 只改选项不够：补全面板是 contrib，且补全项要靠 `registerCompletions()` 提供；
+   * 两件都做到之前打开它，用户按 Ctrl+Space 只会看到「无建议」。
+   */
+  suggest?: boolean
   /** 无障碍标签（Monaco 会把 aria-label 落在输入区） */
   ariaLabel?: string
   /** 样式覆盖用 class */
@@ -79,6 +89,7 @@ function buildEditorOptions(
   const {
     fontSize = display.fontSize,
     readOnly = false,
+    suggest = false,
     ariaLabel,
   } = props
 
@@ -91,9 +102,10 @@ function buildEditorOptions(
     minimap: { enabled: false },
     folding: false,
     stickyScroll: { enabled: false },
-    // 无语言服务：补全 / 参数提示 / 悬浮只会显示「无内容」
-    quickSuggestions: false,
-    suggestOnTriggerCharacters: false,
+    // 无语言服务：补全 / 参数提示 / 悬浮默认全关（开着只会显示「无内容」）。
+    // 补全由调用方决定：注册过 provider 才打开（`suggest`），参数提示与悬浮始终关着
+    quickSuggestions: suggest ? { other: true, comments: false, strings: false } : false,
+    suggestOnTriggerCharacters: suggest,
     wordBasedSuggestions: 'off',
     parameterHints: { enabled: false },
     hover: { enabled: 'off' },

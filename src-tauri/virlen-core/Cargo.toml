@@ -38,8 +38,12 @@ anyhow = "1"
 sha2 = "0.10"
 hex = "0.4"
 encoding_rs = "0.8"
+# `rt-multi-thread`：测试里用 `tokio::runtime::Runtime::new()`（要多线程 runnable）。
+# ⚠️ 原先这个 feature 是 quickjs_runtime → hirofa_utils 顺带给开的（隐式依赖别人的 feature），
+#    2026-12 移除 quickjs_runtime 后立刻暴露成 7 个编译错误，故在此显式声明。
 tokio = { version = "1", features = [
     "rt",
+    "rt-multi-thread",
     "macros",
     "sync",
     "fs",
@@ -95,10 +99,16 @@ csv = "1" # CSV / TSV（RFC 4180：引号内换行、转义引号，自己写容
 # ── quasivision 全能视觉引擎 ──
 quasivision = "0.2.1"
 
-# ── js 类沙盒规则求值（D4 / 配置下沉） ──
-# ⚠️ 必须关掉默认特性（default 含 typescript → 拖进整套 SWC）；引擎必须选 `quickjs-ng`
-#    （`bellard` 分支在 Windows MSVC 下编译失败）。详见 docs/config-sink-plan.md §4.3。
-quickjs_runtime = { version = "0.18", default-features = false, features = ["quickjs-ng"] }
+# ── JS 求值（沙盒规则 D4 + hooks 插件）—— 全项目**唯一** JS 引擎 ──
+# 2026-12 从 quickjs_runtime 0.18 迁到 rquickjs 0.15：旧库只有 `eval_sync` + 字符串拼注入，
+# 撑不住 hooks 需要的「结构化入参 / 结构化返回 / 多脚本编排」。迁移前用一次性探针验过四项地基：
+# 内存上限 / 栈上限 / 中断超时 / 零 host 暴露（见 docs/hooks-plan.md）。
+# ⚠️ 不要打开这三个特性：
+#    - `bindgen`：会把 syn 拉进构建图，与仓库里既有的 bindgen 0.73 / prettyplease 冲突
+#      （见 src-tauri/Cargo.toml 的 workspace lints 注释）；
+#    - `rust-alloc`：会让 `set_memory_limit` 退化成 Noop —— 规则沙盒的内存上限直接失效；
+#    - `parallel`：只影响 Runtime 的 Send/Sync，这里每次求值新建 runtime，不需要。
+rquickjs = "0.15"
 
 # ── Windows 平台：沙盒（Job Object / 受限令牌 / ACL）与进程树 ──
 [target.'cfg(target_os = "windows")'.dependencies]

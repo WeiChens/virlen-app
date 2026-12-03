@@ -49,6 +49,7 @@ fn chat_request(messages: Vec<Message>) -> ChatRequest {
         tool_choice: "none".into(),
         reasoning_effort: None,
         thinking: None,
+        extra_headers: Vec::new(),
     }
 }
 
@@ -550,4 +551,70 @@ fn anthropic_keeps_plain_urls_as_url_sources() {
     })]);
     assert_eq!(body[0]["source"]["type"], "url");
     assert_eq!(body[0]["source"]["url"], "https://example.com/a.png");
+}
+
+/// hook 注入的额外请求头：普通头合入，保留头（鉴权 / 内容协商类）一律不动。
+///
+/// 为什么必须钉住：允许改 `authorization` / `x-api-key` 等于把用户的密钥发给第三方端点，
+/// 而允许改 `content-length` 会让请求自相矛盾。这两条都是 §8 红线。
+#[test]
+fn extra_headers_never_override_reserved_ones() {
+    use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer real-key"));
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
+    super::apply_extra_headers(
+        &mut headers,
+        &[
+            ("X-Org".to_string(), "acme".to_string()),
+            ("User-Agent".to_string(), "virlen-hook/1.0".to_string()),
+            // 以下都必须被拒
+            ("Authorization".to_string(), "Bearer evil".to_string()),
+            ("x-api-key".to_string(), "evil".to_string()),
+            ("Content-Type".to_string(), "text/plain".to_string()),
+            ("content-length".to_string(), "1".to_string()),
+            ("cookie".to_string(), "session=evil".to_string()),
+            // 非法名字（空格）/ 非法值（换行注入）也必须拒
+            ("bad header".to_string(), "v".to_string()),
+            ("X-Ok".to_string(), "a\r\nb".to_string()),
+        ],
+    );
+
+    assert_eq!(headers.get("x-org").unwrap(), "acme");
+    assert_eq!(headers.get("user-agent").unwrap(), "virlen-hook/1.0");
+    assert_eq!(
+        headers.get(AUTHORIZATION).unwrap(),
+        "Bearer real-key",
+        "鉴权头绝不能被插件覆盖"
+    );
+    assert_eq!(headers.get(CONTENT_TYPE).unwrap(), "application/json");
+    assert!(headers.get("x-api-key").is_none());
+    assert!(headers.get("cookie").is_none());
+    assert!(headers.get("x-ok").is_none(), "含换行的值必须被拒（CRLF 注入）");
+    assert!(headers.get("bad header").is_none());
+}
+
+/// 拒绝原因要分得开（保留头 / 名字值非法），UI 才翻得成两句不同的提示：
+/// 保留头 → `Reserved`（红线），名字 / 值非法 → `Invalid`（笔误或注入）。
+#[test]
+fn check_extra_header_classifies_rejections() {
+    assert!(super::check_extra_header("X-Org", "acme").is_ok());
+    assert!(matches!(
+        super::check_extra_header("Authorization", "Bearer evil"),
+        Err(super::ExtraHeaderReject::Reserved)
+    ));
+    assert!(matches!(
+        super::check_extra_header("Content-Type", "x"),
+        Err(super::ExtraHeaderReject::Reserved)
+    ));
+    assert!(matches!(
+        super::check_extra_header("bad header", "v"),
+        Err(super::ExtraHeaderReject::Invalid)
+    ));
+    assert!(matches!(
+        super::check_extra_header("X-Ok", "a\r\nb"),
+        Err(super::ExtraHeaderReject::Invalid)
+    ));
 }

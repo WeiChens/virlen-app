@@ -97,7 +97,7 @@ pub fn init_agent_engine(app: &tauri::AppHandle) {
         .map(|s| s.inner().clone())
         .unwrap_or_else(|| Arc::new(NoopMemoryRepo));
     // 宿主环境（GUI）：资源目录 + 数据目录；headless / CLI 换 CliHost 即可
-    let host = crate::host::TauriHost::new(app.clone());
+    let host = Arc::new(crate::host::TauriHost::new(app.clone()));
     // 图片附件目录 = `<data_dir>/attachments`（与 `virlen.db` 同级）：
     // 登记进程级实例，`virlen-attachment` 协议处理器与外置写入才能指向同一份根。
     virlen_core::attachment::init_global(&host.data_dir());
@@ -109,8 +109,8 @@ pub fn init_agent_engine(app: &tauri::AppHandle) {
             bridge: bridge.clone(),
             sink: sink.clone(),
         }),
-        Arc::new(host),
-        settings,
+        host.clone(),
+        settings.clone(),
         memory,
     ));
     app.manage(bridge);
@@ -128,6 +128,12 @@ pub fn init_agent_engine(app: &tauri::AppHandle) {
     ));
     // MCP：挂上空管理器（同步）-> 异步读配置再 reload；引擎命中 `mcp__` 前缀时走它
     crate::commands::mcp::init_mcp(app);
+    // Hook 插件（`request.before`）：清单在 `app_settings.hooks`，脚本在 `<data_dir>/hooks/`。
+    //   ⚠️ 不接入就是 Noop —— 插件会「配置得好好的、实际一次也不跑」，且没有任何报错。
+    virlen_core::hooks::attach(Arc::new(virlen_core::hooks::LocalHookHost::new(
+        host.clone(),
+        settings.clone(),
+    )));
     // 启动补跑（再蒸馏）= **不在这里**，理由同下：它要读知识库写归档详情，
     // 抢在 `init_rag_service` 之前跑只会拿一个 `rag = None` → 整批 skipped(no-rag)。
     // 由 `lib.rs` 在 RAG 就绪后调 `memory::request_redistill_on_startup`。

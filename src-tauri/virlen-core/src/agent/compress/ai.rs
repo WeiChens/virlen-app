@@ -155,6 +155,8 @@ pub async fn summarize(
         reasoning_effort: None,
         // 压缩与 TS 同语义：不禁用思考（摘要本就是长输出）
         thinking: None,
+        // 压缩 / 标题 / 验证这类一次性调用不跑 hook：它们不是用户发起的对话请求
+        extra_headers: Vec::new(),
     };
 
     let started = crate::telemetry::now_ms();

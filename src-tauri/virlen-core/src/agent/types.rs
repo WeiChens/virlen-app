@@ -271,6 +271,11 @@ pub struct ChatRequest {
     ///   `thinking:{type:'disabled'}`；桥接协议（gemini 等）由 TS provider 处理。
     /// - `None`：不干预（普通聊天 / 压缩 / 验证）。
     pub thinking: Option<bool>,
+    /// hook 插件（`request.before`）注入的额外请求头，由 provider 在发出前合并。
+    ///
+    /// ⚠️ 保留头（`authorization` / `content-type` / `host` / `content-length` …）**一律拒绝**：
+    /// 能改 Authorization 就能把用户的 key 劫持到第三方端点（见 `provider::apply_extra_headers`）。
+    pub extra_headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]

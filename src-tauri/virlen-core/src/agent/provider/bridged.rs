@@ -64,6 +64,12 @@ impl BridgedProvider {
             "reasoningEffort": request.reasoning_effort,
             // 桥接协议（gemini 等）在 TS provider 侧读 `thinking === false` 禁用思考
             "thinking": request.thinking,
+            // hook 插件注入的额外头（TS 侧合并时同样过滤保留头）
+            "extraHeaders": request
+                .extra_headers
+                .iter()
+                .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+                .collect::<serde_json::Map<String, Value>>(),
         })
     }
 }

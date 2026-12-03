@@ -1,0 +1,165 @@
+/**
+ * hook-edit-modal · 编辑器的组成与几条硬约定。
+ *
+ * 守五件事：
+ *  ① 脚本区是**真的代码编辑器**（且带补全），不是 textarea；
+ *  ② 出错策略用公共 `Select`（原生 `<select>` 在深色主题下只有系统配色、宽度也不受控）；
+ *  ③ 本页自带按钮样式（`btn-primary` / `btn-secondary` / `icon-btn` 是**分页作用域**的类，
+ *     仓库里没有全局定义 —— 早先直接用类名没带样式，按钮就退化成无边框的原生 button）；
+ *  ④ 插入示例模板会同时覆盖 `onError`（屏蔽词模板必须 `block`，否则脚本写坏＝静默放行）；
+ *  ⑤ **一个插件一个脚本**：文件名只由 id 推导（没有「脚本文件」输入框），挂载点是复选列表，
+ *     入口函数名由后端下发（`knownHooks`），界面不自己写死映射。
+ *
+ * Monaco 整个换成桩：本用例只看组件接线，编辑器内部行为由 `hook-completions.test.ts` 守。
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+vi.mock('@/ui/components/code-editor/CodeEditor', () => ({
+  default: ({ value, suggest, readOnly }: any) => (
+    <div className="stub-code-editor" data-suggest={String(!!suggest)} data-readonly={String(!!readOnly)}>
+      {value}
+    </div>
+  ),
+}))
+// 该模块在加载时注册补全 provider（会拉起 monaco）：这里只要语言 id
+vi.mock('@/ui/pages/Settings/hook-completions', () => ({
+  HOOK_SCRIPT_LANGUAGE: 'javascript',
+}))
+vi.mock('@/ui/components/shared/Toast', () => ({ showToast: vi.fn() }))
+
+import HookEditModal from '@/ui/pages/Settings/hook-edit-modal'
+import { showToast } from '@/ui/components/shared/Toast'
+import type { HookLimits, HookPointInfo } from '@/domain/hooks'
+
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+
+const LIMITS: HookLimits = { minTimeoutMs: 10, maxTimeoutMs: 2000, defaultTimeoutMs: 200 }
+const KNOWN_HOOKS: HookPointInfo[] = [{ hook: 'request.before', entry: 'onRequest' }]
+
+let host: HTMLDivElement
+let root: ReturnType<typeof createRoot>
+
+/** 渲染「新建」态弹窗（编辑态要多给 readScript 桩，本用例不涉及） */
+function render() {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  act(() =>
+    root.render(
+      <HookEditModal
+        visible
+        entry={null}
+        limits={LIMITS}
+        knownHooks={KNOWN_HOOKS}
+        dir="/data/hooks"
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    ),
+  )
+}
+
+/** 按文案找按钮（模板按钮与段头动作都是普通 button） */
+function button(label: string) {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>('.hook-editor button')).find(
+    (node) => node.textContent?.trim() === label,
+  )
+}
+
+/** 受控 input 要用原生 setter 才能触发 React 的 onChange */
+function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  setter.call(input, value)
+  act(() => {
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+const editorText = () =>
+  document.querySelector('.stub-code-editor')?.textContent ?? ''
+
+beforeEach(() => {
+  document.body.innerHTML = ''
+  vi.mocked(showToast).mockClear()
+  render()
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+it('脚本区用代码编辑器，并打开补全', () => {
+  expect(document.querySelector('.stub-code-editor')).not.toBeNull()
+  // 弹窗里不再有承载脚本的 textarea
+  expect(document.querySelector('#hook-id')).not.toBeNull()
+  expect(document.querySelector('.stub-code-editor')!.getAttribute('data-suggest')).toBe('true')
+})
+
+it('出错策略走公共 Select（没有原生 select）', () => {
+  expect(document.querySelector('select')).toBeNull()
+  const select = document.querySelector('.hook-editor .custom-select')
+  expect(select).not.toBeNull()
+  expect(select!.textContent).toContain('继续（放行本次请求）')
+})
+
+it('启用开关走公共 Toggle 组件', () => {
+  const toggle = document.querySelector('.hook-switches .virlen-toggle')
+  expect(toggle).not.toBeNull()
+  expect(toggle!.querySelector('input')!.getAttribute('role')).toBe('switch')
+})
+
+it('弹窗按钮用的是 Modal 自己的取消 / 确认样式', () => {
+  expect(document.querySelector('.modal-footer .btn-cancel')?.textContent).toBe('取消')
+  expect(document.querySelector('.modal-footer .btn-confirm')?.textContent).toBe('保存')
+})
+
+it('挂载点是复选列表，并显示该点的入口函数名', () => {
+  const points = document.querySelectorAll('.hook-point')
+  expect(points.length).toBe(KNOWN_HOOKS.length)
+  const point = points[0]
+  expect(point.textContent).toContain('request.before')
+  // 入口函数名来自后端下发的 knownHooks（不是前端写死的第二份映射）
+  expect(point.textContent).toContain('onRequest')
+  const box = point.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  expect(box).not.toBeNull()
+  // 新插件默认勾上 request.before
+  expect(box!.checked).toBe(true)
+  expect(point.className).toContain('is-checked')
+})
+
+it('脚本文件名只由 id 推导：没有脚本文件输入框，也不再有试跑面板', () => {
+  expect(document.querySelector('#hook-entry')).toBeNull()
+  expect(document.querySelector('.hook-editor-test')).toBeNull()
+  expect(document.querySelector('.hook-probe-report')).toBeNull()
+  // id 一改，挂载点段头的文件名提示跟着变
+  typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'add-org')
+  expect(document.querySelector('.hook-section-head .hook-editor-muted')!.textContent).toContain(
+    'add-org.js',
+  )
+})
+
+it('插入「屏蔽关键字」模板：脚本被替换，同时把 onError 切到拦截', () => {
+  act(() => button('屏蔽关键字')!.click())
+
+  expect(editorText()).toContain('block: true')
+  // onError 必须跟着模板变成「拦截本次请求并报错」
+  expect(document.querySelector('.hook-editor .custom-select')!.textContent).toContain(
+    '拦截本次请求并报错',
+  )
+})
+
+it('本页自带按钮样式：btn-primary / btn-secondary / icon-btn 都在 hooks-settings.scss 里', () => {
+  const scss = readFileSync(
+    resolve(process.cwd(), 'src/ui/pages/Settings/hooks-settings.scss'),
+    'utf8',
+  )
+  // 这些类在仓库里没有全局定义（见 mcp-settings.scss 顶部同一句注释）
+  for (const cls of ['.btn-primary', '.btn-secondary', '.icon-btn', '.link-btn']) {
+    expect(scss).toContain(cls)
+  }
+})

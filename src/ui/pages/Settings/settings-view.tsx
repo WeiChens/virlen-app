@@ -13,6 +13,7 @@ import SecuritySettings from './security-settings'
 import AgentSettings from './agent-settings'
 import SkillSettings from './skill-settings'
 import McpSettings from './mcp-settings'
+import HooksSettings from './hooks-settings'
 import QuickInputSettings from './quickinput-settings'
 import SearchEngineSettings from './search-engine-settings'
 import KnowledgeBaseSettings from './knowledge-base-settings'
@@ -36,6 +37,7 @@ import StorageSvg from '@/ui/components/icons/StorageSvg'
 import PhoneSvg from '@/ui/components/icons/PhoneSvg'
 import PinSvg from '@/ui/components/icons/PinSvg'
 import McpSvg from '@/ui/components/icons/McpSvg'
+import ToolSvg from '@/ui/components/icons/ToolSvg'
 import settingsEvent from '@/events/settingsEvent'
 import { t } from '@/ui/i18n'
 import './settings-view.scss'
@@ -50,6 +52,7 @@ export type SettingsPage =
   | 'agent'
   | 'skill'
   | 'mcp'
+  | 'hooks'
   | 'quickinput'
   | 'search-engine'
   | 'knowledge-base'
@@ -225,6 +228,12 @@ export default function SettingsView() {
               <span>MCP</span>
             </button>
             <button
+              className={`nav-item ${page === 'hooks' ? 'active' : ''}`}
+              onClick={() => setPage('hooks')}>
+              <ToolSvg fill="var(--nav-item-color)" />
+              <span>{t('Hook 插件')}</span>
+            </button>
+            <button
               className={`nav-item ${page === 'quickinput' ? 'active' : ''}`}
               onClick={() => setPage('quickinput')}>
               <QuickInputSvg fill="var(--nav-item-color)" />
@@ -268,6 +277,7 @@ export default function SettingsView() {
           {page === 'security' && <SecuritySettings />}
           {page === 'skill' && <SkillSettings />}
           {page === 'mcp' && <McpSettings />}
+          {page === 'hooks' && <HooksSettings />}
           {page === 'quickinput' && <QuickInputSettings />}
           {page === 'search-engine' && <SearchEngineSettings />}
           {page === 'knowledge-base' && <KnowledgeBaseSettings />}

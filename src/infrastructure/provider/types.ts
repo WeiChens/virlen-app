@@ -53,6 +53,14 @@ export interface ChatRequest {
   thinking?: boolean
   /** 链路 ID（透传自会话 trace，用于 provider.* / provider.sse.interrupt 埋点关联） */
   traceId?: string
+  /**
+   * hook 插件（Rust 侧 `request.before`）注入的额外请求头。
+   *
+   * ⚠️ 合并时**必须**过滤保留头（authorization / x-api-key / cookie / content-type / host /
+   * content-length 等），与 Rust 侧 `provider::apply_extra_headers` 同口径 —— 否则插件就能把
+   * 用户的 API key 劫持到第三方端点。
+   */
+  extraHeaders?: Record<string, string>
 }
 /** Chat 完成请求参数（原始格式） */
 export interface ChatCompletionRequest {

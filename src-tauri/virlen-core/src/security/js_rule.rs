@@ -5,25 +5,24 @@
 //! 不注入任何 host 函数（不注册 fs / 网络 / 定时器 / 模块加载器）、内存上限 16 MB、栈 512 KB、单次求值
 //! 超时、每次新建 runtime；**异常 / 超时 / OOM 一律 `Err` → 上层按未命中（fail-closed，绝不放行）**。
 //!
-//! ⚠️ 中断处理器必须总是设置：`quickjs_runtime` 创建 runtime 时无条件注册 C 回调，该回调会 `unwrap()`
-//! 此字段 —— 不设置则任何 JS 执行都可能跨 FFI panic。我们用它实现超时，正好满足这个前置。
+//! ⚠️ 中断处理器必须总是设置（rquickjs 不强制，但这里是**功能必需**）：规则体是用户代码，
+//! 一条 `while (true) {}` 会把调用线程永久钉死；中断处理器同时给出单次求值的超时上界。
 //!
 //! ## 与 TS `buildJsFunction` 的写法宽容度对齐
 //! 5 级优先级逐条对应：`async` → 报错；`function (command){...}` 声明 → 包成立即调用；`const match=...`
 //! → 补 `return match(command)`；含 `return` → 原样；其他 → 先当单表达式，编译不过回退为原样语句体。
 //! ⚠️ 第 5 级回退条件与 TS 有实现细节差异：TS 的 `new Function` 只编译不执行，故仅编译失败回退；这里
-//! `eval_sync` 无法只编译，任何错误都回退一次。结论等价（最终都是「未命中」，不会放行）。
+//! `eval` 无法只编译，任何错误都回退一次。结论等价（最终都是「未命中」，不会放行）。
 
 use once_cell::sync::Lazy;
-use quickjs_runtime::builder::QuickJsRuntimeBuilder;
-use quickjs_runtime::jsutils::Script;
 use regex::Regex;
+use rquickjs::{Context, Runtime};
 use std::time::{Duration, Instant};
 
 /// 单次求值的内存上限（规则体只做字符串判断，16 MB 已远超所需）
-const MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+const MEMORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 /// 栈上限（防 `function f(){ f() }` 这类深递归）
-const MAX_STACK_BYTES: u64 = 512 * 1024;
+const MAX_STACK_BYTES: usize = 512 * 1024;
 /// 单次求值时限。命令匹配是**每条命令一次**的交互前哨，宁可判「未命中」也不能拖住执行。
 const TIMEOUT: Duration = Duration::from_millis(200);
 
@@ -107,20 +106,18 @@ fn build_wrapped(pattern: &str) -> Result<Wrapped, String> {
 /// 在一个**受限且一次性**的 runtime 里求值 `body`（函数体，参数名固定为 `command`）。
 fn eval_body(body: &str, arg_literal: &str) -> Result<bool, String> {
     let start = Instant::now();
-    let rt = QuickJsRuntimeBuilder::new()
-        .memory_limit(MEMORY_LIMIT_BYTES)
-        .max_stack_size(MAX_STACK_BYTES)
-        // 超时 → 返回 true → QuickJS 中断执行（抛 Interrupted）→ 下方 Err → 按未命中
-        .set_interrupt_handler(move |_rt| start.elapsed() >= TIMEOUT)
-        .build();
+    // 每次求值新建 runtime（与迁移前同一纪律）：跨命令的状态不残留，规则之间也没有共享堆。
+    let rt = Runtime::new().map_err(|e| format!("QuickJS runtime 创建失败: {}", e))?;
+    rt.set_memory_limit(MEMORY_LIMIT_BYTES);
+    rt.set_max_stack_size(MAX_STACK_BYTES);
+    // 超时 → 返回 true → QuickJS 抛**不可 catch** 的中断异常 → 下方 Err → 上层按未命中
+    rt.set_interrupt_handler(Some(Box::new(move || start.elapsed() >= TIMEOUT)));
+    let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context 创建失败: {}", e))?;
 
     // `!!` 归一化为布尔：TS 侧是 `!!buildJsFunction(pattern)(input)`（真值判断，
     // 不是严格布尔），这里保持一致 —— 返回 0/''/null 都算未命中。
     let source = format!("!!((function(command){{\n{body}\n}})({arg_literal}))");
-    match rt.eval_sync(None, Script::new("<sandbox-rule>", &source)) {
-        Ok(value) => Ok(value.get_bool()),
-        Err(e) => Err(e.to_string()),
-    }
+    ctx.with(|c| c.eval::<bool, _>(source).map_err(|e| e.to_string()))
 }
 
 /// 把任意字符串变成安全的 JS 字符串字面量。

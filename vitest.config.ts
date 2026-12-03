@@ -5,6 +5,13 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // 与 vite.config.ts 保持一致：setupMonaco 引的 codicon 字体只能走这个别名
+      //（包的 exports 把任意子路径重写成 esm/vs/*.js），否则任何 import 到 setupMonaco
+      // 的用例（如 monaco-suggest-widget）在转译期就失败
+      '@mono-codicon': path.resolve(
+        __dirname,
+        './node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon',
+      ),
     },
   },
   test: {

@@ -111,6 +111,8 @@ pub async fn verify_connection(conn: &ProviderConnection, model: &str) -> Result
         tool_choice: String::new(),
         reasoning_effort: None,
         thinking: None,
+        // 连通性检查不走 hook（不是用户发起的对话请求）
+        extra_headers: Vec::new(),
     };
 
     let cancel = CancellationToken::new();

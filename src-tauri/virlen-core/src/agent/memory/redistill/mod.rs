@@ -939,6 +939,8 @@ fn build_request(model: &str, prompt: String) -> ChatRequest {
         tool_choice: "none".to_string(),
         reasoning_effort: None,
         thinking: Some(false),
+        // 记忆蒸馏不走 hook（不是用户发起的对话请求）
+        extra_headers: Vec::new(),
     }
 }
 

@@ -188,6 +188,8 @@ pub async fn generate_title(
         // 标题是一次极短输出（max_tokens=40）：必须**禁用思考**，否则推理模型会把预算
         // 耗在 reasoning 上、正文为空（与 TS `generate-title.ts` 的 `thinking: false` 对齐）
         thinking: Some(false),
+        // 标题生成不走 hook（不是用户发起的对话请求）
+        extra_headers: Vec::new(),
     };
 
     let started = crate::telemetry::now_ms();

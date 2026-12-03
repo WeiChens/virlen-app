@@ -1,0 +1,602 @@
+/* hook 插件设置页 + 编辑器（弹窗）。
+ *
+ * 两段作用域分开写：列表挂 `.hooks-settings`，编辑器挂 `.hook-editor`。
+ * 弹窗内容与列表是同一棵组件树，但把编辑器单独成段更稳（它也可能被其它入口复用）。
+ *
+ * ⚠️ `btn-primary` / `btn-secondary` / `icon-btn` 这些**不是全局类**：仓库里每个页面各带一份
+ *（见 mcp-settings.scss / setupFlow/style.scss）。本页曾经直接用这些类名而没带样式，结果按钮
+ * 退化成无边框的原生 button（连「新建插件」都看不出来是个按钮）。新增页面时先查这里有没有。 */
+
+// 列表页与弹窗共用的一套按钮（作用域列表写法：两个容器各自命中，不产生全局副作用）
+.hooks-settings,
+.hook-editor {
+  .btn-primary,
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: var(--font-size-md);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+
+    svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      fill: currentColor;
+    }
+
+    &:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: 1px;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  }
+
+  .btn-primary {
+    border: 1px solid var(--accent-color, #4f46e5);
+    background: var(--accent-color, #4f46e5);
+    // 品牌底上的字一律走 --primary-fg：主题色被调浅时要自动转黑，写死白色就糊在亮底上了
+    color: var(--primary-fg);
+
+    &:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+  }
+
+  .btn-secondary {
+    border: 1px solid var(--border-color, #e5e5e5);
+    background: var(--bg-primary, #fff);
+    color: var(--text-primary, #1a1a1a);
+
+    &:hover:not(:disabled) {
+      border-color: var(--accent-color, #4f46e5);
+    }
+  }
+
+  /* 行尾图标按钮（编辑 / 删除 / 关闭提示条） */
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    /* 28×28：行内图标按钮再小在触屏笔记本上就难点中了 */
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary, #999);
+    font-size: var(--font-size-md);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+
+    svg {
+      width: 14px;
+      height: 14px;
+      fill: currentColor;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--hover-bg, #f0f0f0);
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    &:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: 1px;
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+  }
+
+  /* 文字按钮（「重置 / 清空」这类次要从动作用它，别抢主按钮） */
+  .link-btn {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent-color, #4f46e5);
+    font-size: var(--font-size-xs);
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      text-decoration: underline;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  }
+}
+
+.hooks-settings {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+
+  // ==================== 头部 ====================
+
+  .hooks-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px 16px;
+
+    .hooks-header-text {
+      flex: 1 1 240px;
+      min-width: 0;
+    }
+
+    h3 {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      margin: 0 0 4px;
+      font-size: var(--font-size-xl);
+      font-weight: 600;
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    .hooks-header-count {
+      font-size: var(--font-size-xs);
+      font-weight: 400;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .hooks-hint {
+      margin: 0;
+      font-size: var(--font-size-sm);
+      line-height: 1.6;
+      color: var(--text-secondary, #999);
+    }
+
+    .hooks-header-actions {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+  }
+
+  // ==================== 提示条 ====================
+
+  .hooks-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+
+    &.error {
+      border: 1px solid color-mix(in srgb, var(--color-error-text, #b91c1c) 40%, transparent);
+      background: var(--color-danger-bg, #fee2e2);
+      color: var(--color-error-text, #b91c1c);
+    }
+
+    .hooks-banner-text {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    svg {
+      flex-shrink: 0;
+      width: 14px;
+      height: 14px;
+      margin-top: 3px;
+      fill: currentColor;
+    }
+  }
+
+  // ==================== 列表 ====================
+
+  .hooks-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .hooks-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 10px;
+    background: var(--bg-primary, #fff);
+    transition: border-color 0.15s;
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 40%, transparent);
+    }
+
+    &.is-busy {
+      opacity: 0.6;
+      pointer-events: none;
+    }
+
+    /* 停用的插件整体降一档：一眼分清「装了但没跑」与「装了在跑」 */
+    &.is-off .hooks-row-main {
+      opacity: 0.65;
+    }
+
+    .hooks-row-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .hooks-row-title {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .hooks-name {
+      font-size: var(--font-size-base);
+      font-weight: 600;
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    .hooks-id {
+      font-family: var(--code-font-family, monospace);
+      font-size: var(--font-size-xs);
+      color: var(--text-secondary, #888);
+    }
+
+    .hooks-badge {
+      font-size: var(--font-size-2xs);
+      padding: 0.15em 0.6em;
+      border-radius: 1em;
+      background: var(--hover-bg, #f0f0f0);
+      color: var(--text-secondary, #666);
+      white-space: nowrap;
+
+      /* 安全型插件的出错策略：出错即拦截是关键信息，用醒目色 */
+      &.is-block {
+        background: var(--warning-bg, rgba(180, 83, 9, 0.1));
+        color: var(--warning-color, #b45309);
+      }
+
+      &.is-continue {
+        background: transparent;
+        border: 1px solid var(--border-color, #e5e5e5);
+      }
+    }
+
+    .hooks-meta {
+      font-size: var(--font-size-xs);
+      color: var(--text-tertiary, #999);
+      margin-left: auto;
+      white-space: nowrap;
+    }
+
+    .hooks-row-warn {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: var(--font-size-xs);
+      line-height: 1.5;
+      color: var(--warning-color, #b45309);
+
+      svg {
+        flex-shrink: 0;
+        width: 12px;
+        height: 12px;
+        margin-top: 2px;
+        fill: currentColor;
+      }
+
+      span {
+        overflow-wrap: anywhere;
+      }
+    }
+
+    .hooks-row-actions {
+      display: flex;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+  }
+
+  .hooks-dir {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--text-tertiary, #999);
+
+    svg {
+      width: 12px;
+      height: 12px;
+      fill: currentColor;
+      flex-shrink: 0;
+    }
+
+    span {
+      overflow-wrap: anywhere;
+    }
+  }
+
+  // ==================== 空状态 ====================
+
+  .hooks-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 40px 20px;
+    text-align: center;
+
+    .hooks-empty-icon {
+      margin-bottom: 16px;
+      color: var(--text-tertiary, #ccc);
+
+      svg {
+        width: 40px;
+        height: 40px;
+        fill: currentColor;
+      }
+    }
+
+    .hooks-empty-title {
+      margin: 0 0 8px;
+      font-size: var(--font-size-lg);
+      font-weight: 500;
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    .hooks-empty-desc {
+      margin: 0 0 16px;
+      max-width: 420px;
+      font-size: var(--font-size-md);
+      line-height: 1.5;
+      color: var(--text-secondary, #888);
+    }
+
+    .hooks-empty-hint {
+      margin: 16px 0 0;
+      max-width: 420px;
+      font-size: var(--font-size-xs);
+      line-height: 1.5;
+      color: var(--text-tertiary, #999);
+    }
+  }
+
+  .hooks-empty {
+    padding: 24px;
+    font-size: var(--font-size-md);
+    color: var(--text-secondary, #888);
+  }
+
+  /* 行首开关走公共 `Toggle` 组件（不再自带一份 .toggle）：行内多行文字时与首行基线对齐 */
+  .hooks-row > .virlen-toggle {
+    margin-top: 3px;
+  }
+}
+
+// ==================== 编辑器（弹窗） ====================
+
+.hook-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0;
+
+  /* 表单两列/多列自适应（窄弹窗自动降为一列） */
+  .form-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px 16px;
+  }
+
+  .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+
+    label {
+      font-size: var(--font-size-md);
+      font-weight: 500;
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    input[type='text'],
+    input[type='number'],
+    select,
+    textarea {
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid var(--border-color, #e5e5e5);
+      border-radius: 8px;
+      font-size: var(--font-size-md);
+      background: var(--bg-primary, #fff);
+      color: var(--text-primary, #1a1a1a);
+      outline: none;
+      box-sizing: border-box;
+      transition: border-color 0.15s;
+
+      &:focus {
+        border-color: var(--accent-color, #4f46e5);
+      }
+
+      &:focus-visible {
+        outline: none;
+        box-shadow: var(--focus-shadow);
+      }
+
+      &:disabled {
+        background: var(--hover-bg, #f5f5f5);
+        color: var(--text-secondary, #888);
+        cursor: not-allowed;
+      }
+    }
+  }
+
+  .form-hint {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    color: var(--text-secondary, #999);
+  }
+
+  /* 「启用」独占一行：开关右边紧跟着它的后果说明（与 MCP 编辑器同一个 switch-row 口径） */
+  .hook-switches {
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 10px;
+    overflow: hidden;
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 12px;
+    }
+
+    .switch-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .switch-title {
+      font-size: var(--font-size-md);
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    .switch-hint {
+      font-size: var(--font-size-xs);
+      line-height: 1.5;
+      color: var(--text-secondary, #999);
+    }
+  }
+
+  /* 挂载点多选：一行一个点，下面挂着它的入口函数名（入口名由后端下发，前端不写死） */
+  .hook-points {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .hook-point {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 8px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+
+    &:hover {
+      border-color: var(--accent-color, #4f46e5);
+    }
+
+    /* 勾选态由 React 算好后加类（不用 :has，也不依赖 checkbox 的伪类穿透父级） */
+    &.is-checked {
+      border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 55%, transparent);
+      background: color-mix(in srgb, var(--accent-color, #4f46e5) 6%, transparent);
+    }
+
+    input {
+      margin: 2px 0 0;
+      flex-shrink: 0;
+      accent-color: var(--accent-color, #4f46e5);
+    }
+  }
+
+  .hook-point-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .hook-point-name {
+    font-family: var(--code-font-family, monospace);
+    font-size: var(--font-size-sm);
+    color: var(--text-primary, #1a1a1a);
+  }
+
+  .hook-point-entry {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary, #888);
+  }
+
+  .hook-editor-muted {
+    font-size: var(--font-size-xs);
+    color: var(--text-tertiary, #999);
+    overflow-wrap: anywhere;
+  }
+
+  /* 分区（挂载点 / 脚本）：段头 + 内容；段间距由父级 gap 统一给 */
+  .hook-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* 段头：左边标题，右边动作（模板按钮 / 脚本文件名） */
+  .hook-section-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 12px;
+
+    h4 {
+      margin: 0;
+      font-size: var(--font-size-md);
+      font-weight: 600;
+      color: var(--text-primary, #1a1a1a);
+    }
+  }
+
+  .hook-editor-templates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .hook-template-btn {
+    padding: 3px 10px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 12px;
+    background: var(--bg-primary, #fff);
+    color: var(--text-secondary, #666);
+    font-size: var(--font-size-xs);
+    font-weight: 400;
+    cursor: pointer;
+    transition: all 0.15s;
+
+    &:hover {
+      border-color: var(--accent-color, #4f46e5);
+      color: var(--accent-color, #4f46e5);
+    }
+  }
+}

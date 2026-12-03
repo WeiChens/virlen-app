@@ -54,6 +54,31 @@ export class GeminiProvider implements IProvider {
     return { 'Content-Type': 'application/json' }
   }
 
+  /**
+   * 合并 hook 插件注入的额外头（请求头桥接通道，来自 Rust `request.extra_headers`）。
+   *
+   * ⚠️ 保留头一律剔除，与 Rust 侧 `provider::apply_extra_headers` **同口径**：两边规则一旦分叉，
+   * 插件就能在桥接协议（gemini）上绕过保留头拦截把 API key 发到第三方端点。
+   */
+  private headersFor(request: ChatRequest): Record<string, string> {
+    const reserved = new Set([
+      'authorization',
+      'x-api-key',
+      'cookie',
+      'host',
+      'content-type',
+      'content-length',
+      'content-encoding',
+      'transfer-encoding',
+    ])
+    const extra: Record<string, string> = {}
+    for (const [name, value] of Object.entries(request.extraHeaders || {})) {
+      if (reserved.has(name.trim().toLowerCase())) continue
+      extra[name.trim()] = value
+    }
+    return { ...this.headers, ...extra }
+  }
+
   constructor(name: string, apiKey: string, baseUrl?: string) {
     this.name = name
     this.apiKey = apiKey
@@ -95,7 +120,7 @@ export class GeminiProvider implements IProvider {
 
     const res = await apiFetch({
       url: this.getEndpoint(request.model),
-      headers: this.headers,
+      headers: this.headersFor(request),
       body: JSON.stringify(body),
       signal,
       providerName: 'Gemini',
@@ -117,7 +142,7 @@ export class GeminiProvider implements IProvider {
     try {
       res = await apiFetch({
         url: this.getStreamEndpoint(request.model),
-        headers: this.headers,
+        headers: this.headersFor(request),
         body: JSON.stringify(body),
         signal,
         providerName: 'Gemini',

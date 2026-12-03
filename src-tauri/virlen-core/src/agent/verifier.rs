@@ -175,6 +175,8 @@ pub async fn verify(
         reasoning_effort: None,
         tools: Vec::new(),
         thinking: None,
+        // 验证调用不走 hook（不是用户发起的对话请求）
+        extra_headers: Vec::new(),
     };
 
     let response = provider.chat(&request, cancel).await?;

@@ -20,6 +20,8 @@ pub mod file_ops;
 /// 源代码管理（图形化 Git）：`git` 子进程驱动 + porcelain 解析 —— 零新增依赖，GUI / CLI 共用
 pub mod git;
 pub mod host;
+/// Hook 插件（进程内 JS）：用户可写的「请求发送前」扩展点 —— GUI / CLI 共用同一份实现
+pub mod hooks;
 /// MCP（Model Context Protocol）客户端：协议层（命名 / 配置 / schema / JSON-RPC / 传输 / 单连接）
 pub mod mcp;
 pub mod rag;

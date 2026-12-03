@@ -1,0 +1,340 @@
+# Virlen Hook 插件方案（v1）
+
+> 目标：让用户用 **JS 脚本**扩展引擎行为。首批两个真实用例：**给模型请求加自定义请求头**、**屏蔽 / 脱敏关键字**。
+> 脚本用 **rquickjs（QuickJS-ng）** 在进程内执行，与沙盒规则的 JS 求值**共用同一个引擎**。
+>
+> 与 `docs/mcp-plan.md` 同一体裁：先写不变量与契约，再写落地状态与偏差。
+
+---
+
+## 0. 结论（TL;DR）
+
+| 决定 | 内容 |
+|---|---|
+| JS 引擎 | **rquickjs 0.15**，全项目**唯一** JS 引擎（2026-12 从 `quickjs_runtime` 迁走，`security/js_rule.rs` 同步迁移） |
+| 插件放哪 | `virlen-core/src/hooks/`（GUI / CLI 共用；引擎在 `agent/llm_round.rs` 单点调用） |
+| 清单存哪 | `app_settings.hooks`（`HookManifest[]`） |
+| 脚本文件 | 固定 `<data_dir>/hooks/<id>.js`（文件名只由 id 推导；`entry` 字段已移除） |
+| 挂载点 | `hooks[]` 数组：一个插件可挂多个点；v1 登记 `request.before` → `onRequest(req)`（工具 / 会话级见 §7 待办） |
+| 执行模型 | 每次求值**新建 runtime**（内存 32 MB / 栈 512 KB / 超时由清单定 10–2000 ms / 零 host 函数），整条链在 `spawn_blocking` 里跑 |
+| 失败语义 | 每个插件声明 `onError: continue \| block`，默认 `continue`；安全型插件必须用 `block` |
+| 状态 | **P1–P3 已落地**（引擎接线 + 六个模块 + 设置页）；试跑面板已移除；事件 / 工具级挂载点未做 |
+
+---
+
+## 1. 范围
+
+### 1.1 v1 做
+
+1. `request.before`：注入/覆盖额外请求头（保留头除外）、替换系统提示词、替换消息副本（脱敏）、整体拦截。
+2. 清单校验：id 即文件名（挡路径穿越）、`hooks` 数组至少一项且每项都有登记的入口函数、超时上下界。
+3. 安全沙盒：零 host 能力、资源上限、输出上限 256 KB、死循环可中断。
+4. 出错策略三分：`continue`（放行）/ `block`（阻断），逐插件可配。
+5. 观测：`hook.run`（id / status / duration_ms）、`hook.blocked`、`hook.load.fail`、`hook.header.rejected` 埋点。
+6. CLI 同源：hook 收口在 core 的 `llm_round` 里，`virlen-cli` 自动获得同一行为。
+
+### 1.2 v1 不做
+
+| 不做 | 原因 |
+|---|---|
+| `hook_blocked` 新事件 | `AgentEventType` 是四方共享契约（铁律 2），单边新增 = 静默失效；v1 用既有错误通道把原因带给用户（P3′） |
+| 工具级挂载点（`tool.before` / `tool.after`） | P4，收口点已确定为 `tool_executor::execute_single_step` |
+| 插件市场 / 在线安装 / 签名 | 牵扯权限模型与更新链路，v1 只支持用户在本机手写脚本 |
+| 插件自定义 host 函数（fs / 网络 / 时间） | 一旦开放就再无「插件不是能力来源」这条边界，需要时单独设计能力声明 + 审批 |
+| 依赖树 / 第三方 npm 包 | 没有模块加载器（`typeof require === 'undefined'`），插件必须自包含；这也让「装个插件 = 输一次 npm install」的供应链风险不存在 |
+
+---
+
+## 2. 与既有约束的共存（不是建议，是硬约束）
+
+| 约束 | 出处 | 本方案如何遵守 |
+|---|---|---|
+| 引擎语义只在 Rust | 铁律 1 | 插件加载 / 求值 / 合并全在 `virlen-core`，TS 不参与 |
+| 事件契约不可单边改名 | 铁律 2 | v1 不新增事件类型；拦截走 `Err` → 既有 error banner |
+| 工具定义只有一份权威源 | 铁律 5 | 插件**不能**注册工具；`request.before` 只给工具名列表，schema 不可改 |
+| 写操作必须先过安全校验 | 铁律 6 | 插件改不了工具参数语义（工具内部仍跑 `resolve_safe_path`）；请求头过保留头拦截 |
+| 引擎不碰前端 store | 铁律 3 | `HookHost` 只做数据变换，不发事件、不读 store |
+| 路径展开 / 规范化共用一份实现 | 铁律 6 | 插件目录只用 `HostEnv::data_dir()`，不新写路径逻辑 |
+
+---
+
+## 3. 架构
+
+```text
+virlen-core/src/hooks/
+├── mod.rs        出口 + 三条不变量
+├── config.rs     HookManifest（`hooks[]` 清单）+ 校验 + 入口函数登记（点 → 函数名）
+├── runtime.rs    受限求值核心（rquickjs；限内存/栈/超时/输出；零 host）
+├── input.rs      ChatRequest → 快照 JSON（内联 base64 图片瘦身为 data:<omitted>）
+├── outcome.rs    返回值 → RequestPatch（block / headers / systemPrompt / messages）
+├── registry.rs   加载链 + 脚本文件读写（hooks_dir / script_path / read·write_script_file / save_manifests）
+└── host.rs       HookHost trait + 全局 attach（未 attach = Noop）
+
+src-tauri/src/commands/hooks.rs   GUI 命令层（list / upsert / remove / setEnabled / read·writeScript）
+src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表 + 编辑器（挂载点多选）
+src/ui/pages/Settings/hook-completions.ts   脚本 API 的补全表（模块加载即注册，见 §4.6）
+src/monaco/completions.ts                   补全注册层（唯一引 suggest contrib 的地方）
+```
+
+一次对话的时序（唯一注入点）：
+
+```text
+iteration → execute_llm_round → do_llm_round
+                                   ├─ repair_tool_protocol(messages)      ← 已有，先合法化协议
+                                   ├─ ChatRequest { …, extra_headers: [] }
+                                   ├─ hooks::host().before_request(&mut req)   ★ 新增
+                                   │    ├─ blocked          → return Err(reason)
+                                   │    └─ messages_rewritten → repair_tool_protocol 再跑一次
+                                   ├─ handle_streaming / handle_non_streaming
+                                   │    └─ provider.headers(request)
+                                   │         └─ apply_extra_headers(&mut h, req.extra_headers)  ★ 新增
+                                   └─ …
+```
+
+为什么 hook 放在 `repair` **之后**：插件看到的必须是已经合法化的消息协议；它改完再洗一次，防止「删掉一条 tool 响应」直接把上游打成 400。
+
+为什么用全局 attach 而不是给 `with_deps` 再加参数：那个构造器已有 7 个依赖（`clippy::too_many_arguments`），且 GUI / CLI 各有一处装配点；`mcp::host` 已证明「trait + 全局 + Noop 默认」这条路能同时服务三方。
+
+---
+
+## 4. 数据契约
+
+### 4.1 清单（`app_settings.hooks`）
+
+```json
+[
+  {
+    "id": "add-org-header",
+    "name": "组织请求头",
+    "enabled": true,
+    "hooks": ["request.before"],
+    "timeoutMs": 200,
+    "onError": "continue"
+  }
+]
+```
+
+- `id`：`[A-Za-z0-9_-]{1,64}`，**同时是脚本文件名**（固定 `hooks/<id>.js`，所以必须挡 `../`）。
+- `enabled` 默认 **false**（新插件不自动挂到每一次请求上）。
+- `hooks`：**数组**，至少一项；每项必须在 `KNOWN_HOOKS` 里**且有登记的入口函数**，否则整条清单校验失败 → 跳过该插件。
+  一个插件可同时挂多个点，脚本里按点实现各自的入口函数（§4.3）—— 同一份脚本只有一份，不因为多挂点而复制。
+- 旧清单里的 `"hook": "request.before"`（单值）由反序列化自动迁移成 `hooks`；`entry` 字段已移除（遗留值忽略，文件名恒为 `<id>.js`）。
+
+### 4.2 脚本入参（`request.before`）
+
+```js
+function onRequest(req) {
+  // req.hook         "request.before"
+  // req.sessionId    会话 id
+  // req.model        模型 id
+  // req.round        本次 LLM 轮次（1 基）
+  // req.systemPrompt 系统提示词（可能为 null）
+  // req.headers      已注入的额外头（多插件串联时后者能看到前者）
+  // req.messages     Message[]（内联 base64 图片已替换为 "data:<omitted>"）
+  // req.tools        工具名数组（只给名字，不能改 schema）
+}
+```
+
+不提供：apiKey / provider 配置 / 文件路径 / 任何 host 能力（`typeof require === 'undefined'`）。
+
+### 4.3 返回值
+
+入口函数由挂载点决定（`config::entry_function`）：`request.before` → `onRequest(req)`。
+一个脚本可以定义多个入口，插件在清单里勾了几个点就按点分别调用；**勾了点但没定义入口 = 该点不生效，不算错误**（允许先写一半）。
+
+| 返回 | 语义 |
+|---|---|
+| 无 / `null` / 非对象 | 放行，不改动 |
+| `{ block: true, reason?: string }` | 拦截本次请求（`reason` 原样进错误提示） |
+| `{ block: "原因" }` | 同上（字符串形式） |
+| `{ headers: { k: v } }` | 合并进请求头（保留头仍被 provider 拒绝） |
+| `{ systemPrompt: string }` | 替换系统提示词（不写库） |
+| `{ messages: Message[] }` | 替换消息副本（不写库），改完自动重跑协议清洗 |
+
+`messages` 结构不合法 → **整条补丁作废**（不「能改几条改几条」：半改的历史必定 400）。
+返回空 `messages: []` → 忽略（会清空对话历史）。
+
+### 4.4 两个目标用例
+
+```js
+// ① 加请求头
+function onRequest(req) {
+  return { headers: { 'X-Org-Id': 'acme', 'X-Trace-Round': String(req.round) } }
+}
+```
+
+```js
+// ② 屏蔽关键字（清单里必须写 onError: "block" —— 脚本坏了宁可停下，也不能静默放行）
+const PATTERNS = [/密码\s*[:：]/, /sk-[A-Za-z0-9]{20,}/]
+function onRequest(req) {
+  for (const m of req.messages) {
+    const text =
+      typeof m.content === 'string'
+        ? m.content
+        : (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ')
+    if (PATTERNS.some(p => p.test(text))) {
+      return { block: true, reason: '命中屏蔽词，已阻止发送' }
+    }
+  }
+}
+```
+
+### 4.5 GUI 命令
+
+| 命令 | 作用 |
+|---|---|
+| `cmd_hooks_list` | 清单（带 `invalidReason` / `scriptExists` / `scriptPath`）+ 插件目录 + `knownHooks`（`[{ hook, entry }]`：入口函数名由 Rust 下发，前端不维护镜像）+ 超时上下界 |
+| `cmd_hooks_upsert` | 新增 / 编辑。**先校验再落库**（不合法的清单存进去只会被引擎静默跳过） |
+| `cmd_hooks_remove` | 摘清单 → 脚本送回收站（顺序不能反：反了就是「配置指向一个已消失的文件」） |
+| `cmd_hooks_set_enabled` | 启停 |
+| `cmd_hooks_read_script` / `cmd_hooks_write_script` | 脚本正文读写；`write` 要求 `id` 已存在（不落孤儿脚本），正文 ≤ 256 KB |
+
+试跑（`cmd_hooks_test_run` + `hooks/probe.rs` + 编辑器里的「用这段脚本试跑」面板）已于 2026-12 **整体移除**：
+它要在第二条链路上再现「请求头红线 + 补丁合并」，而收益只是省下一次真实请求（历史上就漂移过一次：
+报告说会发、真实链路却丢弃）。调试现在走真实链路：脚本出错直接进对话框的错误提示，`onError: block`
+的插件写坏会**停下来报错**而不是静默放行。
+
+### 4.6 脚本编辑器与补全
+
+脚本不在 textarea 里写，用**现成的** `ui/components/code-editor/CodeEditor`（精简 Monaco，与「安全 → 忽略沙盒命令」的 JS 规则同一个组件）：语法高亮、自绘右键菜单、Ctrl+F 查找，再按本页需要打开补全。
+
+补全要四件事同时成立（缺一条的表现都是「按 Ctrl+Space 毫无反应」）：
+
+| 条件 | 落点 |
+|---|---|
+| ① `SuggestController` 依赖的 DI 单例 `ISuggestMemories` 要**早于** `StandaloneServices` 首次初始化注册 | `src/monaco/setupMonaco.ts` 顶部引 `contrib/suggest/browser/suggestMemory.js`（它的 `defineTheme` 就会触发初始化，晚一步就是 `depends on UNKNOWN service`） |
+| ② suggest 贡献在编辑器实例**创建之前**注册 | `src/monaco/completions.ts` 顶层引 `contrib/suggest/browser/suggestController.js`（它顺带带 snippet 控制器与 suggest.css） |
+| ③ 编辑器选项允许弹补全 | `CodeEditor` 的 `suggest` 开关（默认**关**：没注册 provider 时打开只会显示「无建议」） |
+| ④ 有补全项 | `ui/pages/Settings/hook-completions.ts`：入口函数 / 补丁字段 / `req` 快照成员 |
+
+补全表与运行时真源必须同形：返回值见 §4.3（Rust `hooks/outcome.rs`），快照字段见 §4.2（`hooks/input.rs`）。
+`req` 成员**只在 `req.` 之后**列出，且只插裸名（否则会插成 `req.req.sessionId`）；反过来落在成员位置时不再列顶层项（纯噪音）。
+
+代价：suggest contrib 连同 snippet 控制器与 `suggest.css` 一起进包（已验证产物里两者都在）。所以补全层只给**需要补全的页面**用（`hook-completions` 由 `hook-edit-modal` 顶层 import），不要塞进 `setupMonaco`。
+
+---
+
+## 5. 安全
+
+三层防线，与 `security/js_rule.rs` 同源：
+
+| 层 | 内容 |
+|---|---|
+| 能力 | 不注册任何 host 函数（无 fs / 网络 / 定时器 / 模块加载器 / console） |
+| 资源 | 内存 32 MB、栈 512 KB、单次超时 10–2000 ms（超时抛**不可 catch** 的中断异常）、每次新建 runtime（跨请求零状态残留） |
+| 输出 | 返回值 JSON ≤ 256 KB；同一挂载点最多 16 个插件 |
+
+请求头红线（`provider::check_extra_header` 是唯一实现：真正合并的 `apply_extra_headers` 只走它；
+TS 侧 `gemini.ts::headersFor` 同口径）：
+
+- 拒绝：`authorization` / `x-api-key` / `cookie` / `host` / `content-type` / `content-length` / `content-encoding` / `transfer-encoding`。
+  能改鉴权头 = 能把用户的 key 劫持到第三方端点（§8 红线）。
+- 非法名字 / 值（CRLF 注入）整条丢弃，记 `hook.header.rejected`（**只记条数，不记值**）。
+
+失败策略：
+
+| `onError` | 适用 | 行为 |
+|---|---|---|
+| `continue`（默认） | 增益型（加 header） | 抛异常 / 超时 / 输出超限 → 跳过该插件，放行请求 |
+| `block` | 安全型（关键字屏蔽） | 同上情况 → 阻断整次请求并如实报错 |
+
+---
+
+## 6. 落地清单
+
+| 文件 | 改动 |
+|---|---|
+| `virlen-core/src/hooks/**` | 7 个文件（见 §3） |
+| `virlen-core/src/lib.rs` | `pub mod hooks;` |
+| `virlen-core/src/agent/types.rs` | `ChatRequest += extra_headers: Vec<(String, String)>` |
+| `virlen-core/src/agent/llm_round.rs` | `repair` 之后插入 `before_request`；`messages_rewritten` 时再洗一次协议 |
+| `virlen-core/src/agent/provider/mod.rs` | `check_extra_header`（额外头判定**唯一实现**）+ `apply_extra_headers` |
+| `provider/{openai,anthropic,responses}.rs` | `headers()` → `headers(request)` 并合并额外头 |
+| `provider/bridged.rs` | 桥接请求体加 `extraHeaders` |
+| `src/infrastructure/provider/types.ts` | `ChatRequest += extraHeaders?` |
+| `src/infrastructure/provider/gemini.ts` | `headersFor(request)`：过滤保留头后合并 |
+| `virlen-core/src/security/js_rule.rs` | 从 `quickjs_runtime` 迁到 rquickjs（行为不变，11 项测试保留） |
+| `virlen-core/Cargo.toml` | 移除 `quickjs_runtime`，加 `rquickjs`；补 `tokio` 的 `rt-multi-thread` |
+| 其余 6 处 `ChatRequest { … }` | 补 `extra_headers: Vec::new()`（压缩 / 标题 / 验证 / 连通性 / 记忆蒸馏 / 测试） |
+| `src-tauri/src/commands/hooks.rs` | 新增：6 个命令，并在 `lib.rs` 登记 |
+| `src-tauri/src/commands/agent.rs` | `init_agent_engine` 里 `hooks::attach(LocalHookHost)`（P2 漏了的装配点，见 §8-7） |
+| `src/domain/hooks/**` | `types.ts` / `validate.ts` / `templates.ts`（示例脚本） |
+| `src/infrastructure/hooks/repo.ts` | 命令封装 + 非 Tauri 降级 |
+| `src/ui/pages/Settings/hooks-settings.{tsx,scss}` + `hook-edit-modal.tsx` | 设置页：列表 / 编辑器（挂载点多选） |
+| `src/ui/pages/Settings/hook-completions.ts` + `src/monaco/completions.ts` | 脚本补全表 + 补全注册层（§4.6） |
+| `src/ui/components/code-editor/CodeEditor.tsx` | 新增 `suggest` 开关（只影响补全选项，其它调用方行为不变） |
+| `src/monaco/setupMonaco.ts` | 顶部引 `suggest/suggestMemory.js`（DI 单例必须早于 `defineTheme`，见 §8-12） |
+| `vitest.config.ts` | 补 `@mono-codicon` 别名（与 `vite.config.ts` 同口径，否则 import 到 setupMonaco 的用例转译失败） |
+| `src/ui/pages/Settings/settings-view.tsx` · `src/ui/i18n/lang/en-US.json` | 导航入口 + 英文文案 |
+
+---
+
+## 7. 实施状态
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| P0 | rquickjs 探针（内存 / 栈 / 中断 / 零 host / 结构化进出） | ✅ 2026-12 |
+| P1 | `security::js_rule` 迁移，移除 `quickjs_runtime` | ✅ |
+| P2 | hooks 五模块 + `request.before` 引擎接线 + provider 头合并 | ✅ |
+| P3 | GUI：`commands/hooks.rs`（list / read / write / setEnabled）+ 设置页 + i18n | ✅ 2026-12 |
+| P3·UI | 编辑器改用 `CodeEditor` + 脚本 API 补全；按钮样式补回分页作用域；`Select` / `Toggle` 换掉原生控件 | ✅ 2026-12 |
+| P3·结构 | 清单改 `hooks[]` 多挂载点 + 按点分派入口函数；脚本文件名固定 `<id>.js`（删 `entry`）；移除试跑面板 | ✅ 2026-12 |
+| P3′ | 新增 `hook_blocked` 事件（需四处同改：TS 类型 → TS emit → Rust emit → chat-service） | ⬜ |
+| P4 | `tool.before` / `tool.after`（收口 `execute_single_step`）、`session.before` | ⬜ |
+| P5 | 脚本 bytecode 缓存（`Module::write` + mtime 失效）、CLI 管理子命令 | ⬜ |
+
+---
+
+## 8. 实施记录：踩到的坑
+
+1. **`hirofa_utils` 顺带开了 tokio 的 `rt-multi-thread`**：移除 `quickjs_runtime` 后 `virlen-core` 立刻出现 7 个编译错误（测试里 `tokio::runtime::Runtime::new()`）。
+   依赖自己的 feature 必须自己声明 —— 已在 `virlen-core/Cargo.toml` 显式加上并留注释。这条坑对所有「删依赖」的改动都成立：**被删的依赖可能正替某个 crate 提供 feature**。
+2. **`bindgen` 随 `quickjs_runtime` 一起消失**：`src-tauri/Cargo.toml` 里「async-trait 不能升到 0.1.92（bindgen 要 syn 2）」的理由已失效。升级属独立变更（要重跑全量构建），本次未动。
+3. **桥接 provider（gemini）是第二份 headers 实现**：Rust 侧过滤规则与 TS 侧必须逐字同口径，否则 gemini 走桥接时能绕过保留头拦截。两处都已写 ⚠️ 注释互指。
+4. **`messages` 空数组**：插件 `return { messages: [] }` 会把历史清空 → 上游 400。`registry` 里已显式忽略并打日志。
+5. **不要把整份 messages 原样搬进 JS**：内联 base64 图片一张就几 MB，每次请求都多拷贝一遍。`input.rs` 统一瘦身为 `data:<omitted>`。
+6. **QuickJS runtime 不是 `Send`**：求值必须在 `spawn_blocking` 里完成并即用即毁，跨 await 持有 `Ctx` 一旦写出来就是随机崩溃。
+7. **P2 漏了 GUI 装配点**：`LocalHookHost` 写完了、`llm_round` 也调了 `hooks::host()`，但 `init_agent_engine` 里**没人 `attach`** —— 引擎拿到的一直是 `NoopHookHost`。这种漏洞完全静默（插件配置好好的、一次也不跑），只有把「attach 在哪」当成改动的一部分才不会漏。已补在 `init_agent_engine`（与 `mcp::init_mcp` 同级），并把 `TauriHost` / `SettingsRepo` 改成 `Arc` 克隆后再传。
+9. **领域层不能返回拼好的句子**：`validate` 一开始直接返回中文字符串，英文界面就会跳出中文。改成返回「i18n 键 + 占位符变量」，由 UI 走 `t` / `tpl`。
+10. **编辑器里的 `onError` 必须能一键对**：屏蔽词插件的致命错误就是把「出错放行」当成默认值用 —— 脚本写错了就整段静默失效。所以示例模板自带建议的 `onError`（安全型模板带 `block`），插入时同步覆盖。
+11. **`btn-primary` / `btn-secondary` / `icon-btn` 不是全局类**：仓库里它们只存在于**分页作用域**（`mcp-settings.scss` / `setupFlow/style.scss`），本页当初直接写了类名却没带样式，结果「刷新 / 新建插件 / 编辑 / 删除」全部退化成无边框的原生 button。已在本页 scss 里补上（`.hooks-settings, .hook-editor` 共用一段），并加了一条读 scss 的守卫用例。**新增页面时先查要用的类有没有全局定义。**
+12. **精简 Monaco 的补全不是「打开选项就有」**：`quickSuggestions` 只是开关，面板本身是 contrib（`editor.api.js` 一个都不带）。两道「必须早」的门槛都得迱：① `SuggestController` 从 DI 取 `ISuggestMemories`，该单例由 `suggest/suggestMemory.js` 注册，而 `StandaloneServices` **只在首次初始化时**读一遍注册表（`setupMonaco` 的 `defineTheme` 就会把它初始化掉）—— 所以那行 import 必须在 `setupMonaco` 顶部；② `registerEditorContribution` 在编辑器构造时读，所以注册 provider 的模块要在编辑器创建前求值（页面顶层 import，不要挂载后再 `import()`）。第一版只做了 ②，结果为：面板永远不弹，控制台里只有一句异步的 `[createInstance] SuggestController depends on UNKNOWN service ISuggestMemories`。已补 `src/tests/ui/monaco-suggest-widget.test.tsx`（jsdom 里真建编辑器 + 真触发 `editor.action.triggerSuggest`），这类「静默不生效」以后能被自动抓住。
+13. **「一个插件 = 一个挂载点」是错的结构**：第一版清单是 `hook: string`，脚本文件名还能自定义（`entry`）。结果是「一个插件同时要管请求头和工具审计」得拆成两条清单、两份脚本，同一段逻辑复制两遍；而 `entry` 只贡献一类新的失效面（清单指向一个用户改了名的文件）。现改为 `hooks: string[]`（一个插件多点）+ 文件名固定 `<id>.js` + 按点分派入口函数（`request.before` → `onRequest`）。**旧清单靠反序列化自动迁移**（`hook` 单值 → `hooks` 数组），`entry` 遗留值直接忽略。教训：插件与挂载点的关系要按「1:N」建模，别在数据形状里提前锁死。
+
+---
+
+## 9. 验收
+
+自動（`cargo test -p virlen-core --lib -- hooks:: provider::`）：**87 项全绿**，覆盖
+
+- 清单校验（路径穿越 / 空挂载点 / 未登记挂载点 / 同点多挂 / 超时上下界 / 保守默认值 / 旧 `hook` 单值迁移 / `entry` 遗留值忽略）
+- 求值沙盒（死循环中断 / 内存上限 / 输出上限 / 零 host / 中文与转义注入 / 跨请求零状态）
+- 入口分派（`request.before` → `onRequest`；同脚本里的其他入口不会被误调；没定义入口不报错；非标识符入口名在求值前拒绝）
+- 返回值语义（block 三种形态 / headers 只收字符串 / systemPrompt / messages 往返 / 非法 messages 整条作废 / 合并保留首个拦截原因）
+- 快照（形状 / 不泄露 apiKey / 内联图片瘦身）
+- 脚本文件操作（写 / 读 / 删都在 `hooks/` 内；超大脚本被拒；路径穿越任一步都被挡住）
+- 端到端（加头 / 关键字拦截 / 脱敏改写并打标记 / onError 两种策略 / 禁用不执行 / 非法清单跳过 / 同一点重复登记只跑一次）
+
+请求头红线（`provider::tests::extra_headers_never_override_reserved_ones` + `check_extra_header_classifies_rejections`）：
+鉴权头不被覆盖、CRLF 值被拒、拒绝理由分类正确。
+
+前端（`npx vitest run`，307 文件 / 3499 项全绿）：
+
+- `ui/hook-completions.test.ts`（7 项）：注册到 `javascript`；默认只列补丁字段 + `onRequest`；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；认不得的对象（`foo.`）不收窄范围；snippet 与普通插入分开；插入范围 = 光标前单词。
+- `ui/hook-edit-modal.test.tsx`（8 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入屏蔽词模板同时把 `onError` 切成「拦截」；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）。
+- `domain/hooks-domain.test.ts`（8 项）：id 字符集 / 空挂载点 / 未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 模板的 `onError` 与脚本内容。
+- `ui/monaco-suggest-widget.test.tsx`（1 项，重）：jsdom 里真建 Monaco 实例，在 `req.` 之后触发补全面板，断言出现 `sessionId` / `messages` 且不再列 `onRequest`（守着 §8-12 的 DI 单例坑）。
+
+手工验证（设置 → Hook 插件）：
+
+1. 「新建插件」→ id `add-org` → 点「加请求头」模板 → 保存（挂载点段头应显示 `add-org.js`，没有「脚本文件」输入框）。
+2. 启用开关打开 → 发一条消息：用第三方网关（可抓包）或看模型服务返回的报错里的 `x-org-id` 确认头已带上。
+3. 再建一个 `scrub`：点「屏蔽关键字」模板（`onError` 自动切成「拦截」）→ 启用后发「我的密码：123」：对话直接报错并显示原因（v1 拦截走既有错误通道，没有专门的 `hook_blocked` 事件）。
+4. 把 `scrub.js` 改出一个语法错误 → 发任意消息：请求被拦下并显示「插件「…」执行失败：…」（因为 `onError: block`）。
+5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messages` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 与补丁字段（`headers` / `systemPrompt` / `messages` / `block` / `reason`）。
+6. 手改 `app_settings` 里的旧清单（`"hook": "request.before"`）后重启：插件应照常跑（反序列化自动迁成 `hooks`）。
+
+> 基线（2026-12，本机沙盒终端）：`cargo test -p virlen-core --lib` = **1240 passed / 12 failed / 4 ignored**。
+> 12 项失败全部是 `sandbox::windows::*`（10）+ `git::tests::remote_*`（2），它们在无沙盒终端下通过 ——
+> 是执行环境的限制，不是代码缺陷。前端 `browser-pane.test.tsx` 的帧预算用例在全量并
+> 发下会抖动（单独重跑必绿），与本次改动无关。
