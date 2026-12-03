@@ -8,8 +8,8 @@
  * 才补上，表现为「回复过程看不见字」。
  *
  * 引擎侧契约（两侧对称，铁律 1）：
- * - 流式帧：只带 `contentDelta`（或思考快照 `reasoningContent`）
- * - 结束帧：带全量 `content`，用于兜底自愈
+ * - 流式帧：正文只带 `contentDelta`、思考只带 `reasoningDelta`（增量）
+ * - 全量帧：带全量 `content` / `reasoningContent`（结束帧兼做自愈；思考快照被整体改写时也走全量）
  * 见 `src-tauri/virlen-core/src/agent/llm_round.rs::flush_stream_state`。
  */
 import { describe, it, expect, beforeEach } from 'vitest'
@@ -76,6 +76,14 @@ function emitDelta(handle: AgentEventCallback, delta: string): void {
   })
 }
 
+/** 流式帧：只带思考增量 */
+function emitReasoning(handle: AgentEventCallback, delta: string): void {
+  handle({
+    type: 'assistant_message_updated',
+    data: { messageId: MSG_ID, patch: { reasoningDelta: delta, streaming: true } },
+  })
+}
+
 beforeEach(() => {
   seedSession([])
 })
@@ -87,6 +95,29 @@ describe('assistant_message_updated — 增量补丁', () => {
     emitDelta(handle, '你')
     emitDelta(handle, '好')
     expect(contentOf(MSG_ID)).toBe('你好')
+  })
+
+  it('reasoningDelta 逐条拼接到现有思考上', () => {
+    const handle = handler()
+    emitCreated(handle)
+    emitReasoning(handle, '先想')
+    emitReasoning(handle, '一下')
+    emitDelta(handle, '答')
+    expect(messageOf(MSG_ID)?.reasoningContent).toBe('先想一下')
+    // 思考增量不能污染正文
+    expect(contentOf(MSG_ID)).toBe('答')
+  })
+
+  it('全量 reasoningContent 覆盖增量拼出来的结果', () => {
+    const handle = handler()
+    emitCreated(handle)
+    emitReasoning(handle, '旧思路')
+    // 快照被整体改写时引擎改发全量 → 这里必须整体覆盖，不是拼接
+    handle({
+      type: 'assistant_message_updated',
+      data: { messageId: MSG_ID, patch: { reasoningContent: '新思路', streaming: true } },
+    })
+    expect(messageOf(MSG_ID)?.reasoningContent).toBe('新思路')
   })
 
   it('思考快照补丁不应清空已累积的正文', () => {

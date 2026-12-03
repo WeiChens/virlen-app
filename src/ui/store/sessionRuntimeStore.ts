@@ -22,8 +22,6 @@ export interface SessionRuntime {
    * 界面表达「在忙」用 isSessionRuntimeBusy(rt)（两者取或）。除 chat-view.doSend 外**不要**再写这个字段。
    */
   preparing: boolean
-  /** 流式回复中累积的内容（切换会话时保留） */
-  pendingContent: string
   /** 正在进行的流式消息 ID */
   streamingMessageId: string | null
   /** 工具调用是否被暂停等待恢复 */
@@ -83,7 +81,6 @@ export function getSessionRuntime(sessionId: string): SessionRuntime {
         compacting: false,
         working: false,
         preparing: false,
-        pendingContent: '',
         streamingMessageId: null,
         paused: false,
         hasNewReply: false,

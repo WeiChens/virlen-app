@@ -301,6 +301,11 @@ export type RequestMiddleware = (ctx: {
 
 export type AgentEventType =
   | 'stream_start'
+  /**
+   * 正文增量的**第二次**投递（同一份 delta 已在 `assistant_message_updated.contentDelta` 里）。
+   * GUI 出口已不再下发它（`commands/agent.rs::TauriEventSink` 直接丢弃）；保留在类型里是因为
+   * 引擎仍为 CLI 的顺序输出模式发它。
+   */
   | 'stream_event'
   | 'stream_end'
   | 'tool_call'

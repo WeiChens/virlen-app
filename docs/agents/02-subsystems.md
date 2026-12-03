@@ -21,7 +21,7 @@
 
 | 方向 | 通道 | 说明 |
 |---|---|---|
-| Rust → JS | `agent:event` | 载荷 `{ sessionId, event }`，`event` 与 TS `AgentEvent` 完全一致，前端直接转发 `onEvent` |
+| Rust → JS | `agent:events` | **批量信封**：`{ events: [{ sessionId, event }] }`，一帧最多一次投递；`event` 与 TS `AgentEvent` 完全一致，由 `services/agent-event-bus.ts` 按 `sessionId` 分发。合批与合并规则见 `src-tauri/src/commands/agent_events.rs`（见 §11.87） |
 | Rust → JS | `agent:user-interaction-request` | 用户交互（`user_choice` / 终端内确认），走 `chat-service` 注册的 session handler → `agent_user_interaction_response` |
 | Rust → JS | `agent:provider-request` | 未原生化的 Provider（目前 Gemini）交 JS，流式用 `agent_provider_stream_event` 逐条回传，结束 `agent_provider_stream_done` |
 | Rust → JS | `agent:round-boundary` | **轮次边界注入**：上一批工具已回复、下一次 LLM 请求尚未发出时回问 JS「有没有要注入的消息」（AI 回复期间用户**已应用**的任务清单变更），JS 用 `agent_round_boundary_response` 回 `{ messages }`；Rust 落库后追加进本轮消息列表，模型**这一轮**就能看到（超时 5s 兼底，失败降级为不注入） |

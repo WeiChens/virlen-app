@@ -313,7 +313,6 @@ export async function sendMessage(
   const sessionRt = getSessionRuntime(sessionId)
   updateSessionRuntime(sessionId, {
     working: true,
-    pendingContent: '',
     streamingMessageId: null,
   })
   events?.onWorkingChange?.(sessionId, true)
@@ -468,7 +467,6 @@ async function resumePausedRunImpl(
   updateSessionRuntime(sessionId, {
     paused: false,
     working: true,
-    pendingContent: '',
     streamingMessageId: null,
   })
   events?.onWorkingChange?.(sessionId, true)
@@ -649,7 +647,6 @@ export async function sendMessageWithGoal(
   const sessionRt = getSessionRuntime(sessionId)
   updateSessionRuntime(sessionId, {
     working: true,
-    pendingContent: '',
     streamingMessageId: null,
   })
   events?.onWorkingChange?.(sessionId, true)
@@ -749,7 +746,6 @@ export async function cancelPausedRun(sessionId: string): Promise<void> {
   updateSessionRuntime(sessionId, {
     working: false,
     paused: false,
-    pendingContent: '',
     streamingMessageId: null,
     toolProgress: null,
   })

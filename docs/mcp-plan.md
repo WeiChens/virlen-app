@@ -75,7 +75,7 @@
 │        ▼                              ▼                              │              │
 │  infrastructure/mcp/repo.ts ──► domain/tools（定义合并 + 白名单过滤）  │ uiData       │
 └────────┼─────────────────────────────────┼────────────────────────────┼─────────────┘
-         │ cmd_mcp_*                       │ agent_send_message(tool_defs)│ agent:event
+         │ cmd_mcp_*                       │ agent_send_message(tool_defs)│ agent:events
          ▼                                 ▼                             │
 ┌──────────────────────────── virlen-app（Tauri 壳） ────────────────────┼─────────────┐
 │ commands/mcp.rs（薄壳）            commands/agent.rs（引擎装配）       │             │
@@ -100,7 +100,7 @@ LLM 返回 tool_calls[name="mcp__github__create_issue"]
       │      └─ 前端 tool-service 弹窗 / 手机 approval 通道；拒绝 → NativeToolOutcome::Error
       └─ transport 发 tools/call（超时 + 可取消）
   → 结果映射成 NativeToolOutcome{ Value | Error } + uiData
-  → 既有链路：tool_result 消息落库 → agent:event(tool_result_created) → 卡片渲染
+  → 既有链路：tool_result 消息落库 → agent:events(tool_result_created) → 卡片渲染
 ```
 
 ### 3.2 为什么客户端必须在 Rust（而不是前端用 `@modelcontextprotocol/sdk`）

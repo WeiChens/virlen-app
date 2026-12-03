@@ -1,7 +1,8 @@
 //! Agent 引擎的 Tauri 命令层。引擎本体在 virlen-core（零 tauri::），本文件只做注入宿主、
 //! 暴露命令、转交回执。
 //!
-//! ⚠️ 事件名与载荷形态不得改动（AgentEventType 是四方共享契约）。
+//! ⚠️ 事件内容与载荷形态不得改动（AgentEventType 是四方共享契约）；唯一变的是**信封**：
+//! 单条 `agent:event` 已改为批量 `agent:events { events: [...] }`（见 `commands/agent_events`）。
 
 use std::sync::Arc;
 use tauri::Emitter;
@@ -36,11 +37,21 @@ impl TauriEventSink {
 
 impl EventSink for TauriEventSink {
     fn emit_agent_event(&self, session_id: &str, event: &AgentEvent) {
-        let payload = serde_json::json!({
-            "sessionId": session_id,
-            "event": event,
-        });
-        let _ = self.app.emit("agent:event", payload);
+        // A1：GUI 不消费 `stream_event` —— 正文增量已随 `assistant_message_updated.contentDelta`
+        // 到达，这条例行事件只是同一份 delta 的第二次投递。引擎仍为 CLI 的顺序输出模式发它
+        // （`virlen-cli/src/run/render.rs`），所以只在这一层丢弃。
+        if event.type_ == "stream_event" {
+            return;
+        }
+        if let Some(batcher) = super::agent_events::global() {
+            batcher.emit(session_id, event);
+            return;
+        }
+        // 启动窗口期（合批器尚未初始化）：退化为原来的单条投递，不能静默丢事件
+        let _ = self.app.emit(
+            super::agent_events::EVENT_NAME,
+            serde_json::json!({ "events": [{ "sessionId": session_id, "event": event }] }),
+        );
     }
 
     fn emit_raw(&self, event_name: &str, payload: serde_json::Value) {
@@ -62,6 +73,9 @@ impl TauriServiceNoticeHost {
 
 impl native_tools::ServiceNoticeHost for TauriServiceNoticeHost {
     fn present_service_notice(&self, session_id: &str, message: serde_json::Value) {
+        // 这条通知不进合批队列（它有自己的 ack 语义），但必须先把队列里更早的引擎事件发出去：
+        // 否则这通知会超车，插到仍在窗口里的 `tool_result_created` 之前 —— 消息顺序就倒过来了
+        super::agent_events::flush_now();
         // ⚠️ 返回值只说明「事件发出去了」：没有监听者时 emit 同样成功。所以这条通知**不出队**，
         // 要等前端上屏 + 落库后调 `cmd_ack_service_notice` —— 否则丢一时机就永远丢了。
         let _ = self.app.emit(
@@ -74,6 +88,8 @@ impl native_tools::ServiceNoticeHost for TauriServiceNoticeHost {
 /// 初始化 Agent 引擎（在应用启动时调用）
 pub fn init_agent_engine(app: &tauri::AppHandle) {
     let bridge = Arc::new(AgentBridgeState::default());
+    // 事件合批必须在任何 sink 之前就位（否则启动窗口期内的事件会退化为单条直发）
+    super::agent_events::init(app.clone());
     let sink: Arc<dyn event_sink::EventSink> = Arc::new(TauriEventSink::new(app.clone()));
     // 会话持久化：SQLite 直落；初始化失败时回退 Noop（不持久化），聊天功能不受影响
     let repo: Arc<dyn SessionRepo> = match init_session_db(app) {
@@ -144,13 +160,17 @@ pub fn init_agent_engine(app: &tauri::AppHandle) {
 
 // ==================== Tauri 命令 ====================
 
-/// 发送消息 — 启动聊天循环（事件通过 agent:event 流式返回）
+/// 发送消息 —— 启动聊天循环（事件经 `agent:events` 批量流式返回，见 `commands/agent_events`）
 #[tauri::command]
 pub async fn agent_send_message(
     state: tauri::State<'_, Arc<AgentEngine>>,
     options: types::SendMessageOptions,
 ) -> Result<(), String> {
-    state.send_message(options).await
+    let result = state.send_message(options).await;
+    // 本轮跑完：先把还卡在攒批窗口里的尾巴发出去，再交回前端 —— 前端在 `finally` 里注销
+    // 本次订阅，晚到一帧的 `stream_end` 会被当成「没人要的事件」丢掉（界面就停在「正在回复」）。
+    super::agent_events::flush_now();
+    result
 }
 
 /// 取消当前正在处理的请求

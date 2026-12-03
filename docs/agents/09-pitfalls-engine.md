@@ -1,4 +1,4 @@
-# 常见坑 · 引擎统一 / 提示词缓存 / 账本 / 请求重试（§11.37–§11.41 + §11.50–§11.52 + §11.86）
+# 常见坑 · 引擎统一 / 提示词缓存 / 账本 / 请求重试 / 流式 IPC 合批（§11.37–§11.41 + §11.50–§11.52 + §11.86–§11.87）
 
 > 本册是 [`docs/AGENTS.md`](../AGENTS.md) 的分册：**原 §号保持不变**（源码注释与文档里的 §-引用照旧有效）。总入口 / 铁律 / 安全红线见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -88,3 +88,13 @@
 - **UI**：`StreamEvent::Retrying` → `AgentEvent::new("retrying", …)`（⚠️ 铁律 2 四方契约）→ `event-handler.ts` 写 `sessionRuntime.retrying` → 消息列表顶部 `RetryingBanner`（`.retrying-banner`，蓝调，与错误条刻意见色差）。⚠️ 它**不是失败**：不 `markErrored`、不写 `sessionRuntime.error`（写进去切回会话还在说「正在重试」），任何后续事件都立刻清空；非流式 `chat()` 没有事件出口 → 不提示。
 - **指标口径**：`HttpOutcome` 带回「成功那一次」的发出时刻与等响应头耗时 —— 前面几次失败的 4 秒等待不能算进首字节延迟（否则轨迹检查器上是一条凭空的超长延迟）。
 - **回归用例**：`cargo test -p virlen-core --lib provider::retry`（7 例：判定 / 两行文案 / 次数夹紧与读设置含浮点与字符串 / 驱动「3 次尝试后成功」「次数用尽」「Fatal 不重试」/ 等待期可取消）；`src/tests/services/retry-event.test.ts`（重试提示不写错误条 / 后续事件清空 / 次数校正 / 余额文案两行不被改写）。
+
+**11.87 流式期间 WebView2 进程 CPU 偏高：大头是 IPC 投递，不是渲染（2026-12 用户报的）** —— 实测口径：`happy-dom` 下整条链路每帧 JS 只 ~0.3ms（Markdown 已有前缀冻结，7.4KB 回复每帧 0.26ms；整篇一次性渲染同内容要 31ms），但真机 Task Manager 里 WebView2 跟着回复往上爬。
+- **投递形态才是固定成本**：Tauri 的 `emit` 落到每个 webview 是**一次 `webview.eval(脚本)`**（`tauri::event::emit_js_script` 把 payload 拼成 JS 对象字面量交给 V8 **编译**，不是 `JSON.parse`），且每次都 true 遍历一遍 webview（有监听者的才 eval，见 `event::listener::emit_js_filter`）。于是「每帧事件数 × 并发会话数」全变成脚本编译：三路并发 ≈ 375 次 eval/s。
+- **改法（本仓落地）**：`src-tauri/src/commands/agent_events.rs` —— `TauriEventSink` 只做 O(1) 入队，一个常驻线程攒满 16ms 窗口后发**一条** `agent:events { events: [{ sessionId, event }] }`；前端由 `services/agent-event-bus.ts` 单个 `listen` 按 `sessionId` 分发（以前 N 个并发 run 各注册一个监听器，每个事件被过滤 N 次）。批内保序，且**只**合并「同一会话、同一消息、纯增量帧」（`contentDelta` / `reasoningDelta` 首尾相接，与分开发等价）；带全量字段的同步 / 收尾帧永不参与合并。
+- ⚠️ **结尾那帧必须同步发出去**：`agent_send_message` 返回前调 `flush_now()` —— 前端在 `finally` 里就退订了，晚一帧到的 `stream_end` 会被当「没人要」丢掉（界面停在「正在回复」、任务清单草稿不落地）。
+- ⚠️ **`stream_event` 在 GUI 出口直接丢（`TauriEventSink`）**：正文增量已随 `assistant_message_updated.contentDelta` 到达，它只是同一份 delta 的第二次投递。⚠️ **不能删引擎侧那次 emit** —— CLI 的顺序输出模式（`virlen-cli/src/run/render.rs`）读的就是它，TUI 读 `contentDelta`，两条路径各取其一，所以铁律 1 的「成对发出」保持不变，只在宿主层分流。首 token 埋点随之改由「首个 `contentDelta`」触发（`event-handler.ts`）。
+- **思考改增量**：`patch.reasoningDelta`。provider 给的仍是累积快照（`anthropic` / `openai` / `responses` / `bridged` 都是），换算在 `llm_round::handle_streaming` 里按 `strip_prefix` 做前缀差；⚠️ 前缀对不上（快照被整体改写）时本帧改发全量 `reasoningContent`，前端按**覆盖**处理 —— 宁可多发一次，也不能把两份快照首尾相接拼成重复文本。此前每帧重发整段思考，12000 字 / 240 chunk ≈ 1.4MB 累计外发（O(n²)）。
+- **`sessionRuntime.pendingContent` 已删**（A4）：全仓唯一读者是自己写自己（只取 `.length` 做 `partial_len`），一条 28KB 回复 × 60 帧/秒 ≈ 1.7MB/s 的无用拷贝。现在处理器内只数 `producedChars`。`onPendingContent` 回调随之移除 —— 加字段前先确认有消费方。
+- **回归用例**：`cargo test --lib commands::agent_events`（7 例：同消息增量合并 / 正文与思考混合 / 跨消息跨会话不合并 / 收尾帧不合并且重置锚点 / 全量思考帧不合并 / 其它事件保序 / 只有增量帧可丢）；`src/tests/services/agent-event-bus.test.ts`（6 例：按会话分发保序 / 只装一个监听器 / 退订生效 / 无订阅静默丢弃 / 单个处理器抛错不拖垮同批 / 安装失败不缓存）；`src/tests/services/stream-delta-patch.test.ts`（增量拼接与全量覆盖）。
+

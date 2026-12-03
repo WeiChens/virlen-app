@@ -45,6 +45,12 @@ export function createEventHandler(
   events?: ChatServiceEvents,
   traceId?: string,
 ): AgentEventCallback {
+  /**
+   * 本轮已产出的正文长度 —— 只服务于报错埋点的 `partial_len`。
+   * 以前每帧把整段正文拼进 `sessionRuntime.pendingContent`（全仓没有任何消费方），
+   * 一条 28KB 的回复 × 60 帧/秒 ≈ 1.7MB/s 的无用拷贝；现在只数长度。
+   */
+  let producedChars = 0
   return (event) => {
     // 重试提示的生命周期：只有 `retrying` 会点亮它，**任何其它事件**都说明这次重试已经过了
     // （拿到响应 / 又失败成 error / 整轮结束）——立刻清掉，避免停在「正在重试」上误导用户。
@@ -52,27 +58,6 @@ export function createEventHandler(
       updateSessionRuntime(sessionId, { retrying: null })
     }
     switch (event.type) {
-      case 'stream_event': {
-        const delta = event.data?.delta || ''
-        const tr = activeTraces.get(sessionId)
-        if (delta && tr && !tr.firstTokenSeen && traceId) {
-          tr.firstTokenSeen = true
-          const sess = sessionStore.getSession(sessionId)
-          track('chat.stream.first_token', {
-            trace_id: traceId,
-            first_token_ms: Date.now() - tr.startTime,
-            model_id: sess?.modelId,
-            provider_type: sess ? providerTypeOf(sess) : undefined,
-          })
-        }
-        updateSessionRuntime(sessionId, {
-          pendingContent: (sessionRt.pendingContent || '') + delta,
-        })
-        events?.onPendingContent?.(sessionId, delta)
-        events?.onMessagesUpdate?.(sessionId)
-        break
-      }
-
       case 'assistant_message_created': {
         // engine 创建了 assistant 消息，需要持久化
         if (event.data?.message) {
@@ -86,7 +71,7 @@ export function createEventHandler(
             trMsg.rounds += 1
           }
           addSessionMessage(sessionId, event.data.message)
-          // 记录「正在生成的那条消息」：Rust 的 stream_event 不带 messageId，只能由本事件与定稿补丁维护。
+          // 记录「正在生成的那条消息」（定稿补丁会清掉）。
           // 手机 bridge 的流式通道已直接读 store 里 streaming===true 的消息，这里保持语义正确即可。
           if (event.data.message.role === 'assistant' && event.data.message.streaming) {
             updateSessionRuntime(sessionId, { streamingMessageId: event.data.message.id })
@@ -96,25 +81,43 @@ export function createEventHandler(
         break
       }
 
-      case 'assistant_message_updated':
+      case 'assistant_message_updated': {
         // engine 更新了 assistant 消息内容（流式增量 / 结束标记）
-        if (event.data?.messageId && event.data?.patch) {
+        const patch = event.data?.patch
+        if (event.data?.messageId && patch) {
+          // 首 token 埋点：正文增量首次到达的时刻。GUI 已不再收 `stream_event`
+          //（`commands/agent.rs::TauriEventSink` 直接丢弃），埋点就落在这唯一的出口上。
+          if (typeof patch.contentDelta === 'string' && patch.contentDelta) {
+            producedChars += patch.contentDelta.length
+            const tr = activeTraces.get(sessionId)
+            if (tr && !tr.firstTokenSeen && traceId) {
+              tr.firstTokenSeen = true
+              const sess = sessionStore.getSession(sessionId)
+              track('chat.stream.first_token', {
+                trace_id: traceId,
+                first_token_ms: Date.now() - tr.startTime,
+                model_id: sess?.modelId,
+                provider_type: sess ? providerTypeOf(sess) : undefined,
+              })
+            }
+          }
           updateSessionMessage(
             sessionId,
             event.data.messageId,
             resolveAssistantPatch(
               sessionId,
               event.data.messageId,
-              event.data.patch,
+              patch,
             ),
           )
           // 定稿补丁（streaming:false）→ 该条不再生成中
-          if (event.data.patch.streaming === false) {
+          if (patch.streaming === false) {
             updateSessionRuntime(sessionId, { streamingMessageId: null })
           }
           events?.onMessagesUpdate?.(sessionId)
         }
         break
+      }
 
       case 'tool_result_created':
         // engine 创建了 tool_result 消息，需要持久化
@@ -292,7 +295,6 @@ export function createEventHandler(
           }
           updateSessionRuntime(sessionId, {
             paused: false,
-            pendingContent: '',
             streamingMessageId: null,
           })
           // 本轮真正结束（非 paused）→ 落地任务清单草稿；paused 分支刻意不落地（草稿留到恢复后合并）
@@ -329,7 +331,7 @@ export function createEventHandler(
             traceId,
             props: {
               ...(errSess ? { provider_type: providerTypeOf(errSess) } : {}),
-              partial_len: (sessionRt.pendingContent || '').length,
+              partial_len: producedChars,
               paused: !!sessionRt.paused,
               http_status: httpMatch ? Number(httpMatch[1]) : undefined,
             },
@@ -368,9 +370,11 @@ function recordAgentElapsed(
 }
 
 /**
- * 还原 assistant 消息补丁：把流式增量补丁拼成完整正文。
+ * 还原 assistant 消息补丁：把流式增量补丁拼成完整正文 / 完整思考。
  *
- * 引擎流式期间只回传增量（全量会让 IPC 载荷 O(n²)），结束帧仍回传全量 patch.content。
+ * 引擎流式期间只回传**增量**（全量会让 IPC 载荷 O(n²)）：正文 `patch.contentDelta`、
+ * 思考 `patch.reasoningDelta`。结束帧仍回传全量 `patch.content` / `patch.reasoningContent`；
+ * 思考快照被整体改写时，引擎也会改发全量 `reasoningContent` —— 这里按覆盖处理。
  * 拼不上时退化为「只应用其余字段」，交给结束帧纠正 —— 不做猜测式兜底。
  */
 function resolveAssistantPatch(
@@ -378,11 +382,19 @@ function resolveAssistantPatch(
   messageId: string,
   patch: Record<string, any>,
 ): Partial<Message> {
-  if (typeof patch?.contentDelta !== 'string') return patch
-  const { contentDelta, ...rest } = patch
-  const current = getSessionMessage(sessionId, messageId)?.content
-  if (typeof current !== 'string') return rest
-  return { ...rest, content: current + contentDelta }
+  const hasContent = typeof patch?.contentDelta === 'string'
+  const hasReasoning = typeof patch?.reasoningDelta === 'string'
+  if (!hasContent && !hasReasoning) return patch
+  const { contentDelta, reasoningDelta, ...rest } = patch
+  const message = getSessionMessage(sessionId, messageId)
+  const out: Partial<Message> = { ...rest }
+  if (hasContent && typeof message?.content === 'string') {
+    out.content = message.content + contentDelta
+  }
+  if (hasReasoning) {
+    out.reasoningContent = (message?.reasoningContent ?? '') + reasoningDelta
+  }
+  return out
 }
 
 /** 会话的工作目录 —— 会话活动的 git 自动刷新用它定位要刷新的仓库 */
@@ -446,7 +458,6 @@ export async function finishWorking(
   if (!isPaused) {
     const errored = !!tr?.errored
     updateSessionRuntime(sessionId, {
-      pendingContent: '',
       streamingMessageId: null,
       // 本轮结束：工具进度必须一起收，否则界面会一直挂着「正在生成…」
       toolProgress: null,

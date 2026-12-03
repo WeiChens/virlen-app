@@ -1,5 +1,6 @@
 /**
- * Rust 引擎适配器（实现 AgentEnginePort）。chat-service 无感知调用，事件契约与 agent:event 一致。
+ * Rust 引擎适配器（实现 AgentEnginePort）。chat-service 无感知调用，事件契约为 `AgentEventType`；
+ * 传输走**批量信封** `agent:events`（`services/agent-event-bus.ts` 按会话分发）。
  * 工具执行全部在 Rust（`agent/native_tools/*`）；前端只剩用户交互（提问 / 审批）与 Gemini provider 两条回路。
  *
  * 桥协议：Rust → JS: `agent:user-interaction-request` / `agent:round-boundary` / `agent:provider-request`；
@@ -8,7 +9,8 @@
  * 前端再没有执行器可回调，也就不再需要这条双向通道。
  */
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { listen } from '@tauri-apps/api/event'
+import { subscribeAgentEvents } from '@/services/agent-event-bus'
 import type { AgentEnginePort } from '@/domain/ports'
 import type { CompressMode, RunSnapshot, SendMessageOptions } from '@/domain/ports'
 import { filterAllowedToolDefs, toolRegistry } from '@/domain/tools'
@@ -423,31 +425,28 @@ export const rustEngine: AgentEnginePort = {
       ? registerSessionToolHandler(sessionId, onUserInteraction)
       : null
 
-    // 监听 Rust 引擎事件
-    let unlisten: UnlistenFn | null = null
+    // 订阅引擎事件（一个全局监听器按 sessionId 分发，见 `services/agent-event-bus`）
+    let unsubscribe: (() => void) | null = null
     try {
-      unlisten = await listen('agent:event', (e) => {
-        const payload = e.payload as { sessionId: string; event: any }
-        if (payload.sessionId === sessionId) {
-          // tool_call 携带 result = 执行完毕，清理实时输出缓存
-          if (payload.event?.type === 'tool_call') {
-            const data = payload.event.data ?? {}
-            const id = data.id
-            if (data.result != null) {
-              if (id) toolOutputStore.flush(id)
-              if (id) toolOutputStore.remove(id)
-            } else if (
-              id &&
-              (data.name === 'execute_command' ||
-                data.name === 'execute_script') &&
-              !toolOutputStore.get(id)
-            ) {
-              // 工具刚宣布即注册 kill 入口：无输出的长命令也要有「终止」按钮
-              registerToolKill(id, data.name, sessionId)
-            }
+      unsubscribe = await subscribeAgentEvents(sessionId, (event) => {
+        // tool_call 携带 result = 执行完毕，清理实时输出缓存
+        if (event?.type === 'tool_call') {
+          const data = event.data ?? {}
+          const id = data.id
+          if (data.result != null) {
+            if (id) toolOutputStore.flush(id)
+            if (id) toolOutputStore.remove(id)
+          } else if (
+            id &&
+            (data.name === 'execute_command' ||
+              data.name === 'execute_script') &&
+            !toolOutputStore.get(id)
+          ) {
+            // 工具刚宣布即注册 kill 入口：无输出的长命令也要有「终止」按钮
+            registerToolKill(id, data.name, sessionId)
           }
-          onEvent?.(payload.event)
         }
+        onEvent?.(event)
       })
     } catch {
       // 非 Tauri 环境
@@ -494,7 +493,7 @@ export const rustEngine: AgentEnginePort = {
       })
       onEvent?.({ type: 'error', error: msg })
     } finally {
-      unlisten?.()
+      unsubscribe?.()
       // 只注销自己注册的那一次；已被别人顶替时也删不掉别人的处理器
       if (handlerToken) unregisterSessionToolHandler(sessionId, handlerToken)
     }

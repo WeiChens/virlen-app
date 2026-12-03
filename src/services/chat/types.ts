@@ -17,8 +17,6 @@ export interface ChatServiceEvents {
    * 不实现时静默（重复点击本来就是无效操作）。
    */
   onRejection?: (sessionId: string, message: string) => void
-  /** 流式内容累积 */
-  onPendingContent?: (sessionId: string, delta: string) => void
   /** 流式结束 */
   onStreamEnd?: (sessionId: string) => void
 }

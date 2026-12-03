@@ -292,36 +292,60 @@ impl StreamEventThrottle {
     }
 }
 
+/// 待下发的流式增量（正文 + 思考）。
+///
+/// 两者都只存**增量**：payload 与帧数无关，才不会随回复 / 思考变长而增大（O(n²) 的老病）。
+#[derive(Default)]
+struct PendingStream {
+    content: String,
+    /// 思考增量（provider 给的是累积快照，这里按前缀差换算成增量）
+    reasoning: String,
+    /// 思考快照被整体改写（前缀对不上）→ 本帧改发全量 `reasoningContent`，前端按覆盖处理
+    reasoning_replace: bool,
+}
+
+impl PendingStream {
+    fn is_empty(&self) -> bool {
+        self.content.is_empty() && self.reasoning.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.content.clear();
+        self.reasoning.clear();
+        self.reasoning_replace = false;
+    }
+}
+
 /// 批量发送累积的流式增量（assistant_message_updated + stream_event）；无 pending 内容时直接返回。
 ///
-/// 正文只回传增量（`patch.contentDelta`）：本函数约每 60ms 触发一次，若每次回传累积全量，单次载荷随内容
-/// 线性增长、整轮通信量即 O(n²)。全量正文由流结束帧兜底（`sync_assistant` /
+/// 正文只回传增量（`patch.contentDelta`）：本函数约每 16ms 触发一次，若每次回传累积全量，单次载荷随内容
+/// 线性增长、整轮通信量即 O(n²)。思考同理（`patch.reasoningDelta`，前缀对不上时退化为全量
+/// `patch.reasoningContent` 覆盖）。全量正文由流结束帧兜底（`sync_assistant` /
 /// `finalize_assistant_message`），个别增量丢失也会被最终帧纠正。
 ///
-/// ⚠️ 两个事件必须成对发出（同一次调用、同一份 delta）：`virlen-cli` 的两条输出路径各取其一（`run` /
-/// 顺序输出模式读 `stream_event.delta`，TUI 读 `patch.contentDelta`）。只发其中一个不会让任何一侧报错，
+/// ⚠️ 两个事件必须成对发出（同一次调用、同一份 delta）：`virlen-cli` 的顺序输出模式读
+/// `stream_event.delta`，TUI 读 `patch.contentDelta`。只发其中一个不会让任何一侧报错，
 /// 只会让那一侧静默丢正文 —— 由单测逐条钉住。
 fn flush_stream_state(
     ctx: &ToolCallContext,
     model: &str,
     sink: &dyn EventSink,
     session_id: &str,
-    pending_delta: &str,
-    pending_reasoning: &Option<String>,
+    pending: &PendingStream,
 ) {
-    let has_delta = !pending_delta.is_empty();
-    let has_reasoning = pending_reasoning.is_some();
-    if !has_delta && !has_reasoning {
+    if pending.is_empty() {
         return;
     }
-    // 一个 flush 只发一条 assistant_message_updated：正文走增量，思考走全量快照
-    // （思考内容是累积快照、且只在变化时才下发，故保持全量）
     let mut patch = json!({ "streaming": true, "model": model });
-    if has_delta {
-        patch["contentDelta"] = json!(pending_delta);
+    if !pending.content.is_empty() {
+        patch["contentDelta"] = json!(pending.content);
     }
-    if let Some(rc) = pending_reasoning {
-        patch["reasoningContent"] = json!(rc);
+    if !pending.reasoning.is_empty() {
+        if pending.reasoning_replace {
+            patch["reasoningContent"] = json!(pending.reasoning);
+        } else {
+            patch["reasoningDelta"] = json!(pending.reasoning);
+        }
     }
     sink.emit_agent_event(
         session_id,
@@ -330,12 +354,12 @@ fn flush_stream_state(
             json!({ "messageId": ctx.assistant_message.id, "patch": patch }),
         ),
     );
-    if has_delta {
-        // stream_event 只承载增量本身（首 token 埋点 / pendingContent 计量）；
+    if !pending.content.is_empty() {
+        // stream_event 只承载正文增量本身（CLI 顺序输出用；GUI 出口已丢弃，见 `commands/agent.rs`）；
         // `fullContent` 无任何消费方，已移除（否则同一份全量正文一轮传两遍）
         sink.emit_agent_event(
             session_id,
-            &AgentEvent::new("stream_event", json!({ "delta": pending_delta })),
+            &AgentEvent::new("stream_event", json!({ "delta": pending.content })),
         );
     }
 }
@@ -358,8 +382,9 @@ async fn handle_streaming(
     let mut throttle = StreamEventThrottle::new(STREAM_THROTTLE_MS);
     // 落库节流：见 `STREAM_PERSIST_MS`（首次调用即允许——`last_emit_ms` 初值为 0）
     let mut persist_throttle = StreamEventThrottle::new(STREAM_PERSIST_MS);
-    let mut pending_delta = String::new();
-    let mut pending_reasoning: Option<String> = None;
+    let mut pending = PendingStream::default();
+    // 上一次收到的思考全量快照：用它算前缀差（provider 发的是累积值，不是增量）
+    let mut reasoning_seen = String::new();
 
     let mut on_event = |event: StreamEvent| match event {
         StreamEvent::TextDelta(delta) => {
@@ -378,19 +403,11 @@ async fn handle_streaming(
             if persist_throttle.allow() {
                 repo.persist_streaming_text(session_id, &ctx.assistant_message);
             }
-            // 节流：累积 delta，满足 60ms 间隔才批量发送（末尾 MessageStop 强制补发）
-            pending_delta.push_str(&delta);
+            // 节流：累积 delta，满足一帧间隔才批量发送（末尾 MessageStop 强制补发）
+            pending.content.push_str(&delta);
             if throttle.allow() {
-                flush_stream_state(
-                    ctx,
-                    model,
-                    sink,
-                    session_id,
-                    &pending_delta,
-                    &pending_reasoning,
-                );
-                pending_delta.clear();
-                pending_reasoning = None;
+                flush_stream_state(ctx, model, sink, session_id, &pending);
+                pending.clear();
             }
         }
         StreamEvent::ToolUse(tool_use) => {
@@ -430,9 +447,8 @@ async fn handle_streaming(
             //    才可见（用户看到的就是「停在半句话，该轮结束才补全」）。进度事件的到达
             //    恰好是「正文已不再增长」的信号，用它把尾巴补上。
             throttle.force_flush();
-            flush_stream_state(ctx, model, sink, session_id, &pending_delta, &pending_reasoning);
-            pending_delta.clear();
-            pending_reasoning = None;
+            flush_stream_state(ctx, model, sink, session_id, &pending);
+            pending.clear();
             // ② 上报进度（provider 已按 TOOL_PROGRESS_INTERVAL_MS 节流，此处不再节流）
             sink.emit_agent_event(
                 session_id,
@@ -445,18 +461,10 @@ async fn handle_streaming(
         StreamEvent::Idle => {
             // 静默心跳（§27）：provider 长时间没有新 chunk 时，把节流器里扣着的
             // 正文 / 思考增量刷出去 —— 无积压则是 no-op（正常流式下几乎不会走到这里）。
-            if !pending_delta.is_empty() || pending_reasoning.is_some() {
+            if !pending.is_empty() {
                 throttle.force_flush();
-                flush_stream_state(
-                    ctx,
-                    model,
-                    sink,
-                    session_id,
-                    &pending_delta,
-                    &pending_reasoning,
-                );
-                pending_delta.clear();
-                pending_reasoning = None;
+                flush_stream_state(ctx, model, sink, session_id, &pending);
+                pending.clear();
             }
         }
         StreamEvent::ReasoningContentChange(rc) => {
@@ -469,19 +477,21 @@ async fn handle_streaming(
             if persist_throttle.allow() {
                 repo.persist_streaming_text(session_id, &ctx.assistant_message);
             }
-            // 节流：累积 reasoning，满足 60ms 间隔才批量发送
-            pending_reasoning = Some(rc);
+            // 节流：累积思考**增量**（provider 每次给的是累积快照，这里按前缀差换算）。
+            // 前缀对不上（快照被整体改写）→ 标记整段重发，前端按覆盖处理 —— 宁可多发一次，
+            // 也不能把两份快照首尾相接拼成重复文本。
+            match rc.strip_prefix(reasoning_seen.as_str()) {
+                Some(extra) => pending.reasoning.push_str(extra),
+                None => {
+                    pending.reasoning.clear();
+                    pending.reasoning.push_str(&rc);
+                    pending.reasoning_replace = true;
+                }
+            }
+            reasoning_seen = rc;
             if throttle.allow() {
-                flush_stream_state(
-                    ctx,
-                    model,
-                    sink,
-                    session_id,
-                    &pending_delta,
-                    &pending_reasoning,
-                );
-                pending_delta.clear();
-                pending_reasoning = None;
+                flush_stream_state(ctx, model, sink, session_id, &pending);
+                pending.clear();
             }
         }
         StreamEvent::MessageStop {
@@ -497,24 +507,19 @@ async fn handle_streaming(
             }
             if let Some(rc) = reasoning_content {
                 ctx.reasoning_content = rc.clone();
-                pending_reasoning = Some(rc.clone());
-                ctx.assistant_message.reasoning_content = Some(rc);
+                ctx.assistant_message.reasoning_content = Some(rc.clone());
+                // 终值是权威快照：本帧改发全量覆盖（紧跟其后的 `sync_assistant` 也会带全量兜底）
+                reasoning_seen = rc.clone();
+                pending.reasoning = rc;
+                pending.reasoning_replace = true;
             }
             if let Some(u) = usage {
                 ctx.assistant_message.usage = Some(u);
             }
             // 流结束：强制补发所有剩余增量（含最终内容 / usage）
             throttle.force_flush();
-            flush_stream_state(
-                ctx,
-                model,
-                sink,
-                session_id,
-                &pending_delta,
-                &pending_reasoning,
-            );
-            pending_delta.clear();
-            pending_reasoning = None;
+            flush_stream_state(ctx, model, sink, session_id, &pending);
+            pending.clear();
             // 确保最终状态一定同步（即使没有 pending 增量）
             sync_assistant(ctx, model, sink, session_id);
             // 流结束立即把完整正文落库：从这一刻到上游结算还有工具执行等若干步，
@@ -732,7 +737,7 @@ mod tests {
 
     #[test]
     fn stream_events_are_throttled_but_final_content_is_complete() {
-        // 快速连续发送 200 个 delta（远快于 60ms 间隔，节流后应只发少量事件）
+        // 快速连续发送 200 个 delta（远快于一帧的节流窗口，节流后应只发少量事件）
         let deltas: Vec<String> = (0..200).map(|i| format!("{}", i % 10)).collect();
         let provider = ThrottleMockProvider {
             deltas: deltas.clone(),
@@ -772,6 +777,104 @@ mod tests {
         // 关键控制事件不应被节流
         assert!(count_events(&sink, "assistant_message_created") >= 1);
         assert!(count_events(&sink, "assistant_message_updated") >= 1);
+    }
+
+    /// 思考流：provider 给的是**累积快照**，引擎要换算成增量下发（`reasoningDelta`）。
+    ///
+    /// 回归背景：快照逐帧全量重发是 O(n²) 载荷（12000 字 / 240 chunk ≈ 1.4MB 累计外发）。
+    /// 这里钉三件事：
+    ///  1. 快照是上一帧的前缀延伸 → 本帧只发**差**；
+    ///  2. 快照被整体改写（前缀对不上）→ 本帧改发全量 `reasoningContent`（前端按覆盖处理）；
+    ///  3. 两路都不丢内容：把增量拼起来正好是当时的快照。
+    struct ReasoningSnapshotsProvider;
+
+    #[async_trait]
+    impl Provider for ReasoningSnapshotsProvider {
+        async fn chat(
+            &self,
+            _request: &ChatRequest,
+            _cancel: &CancellationToken,
+        ) -> Result<Message, String> {
+            unreachable!("思考流测试只走 chat_stream")
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: &ChatRequest,
+            _cancel: &CancellationToken,
+            on_event: &mut (dyn FnMut(StreamEvent) + Send),
+        ) -> Result<(), String> {
+            // 每帧之间跨过一帧的节流窗口，让它们各自成帧（同步连续发会被合进同一帧）
+            let gap = || std::thread::sleep(std::time::Duration::from_millis(20));
+            on_event(StreamEvent::ReasoningContentChange("想".into()));
+            gap();
+            on_event(StreamEvent::ReasoningContentChange("想一想".into()));
+            gap();
+            // 前缀对不上：模型重写了整段思考
+            on_event(StreamEvent::ReasoningContentChange("另起".into()));
+            on_event(StreamEvent::MessageStop {
+                reasoning_content: None,
+                usage: None,
+            });
+            Ok(())
+        }
+    }
+
+    /// 取出所有 `assistant_message_updated` 帧里某个补丁字段的值（按时间顺序）
+    fn patch_field(sink: &TestEventSink, field: &str) -> Vec<String> {
+        let events = sink.events.lock().unwrap();
+        events
+            .iter()
+            .filter_map(|(_, v)| {
+                if v["type"].as_str() != Some("assistant_message_updated") {
+                    return None;
+                }
+                v["data"]["patch"][field]
+                    .as_str()
+                    .map(std::string::ToString::to_string)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reasoning_snapshot_is_converted_to_delta() {
+        let sink = TestEventSink::new();
+        let cancel = CancellationToken::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(do_llm_round(
+            &session(),
+            &ReasoningSnapshotsProvider,
+            &[],
+            &[],
+            &cancel,
+            &sink,
+            "s1",
+            None,
+            None,
+            1,
+            &crate::session_db::NoopSessionRepo,
+        ));
+        let output = out.expect("llm round 应成功");
+
+        // 增量拼接 = 前缀延伸那一段（“想” + “一想”），不是两条全量快照
+        let deltas = patch_field(&sink, "reasoningDelta");
+        assert_eq!(
+            deltas.concat(),
+            "想一想",
+            "思考应下发增量，实际帧：{:?}",
+            deltas
+        );
+
+        // 改写那一帧走全量覆盖（且不能同时带增量，否则前端会先拼后覆）
+        let full = patch_field(&sink, "reasoningContent");
+        assert!(
+            full.iter().any(|s| s == "另起"),
+            "快照改写应发全量 reasoningContent，实际：{:?}",
+            full
+        );
+
+        // 最终消息里的思考仍是最后一次快照
+        assert_eq!(output.assistant_message.reasoning_content.as_deref(), Some("另起"));
     }
 
     /// 工具参数累积期的进度（§27）：**既要上报进度，也要顺手把积压的正文发出去**。

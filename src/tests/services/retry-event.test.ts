@@ -85,7 +85,11 @@ describe('retrying 事件', () => {
     expect(getSessionRuntime(SID).retrying).not.toBeNull()
 
     // 重试后的第一个正文增量 → 说明请求已经通了
-    h({ type: 'stream_event', data: { delta: '你' } })
+    // （GUI 的正文增量只走 `assistant_message_updated.contentDelta`，`stream_event` 已不下发）
+    h({
+      type: 'assistant_message_updated',
+      data: { messageId: 'm-retry', patch: { contentDelta: '你' } },
+    })
     expect(getSessionRuntime(SID).retrying).toBeNull()
 
     // 再失败一次：先点亮，再由 error 事件清掉并落到错误条
