@@ -138,7 +138,8 @@
 
   .todo-progress-fill {
     height: 100%;
-    background: var(--success-color, #16a34a);
+    // 走主题色：原先是未定义的 --success-color，永远落在兜底绿上，换主题色也不跟
+    background: var(--primary-color, #3b6ef6);
     transition: width 0.2s;
   }
 
@@ -288,24 +289,44 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    border: none;
+    background: transparent;
     border-radius: 50%;
-    border: 1.5px solid var(--border-color, #e5e5e5);
-    background: var(--bg-primary, #fff);
-    color: var(--text-secondary, #888);
-    font-size: var(--font-size-xs);
-    line-height: 1;
-    cursor: pointer;
     padding: 0;
+    cursor: pointer;
+    transition: color 0.15s, transform 0.15s;
 
-    &.progress {
-      border-color: var(--warning-color, #d97706);
-      color: var(--warning-color, #d97706);
+    // 图形全由 SVG 画（见 status-icon.tsx），这里只给颜色与尺寸。
+    // ⚠️ 类名必须是 item.status 的原值（pending / in_progress / completed）——
+    // 早先写的 .progress / .done 从没匹配过任何一行。
+    .todo-status-svg {
+      width: 15px;
+      height: 15px;
+      display: block;
     }
 
-    &.done {
-      border-color: var(--success-color, #16a34a);
-      background: var(--success-color, #16a34a);
-      color: #fff;
+    &:hover {
+      transform: scale(1.12);
+    }
+
+    &.pending {
+      color: var(--text-tertiary, #999);
+    }
+
+    // 进行中：主题色，跟进度条同一色；3/4 弧缓慢转 —— 只在有活的时候才动
+    &.in_progress {
+      color: var(--primary-color, #3b6ef6);
+
+      .todo-status-arc {
+        transform-origin: 12px 12px;
+        animation: todo-status-spin 2.4s linear infinite;
+      }
+    }
+
+    &.completed {
+      color: var(--color-success, #16a34a);
+      // 实心圆上的对勾要反色，不能跟着 currentColor 走
+      --todo-status-check: var(--bg-primary, #fff);
     }
   }
 
@@ -471,7 +492,7 @@
 
 // ==================== 任务名跑马灯 ====================
 // 幅度（--todo-marquee-shift）与时长（--todo-marquee-dur）由 TodoEditor 按真实溢出像素
-// 写在元素 style 上；这里只负责动画本身。
+// 写在元素 style 上（约 40px/s）；这里只负责动画本身。
 @keyframes todo-title-marquee {
   from {
     transform: translateX(0);
@@ -479,6 +500,17 @@
 
   to {
     transform: translateX(var(--todo-marquee-shift, 0));
+  }
+}
+
+// 「进行中」的那圈弧：以圆为轴心慢转（transform-origin 给绝对值，SVG 元素按用户坐标算）
+@keyframes todo-status-spin {
+  from {
+    transform: rotate(-90deg);
+  }
+
+  to {
+    transform: rotate(270deg);
   }
 }
 

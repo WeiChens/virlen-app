@@ -26,6 +26,8 @@ import { computeStats, diffTodos, sameTodoList } from '@/domain/todo/state'
 import type { TodoItem, TodoStatus } from '@/domain/todo/types'
 import { applyTodoDraft } from '@/services/todo-service'
 import { changeBrief } from './brief'
+import TodoStatusIcon from './status-icon'
+import { marqueeDuration } from './marquee'
 import {
   clearTodoDraft,
   ensureTodoDraft,
@@ -35,11 +37,6 @@ import {
 } from '@/ui/store/todoDraftStore'
 
 const STATUS_CYCLE: TodoStatus[] = ['pending', 'in_progress', 'completed']
-const STATUS_ICON: Record<TodoStatus, string> = {
-  pending: '○',
-  in_progress: '▶',
-  completed: '✓',
-}
 
 /**
  * TodoTitle — 任务名控件（展示态 / 编辑态二选一）：展示态超宽时鼠标移入才用 translateX
@@ -111,6 +108,9 @@ const TodoTitle = observer(function TodoTitle({
   return (
     <div
       ref={wrapRef}
+      // 原生 title：悬停显示完整任务名。跑马灯只在行内滚一段，「全文」得靠它
+      // （空正文时挂上去会弹出一个空提示，所以跟着内容走）
+      title={item.content || undefined}
       className={`todo-title ${shift ? 'is-overflowing' : ''} ${item.content ? '' : 'is-empty'
         }`}
       onClick={() => setEditing(true)}>
@@ -121,8 +121,8 @@ const TodoTitle = observer(function TodoTitle({
           shift
             ? ({
               '--todo-marquee-shift': `${shift}px`,
-              // 时长按滚动距离线性放大，长任务名不会「一闪而过」
-              '--todo-marquee-dur': `${Math.min(14, Math.max(3, -shift / 16))}s`,
+              // 约 40px/s 匀速（详见 marqueeDuration）
+              '--todo-marquee-dur': `${marqueeDuration(shift)}s`,
             } as CSSProperties)
             : undefined
         }>
@@ -337,7 +337,7 @@ export const TodoEditor = observer(function TodoEditor({
                 className={`todo-status ${item.status}`}
                 onClick={() => cycleStatus(item.id)}
                 title={t('点击切换状态：待办 / 进行中 / 已完成')}>
-                {STATUS_ICON[item.status]}
+                <TodoStatusIcon status={item.status} />
               </button>
               <TodoTitle item={item} onPatch={patch} />
               <input

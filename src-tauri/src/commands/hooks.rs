@@ -9,7 +9,7 @@
 //! 为什么清单留在 `app_settings` 而不是像 MCP 那样由管理器内存持有：插件没有「连接」这种运行态，
 //! 它的全部状态就是「哪些启用 + 脚本正文」，落库即真源；内存里再放一份只会与库漂移。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -46,28 +46,37 @@ pub struct HookListEntry {
     script_path: String,
 }
 
+/// 一条清单 → 一行列表数据（校验结果 + 脚本是否已落盘）。
+///
+/// ⚠️ 入参是**数据目录**：`hooks/` 那一段由 `hooks::script_path` 自己拼。传 `hooks_dir()` 进来会
+/// 拼成 `hooks/hooks/<id>.js` —— 脚本明明存过了，界面仍一直提示「脚本文件还不存在」。
+async fn entry_of(data_root: &Path, manifest: HookManifest) -> HookListEntry {
+    // 路径算不出来（id 非法）时如实留空：界面据此提示「清单坏了」
+    let (path, exists) = match hooks::script_path(data_root, &manifest) {
+        Ok(path) => {
+            let exists = tokio::fs::metadata(&path).await.is_ok();
+            (path.to_string_lossy().to_string(), exists)
+        }
+        Err(_) => (String::new(), false),
+    };
+    HookListEntry {
+        invalid_reason: manifest.validate().err(),
+        manifest,
+        script_exists: exists,
+        script_path: path,
+    }
+}
+
 /// 列表页的一次性拉取：清单 + 目录 + 可选项与上下界（前端不硬编码节流口径）
 #[tauri::command]
 pub async fn cmd_hooks_list(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let settings = settings_of(&app);
-    let dir = hooks::hooks_dir(&data_dir(&app));
+    let data_root = data_dir(&app);
     let mut entries: Vec<HookListEntry> = Vec::new();
     for manifest in hooks::load_manifests(settings.as_ref()).await {
-        // 路径算不出来（id 非法）时如实留空：界面据此提示「清单坏了」
-        let (path, exists) = match hooks::script_path(&dir, &manifest) {
-            Ok(path) => {
-                let exists = tokio::fs::metadata(&path).await.is_ok();
-                (path.to_string_lossy().to_string(), exists)
-            }
-            Err(_) => (String::new(), false),
-        };
-        entries.push(HookListEntry {
-            invalid_reason: manifest.validate().err(),
-            manifest,
-            script_exists: exists,
-            script_path: path,
-        });
+        entries.push(entry_of(&data_root, manifest).await);
     }
+    let dir = hooks::hooks_dir(&data_root);
     Ok(json!({
         "hooks": entries,
         "dir": dir.to_string_lossy(),
@@ -112,7 +121,7 @@ pub async fn cmd_hooks_remove(app: tauri::AppHandle, id: String) -> Result<serde
     hooks::save_manifests(settings.as_ref(), &remaining).await?;
 
     // 脚本是用户写的代码 → 走回收站语义（删错了能捞回来）；清理失败只提示，不回滚配置
-    let script_removed = match hooks::script_path(&hooks::hooks_dir(&data_dir(&app)), &target) {
+    let script_removed = match hooks::script_path(&data_dir(&app), &target) {
         Ok(path) if path.exists() => {
             tokio::task::spawn_blocking(move || trash::delete(&path)).await
                 .map_err(|e| format!("Task join error: {}", e))?
@@ -153,7 +162,7 @@ pub async fn cmd_hooks_read_script(
     let Some(manifest) = all.iter().find(|item| item.id == id) else {
         return Err(format!("找不到插件：{id}"));
     };
-    let path = hooks::script_path(&hooks::hooks_dir(&data_dir(&app)), manifest)?;
+    let path = hooks::script_path(&data_dir(&app), manifest)?;
     let content = hooks::read_script_file(&data_dir(&app), manifest).await?;
     Ok(json!({
         "path": path.to_string_lossy(),
@@ -208,5 +217,48 @@ mod tests {
         assert_eq!(value["scriptExists"], false);
         assert!(value.get("invalidReason").is_some());
         assert!(value.get("hook").is_none(), "旧字段不能下发回前端");
+    }
+
+    fn temp_data_dir(tag: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("virlen-hooks-cmd-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("建临时数据目录");
+        dir
+    }
+
+    /// 回归（线上现象：保存过脚本，列表仍提示「脚本文件还不存在，保存一次编辑器即可创建。」）：
+    /// `scriptExists` 只看**真实落盘位置**。写入口给的是数据目录，列表却曾多拼一层 `hooks/`
+    /// （`hooks/hooks/<id>.js`），于是永远查不到。
+    #[tokio::test]
+    async fn script_exists_follows_real_script_location() {
+        let data_root = temp_data_dir("script-exists");
+        let manifest: HookManifest = serde_json::from_value(json!({
+            "id": "add-org-header",
+            "hooks": ["request.before"],
+        }))
+        .expect("清单应能解析");
+        // 与 `cmd_hooks_write_script` 同一个写入口：两边必须是同一个路径
+        let written = hooks::write_script_file(&data_root, &manifest, "function onRequest(){}")
+            .await
+            .expect("应能写脚本");
+
+        let entry = entry_of(&data_root, manifest).await;
+        assert!(entry.script_exists, "写过的脚本必须被认出来");
+        assert_eq!(entry.script_path, written.to_string_lossy());
+
+        // 真没写的插件仍要如实报 false（提示不能因为修 bug 就永远消失）
+        let missing: HookManifest = serde_json::from_value(json!({
+            "id": "never-written",
+            "hooks": ["request.before"],
+        }))
+        .expect("清单应能解析");
+        let entry = entry_of(&data_root, missing).await;
+        assert!(!entry.script_exists);
+        assert!(!entry.script_path.is_empty(), "路径仍要下发（界面用它说明会写到哪）");
+
+        let _ = std::fs::remove_dir_all(&data_root);
     }
 }

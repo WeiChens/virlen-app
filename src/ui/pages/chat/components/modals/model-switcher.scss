@@ -81,7 +81,7 @@
     position: absolute;
     bottom: calc(100% + 6px);
     left: 0;
-    width: 240px;
+    width: 300px;
     max-height: 380px;
     background: var(--bg-primary, #fff);
     border: 1px solid var(--border-color, #e5e5e5);
@@ -92,6 +92,80 @@
     flex-direction: column;
     animation: dropdownUp 0.15s ease;
     overflow: hidden;
+
+    // 检索行固定在面板顶部（不进滚动容器），滚列表时它不动
+    .dropdown-search {
+      position: relative;
+      flex-shrink: 0;
+      padding: 8px;
+      border-bottom: 1px solid var(--border-color, #f2f2f2);
+
+      .dropdown-search-icon {
+        position: absolute;
+        left: 18px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 12px;
+        height: 12px;
+        color: var(--text-secondary, #999);
+        pointer-events: none;
+      }
+
+      input {
+        width: 100%;
+        height: 28px;
+        padding: 0 26px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        color: var(--text-primary, #1a1a1a);
+        font-size: var(--font-size-sm);
+        outline: none;
+
+        &:focus {
+          border-color: var(--accent-color, #4f46e5);
+          background: var(--bg-primary, #fff);
+        }
+
+        &::placeholder {
+          color: var(--text-secondary, #aaa);
+        }
+      }
+
+      .dropdown-search-clear {
+        position: absolute;
+        right: 14px;
+        top: 50%;
+        transform: translateY(-50%);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        color: var(--text-secondary, #aaa);
+        cursor: pointer;
+
+        svg {
+          width: 10px;
+          height: 10px;
+        }
+
+        &:hover {
+          color: var(--text-primary, #1a1a1a);
+        }
+      }
+    }
+
+    .dropdown-no-match {
+      padding: 28px 16px;
+      text-align: center;
+      font-size: var(--font-size-sm);
+      color: var(--text-secondary, #999);
+      word-break: break-all;
+    }
 
     .dropdown-empty {
       padding: 32px 20px;
@@ -192,6 +266,11 @@
         transition: background 0.1s;
 
         &:hover {
+          background: var(--hover-bg, #f5f5f5);
+        }
+
+        // 键盘光标：比 hover 浅一层，且在 .active 之前声明 —— 当前模型仍是主色
+        &.is-cursor {
           background: var(--hover-bg, #f5f5f5);
         }
 

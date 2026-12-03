@@ -2,7 +2,25 @@
  * provider-edit-modal — Provider 编辑 / 添加表单。纯 UI 组件，不依赖 store，通过 props 传值。
  * 表单按「基础信息 / 模型 / 高级设置」三段分组；必填项、禁用原因与校验错误均就近提示。
  */
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core'
+import {
+  SortableContext,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+} from '@dnd-kit/sortable'
 import Modal from '@/ui/components/shared/Modal'
 import type { ModelInfo, ProviderConfig, ProviderType } from '@/types'
 import './provider-edit-modal.scss'
@@ -21,6 +39,31 @@ import {
   sortReasoningEfforts,
 } from '@/domain/provider/catalog'
 import { protocolLabel } from '@/ui/constants/providerVocabulary'
+import { moveVisibleItem } from '@/domain/provider/model-order'
+import DragSvg from '@/ui/components/icons/DragSvg'
+import ModelTag from './model-tag'
+
+/**
+ * 拖动排序的朗读文案（dnd-kit 只提供英文默认值）。
+ * 写成「取用时才调 t」的函数：界面切语言后无需重建上下文。
+ */
+const SORT_ANNOUNCEMENTS: Announcements = {
+  onDragStart: ({ active }) =>
+    tpl('已拿起 $__model__，用方向键移动，回车放下，Esc 取消', {
+      model: String(active.id),
+    }),
+  onDragOver: ({ active, over }) =>
+    over
+      ? tpl('$__model__ 移到 $__over__ 的位置', {
+          model: String(active.id),
+          over: String(over.id),
+        })
+      : tpl('$__model__ 已离开列表', { model: String(active.id) }),
+  onDragEnd: ({ active }) =>
+    tpl('已放下 $__model__', { model: String(active.id) }),
+  onDragCancel: ({ active }) =>
+    tpl('已取消排序，$__model__ 回到原位', { model: String(active.id) }),
+}
 
 /**
  * 老数据迁移：只有单个 reasoningEffort 时，候选项用默认基础档位 + 该单值合成，
@@ -38,6 +81,11 @@ function migrateReasoningEffortList(
   return base
 }
 
+/**
+ * 模型输入框是「搜索 + 添加」合一的：
+ * 输入即过滤列表；文字与现有模型**不相等**时，回车 / 点「添加」才会真的添加
+ * ——也正因为如此，添加按钮在那种时候才高亮（告诉用户回车会生效）。
+ */
 interface Props {
   visible: boolean
   onClose: () => void
@@ -85,7 +133,9 @@ export default function ProviderEditModal({
   const [baseUrl, setBaseUrl] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [models, setModels] = useState<ModelInfo[]>([])
-  const [newModelId, setNewModelId] = useState('')
+  const [modelInput, setModelInput] = useState('')
+  /** 待批量删除的模型（草稿态：保存前的任何删除都不会落库） */
+  const [selectedModels, setSelectedModels] = useState<string[]>([])
   const [fetching, setFetching] = useState(false)
   const [reasoningEffortList, setReasoningEffortList] = useState<string[]>([])
   const [reasoningEffort, setReasoningEffort] = useState('')
@@ -126,7 +176,8 @@ export default function ProviderEditModal({
         setReasoningEffort('')
       }
       setShowKey(false)
-      setNewModelId('')
+      setModelInput('')
+      setSelectedModels([])
       setBaseUrlError('')
     }
   }, [visible, initialConfig, template])
@@ -136,16 +187,107 @@ export default function ProviderEditModal({
   /** 模板自带类型/地址时，这两个字段不可编辑（"自定义"除外） */
   const isTemplateFixed = templateName !== 'custom'
 
+  /**
+   * 输入框同时是检索词与待添加的模型 ID：
+   * - 有内容就过滤列表（子串匹配，大小写不敏感）；
+   * - 与现有模型**不完全相等**时才算「可添加」，回车 / 按钮都走这里。
+   */
+  const modelKeyword = modelInput.trim()
+  const visibleModels = modelKeyword
+    ? models.filter((m) => m.toLowerCase().includes(modelKeyword.toLowerCase()))
+    : models
+  const canAddModel = modelKeyword !== '' && !models.includes(modelKeyword)
+  const allVisibleSelected =
+    visibleModels.length > 0 && visibleModels.every((m) => selectedModels.includes(m))
+
   function addModel() {
-    const id = newModelId.trim()
-    if (!id) return
-    if (models.includes(id)) return
-    setModels([...models, id])
-    setNewModelId('')
+    if (!canAddModel) return
+    setModels([...models, modelKeyword])
+    // 清掉输入框：它同时是检索词，留着会把刚添加的那条（以及其余模型）挡在视图外
+    setModelInput('')
   }
 
   function removeModel(modelId: string) {
     setModels(models.filter((m) => m !== modelId))
+    setSelectedModels(selectedModels.filter((m) => m !== modelId))
+  }
+
+  /** 点 chip 本体 = 选中 / 取消选中（不是删除；× 才是删） */
+  function toggleModelSelection(modelId: string) {
+    setSelectedModels(
+      selectedModels.includes(modelId)
+        ? selectedModels.filter((m) => m !== modelId)
+        : [...selectedModels, modelId],
+    )
+  }
+
+  function removeSelectedModels() {
+    const picked = new Set(selectedModels)
+    setModels(models.filter((m) => !picked.has(m)))
+    setSelectedModels([])
+  }
+
+  // ===== 拖动排序（dnd-kit：pointer 事件，不依赖 HTML5 拖拽，见 §11.8）=====
+  /** 拖动中的模型：只用于给 DragOverlay 画浮层，不参与 state 写回 */
+  const [activeModel, setActiveModel] = useState<string | null>(null)
+  /** 浮层宽度 = 拖动起手那一刻的格子宽（不手动固定，否则换列数就会跳一下） */
+  const [overlayWidth, setOverlayWidth] = useState<number | null>(null)
+  /**
+   * 每个 chip 的 DOM 节点（按模型名）。
+   * 浮层宽度在这里量：`event.active.rect.current.initial` 在立即激活时可能还是 `null`，
+   * 退回 auto 会让浮层变成「按内容撑」的宽度（与本体不等宽，浮起来看着像另一个东西）。
+   */
+  const tagNodes = useRef(new Map<string, HTMLElement>())
+  const registerTagNode = useCallback((model: string, node: HTMLElement | null) => {
+    if (node) tagNodes.current.set(model, node)
+    else tagNodes.current.delete(model)
+  }, [])
+
+  /**
+   * 不设距离阈值：手柄本来就没有点击动作，按下就该直接拿起来（要拖动才出现浮层的话，
+   * 第一下手感是「按下去没反应」）。空格 / 回车键盘拿起的路径不受影响。
+   */
+  const sensors = useSensors(
+    useSensor(PointerSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+
+  function handleDragStart(event: DragStartEvent) {
+    const id = String(event.active.id)
+    setActiveModel(id)
+    const node = tagNodes.current.get(id)
+    setOverlayWidth(
+      node?.getBoundingClientRect().width ||
+        event.active.rect.current.initial?.width ||
+        null,
+    )
+  }
+
+  function handleDragEnd(event: DragEndEvent) {
+    setActiveModel(null)
+    setOverlayWidth(null)
+    const { active, over } = event
+    if (!over) return
+    const next = moveVisibleItem(models, visibleModels, String(active.id), String(over.id))
+    if (next) setModels(next)
+  }
+
+  function handleDragCancel() {
+    setActiveModel(null)
+    setOverlayWidth(null)
+  }
+
+  /**
+   * 全选 / 取消全选只作用于**当前筛选结果**（与工具白名单同一口径）。
+   * 反过来说：输入框为空时就等于全选全部。
+   */
+  function toggleAllVisibleModels() {
+    const visible = new Set(visibleModels)
+    setSelectedModels(
+      allVisibleSelected
+        ? selectedModels.filter((m) => !visible.has(m))
+        : [...new Set([...selectedModels, ...visibleModels])],
+    )
   }
 
   /** 切换推理强度候选项（多选）；取消勾选时同步清掉失效的默认值 */
@@ -220,6 +362,17 @@ export default function ProviderEditModal({
     fetchProviderModels(config)
       .then((fetchedModels) => {
         setModels(fetchedModels)
+        // 换了一批模型：旧的选择 / 输入框里那个待添加的 ID 都可能已经过时
+        setSelectedModels([])
+        setModelInput('')
+        // 拉取是异步的（按钮上只有一个转圈）：结果必须明确回报一声，
+        // 否则用户看不出「到底是拉到了 0 个，还是自己没点到」
+        showToast(
+          fetchedModels.length > 0
+            ? tpl('已获取 $__count__ 个模型', { count: fetchedModels.length })
+            : t('未获取到模型，请检查 API Key 与地址'),
+          fetchedModels.length > 0 ? 2500 : 4000,
+        )
       })
       .catch((e) => {
         console.error('获取失败:', e.message || e.toString())
@@ -260,7 +413,7 @@ export default function ProviderEditModal({
       visible={visible}
       title={isEdit ? t('编辑模型服务') : t('添加模型服务')}
       onClose={onClose}
-      width={`min(90vw, 800px)`}
+      width={`min(94vw, 1000px)`}
       closeOnClickOutside={false}
       move
       footer={
@@ -414,62 +567,166 @@ export default function ProviderEditModal({
 
         <section className="form-section">
           <div className="form-group">
+            {/*
+             * 表头行右侧常驻：全选与选中态操作都放这里（不在列表里）——
+             * 弹窗高度不能因为「选了东西」而跳一下（那是明显的体验缺陷）。
+             */}
             <div className="row">
-              <label htmlFor="pe-model-input">{t('模型')}</label>
-              <button
-                type="button"
-                className="clear"
-                onClick={() => setModels([])}
-                disabled={models.length === 0}>
-                {t('清空')}
-              </button>
-            </div>
-            <div className="model-list-section">
-              <div className="model-list-tags">
-                {models.length === 0 && (
-                  <span className="model-empty">{t('暂未添加模型')}</span>
+              <label htmlFor="pe-model-input">
+                {t('模型')}
+                {models.length > 0 && (
+                  <>
+                    <span className="model-count">
+                      {tpl('共 $__count__ 个', { count: models.length })}
+                    </span>
+                    {/* 「已选」跟在「共」后面：两个都是计数，拆到两侧会让视线来回跳；
+                        右侧只留动作，也避免了整行因选中而重新洗牌 */}
+                    {selectedModels.length > 0 && (
+                      <span className="model-selection-count" role="status">
+                        {tpl('已选 $__count__ 个', { count: selectedModels.length })}
+                      </span>
+                    )}
+                  </>
                 )}
-                {models.map((m) => (
-                  <span key={m} className="model-tag">
-                    {m}
+              </label>
+              <div className="model-row-actions">
+                {/* 顺序：列表级动作（全选）→ 危险动作（删除所选）→ 退出（取消选择），
+                    危险动作夹在两个中性动作之间最容易误点 */}
+                <button
+                  type="button"
+                  className="clear model-select-all"
+                  onClick={toggleAllVisibleModels}
+                  disabled={visibleModels.length === 0}
+                  title={t('仅作用于当前筛选结果')}>
+                  {allVisibleSelected ? t('取消全选') : t('全选')}
+                </button>
+                {selectedModels.length > 0 && (
+                  <>
                     <button
                       type="button"
-                      className="model-tag-remove"
-                      onClick={() => removeModel(m)}
-                      aria-label={tpl('移除模型 $__model__', { model: m })}>
-                      ×
+                      className="model-bulk-remove"
+                      onClick={removeSelectedModels}>
+                      {t('删除所选')}
                     </button>
-                  </span>
-                ))}
+                    <button
+                      type="button"
+                      className="clear"
+                      onClick={() => setSelectedModels([])}>
+                      {t('取消选择')}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
+
+            {/*
+             * 一个输入框干两件事：输入即筛选，文字不是现有模型就能回车添加。
+             * 右侧两个动作跟它同一行，列表本身只有网格（高度封顶，模型再多也不拉高弹窗）。
+             */}
             <div className="model-input-row">
               <input
                 id="pe-model-input"
                 type="text"
-                value={newModelId}
-                onChange={(e) => setNewModelId(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && addModel()}
-                placeholder={t('输入模型 ID，回车添加')}
+                value={modelInput}
+                onChange={(e) => setModelInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter') return
+                  e.preventDefault()
+                  addModel()
+                }}
+                placeholder={t('搜索模型，或输入新模型 ID 后回车添加')}
                 autoComplete="off"
               />
               <button
                 type="button"
-                className="model-add-btn"
+                className={`model-add-btn${canAddModel ? ' is-ready' : ''}`}
                 onClick={addModel}
-                disabled={!newModelId.trim()}
-                aria-label={t('添加模型')}>
-                +
+                disabled={!canAddModel}
+                title={
+                  canAddModel
+                    ? tpl('添加到列表：$__model__', { model: modelKeyword })
+                    : t('与已有模型完全相同，无需添加')
+                }>
+                {t('添加')}
               </button>
               <button
                 type="button"
-                className="fetch-models-btn"
+                className={`fetch-models-btn${fetching ? ' is-busy' : ''}`}
                 onClick={onFetchModels}
-                disabled={fetching}>
+                disabled={fetching}
+                aria-busy={fetching}>
                 {fetching ? t('获取中...') : t('自动获取模型列表')}
               </button>
             </div>
 
+            {/*
+             * 拖动排序的容器：`items` 给的是**当前可见子集**，所以过滤后再拖
+             * 只会在这些模型原本占的位置之间互换，其余模型一个不动（见 domain/provider/model-order）。
+             * DragOverlay 必须 portal 到 body：这里外层 `overflow: hidden` + 内层滚动，
+             * 浮层留在容器里会被裁掉（与标签拖拽同一个坑，§11.54 ④）。
+             */}
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              accessibility={{ announcements: SORT_ANNOUNCEMENTS }}
+              onDragStart={handleDragStart}
+              onDragEnd={handleDragEnd}
+              onDragCancel={handleDragCancel}>
+              <div className="model-list-section">
+                <SortableContext items={visibleModels} strategy={rectSortingStrategy}>
+                  <div
+                    className={`model-list-tags${
+                      visibleModels.length === 0 ? ' is-empty' : ''
+                    }`}>
+                    {/* 一个模型都没有：直接把获取动作摆在中间 —— 空列表时用户唯一想做的事就是拉一批下来，
+                        而「暂未添加模型」只是一句描述，读完还得自己回去找上面的按钮 */}
+                    {models.length === 0 && (
+                      <div className="model-empty">
+                        <button
+                          type="button"
+                          className={`fetch-models-btn${fetching ? ' is-busy' : ''}`}
+                          onClick={onFetchModels}
+                          disabled={fetching}
+                          aria-busy={fetching}>
+                          {fetching ? t('获取中...') : t('自动获取模型列表')}
+                        </button>
+                      </div>
+                    )}
+                    {models.length > 0 && visibleModels.length === 0 && (
+                      <span className="model-empty">
+                        {tpl('没有匹配「$__kw__」的模型', { kw: modelKeyword })}
+                      </span>
+                    )}
+                    {visibleModels.map((m) => (
+                      <ModelTag
+                        key={m}
+                        model={m}
+                        selected={selectedModels.includes(m)}
+                        onToggleSelect={() => toggleModelSelection(m)}
+                        onRemove={() => removeModel(m)}
+                        registerNode={registerTagNode}
+                      />
+                    ))}
+                  </div>
+                </SortableContext>
+              </div>
+
+              {createPortal(
+                <DragOverlay dropAnimation={null} style={{ width: overlayWidth ?? undefined }}>
+                  {activeModel ? (
+                    <div className="model-tag is-overlay">
+                      <span className="model-tag-grip" aria-hidden="true">
+                        <DragSvg />
+                      </span>
+                      <span className="model-tag-pick">
+                        <span className="model-tag-name">{activeModel}</span>
+                      </span>
+                    </div>
+                  ) : null}
+                </DragOverlay>,
+                document.body,
+              )}
+            </DndContext>
           </div>
         </section>
 

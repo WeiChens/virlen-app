@@ -138,6 +138,63 @@
       label {
         margin-bottom: 0;
       }
+
+      /* 计数（共 / 已选）：两个都是计数，放同一侧才不用来回找。
+         搜索时它把「总量」与「匹配量」分开，否则用户不知道是不是真的只剩这些 */
+      .model-count,
+      .model-selection-count {
+        margin-left: 8px;
+        font-size: var(--font-size-sm);
+        font-weight: 400;
+        color: var(--text-tertiary);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      /* 「已选」比「共」高一级：它是当下要操作的对象 */
+      .model-selection-count {
+        color: var(--primary);
+      }
+
+      /* 右侧动作区：全选与选中态操作都在这里（不在列表里），弹窗高度不会因选中而跳。 */
+      .model-row-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: nowrap;
+
+        /* 删除所选：危害色文本按钮（与「全选」同尺寸，切换时才不跳） */
+        .model-bulk-remove {
+          flex-shrink: 0;
+          padding: 0;
+          border: none;
+          background: none;
+          font-size: var(--font-size-sm);
+          font-weight: 500;
+          color: var(--color-danger, #e53e3e);
+          white-space: nowrap;
+          border-radius: 4px;
+          cursor: pointer;
+
+          &:hover {
+            text-decoration: underline;
+          }
+
+          &:focus-visible {
+            outline: var(--focus-ring);
+            outline-offset: 2px;
+          }
+        }
+
+        /* 全选 / 取消全选：与「清空」同档的文本按钮 */
+        .model-select-all {
+          flex-shrink: 0;
+
+          &:disabled {
+            opacity: 0.45;
+          }
+        }
+      }
     }
 
     .input-with-action {
@@ -248,130 +305,239 @@
       }
     }
 
-    /* ===== 模型列表 ===== */
+    /* ===== 模型列表 =====
+       模型可能上百个（「自动获取」一次就灌满）：要能扫、能找、能批量删。
+       **高度固定**：内容多少都不改盒子尺寸 —— 否则增删 / 搜索 / 选中都会让弹窗跳一下。
+       滚动的只有内部的 .model-list-tags，输入行与表头动作都在外面，永远不会被滚走。 */
     .model-list-section {
+      /* 约 6 行 chip 的高度；全局 `box-sizing: border-box`，这里含 1px 描边 */
+      height: 216px;
       border: 1px solid var(--border-color);
       border-radius: 8px;
-      padding: 8px;
       background: var(--bg-secondary);
       margin-bottom: 12px;
+      /* 裁住内部滚动条，否则滚动条会盖掉圆角 */
+      overflow: hidden;
 
-      /* 仅标签区滚动，保证「添加模型」输入行始终可见 */
+      /* 等宽网格而不是流式 chip：模型 ID 长短不一时也能成列扫，行高一致，滚动位置好认 */
       .model-list-tags {
-        display: flex;
-        flex-wrap: wrap;
+        height: 100%;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+        align-content: start;
         gap: 6px;
-        margin-bottom: 8px;
-        min-height: 28px;
-        max-height: 96px;
+        padding: 8px;
         overflow-y: auto;
+
+        /* 空态 / 无匹配：盒子高度照样是 216px，文字居中，避免下面一大片空洞 */
+        &.is-empty {
+          align-content: center;
+          justify-items: center;
+        }
       }
 
       .model-empty {
+        grid-column: 1 / -1;
+        padding: 4px 2px;
         font-size: var(--font-size-sm);
         color: var(--text-tertiary);
-        padding: 4px 0;
       }
 
       .model-tag {
-        display: inline-flex;
+        display: flex;
         align-items: center;
-        gap: 4px;
-        padding: 3px 8px;
-        font-size: var(--font-size-sm);
+        /* grid 子项默认 min-width:auto：不压住会让长 ID 把列宽撑破 */
+        min-width: 0;
+        border: 1px solid var(--border-color);
         border-radius: 6px;
-        background: var(--primary);
-        color: var(--primary-fg, #fff);
+        background: var(--bg-primary);
+        transition:
+          border-color 0.15s,
+          background 0.15s;
 
-        .model-tag-remove {
+        &:hover {
+          border-color: color-mix(in srgb, var(--primary) 45%, var(--border-color));
+        }
+
+        /* 拖动柄：常驻但低对比（不加宽、不改变布局）——
+           hover / 聚焦才提亮。悬停才出现会让相邻 chip 抽着跳。 */
+        .model-tag-grip {
+          flex-shrink: 0;
+          align-self: stretch;
           display: flex;
           align-items: center;
           justify-content: center;
-          background: none;
+          width: 16px;
+          padding: 0;
           border: none;
-          color: color-mix(in srgb, var(--primary-fg, #fff) 70%, transparent);
-          cursor: pointer;
-          font-size: var(--font-size-base);
-          line-height: 1;
-          padding: 0 2px;
-          border-radius: 4px;
+          border-radius: 6px 0 0 6px;
+          background: none;
+          color: var(--text-tertiary);
+          opacity: 0.45;
+          cursor: grab;
+          touch-action: none;
+          transition:
+            opacity 0.15s,
+            color 0.15s;
 
           &:hover {
-            color: var(--primary-fg, #fff);
+            opacity: 1;
+            color: var(--text-secondary);
+          }
+
+          &:active {
+            cursor: grabbing;
+          }
+
+          &:focus-visible {
+            opacity: 1;
+            outline: var(--focus-ring);
+            outline-offset: -2px;
+          }
+
+          svg {
+            pointer-events: none;
+          }
+        }
+
+        /* 拖动中：本体只淡下去当「占位的空格」，真正跟着指针的是 DragOverlay 浮层 */
+        &.is-dragging {
+          opacity: 0.35;
+        }
+
+        /* 选中 = 待批量删除。颜色只给这一种状态：默认态保持中性，
+           否则一墙蓝色 chip 既刺眼，又让「选中」无颜色可用 */
+        &.is-selected {
+          border-color: var(--primary);
+          background: var(--primary-soft);
+
+          .model-tag-pick {
+            color: var(--primary);
+
+            &::before {
+              width: 11px;
+              opacity: 1;
+            }
+          }
+        }
+
+        .model-tag-pick {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          padding: 5px 4px 5px 7px;
+          border: none;
+          border-radius: 6px 0 0 6px;
+          background: none;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+          font-size: var(--font-size-sm);
+          color: var(--text-primary);
+          text-align: left;
+          cursor: pointer;
+          transition: color 0.15s;
+
+          /* 勾用伪元素：选中态不改布局宽度（宽度从 0 起动画），也不为一个勾引图标组件 */
+          &::before {
+            content: '✓';
+            flex-shrink: 0;
+            width: 0;
+            overflow: hidden;
+            opacity: 0;
+            color: var(--primary);
+            font-weight: 700;
+            transition:
+              width 0.12s,
+              opacity 0.12s;
           }
 
           &:focus-visible {
             outline: var(--focus-ring);
-            outline-offset: 1px;
+            outline-offset: -2px;
+          }
+        }
+
+        .model-tag-name {
+          min-width: 0;
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+        }
+
+        .model-tag-remove {
+          flex-shrink: 0;
+          width: 22px;
+          align-self: stretch;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          border: none;
+          border-radius: 0 6px 6px 0;
+          background: none;
+          color: var(--text-tertiary);
+          font-size: var(--font-size-base);
+          line-height: 1;
+          cursor: pointer;
+
+          &:hover {
+            background: var(--hover-bg);
+            color: var(--color-danger, #e53e3e);
+          }
+
+          &:focus-visible {
+            outline: var(--focus-ring);
+            outline-offset: -2px;
           }
         }
       }
     }
 
+    /* 搜索框 + 添加 + 自动获取同一行：输入框撑满剩余宽度（与正文输入框同高），
+       两个动作跟贴在右侧，不再另起一行（那是它们以前把输入框挤小的原因） */
     .model-input-row {
       display: flex;
       gap: 6px;
+      margin-bottom: 8px;
 
       input {
         flex: 1;
         min-width: 0;
-        height: 32px;
-        font-size: var(--font-size-sm);
-        padding: 4px 8px;
+        height: 34px;
+        font-size: var(--font-size-md);
+        padding: 6px 10px;
       }
 
+      /* 文本按钮而非「+」：加号看起来像展开 / 新建盒子，不像「把这个 ID 加进去」
+         默认是中性描边（没有可添加的内容时不该抢注意力），只有 `is-ready` 才填色高亮 */
       .model-add-btn {
-        width: 32px;
-        height: 32px;
         flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border: 1px solid var(--primary);
+        height: 34px;
+        padding: 0 14px;
+        border: 1px solid var(--border-color);
         border-radius: 6px;
-        background: var(--primary);
-        color: var(--primary-fg, #fff);
-        font-size: var(--font-size-2xl);
-        cursor: pointer;
-        transition: opacity 0.15s;
-
-        &:disabled {
-          opacity: 0.4;
-          cursor: not-allowed;
-        }
-
-        &:hover:not(:disabled) {
-          opacity: 0.85;
-        }
-
-        &:focus-visible {
-          outline: var(--focus-ring);
-          outline-offset: 2px;
-        }
-      }
-
-      /* 自动获取：降为次级视觉，避免与主操作争夺注意力 */
-      .fetch-models-btn {
-        flex-shrink: 0;
-        padding: 6px 14px;
-        border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
-        border-radius: 6px;
-        background: var(--primary-soft);
-        color: var(--primary);
+        background: var(--bg-primary);
+        color: var(--text-tertiary);
         font-size: var(--font-size-sm);
         font-weight: 500;
-        cursor: pointer;
+        white-space: nowrap;
+        cursor: not-allowed;
         transition:
+          background 0.15s,
           border-color 0.15s,
-          opacity 0.15s;
+          color 0.15s;
 
-        &:hover:not(:disabled) {
+        /* 高亮 = 「回车会生效」：输入框里的文字与现有模型不完全相等
+           （输入框兼具搜索职能，这个信号必须跟着它走，否则回车会成为一个赌） */
+        &.is-ready {
           border-color: var(--primary);
-        }
+          background: var(--primary);
+          color: var(--primary-fg, #fff);
+          cursor: pointer;
 
-        &:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
+          &:hover {
+            filter: brightness(1.08);
+          }
         }
 
         &:focus-visible {
@@ -380,6 +546,106 @@
         }
       }
     }
+
+    /* 自动获取：次级视觉（淡底 + 主色字），不与「添加」争夺注意力。
+       ⚠️ 写在 `.form-group` 这一层而不是输入行里：空列表中间也放同一颗按钮，
+       挂在 `.model-input-row` 下那里就取不到样式（会变成没边框的裸按钮）。 */
+    .fetch-models-btn {
+      flex-shrink: 0;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 14px;
+      border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
+      border-radius: 6px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: var(--font-size-sm);
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition:
+        border-color 0.15s,
+        opacity 0.15s;
+
+      &:hover:not(:disabled) {
+        border-color: var(--primary);
+      }
+
+      &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      &:focus-visible {
+        outline: var(--focus-ring);
+        outline-offset: 2px;
+      }
+
+      /* 转圈 + 不提淡：拉取一次可能好几秒，按钮必须看得出「还在跑」
+         （所以这一段要写在 :disabled 之后，靠源顺序胜出） */
+      &.is-busy {
+        opacity: 1;
+        cursor: wait;
+
+        &::before {
+          content: '';
+          width: 10px;
+          height: 10px;
+          border: 2px solid currentColor;
+          border-top-color: transparent;
+          border-radius: 50%;
+          /* 复用 App.css 里的全局 spin 关键帧 */
+          animation: spin 0.9s linear infinite;
+          flex-shrink: 0;
+        }
+      }
+    }
+  }
+}
+
+/* ===== 拖动浮层 =====
+   它被 portal 到 `body`，不在 `.provider-edit-form` 里 —— 所以样式必须写在这一层，
+   挂到上面那个嵌套选择器下根本匹配不到（浮层会变成没有样式的杂块）。
+   宽度由 DragOverlay 的行内样式给（= 拖动起手那一刻的格子宽）。 */
+.model-tag.is-overlay {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  box-shadow: var(--shadow-md);
+  cursor: grabbing;
+  pointer-events: none;
+
+  .model-tag-grip {
+    flex-shrink: 0;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    color: var(--text-secondary);
+  }
+
+  .model-tag-pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    padding: 5px 4px 5px 7px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: var(--font-size-sm);
+    color: var(--text-primary);
+  }
+
+  .model-tag-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 }
 
