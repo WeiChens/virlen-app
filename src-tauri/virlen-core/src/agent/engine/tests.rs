@@ -145,3 +145,41 @@ fn run_slot_is_released_on_drop_and_on_panic() {
         "Drop 之后 s1 的闸必须已释放"
     );
 }
+
+/// 压缩的占位与取消（`CompressSlot` / `begin_compress` / `cancel_compress`）。
+///
+/// 回归背景：命令层曾给 `compress::compress` 传 `&CancellationToken::new()`（**孤儿令牌**，
+/// 没有任何人能置位）—— 一旦开始压缩就只能干等，模型端卡住时用户没有出口（2026-12 用户报）。
+/// 闸也不能复用 `active_cancels`：那是 run 的并发闸，占住它会把压缩伪装成「正在回复中」。
+#[test]
+fn compress_slot_gates_and_cancels() {
+    let bridge = Arc::new(AgentBridgeState::default());
+    let sink = Arc::new(AutoRespondSink::new(bridge.clone(), json!({})));
+    let engine = AgentEngine::new(bridge.clone(), sink.clone());
+
+    // ① 首次占到；同一会话第二次被拒（文案与手机端 `E_BUSY` 逐字一致）
+    let slot = engine.begin_compress("c1").expect("首次应占到压缩位");
+    let busy = match engine.begin_compress("c1") {
+        Ok(_) => panic!("同一会话第二次压缩必须被拒绝"),
+        Err(e) => e,
+    };
+    assert_eq!(busy, MSG_COMPRESS_BUSY);
+
+    // ② 取消置位：provider 的 `select!` 靠这个 token 提前返回
+    assert!(engine.cancel_compress("c1"), "在跑的压缩必须命中");
+    assert!(
+        slot.token().is_cancelled(),
+        "slot 里的 token 必须是表里那一份（否则取消下发无效）"
+    );
+    assert!(
+        !engine.cancel_compress("c2"),
+        "没有在跑的压缩要如实返回 false（前端据此决定要不要提示「已取消」）"
+    );
+
+    // ③ Drop 后占位释放，否则该会话永久「正在压缩中」
+    drop(slot);
+    assert!(
+        engine.begin_compress("c1").is_ok(),
+        "Drop 之后 c1 的压缩位必须已释放"
+    );
+}

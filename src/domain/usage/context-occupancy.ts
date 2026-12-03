@@ -5,6 +5,7 @@
  * 桌面 token 环、手机控制接口层（`bridge/host-source.ts::getContext`）、手机推送（`bridge/store-bridge.ts`）。
  *
  * 只依赖 `Message` 与两个协议常量（`COMPRESS_MIN_RATIO` / `DEFAULT_CONTEXT_WINDOW_TOKENS`），
+ * 另持有**自动压缩阈值**（百分比，默认 100%）的区间与校正 —— 判据与设置页共用同一份，
  * 不碰 store，故 UI 与 bridge 可同时引用而不循环依赖。
  */
 import { COMPRESS_MIN_RATIO, DEFAULT_CONTEXT_WINDOW_TOKENS, type ContextInfoDTO } from 'virlen-remote'
@@ -58,17 +59,44 @@ export function shouldCompress(context: ContextInfoDTO): boolean {
   return (context.tokens ?? 0) > 0 && contextRatio(context) >= COMPRESS_MIN_RATIO
 }
 
+// ==================== 自动压缩阈值 ====================
+
+/** 自动压缩阈值的合法区间（百分比口径：100% = 设置里的上下文窗口，即 token 环满环） */
+export const AUTO_COMPRESS_THRESHOLD_MIN = 1
+export const AUTO_COMPRESS_THRESHOLD_MAX = 100
+/** 默认阈值 100% —— 与「满环才压」的历史行为一致 */
+export const DEFAULT_AUTO_COMPRESS_THRESHOLD = 100
+
 /**
- * 上下文是否已「满」（占用达到 100% = 达到设置里的上下文窗口）—— **自动压缩**的触发判据。
+ * 校正阈值：取整并夹到 [1, 100]；非数字 / `NaN` 回默认。
  *
- * 与 token 环满环同一个口径（`tokens / windowTokens`，见 [`contextRatio`]），只是不截断到 1:
- * 判定「已满」时截断与否结果相同，但保留原始比值便于埋点上报真实占用。
+ * 设置页的输入框允许用户敲任何东西（空串、负号、小数），校正只在**提交时**做一次，
+ * 判据侧也过一遍 —— 表里被手改成 0 或 300 时不能让自动压缩退化成「每轮都压」或「永不压」。
+ */
+export function normalizeAutoCompressThreshold(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return DEFAULT_AUTO_COMPRESS_THRESHOLD
+  return Math.min(
+    AUTO_COMPRESS_THRESHOLD_MAX,
+    Math.max(AUTO_COMPRESS_THRESHOLD_MIN, Math.round(n)),
+  )
+}
+
+/**
+ * 上下文占用是否达到**自动压缩阈值**（`thresholdPercent` 是百分比，默认 100%）。
+ *
+ * 与 token 环同一个口径（`tokens / windowTokens`，见 [`contextRatio`]），只是**不截断到 1**：
+ * 判定「达到阈值」时截断与否结果相同，但保留原始量级便于埋点上报真实占用。
  * 没有用量数据（`null`）时返回 `false` —— 没有数据就不该假设上下文快满了。
  */
-export function isContextFull(context: ContextInfoDTO): boolean {
+export function isContextOverThreshold(
+  context: ContextInfoDTO,
+  thresholdPercent: number = DEFAULT_AUTO_COMPRESS_THRESHOLD,
+): boolean {
   const tokens = context.tokens
   if (tokens == null || tokens <= 0) return false
   const window = context.windowTokens
   if (window <= 0) return false
-  return tokens >= window
+  const pct = normalizeAutoCompressThreshold(thresholdPercent)
+  return tokens >= (window * pct) / 100
 }

@@ -7,15 +7,26 @@
  * 「界面上那条」回查。现在统一走这里：返回**要展示的文案**，同时把原文与展示文案一起上报。
  *
  * 事件名沿用 `chat.stream.error`（历史数据可继续比对），新增 `source` 区分产生点：
- * 真的失败（engine / invoke）与「前置校验拦下」（guard / resume / goal）在统计里要能分开。
+ * 真的失败（engine / invoke / compress）与「前置校验拦下」（guard / resume / goal）在统计里要能分开。
+ *
+ * 两个函数分工固定：`reportChatError` 只管「说」（文案 + 埋点），`publishChatError` 只管「留」
+ * （写会话级错误条）；有 `events.onError` 的调用方走回调，没有的（压缩 / 手机接口层）直接写。
  */
 import { getSessionTrace, trackError } from '@/utils/telemetry'
+import { chatState, updateSessionRuntime } from '@/ui/store'
 import { transformApiError } from './common'
 import { MSG_SESSION_BUSY } from './busy'
 import type { ChatServiceEvents } from './types'
 
 /** 错误产生点（进埋点 `props.source`） */
-export type ChatErrorSource = 'engine' | 'invoke' | 'guard' | 'resume' | 'goal'
+export type ChatErrorSource =
+  | 'engine'
+  | 'invoke'
+  | 'guard'
+  | 'resume'
+  | 'goal'
+  // 上下文压缩：旁路能力，没有 run 级 error 事件（见 `flow.ts::compressContext`）
+  | 'compress'
 
 /**
  * 「会话忙」这类**瞬时拒绝**的唯一出口：只上报埋点 + 交给 `onRejection`（界面给 toast）。
@@ -64,4 +75,22 @@ export function reportChatError(
     },
   })
   return display
+}
+
+/**
+ * 把一条用户可见错误落到**会话级错误条**（`sessionRuntime.error` + 当前会话的 `chatState.error`）。
+ *
+ * ⚠️ 与 [`reportChatError`] 分工：那个只「说」（返回展示文案 + 上报埋点），这个只「留」（写状态）。
+ * 有 `events.onError` 的调用方（引擎 run）由界面自己写；**没有 run 事件的旁路能力**（压缩 / 手机
+ * 接口层触发）直接用它 —— 否则错误只活在 2 秒的 toast 里，用户回头只剩「它自己停了」。
+ *
+ * 只对**当前会话**点亮界面：其余会话的错误留在 runtime，切过去时由
+ * `chat-view::handleSelectSession` 复原（同时也是手机端 runtime DTO 里那个 `error` 的来源）。
+ */
+export function publishChatError(sessionId: string, message: string): void {
+  if (!sessionId) return
+  updateSessionRuntime(sessionId, { error: message })
+  if (chatState.value.currentSessionId === sessionId) {
+    chatState.setValue('error', message)
+  }
 }

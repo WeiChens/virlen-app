@@ -14,10 +14,19 @@ export interface AgentEnginePort {
   getRunSnapshot(sessionId: string): Promise<RunSnapshot | null>
   clearRunSnapshot(sessionId: string): Promise<void>
   cancel(sessionId: string): Promise<void>
+  /**
+   * 取消正在进行的上下文压缩（没有则 no-op）。
+   *
+   * 压缩是旁路能力、没有 run，故不与 `cancel` 共用：`cancel` 摘的是 run 的令牌，
+   * 对压缩无效（Rust 侧两张表，见 `AgentEngine::begin_compress`）。
+   */
+  cancelCompress(sessionId: string): Promise<void>
   compressContext(
     session: Session,
     allMessages: Message[],
     mode?: CompressMode,
+    /** 自动压缩的阈值线（token）；不传 = 手动压缩，不做「值不值得压」预判 */
+    thresholdTokens?: number,
   ): Promise<{ summary?: string; messages: Message[] }>
   /**
    * 生成会话标题（基于对话内容，供 AI 自动命名）

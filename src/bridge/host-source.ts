@@ -46,6 +46,7 @@ import {
 } from '@/ui/store'
 import {
   activateSession,
+  cancelCompress,
   cancelMessage,
   compressContext,
   createSession,
@@ -442,6 +443,9 @@ export function createDesktopHostSource(deps: DesktopHostSourceDeps): DesktopHos
       acl.assert('session.cancel')
       requireSession(params.sessionId)
       await cancelMessage(params.sessionId)
+      // 压缩不是 run（令牌在另一张表），但手机端看到「正在压缩」时点停止的意图一样 ——
+      // 不下发就只能干等，而 AI 摘要恰好是最容易卡住的一步。没有在跑的压缩时是 no-op。
+      await cancelCompress(params.sessionId)
       // 取消后本次 run 的授权请求不会再被应答 → 收敛成终态，否则手机端留下僵尸卡片
       interactions.settleBySession(params.sessionId, 'expired')
       auditOp('host.session.cancel', params.sessionId)

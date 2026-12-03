@@ -20,6 +20,7 @@ import type { ModelPrice } from '@/domain/pricing'
 import type { CompressMode } from '@/domain/ports'
 import { DEFAULT_IMAGE_CONVERT_FORMAT, DEFAULT_IMAGE_MAX_DIMENSION, type ImageConvertFormat } from '@/domain/image'
 import { DEFAULT_CODE_DISPLAY_SETTINGS } from '@/domain/code-display'
+import { DEFAULT_AUTO_COMPRESS_THRESHOLD } from '@/domain/usage/context-occupancy'
 import { DEFAULT_ZOOM } from '@/domain/zoom'
 
 export type { EditorOpenConfig }
@@ -162,11 +163,19 @@ export interface SettingsStore {
    */
   contextCompressMode: CompressMode
   /**
-   * 上下文自动压缩（默认**关**）：agent 每跑完一轮回复循环后，若上下文占用已达 100%
-   * （= `contextWindowTokens`，token 环满环）就自动压一次，用 {@link contextCompressMode} 作为压缩方式。
+   * 上下文自动压缩（默认**关**）：agent 每跑完一轮回复循环后，若上下文占用已达到
+   * {@link contextAutoCompressThreshold} 指定的比例（100% = `contextWindowTokens`，token 环满环）
+   * 就自动压一次，用 {@link contextCompressMode} 作为压缩方式。
    * 判据与触发点见 `services/chat/auto-compress.ts`（单一实现，发送链路末尾调用）。
    */
   contextAutoCompress: boolean
+  /**
+   * 自动压缩阈值（百分比，默认 100，区间 1–100）：占用达到它才自动压。
+   *
+   * 口径与 token 环同一份（`domain/usage/context-occupancy.ts`），越低越早压。
+   * 只影响自动压缩的**触发线**，不影响手动压缩那条闸（`COMPRESS_MIN_RATIO = 0.4`）。
+   */
+  contextAutoCompressThreshold: number
   /** 上下文窗口（token），即 token 环的 100% 口径；桌面端可编辑，CLI 只读 */
   contextWindowTokens: number
   /** 是否启用「打开编辑器」功能 */
@@ -265,8 +274,9 @@ const defaultSettings: SettingsStore = {
   memoryRedistillEnabled: true,
   aiGenerateTitle: true,
   contextCompressMode: 'ai',
-  // 自动压缩：默认关（开启后每轮结束都可能多一次模型调用，须用户主动选择）
+  // 自动压缩：默认关（开启后每轮结束都可能多一次模型调用，须用户主动选择）；阈值默认 100%（满环）
   contextAutoCompress: false,
+  contextAutoCompressThreshold: DEFAULT_AUTO_COMPRESS_THRESHOLD,
   contextWindowTokens: 200000,
   editorOpenEnabled: true,
   // ⚠️ 两个预览安全开关都必须默认 false：开脚本等于允许页面代码在本机执行

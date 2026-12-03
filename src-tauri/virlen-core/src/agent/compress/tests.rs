@@ -254,6 +254,20 @@ fn context_tokens_ignores_non_positive_ctx() {
 }
 
 #[test]
+fn post_compress_floor_ignores_history() {
+    // 「值不值得压」闸的口径：下限 = system prompt + 工具 schema（摘要为空），与历史消息**无关** ——
+    // 正是「压了也降不回阈值以下」的判据。带工具定义只会更大；与 `post_compress_tokens` 同值
+    //（同一份估算，不另立口径 —— 铁律 3）。
+    let s = session();
+    let empty: Vec<ToolDefinition> = vec![];
+    let floor = post_compress_floor_tokens(&s, &empty);
+    assert!(floor > 0);
+    let with_tools = post_compress_floor_tokens(&s, &tool_defs());
+    assert!(with_tools > floor);
+    assert_eq!(with_tools, post_compress_tokens(&s, &tool_defs(), ""));
+}
+
+#[test]
 fn ratio_percent_and_format_match_ts() {
     assert_eq!(context_ratio(100_000, CONTEXT_WINDOW_TOKENS), 0.5);
     // 超过窗口按 1.0 截断（TS: Math.min(used / MAX, 1)）

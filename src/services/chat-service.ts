@@ -22,6 +22,8 @@ export {
   cancelPausedRun,
   getRunSnapshot,
   compressContext,
+  cancelCompress,
+  type CompressOutcome,
 } from './chat/flow'
 
 export {

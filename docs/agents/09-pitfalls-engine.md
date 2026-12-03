@@ -67,6 +67,7 @@
 - **回归用例（解析）**：`agent::native_tools::file::parse_document::tests::cancelled_before_start_returns_cancel_text`；实测口径：`SampleDoc.docx` 完整解析 8.98ms → 解析开始后取消 **98.5µs** 返回取消口径（select 分支确实抢先）。
 - **收敛为公共执行器（2026-10-12）**：上面三处各写过一遍 `spawn_blocking + select`，现统一到 `native_tools/heavy.rs::run_heavy` —— 重活只从这里进（并发闸 / 线程优先级 / 两层取消一次做完）。⚠️ **新增长耗时工具一律用它**，别再手写半套。
 - ⚠️ **实测边界：线程降优先级管不到 ONNX（2026-10-12，Windows）**：`run_heavy` 把阻塞线程降到 `BELOW_NORMAL`，但 quasivision 在**模型加载时**自建 ORT 线程池并自行设优先级（`object_detector.rs` 的 `min(核数,4)`、`text_detection.rs` 的 `intra=4/inter=2`，均不对外暴露配置）—— 线程优先级探针实测：降优先级后本线程为 `-1`，而同进程那 16 个常驻推理线程**全程是 `NORMAL`**。**结论**：该手段只覆盖纯 Rust 段（图片解码 / 文档解析 / 文本组装）；要让整段推理不与 UI 抢 CPU，只有**进程隔离**（子进程 + 低优先级）一条路（未做）。这条路上真正生效的那一半是**并发闸**（同时只放一个重活，避免多份推理各开 4 线程互抢）。
+- **同类第四处 · 上下文压缩（2026-12-01，详见 §11.84）**：`cmd_compress_context` 曾把 `&CancellationToken::new()`（**孤儿令牌**）交给 `compress::compress` —— 表里没有、没人能置位，AI 摘要卡住时用户只能等超时。改法：压缩自己一张令牌表（`AgentEngine::begin_compress` / `cancel_compress`，⚠️ **不能复用 `active_cancels`**，那是 run 的闸），取消按 `MSG_COMPRESS_CANCELLED` 归类成「已取消」而非失败。
 - **回归用例（重活执行器）**：`agent::native_tools::heavy` 4 例 —— 未取消返回值 / 预取消不启动任务 / 中途取消丢弃结果并置标志 / 并发闸把两个重活串行化。
 
 **11.52 左右对比 diff：选区跨栏 + 菜单项 mousedown 丢 window 选区（2026-10-13）** —— 起因：报障「拖选左边的代码，右边也会被选中」（补：生产环境原生右键被禁用，diff 里没法复制）。

@@ -2,13 +2,14 @@
  * token-ring — Token 使用量环形进度条。
  *
  * 左键（或聚焦后回车 / 空格）按**设置里的压缩方式**触发上下文压缩；右键在按钮左上方弹菜单，
- * 临时指定本次压缩方式。进度用 stroke-dashoffset 表达，无需额外动画循环。
+ * 临时指定本次压缩方式。**压缩中再点 = 取消**（AI 摘要是一次真实请求，不给出口就只能干等）。
+ * 进度用 stroke-dashoffset 表达，无需额外动画循环。
  */
 import { useEffect } from 'react'
 import { Observer } from 'mobx-react-lite'
 import type { CSSProperties } from 'react'
 import { sessionStore, settingsState } from '@/ui/store'
-import { compressContext } from '@/services/chat-service'
+import { compressContext, cancelCompress } from '@/services/chat-service'
 import {
   COMPRESS_MIN_RATIO,
   contextWindowOf,
@@ -109,13 +110,16 @@ export default function TokenRing({
         const dashOffset = rawGap == 0 ? 0 : rawGap + RING_STROKE
 
         const tip = compacting
-          ? t('正在压缩上下文...')
+          ? t('正在压缩上下文...（点击取消）')
           : `${formatTokens(totalTokens)} / ${formatTokens(contextWindow)} tokens（${Math.round(ratio * 100)}%）\n${t('点击压缩')}`
 
-        /** 触发压缩（`mode` 省略 = 用设置里的方式）；三道闸：正在压缩 / 上下文充裕 / 正在发消息 */
+        /**
+         * 触发压缩（`mode` 省略 = 用设置里的方式）；三道闸：正在压缩 / 上下文充裕 / 正在发消息。
+         * 压缩中点击改为取消 —— 这是按同一个按钮的两个语义，比另找「停止」入口更直观。
+         */
         async function runCompress(mode?: CompressMode) {
           if (compacting) {
-            showToast(t('正在压缩上下文，请稍候...'))
+            await cancelCompress(sessionId!)
             return
           }
           if (ratio < COMPRESS_MIN_RATIO) {
@@ -126,7 +130,13 @@ export default function TokenRing({
             showToast(t('正在发送消息，请稍候...'))
             return
           }
-          await compressContext(sessionId!, { onMessagesUpdate }, mode)
+          const outcome = await compressContext(
+            sessionId!,
+            { onMessagesUpdate },
+            mode,
+          )
+          // 取消是用户自己的操作：错误条不写（那是「失败」的位置），只给一声轻提示
+          if (outcome === 'cancelled') showToast(t('已取消上下文压缩'))
         }
 
         /** 菜单项现算（`settingMode` 可能刚被设置页改过）：标出设置里的默认方式 */

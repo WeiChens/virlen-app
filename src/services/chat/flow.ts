@@ -16,8 +16,8 @@ import type { Agent, Message, MessageContent, Session } from '@/types'
 import { DEFAULT_SESSION_PARAMS } from '@/types'
 import type { CompressMode } from '@/domain/ports'
 import { settingsState } from '@/ui/store'
+import { tpl } from '@/ui/i18n'
 import { toolService } from '@/services/tool-service'
-import { showToast } from '@/ui/components/shared/Toast'
 import { assembleAgentPrompt, getDefaultAgent } from '@/services/agent-service'
 import { invoke } from '@tauri-apps/api/core'
 import {
@@ -29,7 +29,9 @@ import {
   resolveReasoningEffort,
 } from './common'
 import { activeTraces, markErrored } from './trace'
-import { reportChatError, rejectSessionBusy } from './report-error'
+import { reportChatError, publishChatError, rejectSessionBusy } from './report-error'
+import { isCompressCancelled } from './compress-cancel'
+import { isCompressSkipped } from './compress-skip'
 import {
   addSessionMessage,
   getSessionMessages,
@@ -377,8 +379,14 @@ async function autoCompressAfterRound(
 ): Promise<void> {
   try {
     await maybeAutoCompress(sessionId, events)
-  } catch {
-    // 自动压缩是旁路能力：失败不能反过来影响本轮已完成的回复
+  } catch (err) {
+    // 自动压缩是旁路能力：失败不能反过来影响本轮已完成的回复 ——
+    // 但**不能静默**：用户已经看到「上下文已满，正在自动压缩...」，没有下文等于卡死在半路。
+    // 走到这里的是判据阶段（读占用 / 落库前置）的意外失败，压缩本身的自捕在 compressContext。
+    const display = reportChatError(sessionId, err, 'compress', {
+      props: { status: 'auto_fail' },
+    })
+    publishChatError(sessionId, tpl('压缩失败：$__err__', { err: display }))
   }
 }
 
@@ -753,13 +761,33 @@ export async function getRunSnapshot(sessionId: string) {
 
 /**
  * 压缩会话上下文。
+ *
+ * 失败必须**留痕到错误条**：压缩是旁路能力，没有 run 级 `error` 事件，之前失败只弹 2 秒 toast ——
+ * 用户看到「正在压缩…」然后界面自己停了，既不知道失败也不知道为什么（2026-12 用户报）。
+ * 现在与 run 失败同一条出口：`reportChatError` 给文案 + 埋点，`publishChatError` 落到错误条。
+ *
+ * 但**用户主动取消不是失败**（`cancelCompress` 下文）：它不写错误条 —— 那张条会留在
+ * `sessionRuntime.error` 里跨会话长存，切回会话还在说「压缩失败」。调用方靠返回值分流提示。
+ *
  * @param modeOverride 本次压缩方式（token 环右键菜单）；不传则用设置。
+ * @param thresholdTokens 自动压缩的**阈值线**（token = 窗口 × 阈值百分比，仅自动压缩传）。
+ *        Rust 侧据此预判「压缩后的理论下限已超线」→ 直接回「收益不足」而非白烧一次 AI 调用；
+ *        手动压缩不传：用户明确按下的动作不替他判断有没有用。
+ * @returns `done` = 拿到并应用了摘要（落库失败也算：内存已是压缩后的样子，错误条已单独留）·
+ *          `cancelled` = 用户取消（调用方给瞬时提示即可）·
+ *          `skipped` = 收益不足、Rust 侧提前收工（无 AI 调用，调用方给一次轻提示）·
+ *          `failed` = 失败（错误条已写）
  */
+export type CompressOutcome = 'done' | 'cancelled' | 'skipped' | 'failed'
+
 export async function compressContext(
   sessionId: string,
   events?: ChatServiceEvents,
   modeOverride?: CompressMode,
-) {
+  thresholdTokens?: number,
+): Promise<CompressOutcome> {
+  // 压缩方式：调用方指定优先，否则用设置。提到 try 外：失败那一支要把方式记进埋点
+  const mode = modeOverride ?? settingsState.value.contextCompressMode ?? 'ai'
   try {
     sessionRuntimeState.setCompacting(sessionId, true)
     const session = sessionStore.getSession(sessionId)
@@ -777,14 +805,12 @@ export async function compressContext(
       0,
     )
     const compressStart = Date.now()
-    // 压缩方式：调用方指定优先，否则用设置
-    const mode =
-      modeOverride ?? settingsState.value.contextCompressMode ?? 'ai'
     // Tauri 下走 Rust（与 CLI 同一份实现）；非 Tauri 回退 TS 实现
     const result = await getCompressEngine().compressContext(
       session,
       allMessages,
       mode,
+      thresholdTokens,
     )
     // 兜底：孤立代理经 serde_json 会报 unexpected end of hex escape，先清洗
     const safeMessages = sanitizeLoneSurrogates(result.messages)
@@ -808,23 +834,64 @@ export async function compressContext(
     } catch (err) {
       // 不能空 catch：内存已是压缩后而 DB 还是旧的，两边会不一致
       console.error('[chat] 压缩结果落库失败:', err)
+      // 数据侧事实与「界面那条」分开记（同 `chat.context.compress` 的口径）：
+      // 留 session.save.error 供存储侧对账，展示/错误命中一律走 reportChatError
       trackError('session.save.error', err, {
         props: { session_id: hashText(sessionId), op: 'compress.persist' },
       })
-      showToast(
-        '压缩结果保存失败：' + ((err as any)?.message || String(err)),
-        3000,
+      const display = reportChatError(sessionId, err, 'compress', {
+        props: { status: 'persist_fail', mode },
+      })
+      publishChatError(
+        sessionId,
+        tpl('压缩结果保存失败：$__err__', { err: display }),
       )
     }
+    // 结论仍是「压缩成功」：内存里已经是压缩后的样子，落库失败已单独出了错误条
+    return 'done'
   } catch (e: any) {
-    // 与成功那一支的 `chat.context.compress`（status=success）配对：失败此前只弹 toast，
-    // 埋点包里完全看不到「用户点了压缩但没成功」
+    const raw = typeof e === 'string' ? e : e?.message || String(e ?? '')
+    if (isCompressSkipped(raw)) {
+      /*
+       * 收益不足（自动压缩的前置判断）：命令层根本没调模型，不是失败 ——
+       * 不写错误条、不算失败率，让调用方决定要不要轻轻提示一句。
+       */
+      track('chat.context.compress', { mode, status: 'skipped' })
+      return 'skipped'
+    }
+    if (isCompressCancelled(raw)) {
+      /*
+       * 用户主动取消：只留埋点（与 success / fail 同一事件名，漏斗侧能看出「开了又停」），
+       * 不写错误条、不算失败率 —— 取消本来就是用户想要的。
+       */
+      track('chat.context.compress', { mode, status: 'cancelled' })
+      return 'cancelled'
+    }
+    // 展示 + 错误命中走同一条出口（source=compress）：压缩失败比 run 失败更容易被当成「没反应」
+    const display = reportChatError(sessionId, e, 'compress', {
+      props: { status: 'fail', mode },
+    })
+    // 与成功那一支的 `chat.context.compress`（status=success）配对：漏斗侧仍要能算失败率
     trackError('chat.context.compress', e, {
       traceId: getSessionTrace(sessionId),
       props: { status: 'fail', session_id: hashText(sessionId) },
     })
-    showToast('压缩失败：' + (e?.message || String(e)), 2000)
+    publishChatError(sessionId, tpl('压缩失败：$__err__', { err: display }))
+    return 'failed'
   } finally {
     sessionRuntimeState.setCompacting(sessionId, false)
   }
+}
+
+/**
+ * 取消正在进行的上下文压缩（token 环点击 / 手机端「停止」）。没有在跑的压缩时是 no-op。
+ *
+ * 真正的取消在 Rust：`cmd_cancel_compress` 置位压缩自己的令牌，AI 摘要那次 provider 请求
+ * 随即返回（`select!`）；前端只负责下发 —— **不在这里复位 `compacting`**，那个状态由
+ * `compressContext` 的 `finally` 统一收，提前写会出现「已空闲但压缩还在跑」的窗口。
+ */
+export async function cancelCompress(sessionId: string): Promise<void> {
+  if (!sessionId) return
+  track('chat.context.compress.cancel', { session_id: hashText(sessionId) })
+  await getEngine().cancelCompress(sessionId)
 }

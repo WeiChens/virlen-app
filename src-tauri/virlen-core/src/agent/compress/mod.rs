@@ -36,6 +36,21 @@ use crate::agent::provider::Provider;
 use crate::agent::types::{Message, Session, TokenUsage, ToolDefinition};
 use serde_json::{json, Value};
 
+/// 压缩被用户取消时的**统一返回文案**。
+///
+/// ⚠️ 前端 `src/services/chat/compress-cancel.ts::MSG_COMPRESS_CANCELLED` 与之逐字一致：
+/// 跨 IPC 传回来的只有字符串，前端靠这句话把「用户主动取消」从「失败」里分出来 ——
+/// 分错的后果是取消也弹一条长留存的「压缩失败」错误条（做法与理由同 `chat/busy.ts`）。
+pub const MSG_COMPRESS_CANCELLED: &str = "压缩已取消";
+
+/// 压缩「不值得做」的**统一返回文案**（自动压缩的「值不值得」预判，见
+/// `cmd_compress_context` 的 `threshold_tokens` 与 [`post_compress_floor_tokens`]）。
+///
+/// ⚠️ 前端 `src/services/chat/compress-skip.ts::MSG_COMPRESS_SKIPPED` 与之逐字一致：
+/// 跨 IPC 传回来的只有字符串，前端靠这句话把「提前收工」从「失败」里分出来 ——
+/// 分错的后果是每轮都弹一条「压缩失败」错误条（同 `MSG_COMPRESS_CANCELLED` 的道理）。
+pub const MSG_COMPRESS_SKIPPED: &str = "压缩收益不足：压缩后的上下文仍会超出阈值";
+
 /// 上下文窗口的**默认值**（token）—— 100% 对应多少。
 ///
 /// 实际取值来自 `app_settings.contextWindowTokens`（CLI 与桌面端读**同一个键**，
@@ -321,6 +336,15 @@ fn post_compress_tokens(session: &Session, tool_defs: &[ToolDefinition], summary
         serde_json::to_string(tool_defs).unwrap_or_default()
     };
     estimate_tokens_concat(&[&session.system_prompt, &tools_json, summary])
+}
+
+/// 压缩后的**理论下限占用**（摘要正文为空时）：`system prompt + 工具 schema`。
+///
+/// 自动压缩的「值不值得压」闸用它：摘要写得再短，占用也不会低于这条线，因此
+/// `floor >= 阈值线` 时压缩**不可能**把上下文拉回阈值以下 —— 再压只会每轮白烧一次模型调用。
+/// 与 [`post_compress_tokens`] 同一份估算（不另立口径），摘要传空串即可。
+pub fn post_compress_floor_tokens(session: &Session, tool_defs: &[ToolDefinition]) -> i64 {
+    post_compress_tokens(session, tool_defs, "")
 }
 
 /// 压缩会话上下文（按 `mode` 分派）。

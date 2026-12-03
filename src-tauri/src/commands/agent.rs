@@ -344,6 +344,7 @@ pub struct CompressLlmDto {
 #[tauri::command]
 pub async fn cmd_compress_context(
     app: tauri::AppHandle,
+    engine: tauri::State<'_, Arc<AgentEngine>>,
     bridge: tauri::State<'_, Arc<AgentBridgeState>>,
     repo: tauri::State<'_, Arc<dyn SessionRepo>>,
     session: types::Session,
@@ -351,9 +352,26 @@ pub async fn cmd_compress_context(
     tool_defs: Vec<types::ToolDefinition>,
     mode: String,
     provider: Option<types::ProviderConnection>,
+    // 自动压缩的**阈值线**（token = 上下文窗口 × 阈值百分比）：`Some` 时先做「值不值得压」预判，
+    // `None` = 手动压缩（用户明确按下的动作，不替他判断有没有用）。
+    threshold_tokens: Option<i64>,
 ) -> Result<CompressResultDto, String> {
     let mode =
         compress::CompressMode::parse(&mode).ok_or_else(|| format!("未知的压缩方式: {}", mode))?;
+    // 「值不值得压」预判（只由自动压缩带阈值）：压缩后的理论下限 = system prompt + 工具 schema。
+    // 下限已经 ≥ 阈值线时，摘要正文再短也降不回线以下 —— 直接回「收益不足」，别白烧一次 AI 调用。
+    // 放在占位之前：这一支没有任何副作用，不该去碰压缩闸（否则「正在压缩中」会误报）。
+    if let Some(line) = threshold_tokens {
+        let floor = compress::post_compress_floor_tokens(&session, &tool_defs);
+        if floor >= line {
+            return Err(compress::MSG_COMPRESS_SKIPPED.to_string());
+        }
+    }
+    // 占位 + 取消令牌（早占位：附件还原 / 读盘也在闸内）。
+    // 同一会话只跑一次；用户点 token 环或手机端点「停止」→ `cmd_cancel_compress` 置位，
+    // AI 摘要那次 provider 请求的 `select!` 立即返回（raw 模式纯本地，本来就不会卡）。
+    let slot = engine.begin_compress(&session.id)?;
+    let cancel = slot.token();
     // 图片引用还原：库里只存 `attachment://<sha256>.<ext>`（见 `virlen_core::attachment`），
     // 而压缩入参是**前端 store 直传的历史**，里面仍是引用 —— 上游拿到这个私有协议只会
     // 400 `Unsupported image_url format`。与引擎组装聊天请求同口径（`AgentEngine::run` 亦调
@@ -381,7 +399,7 @@ pub async fn cmd_compress_context(
         }
         compress::CompressMode::Raw => None,
     };
-    let out = compress::compress(
+    let out = match compress::compress(
         compress::CompressInput {
             mode,
             session: &session,
@@ -389,9 +407,18 @@ pub async fn cmd_compress_context(
             tool_defs: &tool_defs,
             provider: provider_obj.as_deref(),
         },
-        &CancellationToken::new(),
+        &cancel,
     )
-    .await?;
+    .await
+    {
+        Ok(out) => out,
+        // 取消不是失败：返回统一文案，前端据它归类成「已取消」（不弹长留存的错误条）。
+        // 已耗掉的那部分 token 取不回来 —— provider 取消时不回 usage，如实不记账。
+        Err(_) if cancel.is_cancelled() => {
+            return Err(compress::MSG_COMPRESS_CANCELLED.to_string())
+        }
+        Err(e) => return Err(e),
+    };
     // 遮罩记录（P0-3）：区间 = 本次压缩实际覆盖的切片（与 `compress` 内部同源）。
     // 落库失败不影响本次压缩：下次请求会回退到旧的「最后一条 summary」位置切片。
     let slice = compress::compress_slice(&messages);
@@ -440,6 +467,18 @@ pub async fn cmd_compress_context(
             duration_ms: l.duration_ms,
         }),
     })
+}
+
+/// 取消正在进行的上下文压缩（没有则 no-op）。返回是否命中 —— 前端只在命中时提示「已取消」。
+///
+/// 为什么单开一条命令而不并进 `agent_cancel`：压缩是旁路能力，没有 run；两者令牌分别在
+/// `compress_cancels` / `active_cancels` 两张表里（见 `AgentEngine::begin_compress`）。
+#[tauri::command]
+pub fn cmd_cancel_compress(
+    state: tauri::State<'_, Arc<AgentEngine>>,
+    session_id: String,
+) -> bool {
+    state.cancel_compress(&session_id)
 }
 
 /// 会话标题生成结果（GUI DTO）

@@ -33,6 +33,7 @@ vi.mock('@/services/chat-service', () => ({
   setSessionPinned: vi.fn(() => true),
   activateSession: vi.fn(async () => null),
   cancelMessage: vi.fn(async () => undefined),
+  cancelCompress: vi.fn(async () => undefined),
   getSessionMessages: vi.fn(() => []),
   sendMessage: vi.fn(async () => undefined),
   resumePausedRun: vi.fn(async () => undefined),

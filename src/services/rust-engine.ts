@@ -525,12 +525,23 @@ export const rustEngine: AgentEnginePort = {
     }
   },
 
+  async cancelCompress(sessionId: string): Promise<void> {
+    try {
+      // 没有在跑的压缩时返回 false，命令层是 no-op；异常（非 Tauri）同样忽略
+      await invoke('cmd_cancel_compress', { sessionId })
+    } catch {
+      // 忽略
+    }
+  },
+
   async compressContext(
     session: Session,
     allMessages: Message[],
     mode?: CompressMode,
+    thresholdTokens?: number,
   ): Promise<{ summary?: string; messages: Message[] }> {
     // 统一到 core：与 CLI 共用 compress。记账在后端，落库（cmd_replace_session_messages）由 chat-service 负责。
+    // thresholdTokens 只由自动压缩传：命令层据此在「压了也超阈值」时提前收工（不调模型）。
     const result = await invoke<{ summary: string; message: Message }>(
       'cmd_compress_context',
       {
@@ -539,6 +550,7 @@ export const rustEngine: AgentEnginePort = {
         toolDefs: await resolveToolDefs(true, session),
         mode: mode ?? 'ai',
         provider: resolveProviderConnection(session),
+        thresholdTokens: thresholdTokens ?? null,
       },
     )
     return {

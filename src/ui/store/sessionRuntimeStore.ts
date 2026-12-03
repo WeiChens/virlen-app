@@ -54,6 +54,12 @@ export const sessionRuntimeState = new RuntimeState(
 ).mixins({
   setCompacting(sessionId: string, compacting: boolean) {
     if (!sessionId) return
+    /*
+     * 先兜底建一条 runtime（`getSessionRuntime` 幂等）：首次压缩 / 手机端在会话尚未激活时触发，
+     * 这里原本直接 mutate 一个可能不存在的条目 —— TypeError 又恰好落在 `finally` 里，
+     * 于是压缩以「Cannot set properties of undefined (setting 'compacting')」失败并附一个未处理拒绝。
+     */
+    getSessionRuntime(sessionId)
     runInAction(() => {
       const sessions = { ...sessionRuntimeState.value.sessions }
       sessions[sessionId].compacting = compacting

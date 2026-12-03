@@ -30,6 +30,10 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+/// 同一会话已有一次压缩在跑（权威兜底：桌面 token 环与手机接口层都先各拦一次）。
+/// 手机端 `bridge/host-source.ts` 用的是同一句话（`E_BUSY`），文案刻意一致。
+pub const MSG_COMPRESS_BUSY: &str = "该会话正在压缩中";
+
 pub struct AgentEngine {
     pub bridge: Arc<AgentBridgeState>,
     pub sink: Arc<dyn EventSink>,
@@ -50,6 +54,9 @@ pub struct AgentEngine {
     provider_factory: Arc<dyn ProviderFactory>,
     run_snapshots: Mutex<HashMap<String, RunSnapshot>>,
     active_cancels: Mutex<HashMap<String, CancellationToken>>,
+    /// 进行中的上下文压缩（session_id → 取消令牌）。**与 `active_cancels` 分开两张表**：
+    /// 那张是 agent run 的并发闸，压缩占住同一个 key 会让会话在压缩期间发不出消息（见 [`CompressSlot`]）。
+    compress_cancels: Mutex<HashMap<String, CancellationToken>>,
 }
 
 /// 并发闸的占位令牌 —— **Drop 时释放**。
@@ -67,6 +74,37 @@ struct RunSlot<'a> {
 impl Drop for RunSlot<'_> {
     fn drop(&mut self) {
         // 锁中毒（另一个线程刚 panic）也要放：`unwrap()` 在这条路上会再把会话永久锁死
+        let mut map = match self.cancels.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.cancels.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        map.remove(&self.session_id);
+    }
+}
+
+/// 进行中压缩的占位令牌 —— **Drop 时从表里摘掉**（理由同 [`RunSlot`]：`?` 早退 / panic
+/// 都不该把会话永久锁在「正在压缩中」）。
+///
+/// ⚠️ 不复用 `active_cancels`：那是 agent run 的并发闸，压缩占住同一个 key 会让该会话在
+/// 压缩期间发不出消息（引擎报「该会话正在回复中」）。压缩是旁路能力，闸与取消令牌都自己一份。
+pub struct CompressSlot<'a> {
+    cancels: &'a Mutex<HashMap<String, CancellationToken>>,
+    session_id: String,
+    token: CancellationToken,
+}
+
+impl CompressSlot<'_> {
+    /// 本次压缩的取消令牌（交给 `compress::compress`；用户取消时由它提前返回）
+    pub fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+}
+
+impl Drop for CompressSlot<'_> {
+    fn drop(&mut self) {
         let mut map = match self.cancels.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
@@ -136,6 +174,7 @@ impl AgentEngine {
             provider_factory,
             run_snapshots: Mutex::new(HashMap::new()),
             active_cancels: Mutex::new(HashMap::new()),
+            compress_cancels: Mutex::new(HashMap::new()),
         }
     }
 
@@ -608,12 +647,56 @@ impl AgentEngine {
         }
     }
 
+    // ==================== 上下文压缩（旁路能力）====================
+
+    /// 占一次压缩（同一会话同时只跑一次）。
+    ///
+    /// 并发两次压缩的后果不是白跑：两份 summary 会各自落库，历史互相踩 —— 第二次的
+    /// `compress_slice` 已经看不到第一次的替换结果。桌面 token 环与手机接口层都先各拦一次，
+    /// 这里是权威兜底。
+    ///
+    /// 返回的 [`CompressSlot`] Drop 时释放占位；`token()` 交给 `compress::compress`，
+    /// 用户取消时由 [`Self::cancel_compress`] 置位 —— provider 的 `select!` 会立即返回。
+    pub fn begin_compress(&self, session_id: &str) -> Result<CompressSlot<'_>, String> {
+        let mut cancels = self.compress_cancels.lock().unwrap();
+        if cancels.contains_key(session_id) {
+            return Err(MSG_COMPRESS_BUSY.to_string());
+        }
+        let token = CancellationToken::new();
+        cancels.insert(session_id.to_string(), token.clone());
+        Ok(CompressSlot {
+            cancels: &self.compress_cancels,
+            session_id: session_id.to_string(),
+            token,
+        })
+    }
+
+    /// 取消正在跑的压缩；没有则 no-op。返回是否命中（前端据此决定要不要提示「已取消」）。
+    ///
+    /// 只置位、不摘表：摘表交给 [`CompressSlot`] 的 Drop —— 否则「取消后才到达的压缩」
+    /// 会看到一个已被清掉的表项，自己重新占位成功。
+    pub fn cancel_compress(&self, session_id: &str) -> bool {
+        let cancels = self.compress_cancels.lock().unwrap();
+        match cancels.get(session_id) {
+            Some(token) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// 销毁引擎
     pub fn dispose(&self) {
         for token in self.active_cancels.lock().unwrap().values() {
             token.cancel();
         }
         self.active_cancels.lock().unwrap().clear();
+        // 压缩同理：**先置位再清表**（顺序反了就再也拿不到 token，压缩会带着孤儿令牌跑完）
+        for token in self.compress_cancels.lock().unwrap().values() {
+            token.cancel();
+        }
+        self.compress_cancels.lock().unwrap().clear();
         clear_all_tool_call_histories();
         // 后台服务不跨生命周期存活：引擎销毁即收掉（GUI 退出另有 `RunEvent::Exit` 兜底，CLI 另有收尾）。
         crate::agent::native_tools::kill_all_services();

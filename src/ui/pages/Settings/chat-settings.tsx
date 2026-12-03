@@ -20,6 +20,11 @@ import {
   resolveAutoArchiveDays,
   runAutoArchiveOnce,
 } from '@/services/chat/auto-archive'
+import {
+  AUTO_COMPRESS_THRESHOLD_MAX,
+  AUTO_COMPRESS_THRESHOLD_MIN,
+  normalizeAutoCompressThreshold,
+} from '@/domain/usage/context-occupancy'
 import './general-settings.scss'
 
 function formatMaxTokens(v: number): string {
@@ -36,6 +41,10 @@ function ChatSettings() {
   /** 自动归档天数的本地草稿 —— 与上下文窗口同一套做法（onChange 不校正，失焦才提交） */
   const [archiveDaysInput, setArchiveDaysInput] = useState(() =>
     String(s.sessionAutoArchiveDays),
+  )
+  /** 自动压缩阈值的本地草稿（百分比）—— 同上 */
+  const [compressThresholdInput, setCompressThresholdInput] = useState(() =>
+    String(s.contextAutoCompressThreshold),
   )
 
   const MAX_TOKENS_OPTIONS: { value: number; label: string }[] = [
@@ -158,6 +167,18 @@ function ChatSettings() {
     } else {
       setArchiveDaysInput(String(s.sessionAutoArchiveDays))
     }
+  }
+
+  // 设置值被外部改变（水合 / 其它入口）时同步草稿
+  useEffect(() => {
+    setCompressThresholdInput(String(s.contextAutoCompressThreshold))
+  }, [s.contextAutoCompressThreshold])
+
+  /** 提交自动压缩阈值：blur / 回车时夹到 1–100；非法则回退（判据侧还有一次校正） */
+  function commitCompressThreshold() {
+    const threshold = normalizeAutoCompressThreshold(compressThresholdInput)
+    update('contextAutoCompressThreshold', threshold)
+    setCompressThresholdInput(String(threshold))
   }
 
   async function pickFolder() {
@@ -352,7 +373,7 @@ function ChatSettings() {
           <div className="setting-label">
             <span className="label-text">{t('上下文自动压缩')}</span>
             <span className="label-desc">
-              {t('AI 回复结束后若上下文已满（token 环到达 100%），自动用上面的压缩方式压缩一次')}
+              {t('AI 回复结束后若上下文占用达到下面的阈值，自动用上面的压缩方式压缩一次')}
             </span>
           </div>
           <div className="setting-control">
@@ -367,6 +388,35 @@ function ChatSettings() {
               />
               <span className="toggle-slider" />
             </label>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-label">
+            <span className="label-text">{t('自动压缩阈值')}</span>
+            <span className="label-desc">
+              {t('上下文占用达到该比例时自动压缩（100% = token 环满环）')}
+            </span>
+          </div>
+          <div className="setting-control">
+            <div className="unit-input">
+              <input
+                type="number"
+                min={AUTO_COMPRESS_THRESHOLD_MIN}
+                max={AUTO_COMPRESS_THRESHOLD_MAX}
+                step="1"
+                aria-label={t('自动压缩阈值')}
+                value={compressThresholdInput}
+                onChange={(e) => setCompressThresholdInput(e.target.value)}
+                onBlur={commitCompressThreshold}
+                onKeyDown={(e) => {
+                  // 回车在 number 输入框里不提交表单 —— 主动失焦即触发校正
+                  if (e.key === 'Enter') {
+                    (e.target as HTMLInputElement).blur()
+                  }
+                }}
+              />
+              <span className="unit">%</span>
+            </div>
           </div>
         </div>
         <div className="setting-row">
