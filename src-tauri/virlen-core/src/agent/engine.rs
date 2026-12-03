@@ -320,6 +320,10 @@ impl AgentEngine {
             Some(conn) => self.provider_factory.create(conn),
             None => return Err("Provider is not configured".to_string()),
         };
+        // 请求失败重试次数（用户设置 `modelRequestRetryCount`，默认 3）——
+        // 与连接信息无关，所以创建后补一句，不去改工厂 / `create_native_provider` 的签名。
+        // 读一次 `app_settings`（单条 SQL），相对一次模型请求可忽略。
+        super::provider::retry::apply_retry_count(provider.as_ref(), self.settings.as_ref()).await;
         // 用量记账需要知道「钱花在哪个 provider 上」（连接信息已随 options 传入，见 ProviderConnection）
         let (provider_type, provider_config_id) = match &options.provider {
             Some(conn) => (conn.provider_type.clone(), conn.provider_id.clone()),

@@ -13,7 +13,7 @@ import type { SettingsStore } from '@/ui/store'
 import { showToast } from '@/ui/components/shared/Toast'
 import FolderSvg from '@/ui/components/icons/FolderSvg'
 import Select from '@/ui/components/shared/Select'
-import { t } from '@/ui/i18n'
+import { t, tpl } from '@/ui/i18n'
 import {
   AUTO_ARCHIVE_MAX_DAYS,
   AUTO_ARCHIVE_MIN_DAYS,
@@ -25,6 +25,12 @@ import {
   AUTO_COMPRESS_THRESHOLD_MIN,
   normalizeAutoCompressThreshold,
 } from '@/domain/usage/context-occupancy'
+import {
+  MODEL_RETRY_COUNT_MAX,
+  MODEL_RETRY_COUNT_MIN,
+  MODEL_RETRY_DELAY_MS,
+  normalizeModelRetryCount,
+} from '@/domain/provider/retry'
 import './general-settings.scss'
 
 function formatMaxTokens(v: number): string {
@@ -45,6 +51,10 @@ function ChatSettings() {
   /** 自动压缩阈值的本地草稿（百分比）—— 同上 */
   const [compressThresholdInput, setCompressThresholdInput] = useState(() =>
     String(s.contextAutoCompressThreshold),
+  )
+  /** 请求失败重试次数的本地草稿 —— 同上 */
+  const [retryCountInput, setRetryCountInput] = useState(() =>
+    String(s.modelRequestRetryCount),
   )
 
   const MAX_TOKENS_OPTIONS: { value: number; label: string }[] = [
@@ -181,6 +191,18 @@ function ChatSettings() {
     setCompressThresholdInput(String(threshold))
   }
 
+  // 设置值被外部改变（水合 / 其它入口）时同步草稿
+  useEffect(() => {
+    setRetryCountInput(String(s.modelRequestRetryCount))
+  }, [s.modelRequestRetryCount])
+
+  /** 提交重试次数：blur / 回车时夹到 0–10；空值 / 非法回默认（Rust 侧还会再校正一次） */
+  function commitRetryCount() {
+    const count = normalizeModelRetryCount(retryCountInput)
+    update('modelRequestRetryCount', count)
+    setRetryCountInput(String(count))
+  }
+
   async function pickFolder() {
     try {
       const { open } = await import('@tauri-apps/plugin-dialog')
@@ -213,6 +235,37 @@ function ChatSettings() {
               options={MAX_TOKENS_OPTIONS}
               width={120}
             />
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-label">
+            <span className="label-text">{t('请求失败重试次数')}</span>
+            <span className="label-desc">
+              {tpl('模型请求失败后自动重试的次数（每次间隔 $__secs__ 秒）；0 = 不重试', {
+                secs: MODEL_RETRY_DELAY_MS / 1000,
+              })}
+            </span>
+          </div>
+          <div className="setting-control">
+            <div className="unit-input">
+              <input
+                type="number"
+                min={MODEL_RETRY_COUNT_MIN}
+                max={MODEL_RETRY_COUNT_MAX}
+                step="1"
+                aria-label={t('请求失败重试次数')}
+                value={retryCountInput}
+                onChange={(e) => setRetryCountInput(e.target.value)}
+                onBlur={commitRetryCount}
+                onKeyDown={(e) => {
+                  // 同上下文窗口：number 输入框里回车不提交，主动失焦触发校正
+                  if (e.key === 'Enter') {
+                    (e.target as HTMLInputElement).blur()
+                  }
+                }}
+              />
+              <span className="unit">{t('次')}</span>
+            </div>
           </div>
         </div>
         <div className="setting-row">

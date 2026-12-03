@@ -395,7 +395,14 @@ pub async fn cmd_compress_context(
                 bridge: bridge.inner().clone(),
                 sink: Arc::new(TauriEventSink::new(app.clone())),
             };
-            Some(factory.create(conn))
+            let provider_obj = factory.create(conn);
+            // 重试次数同聊天（用户设置）：AI 摘要也是一次模型请求，上游抖一下不该直接失败
+            virlen_core::agent::provider::retry::apply_retry_count(
+                provider_obj.as_ref(),
+                engine.settings.as_ref(),
+            )
+            .await;
+            Some(provider_obj)
         }
         compress::CompressMode::Raw => None,
     };
@@ -498,6 +505,7 @@ pub struct TitleResultDto {
 #[tauri::command]
 pub async fn cmd_generate_title(
     app: tauri::AppHandle,
+    engine: tauri::State<'_, Arc<AgentEngine>>,
     bridge: tauri::State<'_, Arc<AgentBridgeState>>,
     repo: tauri::State<'_, Arc<dyn SessionRepo>>,
     session: types::Session,
@@ -509,6 +517,12 @@ pub async fn cmd_generate_title(
         sink: Arc::new(TauriEventSink::new(app.clone())),
     };
     let provider_obj = factory.create(&provider);
+    // 重试次数同聊天（用户设置）
+    virlen_core::agent::provider::retry::apply_retry_count(
+        provider_obj.as_ref(),
+        engine.settings.as_ref(),
+    )
+    .await;
     let out = title::generate_title(
         &session,
         &messages,

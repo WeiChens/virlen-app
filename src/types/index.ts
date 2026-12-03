@@ -308,6 +308,11 @@ export type AgentEventType =
    * 工具参数生成进度：引擎累积参数期间不发其它事件，长参数意味着长时间静默，消费方用它说明「工作中」。
    */
   | 'tool_progress'
+  /**
+   * 请求失败，正在重试（引擎在「等 4 秒再发」之前发一条；data = { attempt, max, delayMs, error }）。
+   * 它不是失败：不点亮错误条，也不写 `sessionRuntime.error` —— 重试真的用尽才会走 `error`。
+   */
+  | 'retrying'
   | 'user_interaction'
   | 'error'
   | 'update_message_id'

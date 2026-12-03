@@ -58,6 +58,47 @@
   user-select: text;
 }
 
+// ==================== 正在重试 ====================
+// 与错误条**刻意不同色**：它不是失败（重试成功就什么都不留），蓝调中性提示即可。
+.retrying-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  margin: 8px 16px 0;
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-info);
+  border-radius: 8px;
+  color: var(--color-info);
+  font-size: var(--font-size-md);
+
+  // 同上：长报错不能把条撑开（原文只在 title 里，不占位）
+  .retrying-text {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  // 转圈只用 border 动画，不引图标：4 秒一次，轻一点就够
+  .retrying-spinner {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: retrying-spin 0.8s linear infinite;
+  }
+}
+
+@keyframes retrying-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 // ==================== 加载更多提示 ====================
 .load-more-hint {
   display: flex;

@@ -43,6 +43,8 @@ pub struct NativeOpenAiProvider {
     http: reqwest::Client,
     /// 最近一次请求的传输侧事实（引擎取走后清空，见 `Provider::take_request_metrics`）
     metrics: std::sync::Mutex<Option<RequestMetrics>>,
+    /// 请求失败重试次数（由引擎按用户设置下发，见 `Provider::set_retry_count`）
+    retry: std::sync::atomic::AtomicU32,
 }
 
 impl NativeOpenAiProvider {
@@ -52,7 +54,12 @@ impl NativeOpenAiProvider {
             base_url: base_url.trim_end_matches('/').to_string(),
             http: reqwest::Client::new(),
             metrics: std::sync::Mutex::new(None),
+            retry: std::sync::atomic::AtomicU32::new(super::retry::DEFAULT_RETRY_COUNT),
         }
+    }
+
+    fn retry_count(&self) -> u32 {
+        self.retry.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 记录本次请求的传输侧事实（覆盖上一次的残留值）
@@ -276,6 +283,11 @@ impl Provider for NativeOpenAiProvider {
         self.metrics.lock().unwrap().take()
     }
 
+    fn set_retry_count(&self, count: u32) {
+        self.retry
+            .store(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
     async fn chat(
         &self,
         request: &ChatRequest,
@@ -285,15 +297,18 @@ impl Provider for NativeOpenAiProvider {
         let url = format!("{}/chat/completions", self.base_url);
         let request_bytes = json_body_bytes(&body);
 
-        let started = crate::telemetry::now_ms();
-        let resp = tokio::select! {
-            _ = cancel.cancelled() => return Err("cancelled".into()),
-            r = self.http.post(&url).headers(self.headers(request)).json(&body).send() => r.map_err(|e| format!("API Error: {}", e))?,
-        };
-        let response_start_ms = (crate::telemetry::now_ms() - started).max(1);
-
-        let status = resp.status();
-        let text = resp
+        // 发请求 + 判状态码：失败按设置重试（非流式没有事件出口，故不提示重试）。
+        // 余额不足不重试，错误文案已翻成「人话首行 + 原文」（见 `provider/retry.rs`）
+        let out = super::retry::send_with_retry(
+            || self.http.post(&url).headers(self.headers(request)).json(&body),
+            cancel,
+            self.retry_count(),
+            &mut |_| {},
+        )
+        .await?;
+        let response_start_ms = out.response_start_ms;
+        let text = out
+            .resp
             .text()
             .await
             .map_err(|e| format!("Failed to read the response: {}", e))?;
@@ -303,9 +318,6 @@ impl Provider for NativeOpenAiProvider {
             response_start_ms: Some(response_start_ms),
             first_byte_ms: None,
         });
-        if !status.is_success() {
-            return Err(format!("API Error ({}): {}", status.as_u16(), text));
-        }
         let data: Value =
             serde_json::from_str(&text).map_err(|e| format!("Failed to parse the response: {}", e))?;
         Ok(self.parse_response(&data))
@@ -322,20 +334,25 @@ impl Provider for NativeOpenAiProvider {
         let url = format!("{}/chat/completions", self.base_url);
         let request_bytes = json_body_bytes(&body);
 
-        let started = crate::telemetry::now_ms();
-        let resp = tokio::select! {
-            _ = cancel.cancelled() => return Err("cancelled".into()),
-            r = self.http.post(&url).headers(self.headers(request)).json(&body).send() => r.map_err(|e| format!("API Error: {}", e))?,
-        };
-        let response_start_ms = (crate::telemetry::now_ms() - started).max(1);
-        let status = resp.status();
-        if !status.is_success() {
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| format!("Failed to read the error response: {}", e))?;
-            return Err(format!("API Error ({}): {}", status.as_u16(), text));
-        }
+        // 发请求 + 判状态码（失败按设置重试）；重试期间把「在重试」报给引擎，别让界面只显卡死
+        let out = super::retry::send_with_retry(
+            || self.http.post(&url).headers(self.headers(request)).json(&body),
+            cancel,
+            self.retry_count(),
+            &mut |n| {
+                on_event(StreamEvent::Retrying {
+                    attempt: n.attempt,
+                    max: n.retries,
+                    delay_ms: n.delay_ms,
+                    error: n.error.to_string(),
+                });
+            },
+        )
+        .await?;
+        let resp = out.resp;
+        // 指标以「成功那一次」为起点：前面几次失败的等待不算进首字节（见 `HttpOutcome`）
+        let started = out.attempt_started_ms;
+        let response_start_ms = out.response_start_ms;
 
         let mut reasoning_content = String::new();
         let mut last_usage: Option<TokenUsage> = None;

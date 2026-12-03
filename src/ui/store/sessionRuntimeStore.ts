@@ -35,6 +35,13 @@ export interface SessionRuntime {
   /** 该会话最近一次 AI 回复的错误信息（跨会话切换保留，切回时仍展示） */
   error: string | null
   /**
+   * 正在重试的模型请求（`retrying` 事件写入，拿到任何后续事件即清空）。
+   *
+   * 为什么单开一个字段：一次失败后要等 4 秒再发，最多等 `settings.modelRequestRetryCount × 4` 秒 ——
+   * 这段时间界面只显示「工作中」的话，用户分不清是在生成还是在上游报错重试（§11.86）。
+   */
+  retrying: { attempt: number; max: number; error: string } | null
+  /**
    * 正在生成的工具调用进度（引擎在累积参数期间推送；无 = null）。语义：working=true 时的「在生成什么」——
    * 没有它时，模型写大参数（如 2000 字的 write_file）会让界面停在「AI 正在处理…」数十秒（§27）。
    */
@@ -81,6 +88,7 @@ export function getSessionRuntime(sessionId: string): SessionRuntime {
         paused: false,
         hasNewReply: false,
         error: null,
+        retrying: null,
         toolProgress: null,
       }
     })

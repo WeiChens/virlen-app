@@ -339,6 +339,10 @@ impl SessionRuntime {
         // 桥接协议（gemini 等）在 headless 下不可用 → 保持低成本的兵底标题
         let provider =
             virlen_core::agent::provider::create_native_provider(&self.resources.provider).ok()?;
+        // 重试次数同聊天（`app_settings.modelRequestRetryCount`）
+        provider.set_retry_count(virlen_core::agent::provider::retry::retry_count_from_map(
+            &self.settings,
+        ));
         let messages = self.messages.clone();
         let out = virlen_core::agent::title::generate_title(
             &self.session,

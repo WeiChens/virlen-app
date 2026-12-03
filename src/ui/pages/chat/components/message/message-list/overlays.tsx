@@ -3,7 +3,7 @@
  * 抽出来是为了把大段 JSX 从 message-list.tsx 移出 —— 除 ErrorBanner 的「查看详情」外无 hook 状态。
  */
 import { useState } from 'react'
-import { t } from '@/ui/i18n'
+import { t, tpl } from '@/ui/i18n'
 import Modal from '@/ui/components/shared/Modal'
 import DropDownSvg from '@/ui/components/icons/DropDownSvg'
 import { LOAD_MORE_HINT_HEIGHT } from './constants'
@@ -51,6 +51,35 @@ export function ErrorBanner({
         <pre className="error-detail-text">{error}</pre>
       </Modal>
     </>
+  )
+}
+
+/**
+ * 「请求失败，正在重试」提示条。
+ *
+ * 与错误条的区别只有一个：它**不代表失败**（重试成功就什么都不留下），所以用中性样式、
+ * 不写 `sessionRuntime.error`、不点亮侧栏红点。条上只显次数，失败原文放 title ——
+ * 用户想知道的是「它在动，不是卡死了」，不是又一份报文。
+ */
+export function RetryingBanner({
+  attempt,
+  max,
+  error,
+}: {
+  attempt: number
+  max: number
+  error?: string
+}) {
+  return (
+    <div className="retrying-banner" title={error}>
+      <span className="retrying-spinner" aria-hidden="true" />
+      <span className="retrying-text">
+        {tpl('请求失败，正在重试（第 $__attempt__ / $__max__ 次）...', {
+          attempt,
+          max,
+        })}
+      </span>
+    </div>
   )
 }
 

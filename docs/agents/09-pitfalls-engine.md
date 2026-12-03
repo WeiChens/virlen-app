@@ -1,4 +1,4 @@
-# 常见坑 · 引擎统一 / 提示词缓存 / 账本（§11.37–§11.41 + §11.50–§11.51）
+# 常见坑 · 引擎统一 / 提示词缓存 / 账本 / 请求重试（§11.37–§11.41 + §11.50–§11.52 + §11.86）
 
 > 本册是 [`docs/AGENTS.md`](../AGENTS.md) 的分册：**原 §号保持不变**（源码注释与文档里的 §-引用照旧有效）。总入口 / 铁律 / 安全红线见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -79,3 +79,12 @@
 - ⚠️ **「全选」的文本由行数据生成（`diffSideText(rows, side)`），不要序列化 DOM 选区**：`Range.toString()` 只拼文本节点、不认 `user-select: none`（浏览器「复制」会跳过行号、它不会），行号会一起进剪贴板；DOM 选区只为给用户看高亮。
 - ⚠️ **换行标记 `↵` 必须自成一段（2026-10-13）**：`pushPart` 原先不分类型地把同类型相邻片段合并，`'abc'` 与随后补的 `'↵'` 并成 `'abc↵'` —— 而渲染语气（`diff-part--nl`）、折回文本（`foldSide` → Monaco 的两份全文）、复制（`diffSideText`）三处都按 `value === NL_MARK` 判定 → **整行新增 / 删除的每一行末尾都带一个真字符 `↵`**（报障：预览 diff 红字里有 ↵，选中还能把它复制出去）。改法：`pushPart` 遇标记不合并 + `normalizeDiffRows` 把早期落库的合并片段拆开（`splitNlMarks`），两处缺一不可（历史行数据已落库）。
 - **回归用例**：`src/tests/ui/side-by-side-diff.test.tsx` —— DOM 按栏连续（每栏一个 `.diff-pane`，行不带内联 grid 落位）、右键不冒泡且标签随落点变侧、选区快照（mousedown 丢选区后仍复制到选区）、无选区只提示、全选只取一侧（左/右各自一行一例，且不含行号）、全屏那份实例的「全选」作用在被点的那棵子树。
+
+**11.86 模型请求失败：余额不足要给人话，其余一律先重试（2026-12 用户要求）** —— 现象两个：401/429 欠费时错误条只有一段英文报文，用户看不出「充钱就能解决」；而网络抖 / 5xx 这种一次性失败会直接把整轮打红，只能手点重发。
+- **余额判定只有一个实现**：`agent/provider/retry.rs::is_insufficient_balance` —— **401 / 429 且报文含 `balance`（不区分大小写）或「余额」**。文案 `format_http_error` 也是唯一出口：首行 `MSG_INSUFFICIENT_BALANCE`（人话）+ 第二行原文 `API Error (<status>): <body>`。⚠️ 两行是**界面契约**：错误条只显单行（`.error-banner-text` 是 nowrap + 省略），原文活在「查看详情」弹窗（`pre-wrap`）—— 合并成一行等于把报文永远藏起来。
+- **文案为什么在 Rust 生成**：状态码与报文只有 provider 有；判定若在 TS 再写一遍，必然出现「引擎不重试、界面却说在重试」。中文文案由 core 产出与 `MSG_SESSION_BUSY` / 压缩哨兵同一既有做法（跨 IPC 只有字符串，前端无从翻译）。
+- **重试口径（用户 2026-12 定的字面口径）**：`retry::send_with_retry` 只包住「发请求 + 判状态码」这一步 —— 除余额不足外**任何**失败（传输层错误 / 4xx / 5xx）都重试，最多 `modelRequestRetryCount`（默认 3）次、每次间隔 `RETRY_DELAY_MS`（4 秒）；等待可被 `CancellationToken` 打断。⚠️ **不能包住整个 run 或流式读取**：增量已经发给界面，重试会把正文重复输出一遍；流式中途的失败照旧直接抛。
+- **次数来自设置**：`app_settings.modelRequestRetryCount`（键名与 `SettingsStore.modelRequestRetryCount` 同名），由 `retry::apply_retry_count` 在**创建 provider 之后**下发（引擎 / `cmd_compress_context` / `cmd_generate_title` 三处；`Provider::set_retry_count` 默认空实现 → 桥接与测试替身不重试）—— 这样不必改 `ProviderFactory::create` / `create_native_provider` 的签名（七处调用点）。读库失败回默认值而**不是** 0：网络抖一下不该把重试关掉。
+- **UI**：`StreamEvent::Retrying` → `AgentEvent::new("retrying", …)`（⚠️ 铁律 2 四方契约）→ `event-handler.ts` 写 `sessionRuntime.retrying` → 消息列表顶部 `RetryingBanner`（`.retrying-banner`，蓝调，与错误条刻意见色差）。⚠️ 它**不是失败**：不 `markErrored`、不写 `sessionRuntime.error`（写进去切回会话还在说「正在重试」），任何后续事件都立刻清空；非流式 `chat()` 没有事件出口 → 不提示。
+- **指标口径**：`HttpOutcome` 带回「成功那一次」的发出时刻与等响应头耗时 —— 前面几次失败的 4 秒等待不能算进首字节延迟（否则轨迹检查器上是一条凭空的超长延迟）。
+- **回归用例**：`cargo test -p virlen-core --lib provider::retry`（7 例：判定 / 两行文案 / 次数夹紧与读设置含浮点与字符串 / 驱动「3 次尝试后成功」「次数用尽」「Fatal 不重试」/ 等待期可取消）；`src/tests/services/retry-event.test.ts`（重试提示不写错误条 / 后续事件清空 / 次数校正 / 余额文案两行不被改写）。

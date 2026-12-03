@@ -127,9 +127,15 @@ pub(crate) async fn compress_session(
     // AI 摘要需要真正的 Provider：headless 只支持原生协议（openai 兼容 / anthropic）。
     // gemini 等走 JS 桥的协议在这里会**直接报错**，而不是发出去挂死（见 core 的同名函数）。
     let provider = match mode {
-        CompressMode::Ai => Some(
-            create_native_provider(&rt.resources.provider).map_err(CompressError::Failed)?,
-        ),
+        CompressMode::Ai => {
+            let p = create_native_provider(&rt.resources.provider).map_err(CompressError::Failed)?;
+            // 重试次数同聊天（`app_settings.modelRequestRetryCount`，CLI 启动时已整表读入）：
+            // AI 摘要也是一次模型请求，上游抖一下不该直接失败。
+            p.set_retry_count(virlen_core::agent::provider::retry::retry_count_from_map(
+                &rt.settings,
+            ));
+            Some(p)
+        }
         CompressMode::Raw => None,
     };
 

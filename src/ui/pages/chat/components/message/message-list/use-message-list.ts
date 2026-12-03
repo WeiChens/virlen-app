@@ -75,6 +75,8 @@ export function useChatMessageList({
   const currentRt = sessionId ? getSessionRuntime(sessionId) : null
   const isCurrentPaused = currentRt?.paused ?? false
   const error = chatState.value.error
+  /** 当前会话的「正在重试」提示（null = 没在重试；口径见 sessionRuntimeStore::retrying） */
+  const retrying = currentRt?.retrying ?? null
   // 是否启用工具组折叠（= 设置项 hideToolCallThink）；关闭时行模型退化为「一条消息 = 一行」
   const groupTools = settingsState.value.hideToolCallThink
 
@@ -311,6 +313,7 @@ export function useChatMessageList({
     highlightMsgId,
     error,
     closeError,
+    retrying,
     // 会话
     sessionId,
     hasMoreInDb,

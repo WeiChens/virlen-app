@@ -401,6 +401,29 @@ async fn handle_streaming(
         StreamEvent::Error(err) => {
             sink.emit_agent_event(session_id, &AgentEvent::error(err));
         }
+        StreamEvent::Retrying {
+            attempt,
+            max,
+            delay_ms,
+            error,
+        } => {
+            // 请求失败、马上就要重试：给界面一条「在重试」的提示。
+            // 不能当成 `error`（那会点亮错误条并写进 `sessionRuntime.error`）—— 这次并没有失败，
+            // 只是多等几秒；真正的失败仍由重试耗尽后的 `Err` 走 `error` 事件。
+            sink.emit_agent_event(
+                session_id,
+                &AgentEvent::new(
+                    "retrying",
+                    json!({
+                        "attempt": attempt,
+                        "max": max,
+                        "delayMs": delay_ms,
+                        // 原文给界面放在 title 里（条上只显次数）；换行不能再拼进提示文案
+                        "error": error,
+                    }),
+                ),
+            );
+        }
         StreamEvent::ToolArgsProgress { index, name, chars } => {
             // ① 借这次事件把**积压的正文**发出去。
             //    参数累积期没有正文增量，尾部那段正文本来要憋到 MessageStop 的 force_flush

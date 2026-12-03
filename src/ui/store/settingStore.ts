@@ -21,6 +21,7 @@ import type { CompressMode } from '@/domain/ports'
 import { DEFAULT_IMAGE_CONVERT_FORMAT, DEFAULT_IMAGE_MAX_DIMENSION, type ImageConvertFormat } from '@/domain/image'
 import { DEFAULT_CODE_DISPLAY_SETTINGS } from '@/domain/code-display'
 import { DEFAULT_AUTO_COMPRESS_THRESHOLD } from '@/domain/usage/context-occupancy'
+import { DEFAULT_MODEL_RETRY_COUNT } from '@/domain/provider/retry'
 import { DEFAULT_ZOOM } from '@/domain/zoom'
 
 export type { EditorOpenConfig }
@@ -96,6 +97,14 @@ export interface SettingsStore {
   }
   /** 全局 maxTokens，每次 API 调用时传入 */
   maxTokens: number
+  /**
+   * 模型请求失败后的重试次数（默认 3，0 = 不重试）。
+   *
+   * ⚠️ 重试由 Rust 执行（HTTP 在那边）：它直接读 `app_settings` 的同名键
+   * （`agent/provider/retry.rs::SETTINGS_KEY_RETRY_COUNT`）—— 改名要两边一起改。
+   * 区间 / 校正 / 文案常量在 `domain/provider/retry.ts`。
+   */
+  modelRequestRetryCount: number
   /** 默认工作目录 */
   defaultWorkspace: string
   /** 最大工具调用轮数，防无限循环 */
@@ -251,6 +260,7 @@ const defaultSettings: SettingsStore = {
     modelId: '',
   },
   maxTokens: 32768,
+  modelRequestRetryCount: DEFAULT_MODEL_RETRY_COUNT,
   defaultWorkspace: '',
   maxToolRounds: 100,
   maxIterations: 5,

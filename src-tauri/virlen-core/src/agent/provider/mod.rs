@@ -24,6 +24,10 @@ mod responses;
 mod sse;
 mod models;
 
+// 重试 / 余额判定：与运行时 `Provider` trait 同层，`virlen-app` 的命令层（压缩 / 标题）
+// 也要按设置下发重试次数，故对外公开。
+pub mod retry;
+
 // `pub mod`（不是 `mod` + `pub use`）：供应商目录是配置侧数据，与运行时 `Provider` trait 无关，
 // 调用方按路径取更清楚（`agent::provider::catalog`）。
 pub mod catalog;
@@ -150,6 +154,13 @@ pub trait Provider: Send + Sync {
     fn take_request_metrics(&self) -> Option<RequestMetrics> {
         None
     }
+
+    /// 下发「请求失败重试次数」（`0` = 不重试）。
+    ///
+    /// 不用构造参数是因为次数是**用户设置**、与连接信息无关：引擎在拿到设置后补一句即可，
+    /// 工厂 / `create_native_provider` 的签名就不用为了它改一遍（调用点有七处）。
+    /// 默认空实现：桥接 provider 不重试（它在 JS 侧，重试会重复已发出的流式事件）。
+    fn set_retry_count(&self, _count: u32) {}
 }
 
 // ==================== Provider 工厂 ====================

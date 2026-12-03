@@ -46,6 +46,11 @@ export function createEventHandler(
   traceId?: string,
 ): AgentEventCallback {
   return (event) => {
+    // 重试提示的生命周期：只有 `retrying` 会点亮它，**任何其它事件**都说明这次重试已经过了
+    // （拿到响应 / 又失败成 error / 整轮结束）——立刻清掉，避免停在「正在重试」上误导用户。
+    if (event.type !== 'retrying' && sessionRt.retrying) {
+      updateSessionRuntime(sessionId, { retrying: null })
+    }
     switch (event.type) {
       case 'stream_event': {
         const delta = event.data?.delta || ''
@@ -144,6 +149,28 @@ export function createEventHandler(
         updateSessionRuntime(sessionId, {
           toolProgress: { name: String(tp.name ?? ''), chars: Number(tp.chars ?? 0) },
         })
+        break
+      }
+
+      case 'retrying': {
+        /*
+         * 请求失败、马上重试（引擎在 4 秒等待前发）。**不是失败**：不 markErrored、不上错误条，
+         * 只点亮一条「正在重试」提示（清空口径见本函数开头）。
+         */
+        const rt = event.data ?? {}
+        const attempt = Number(rt.attempt ?? 0)
+        const max = Number(rt.max ?? 0)
+        if (attempt > 0) {
+          updateSessionRuntime(sessionId, {
+            retrying: { attempt, max, error: String(rt.error ?? '') },
+          })
+          track('chat.stream.retry', {
+            trace_id: traceId,
+            attempt,
+            max,
+            delay_ms: Number(rt.delayMs ?? 0),
+          })
+        }
         break
       }
 

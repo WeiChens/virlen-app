@@ -16,6 +16,7 @@ import {
   JumpLoadingIndicator,
   LoadMoreHint,
   PausedRunBanner,
+  RetryingBanner,
   ScrollToBottomButton,
 } from './message-list/overlays'
 import './message-list.scss'
@@ -39,6 +40,15 @@ function ChatMessageList(props: ChatMessageListProps) {
     <>
       {/* 错误提示 */}
       {m.error && <ErrorBanner error={m.error} onClose={m.closeError} />}
+
+      {/* 请求失败正在重试（不是失败：重试成功就什么都不留） */}
+      {m.retrying && (
+        <RetryingBanner
+          attempt={m.retrying.attempt}
+          max={m.retrying.max}
+          error={m.retrying.error || undefined}
+        />
+      )}
 
       {/* 消息列表（虚拟滚动：仅渲染视口附近的若干条） */}
       <div
