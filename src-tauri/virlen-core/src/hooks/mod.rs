@@ -70,8 +70,8 @@ pub use outcome::{
     HookPatch, MessagePatch, RequestPatch, ResponsePatch, SessionPatch, ToolPatch,
 };
 pub use registry::{
-    hooks_dir, load_manifests, read_script_file, remove_script_file, save_manifests, script_path,
-    write_script_file, LocalHookHost, HOOKS_DIR, MAX_SCRIPT_BYTES,
+    hooks_dir, invalidate_manifests, load_manifests, read_script_file, remove_script_file,
+    save_manifests, script_path, write_script_file, LocalHookHost, HOOKS_DIR, MAX_SCRIPT_BYTES,
 };
 pub use ts::{compile_error_text, compile_script, ScriptDiagnostic, MAX_DIAGNOSTICS};
 pub use native::{HookLog, HookNativeEnv, LogSink, MAX_FETCH_BYTES, MAX_READ_BYTES};

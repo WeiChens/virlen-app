@@ -138,6 +138,9 @@ beforeEach(() => {
   document.body.innerHTML = ''
   vi.mocked(showToast).mockClear()
   repo.upsert.mockReset().mockResolvedValue({ ok: true, id: '' })
+  repo.checkScript
+    .mockReset()
+    .mockResolvedValue({ ok: true, diagnostics: [], jsBytes: 0 })
   repo.writeScript
     .mockReset()
     .mockResolvedValue({ ok: true, saved: true, path: '', diagnostics: [] })
@@ -324,6 +327,27 @@ it('编译不过就不保存：不调 onSaved，诊断带行列显示在编辑�
   // 一次性提示也要说清楚没保存
   expect(vi.mocked(showToast).mock.calls.map((c) => String(c[0])).join(' ')).toContain(
     'Unexpected token',
+  )
+})
+
+it('编译校验不通过时连清单都不落（避免「已启用 + 跑旧脚本」）', async () => {
+  // ⚠️ 顺序不变量：先校验、再落清单。反过来时界面说「未保存」，清单其实已经生效了，
+  //    而磁盘上还是旧脚本 —— 那个新加的挂载点就是「配置好好的、一次也不跑」。
+  repo.checkScript.mockResolvedValueOnce({
+    ok: false,
+    diagnostics: [{ line: 3, column: 5, message: 'Unexpected token' }],
+    jsBytes: 0,
+  })
+  typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'guard')
+
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.modal-footer .btn-confirm')!.click()
+  })
+
+  expect(repo.upsert).not.toHaveBeenCalled()
+  expect(repo.writeScript).not.toHaveBeenCalled()
+  expect(document.querySelector('.hook-script-diags')?.textContent).toContain(
+    '第 3 行第 5 列',
   )
 })
 

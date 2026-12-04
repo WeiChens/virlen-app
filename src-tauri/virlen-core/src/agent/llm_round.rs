@@ -226,6 +226,9 @@ pub async fn do_llm_round(
     // 流式增量已经上屏，但两条路径（这里与 `llm_loop`）的 `finalize_assistant_message` 都会用
     // **全量正文**覆盖界面，所以这里改写是有效的：用户最终看到、库里落下的都是改写后的文本。
     // 拦截无意义（回复已经产出），`onError: block` 对这个点不生效。
+    //
+    // ⚠️ 上面那条「用户取消」分支**不经过这里**（提前 return 了）：取消 =「就停在这」，
+    //    改写一段被中断的回复没有意义，库里与界面上留的也是原文。
     crate::hooks::host()
         .after_response(&mut ctx.assistant_message, &hook_meta)
         .await;

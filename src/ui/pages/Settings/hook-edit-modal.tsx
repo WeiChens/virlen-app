@@ -168,10 +168,21 @@ export default function HookEditModal({
     }
     setSaving(true)
     try {
+      // ⚠️ 顺序不能反：先编译校验，再落清单。反过来时编译失败会出现
+      //    「界面说未保存、清单其实已经存了」—— 新的挂载点已生效、跑的还是旧脚本，
+      //    正是「插件启用了却一次不跑」最典型的形状。
+      if (hooksRepo.isAvailable()) {
+        const checked = await hooksRepo.checkScript(script)
+        if (!checked.ok) {
+          setCompileDiagnostics(checked.diagnostics ?? [])
+          showToast(t('脚本编译失败，未保存'))
+          return
+        }
+      }
       await hooksRepo.upsert(manifest)
       // 脚本总是写：清空后保存应该真的变成空脚本，而不是“台上空了、磁盘上还是旧的”。
-      // ⚠️ 编译不过时后端**不落盘**（`ok=false` + 诊断）：磁盘上仍是上次能跑的版本，
-      //    否则 onError=block 的插件会因为一个手误把用户锁在对话外面。
+      // ⚠️ 写盘时后端**再编译一次**（不通过也不落盘）：上面那次只是给用户的先验，
+      //    校验与写盘之间脚本仍可能被别人改掉。
       const written = await hooksRepo.writeScript(manifest.id, script)
       if (!written.ok) {
         setCompileDiagnostics(written.diagnostics ?? [])

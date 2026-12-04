@@ -1,7 +1,7 @@
 //! 插件加载与执行链 —— `HookHost` 的生产实现（GUI / CLI 共用）。
 //!
 //! ```text
-//! 配置（app_settings.hooks）──► 清单校验 ──► 脚本（<data_dir>/hooks/<id>.js，按 mtime 缓存）
+//! 配置（app_settings.hooks）──► 清单校验 ──► 脚本（<data_dir>/hooks/<id>.ts，编译后按 mtime 缓存）
 //!                                                   │
 //! ChatRequest ──► 快照(瘦身) ──► spawn_blocking(逐插件求值 + 合并补丁) ──► 一次性 apply
 //! ```
@@ -31,6 +31,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,6 +42,21 @@ pub const HOOKS_DIR: &str = "hooks";
 pub const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 /// 同一挂载点最多串联多少个插件（装了一堆插件时，别把每次请求拖成秒级）
 const MAX_HOOKS_PER_POINT: usize = 16;
+
+/// 清单缓存的有效期。
+///
+/// 正常路径是 [`invalidate_manifests`]（保存后立即失效）；这个 TTL 只是兵卒：
+/// CLI / 手改库 / 另一个进程写配置时不走 `save_manifests`，靠它自愈。
+const MANIFEST_CACHE_TTL: Duration = Duration::from_millis(1000);
+
+/// 清单版本号：`save_manifests` 成功后 +1，所有 host 实例的缓存立即作废
+static MANIFEST_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// 清单变了（保存后调用）。不调也能靠 TTL 自愈，只是「改完下一次请求生效」会退成
+/// 「最多晚 [`MANIFEST_CACHE_TTL`]」。
+pub fn invalidate_manifests() {
+    MANIFEST_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
 
 /// 插件目录：`<data_dir>/hooks/`。命令层与引擎侧都从这里取名，不各写一份。
 pub fn hooks_dir(data_dir: &Path) -> PathBuf {
@@ -113,7 +129,10 @@ pub async fn save_manifests(
         .map_err(|e| format!("插件清单序列化失败: {}", e))?;
     let mut entries = serde_json::Map::new();
     entries.insert(config::SETTINGS_KEY.to_string(), value);
-    settings.upsert(entries).await
+    settings.upsert(entries).await?;
+    // 写成功才失效：写失败时缓存里的旧清单正是库里的真实状态
+    invalidate_manifests();
+    Ok(())
 }
 
 /// 从应用配置读出插件清单。解析失败 → 空表（**不**让一份坏配置打死所有插件调用）。
@@ -146,12 +165,24 @@ struct CachedScript {
     compiled: String,
 }
 
+/// 一份清单缓存（按 epoch + TTL 失效）
+struct ManifestCache {
+    /// 读到它的时刻（TTL 兜底）
+    at: Instant,
+    /// 读之前的 epoch（保存会 bump，这时缓存已经不可信）
+    epoch: u64,
+    list: Vec<HookManifest>,
+}
+
 /// 生产实现：配置来自 `app_settings`，脚本来自宿主数据目录
 pub struct LocalHookHost {
     host: Arc<dyn HostEnv>,
     settings: Arc<dyn SettingsRepo>,
     /// 脚本正文缓存（按文件 mtime 失效）：插件在每次 LLM 请求前都要跑，不能每次都读盘
     cache: Mutex<HashMap<String, CachedScript>>,
+    /// 清单缓存：`collect` 在**每个挂载点**都被调（一轮对话 20+ 次），
+    /// 而 `get_all` 是一次 `SELECT * FROM app_settings` + 逐行 JSON 解析 —— 不能每次都做
+    manifests: Mutex<Option<ManifestCache>>,
 }
 
 impl LocalHookHost {
@@ -160,7 +191,34 @@ impl LocalHookHost {
             host,
             settings,
             cache: Mutex::new(HashMap::new()),
+            manifests: Mutex::new(None),
         }
+    }
+
+    /// 读清单（带缓存）。
+    ///
+    /// 失效条件两条：`save_manifests` bump 过 epoch（GUI 保存立即生效），或缓存超过 TTL。
+    /// 读盘期间若有人保存：**不写回缓存** —— 否则刚存的新清单会被这次读到的旧快照顶掉。
+    async fn manifests(&self) -> Vec<HookManifest> {
+        let epoch = MANIFEST_EPOCH.load(Ordering::SeqCst);
+        if let Ok(guard) = self.manifests.lock() {
+            if let Some(cached) = guard.as_ref() {
+                if cached.epoch == epoch && cached.at.elapsed() < MANIFEST_CACHE_TTL {
+                    return cached.list.clone();
+                }
+            }
+        }
+        let list = load_manifests(self.settings.as_ref()).await;
+        if MANIFEST_EPOCH.load(Ordering::SeqCst) == epoch {
+            if let Ok(mut guard) = self.manifests.lock() {
+                *guard = Some(ManifestCache {
+                    at: Instant::now(),
+                    epoch,
+                    list: list.clone(),
+                });
+            }
+        }
+        list
     }
 
     /// 读出插件脚本的**可执行 JS**（TS → 剥类型后的 JS），按文件 mtime 缓存。
@@ -239,7 +297,7 @@ impl LocalHookHost {
     /// 出错语义统一由 [`LocalHookHost::run_point`] 按清单决定。
     async fn collect(&self, point: &str) -> Vec<(HookManifest, Result<String, String>)> {
         let mut out: Vec<(HookManifest, Result<String, String>)> = Vec::new();
-        for manifest in load_manifests(self.settings.as_ref()).await {
+        for manifest in self.manifests().await {
             // 一个插件可挂多个点：用 `any` 而不是嵌套循环 —— 数组里重复登记也只跑一次
             if !manifest.enabled || !manifest.hooks.iter().any(|hook| hook == point) {
                 continue;
@@ -259,7 +317,29 @@ impl LocalHookHost {
             out.push((manifest, script));
         }
         out.sort_by(|a, b| a.0.id.cmp(&b.0.id));
-        out.truncate(MAX_HOOKS_PER_POINT);
+        // ⚠️ 截断必须留痕：被截掉的可能正是 `onError: block` 的安全插件，静默消失等于
+        //    「配置好好的却一次不跑」—— 与本模块「出错看清单」的纪律直接矛盾。
+        if out.len() > MAX_HOOKS_PER_POINT {
+            let dropped: Vec<&str> = out
+                .iter()
+                .skip(MAX_HOOKS_PER_POINT)
+                .map(|(manifest, _)| manifest.id.as_str())
+                .collect();
+            eprintln!(
+                "[hooks] {point} 已启用 {} 个插件，超过上限 {MAX_HOOKS_PER_POINT}，按 id 序忽略: {}",
+                out.len(),
+                dropped.join(", ")
+            );
+            crate::telemetry::track(
+                "hook.truncate",
+                json!({
+                    "hook": point,
+                    "enabled": out.len(),
+                    "dropped": dropped,
+                }),
+            );
+            out.truncate(MAX_HOOKS_PER_POINT);
+        }
         out
     }
 }
@@ -556,20 +636,39 @@ mod tests {
     }
 
     struct StubSettings {
-        hooks: serde_json::Value,
+        hooks: std::sync::Mutex<serde_json::Value>,
+        /// `get_all` 被调了几次（清单缓存的护栏：一轮对话不应反复全表读）
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl StubSettings {
+        fn new(manifests: Vec<serde_json::Value>) -> Self {
+            Self {
+                hooks: std::sync::Mutex::new(serde_json::Value::Array(manifests)),
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
     }
 
     #[async_trait]
     impl SettingsRepo for StubSettings {
         async fn get_all(&self) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut map = serde_json::Map::new();
-            map.insert(config::SETTINGS_KEY.to_string(), self.hooks.clone());
+            map.insert(
+                config::SETTINGS_KEY.to_string(),
+                self.hooks.lock().unwrap().clone(),
+            );
             Ok(map)
         }
         async fn upsert(
             &self,
-            _entries: serde_json::Map<String, serde_json::Value>,
+            entries: serde_json::Map<String, serde_json::Value>,
         ) -> Result<(), String> {
+            // 真存：`save_manifests` 后的重读必须看到新值（否则测不出缓存失效）
+            if let Some(value) = entries.get(config::SETTINGS_KEY) {
+                *self.hooks.lock().unwrap() = value.clone();
+            }
             Ok(())
         }
         async fn import_if_empty(
@@ -644,9 +743,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(HOOKS_DIR)).expect("建临时插件目录");
         let host = LocalHookHost::new(
             Arc::new(StubHost { dir: dir.clone() }),
-            Arc::new(StubSettings {
-                hooks: serde_json::Value::Array(manifests),
-            }),
+            Arc::new(StubSettings::new(manifests)),
         );
         (dir, host)
     }
@@ -974,6 +1071,49 @@ mod tests {
         let mut req = request(vec![user_message("hi")]);
         let out = host.before_request(&mut req, &meta()).await;
         assert!(out.blocked.is_none(), "非法清单应被跳过而不是报错或读外部文件");
+        cleanup(&dir);
+    }
+
+    /// 清单缓存：一轮对话会在**每个挂载点**调一次 `collect`，不能每次都全表读配置；
+    /// 但保存后必须**立刻**生效（否则「改完配置下一次请求就生效」这条承诺就碎了）。
+    #[tokio::test]
+    async fn manifest_cache_reads_once_then_invalidates_on_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "virlen-hooks-cache-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(dir.join(HOOKS_DIR)).expect("建临时插件目录");
+        let settings = Arc::new(StubSettings::new(vec![manifest("cache-a", "continue")]));
+        let host = LocalHookHost::new(
+            Arc::new(StubHost { dir: dir.clone() }),
+            settings.clone(),
+        );
+        write_script(
+            &dir,
+            "cache-a.js",
+            "function onRequest() { return { headers: { 'X-A': '1' } } }",
+        );
+
+        assert_eq!(host.collect(HOOK_REQUEST_BEFORE).await.len(), 1);
+        assert_eq!(host.collect(HOOK_REQUEST_BEFORE).await.len(), 1);
+        assert_eq!(
+            settings.reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "TTL 内重复全表读（缓存没生效）"
+        );
+
+        // GUI 的所有写路径都走 `save_manifests` → 它 bump epoch
+        save_manifests(settings.as_ref(), &[])
+            .await
+            .expect("应能保存");
+        assert!(
+            host.collect(HOOK_REQUEST_BEFORE).await.is_empty(),
+            "保存后必须立刻看到新清单"
+        );
+        assert!(
+            settings.reads.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "失效后必须重读库"
+        );
         cleanup(&dir);
     }
 
