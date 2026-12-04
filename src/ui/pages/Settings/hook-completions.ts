@@ -42,6 +42,16 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       snippet: true,
     },
     {
+      label: 'provider',
+      kind: 'property',
+      qualifier: 'req',
+      detail: '{ providerType, baseUrl, name, providerId }',
+      documentation: t(
+        '本次请求的供应商信息（只读事实）。providerType 是接口协议（openai / anthropic / responses / gemini），baseUrl 是 API 地址，name 是供应商名称，providerId 是配置 id。⚠️ 不包含 apiKey。未提供时各项为空串。',
+      ),
+      insertText: 'provider',
+    },
+    {
       label: 'systemPrompt',
       kind: 'property',
       detail: 'string',
@@ -98,6 +108,16 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       detail: 'number',
       documentation: t('本轮会话的轮次序号。'),
       insertText: 'round',
+    },
+    {
+      label: 'kind',
+      kind: 'property',
+      qualifier: 'req',
+      detail: "'chat' | 'compress' | 'title'",
+      documentation: t(
+        '本次调用的场景：chat = 正常对话，compress = 压缩上下文，title = 生成会话标题。同一个 onRequest 会被这三种场景共用，不区分时很难写出「只在真实对话时加头」这类判断。不读它也能正常工作。',
+      ),
+      insertText: 'kind',
     },
     {
       label: 'systemPrompt',

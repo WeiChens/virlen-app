@@ -177,6 +177,7 @@ fn resolve(
             provider_id: p.id.clone(),
             api_key: p.api_key.clone(),
             base_url: p.base_url.clone(),
+            provider_name: p.name.clone(),
         },
         source,
     })

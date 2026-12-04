@@ -407,6 +407,8 @@ pub(crate) fn resolve_connection(
             provider_id: provider.id.clone(),
             api_key: provider.api_key.clone(),
             base_url: provider.base_url.clone(),
+            // 供应商展示名：供 hook 插件识别「这是哪家」（Rust 侧 ProviderFacts）
+            provider_name: provider.name.clone(),
         },
         model,
     ))

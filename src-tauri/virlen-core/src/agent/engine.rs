@@ -329,6 +329,12 @@ impl AgentEngine {
             Some(conn) => (conn.provider_type.clone(), conn.provider_id.clone()),
             None => (String::new(), String::new()),
         };
+        // 下发给 hook 插件的供应商只读事实（地址 / 协议 / 名字 / 配置 id，**不含 apiKey**）。
+        // 在这里算一次：`ProviderFacts::safe` 是唯一的下发口，不会有人半路顺手带上密钥。
+        let hook_provider = match &options.provider {
+            Some(conn) => crate::hooks::ProviderFacts::safe(conn),
+            None => crate::hooks::ProviderFacts::default(),
+        };
 
         // 2. 解析可用工具列表
         let tool_defs: Vec<ToolDefinition> = if options.enable_tools {
@@ -424,6 +430,7 @@ impl AgentEngine {
                 memory: self.memory.as_ref(),
                 provider_type: &provider_type,
                 provider_config_id: &provider_config_id,
+                hook_provider: &hook_provider,
                 persist_snapshot: Some(&persist_closure),
                 clear_snapshot: Some(&clear_closure),
             })
@@ -447,6 +454,7 @@ impl AgentEngine {
                     options.reasoning_effort.clone(),
                     &provider_type,
                     &provider_config_id,
+                    &hook_provider,
                     &persist_closure,
                     &clear_closure,
                 )
@@ -536,6 +544,7 @@ impl AgentEngine {
         reasoning_effort: Option<String>,
         provider_type: &str,
         provider_config_id: &str,
+        hook_provider: &crate::hooks::ProviderFacts,
         persist_closure: &(dyn Fn(&str, &Run) + Sync + Send),
         clear_closure: &(dyn Fn(&str) + Sync + Send),
     ) -> Result<bool, String> {
@@ -577,6 +586,7 @@ impl AgentEngine {
                 memory: self.memory.as_ref(),
                 provider_type,
                 provider_config_id,
+                hook_provider,
                 round: round_index,
                 persist_snapshot: Some(persist_closure),
                 clear_snapshot: Some(clear_closure),

@@ -80,6 +80,29 @@ fn content_text(content: &Value) -> String {
     }
 }
 
+/// 压缩请求的 `request.before` 钩子（`kind = "compress"`）。
+///
+/// 只应用 `headers` / `systemPrompt`；`block` 被**故意忽略** —— 压缩是内部维护动作
+/// （用户没在等这一次请求），拦断它毫无意义，只会把一次可回退的失败升级成对话报错。
+/// 失败一律静默放行：压缩本身已有 `raw` 回退，插件出错不应该让它变得更糟。
+async fn hook_before_compress(
+    request: &mut ChatRequest,
+    session: &Session,
+    round: i64,
+    hook_provider: &crate::hooks::ProviderFacts,
+) {
+    let meta = crate::hooks::HookMeta {
+        kind: crate::hooks::HookKind::Compress,
+        provider: hook_provider.clone(),
+        ..crate::hooks::HookMeta::chat(session.id.clone(), session.model_id.clone(), round)
+    };
+    let outcome = crate::hooks::host().before_request(request, &meta).await;
+    if let Some(reason) = outcome.blocked {
+        // 不采纳拦截，但留一行现场（排障时能看出「插件本想拦」而不是「插件根本没跑」）
+        eprintln!("[hooks] 压缩请求被插件拦下，已忽略（压缩不受拦截约束）: {reason}");
+    }
+}
+
 /// 粗估一次请求的 prompt token（仅在 provider 不回报 usage 时兜底）
 ///
 /// 口径与 TS `estimateRequestTokens` 一致：systemPrompt + 各消息正文 + 工具 schema
@@ -121,6 +144,7 @@ pub async fn summarize(
     tool_defs: &[ToolDefinition],
     provider: &dyn Provider,
     cancel: &CancellationToken,
+    hook_provider: &crate::hooks::ProviderFacts,
 ) -> Result<AiSummary, String> {
     // 与 TS 同一条校验：会话上没有模型 / Provider 就直接报错（否则请求必然打不通）
     if session.model_id.trim().is_empty() || session.provider_config_id.trim().is_empty() {
@@ -137,7 +161,7 @@ pub async fn summarize(
         ..Default::default()
     });
 
-    let request = ChatRequest {
+    let mut request = ChatRequest {
         model: session.model_id.clone(),
         messages: req_messages,
         system_prompt: Some(session.system_prompt.clone()),
@@ -155,9 +179,18 @@ pub async fn summarize(
         reasoning_effort: None,
         // 压缩与 TS 同语义：不禁用思考（摘要本就是长输出）
         thinking: None,
-        // 压缩 / 标题 / 验证这类一次性调用不跑 hook：它们不是用户发起的对话请求
         extra_headers: Vec::new(),
     };
+
+    // ── request.before 插件钩子（kind = compress）──
+    // 压缩请求也是「发出去的一次模型调用」，同样要能加上自定义头（网关 / 代理 / 路由标记）。
+    // 不接的话，插件只对正常对话生效，一到自动压缩就掉回裸请求 —— 需要按会话路由的部署
+    // 会在此处断掉（表现为「聊到一半突然 401 / 路由错乱」）。
+    //
+    // 只允许改头 / 系统提示词，`block` 在此**不生效**：压缩是一次内部维护动作，用户没在等
+    // 这一次请求，把它的失败升级成「本次对话报错」反而更难理解。真出了错，压缩本身
+    // 已有失败回退（raw 模式），不需要插件再来拦。
+    hook_before_compress(&mut request, session, messages.len() as i64, hook_provider).await;
 
     let started = crate::telemetry::now_ms();
     let response = provider.chat(&request, cancel).await?;

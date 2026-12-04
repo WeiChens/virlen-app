@@ -18,6 +18,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MIN_STABLE_PREFIX,
+  createPrefixSplitter,
   splitStablePrefix,
 } from '@/ui/pages/chat/components/message/streamMarkdown'
 
@@ -112,5 +113,76 @@ describe('splitStablePrefix', () => {
     const [prefixLen, tailLen] = sizes[sizes.length - 1]
     expect(prefixLen).toBeGreaterThan(600)
     expect(tailLen).toBeLessThan(40)
+  })
+})
+
+/**
+ * 增量切分器（`createPrefixSplitter`）—— 流式路径真正用的那个。
+ *
+ * 为什么要单测：它把「每帧全量重扫」改成了「状态机 + 游标」，一旦状态和内容不同步，
+ * 表现就是分界点算错 —— 用户看到的是段落莫名换块 / 列表被劈开，而不会报错。
+ * 最强的一条是「逐字符喂 == 一次性切分」：只要这条成立，两种实现就永远等价。
+ */
+describe('createPrefixSplitter（增量）', () => {
+  it('逐字符喂与一次性切分逐帧一致（含暂定分界点 / 列表 / 围栏）', () => {
+    const blocks = [
+      A,
+      '```ts\nconst a = 1\n```',
+      B,
+      '- item A',
+      '- item B',
+      '正在写：最后一段',
+    ]
+    const splitter = createPrefixSplitter()
+    let content = ''
+    let prevLen = 0
+    for (const block of blocks) {
+      content += `${prevLen ? '\n\n' : ''}${block}`
+      for (let end = prevLen + 1; end <= content.length; end++) {
+        const partial = content.slice(0, end)
+        // 同一帧的两种算法必须给出同一个答案
+        expect(splitter.split(partial), partial).toEqual(splitStablePrefix(partial))
+      }
+      prevLen = content.length
+    }
+  })
+
+  it('暂定分界点：尾行写成列表项后必须撤销（不能把列表劈开）', () => {
+    const splitter = createPrefixSplitter()
+    // 只有 '-' 时还不像列表项 → 暂定切分
+    expect(splitter.split(`${A}\n\n-`)).toEqual([A, '-'])
+    // 长成 '- item' 后不合法 → 撤销上一帧的分界，回到整体渲染
+    expect(splitter.split(`${A}\n\n- item`)).toEqual(['', `${A}\n\n- item`])
+  })
+
+  it('同一内容重复调用幂等（StrictMode 双渲染 / 上层重复读取）', () => {
+    const splitter = createPrefixSplitter()
+    const content = `${A}\n\n${B}`
+    const first = splitter.split(content)
+    expect(splitter.split(content)).toEqual(first)
+    expect(splitter.split(content)).toEqual(first)
+  })
+
+  it('内容被整体替换时重置（不残留上一轮的分界点）', () => {
+    const splitter = createPrefixSplitter()
+    expect(splitter.split(`${A}\n\n${B}`)).toEqual([A, B])
+    const short = '短'
+    expect(splitter.split(short)).toEqual(['', short])
+    // 再从短内容长回长内容，仍然正确
+    expect(splitter.split(`${A}\n\n${B}`)).toEqual([A, B])
+  })
+
+  it('前缀在尾部继续增长时保持不变（冻结才有意义）', () => {
+    const splitter = createPrefixSplitter()
+    let content = `${A}\n\n正在写`
+    const [prefix0, tail0] = splitter.split(content)
+    expect(prefix0).toBe(A)
+    for (const ch of '：后面还有很多字') {
+      content += ch
+      const [prefix, tail] = splitter.split(content)
+      expect(prefix).toBe(A)
+      expect(tail).toBe(content.slice(A.length + 2))
+    }
+    expect(tail0.length).toBeGreaterThan(0)
   })
 })

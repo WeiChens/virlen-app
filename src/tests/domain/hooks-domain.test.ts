@@ -101,8 +101,16 @@ describe('示例模板', () => {
 
   it('加请求头模板走 headers，追加提示词模板走 systemPrompt', () => {
     const header = HOOK_TEMPLATES.find((item) => item.title === '加请求头')
-    expect(header?.script).toContain('headers:')
+    // 模板可以写成 `return { headers }` 或 `return { headers: {...} }`，
+    // 断言只看「用了 headers 字段」这个事实（用 bare 名会误伤前者）
+    expect(header?.script).toMatch(/\bheaders\b/)
+    expect(header?.script).not.toContain('headers:')
     expect(header?.onError).toBe('continue')
+    // 请求头模板顺带演示供应商事实（req.provider 是只读的）
+    expect(header?.script).toContain('req.provider')
+    // 密钥永不下发：脚本不能去读（注释里提到那个词是为了说明“没有”，故只看用法）
+    expect(header?.script).not.toContain('provider.apiKey')
+    expect(header?.script).not.toContain('.apiKey')
     const prompt = HOOK_TEMPLATES.find((item) => item.title === '追加系统提示词')
     expect(prompt?.script).toContain('systemPrompt:')
   })

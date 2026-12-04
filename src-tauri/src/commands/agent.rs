@@ -433,6 +433,11 @@ pub async fn cmd_compress_context(
             messages: &messages,
             tool_defs: &tool_defs,
             provider: provider_obj.as_deref(),
+            // 插件需要知道「这次压缩发到哪个端点」（不含 apiKey —— 见 `ProviderFacts::safe`）
+            hook_provider: provider
+                .as_ref()
+                .map(virlen_core::hooks::ProviderFacts::safe)
+                .unwrap_or_default(),
         },
         &cancel,
     )
@@ -548,6 +553,8 @@ pub async fn cmd_generate_title(
         &messages,
         provider_obj.as_ref(),
         &CancellationToken::new(),
+        // 插件需要知道「这次标题生成发到哪个端点」（不含 apiKey）
+        &virlen_core::hooks::ProviderFacts::safe(&provider),
     )
     .await?;
     let request_metrics = provider_obj.take_request_metrics();

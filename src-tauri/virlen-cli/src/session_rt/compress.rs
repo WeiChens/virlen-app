@@ -168,6 +168,13 @@ pub(crate) async fn compress_session(
             messages: compress_messages,
             tool_defs: &rt.resources.tool_defs,
             provider: provider.as_deref(),
+            // 插件需要知道「这次压缩发到哪个端点」（不含 apiKey —— 见 `ProviderFacts::safe`）
+            hook_provider: match mode {
+                CompressMode::Ai => {
+                    virlen_core::hooks::ProviderFacts::safe(&rt.resources.provider)
+                }
+                CompressMode::Raw => Default::default(),
+            },
         },
         &CancellationToken::new(),
     )

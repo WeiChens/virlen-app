@@ -349,6 +349,8 @@ impl SessionRuntime {
             &messages,
             provider.as_ref(),
             &virlen_core::agent::cancellation::CancellationToken::new(),
+            // 插件需要知道「这次标题生成发到哪个端点」（不含 apiKey）
+            &virlen_core::hooks::ProviderFacts::safe(&self.resources.provider),
         )
         .await
         .ok()?;

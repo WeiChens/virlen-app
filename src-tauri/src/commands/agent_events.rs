@@ -1,6 +1,6 @@
 //! 引擎事件合批（GUI）—— 把「每帧一条、与会话数成正比」的 emit 合成一帧一次。
 //!
-//! 背景：引擎每 16ms 出一帧（`llm_round::STREAM_THROTTLE_MS`），而 Tauri 的 `emit` 落到 webview
+//! 背景：引擎约每 33ms 出一帧（`llm_round::STREAM_THROTTLE_MS`，30fps），而 Tauri 的 `emit` 落到 webview
 //! 时是**一次 `webview.eval(脚本)`**（payload 被拼成 JS 对象字面量交给 V8 编译，见
 //! `tauri::event::emit_js_script`）。于是每次 flush 的固定成本 × 并发会话数都被编译一遍：
 //! 三路并发 ≈ 375 次 eval/s，而 JS 侧每帧实测只有 ~0.3ms —— 大头在**投递**，不在渲染。
@@ -26,7 +26,8 @@ use virlen_core::agent::types::AgentEvent;
 /// 批量事件名（前端唯一监听点）
 pub const EVENT_NAME: &str = "agent:events";
 
-/// 攒批窗口：与引擎的出帧间隔同量级。首条到达即起攒，因此最多只加一帧延迟。
+/// 批窗口：**必须 ≤ 引擎出帧间隔**（现为 33ms）—— 只要不超过它，一批就只含一帧，不会把两帧
+/// 拼在一起拉长可见延迟；首条到达即起窗口，因此最多只加这个窗口的延迟。
 const BATCH_WINDOW: Duration = Duration::from_millis(16);
 /// 一批的上限：再大就不如分成两次 eval（巨型脚本编译更慢）
 const BATCH_MAX: usize = 64;

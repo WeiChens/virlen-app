@@ -38,6 +38,8 @@ pub async fn do_llm_round(
     reasoning_effort: Option<&str>,
     round: i64,
     repo: &dyn SessionRepo,
+    // 下发给 hook 插件的供应商只读事实（不含 apiKey）。默认空 → 老调用点无需改。
+    hook_provider: &crate::hooks::ProviderFacts,
 ) -> Result<LlmRoundOutput, String> {
     let model = session.model_id.clone();
     let system_prompt = if session.system_prompt.trim().is_empty() {
@@ -122,10 +124,11 @@ pub async fn do_llm_round(
     let hook_outcome = crate::hooks::host()
         .before_request(
             &mut request,
+            // `kind = Chat`：另两种调用（压缩 / 标题）共用同一个入口函数，靠 `kind` 区分。
+            // `provider` 是只读事实（地址 / 协议 / 名字）—— 插件据此分流，拿不到密钥。
             &crate::hooks::HookMeta {
-                session_id: session_id.to_string(),
-                model: model.clone(),
-                round,
+                provider: hook_provider.clone(),
+                ..crate::hooks::HookMeta::chat(session_id, model.clone(), round)
             },
         )
         .await;
@@ -220,23 +223,30 @@ pub async fn do_llm_round(
     })
 }
 
-/// 流式事件发送节流间隔（毫秒）— 最多合并约一帧的增量
+/// 流式事件发送节流间隔（毫秒）— 合并约两帧（30fps）的增量。
 ///
-/// 这个值就是正文尾部可见延迟的上限：增量在窗口内积压，只有窗口到点（或流结束的 force_flush）
-/// 才发出。而「正文结束 → 工具调用出现」之间存在一段零事件空窗 —— provider 在累积 tool 参数
-/// JSON 期间不发任何事件（见 `provider/openai.rs`：tool_calls 分片只进 `tool_acc`，直到
-/// `finish_reason` 才发一条 `ToolUse`），空窗里积压的尾部正文就一直不显示，表现为「回复正文
-/// 没显示全 / 像是停在半句话」。取一帧（16ms）可把这段延迟压到不可见。
+/// **这是「帧率 × CPU」的总开关**：下游的一切成本都与它成正比 —— IPC 投递的 `webview.eval`
+/// 次数（每次都要在主线程编译一遍脚本）、前端 markdown 解析、DOM 变更、布局与绘制、MobX 通知。
+/// 改这一个值，等于同时给上面每一项翻倍 / 减半。
 ///
-/// 不能取消节流：同一帧内到达的多个 token 合并成一次 UI 更新，避免前端为每个 token 都重建
+/// 取 33ms（≈30fps）：文本流式下尾部延迟 ≤33ms，人眼已无感；而 16ms 等于要求每一帧都改一次
+/// DOM，实测 WebView2 进程 CPU 跟着回复一路爬（§11.87）。
+///
+/// 上限约束：节流窗口 = 正文尾部可见延迟的上限。增量在窗口内积压，只有窗口到点（或流结束的
+/// force_flush）才发出；而「正文结束 → 工具调用出现」之间有一段零事件空窗 —— provider 在累积
+/// tool 参数 JSON 期间不发任何事件（见 `provider/openai.rs`：tool_calls 分片只进 `tool_acc`，
+/// 直到 `finish_reason` 才发一条 `ToolUse`），空窗里积压的尾部正文就一直不显示，表现为
+/// 「回复正文没显示全 / 像是停在半句话」。故窗口上限钉在两帧（34ms）。
+///
+/// 不能取消节流：窗口内到达的多个 token 合并成一次 UI 更新，避免前端为每个 token 都重建
 /// 一次消息对象。本值只影响事件密度，不影响载荷大小（见 `flush_stream_state`）。
-const STREAM_THROTTLE_MS: i64 = 16;
-// 编译期钉住：节流窗口 = 正文尾部可见延迟的上限，必须在一帧内（~16ms）。
+const STREAM_THROTTLE_MS: i64 = 33;
+// 编译期钉住：节流窗口 = 正文尾部可见延迟的上限，两帧（~34ms）是上限。
 // 回归背景：provider 累积 tool 参数 JSON 期间**零事件**，窗口过大时这段空窗里积压的尾部
 // 正文就不显示（「回复没显示全 / 停在半句话」）。
 const _: () = assert!(
-    STREAM_THROTTLE_MS <= 20,
-    "STREAM_THROTTLE_MS 须在一帧内（<=20ms）"
+    STREAM_THROTTLE_MS <= 34,
+    "STREAM_THROTTLE_MS 须在 30fps 以内（<=34ms）"
 );
 
 /// 流式正文**落库**的节流窗口（比 UI 节流粗得多）。
@@ -303,7 +313,7 @@ impl PendingStream {
 
 /// 批量发送累积的流式增量（assistant_message_updated + stream_event）；无 pending 内容时直接返回。
 ///
-/// 正文只回传增量（`patch.contentDelta`）：本函数约每 16ms 触发一次，若每次回传累积全量，单次载荷随内容
+/// 正文只回传增量（`patch.contentDelta`）：本函数约每 `STREAM_THROTTLE_MS` 触发一次，若每次回传累积全量，单次载荷随内容
 /// 线性增长、整轮通信量即 O(n²)。思考同理（`patch.reasoningDelta`，前缀对不上时退化为全量
 /// `patch.reasoningContent` 覆盖）。全量正文由流结束帧兜底（`sync_assistant` /
 /// `finalize_assistant_message`），个别增量丢失也会被最终帧纠正。
@@ -743,6 +753,7 @@ mod tests {
             None,
             1,
             &crate::session_db::NoopSessionRepo,
+            &Default::default(),
         ));
 
         let output = out.expect("llm round 应成功");
@@ -789,8 +800,9 @@ mod tests {
             _cancel: &CancellationToken,
             on_event: &mut (dyn FnMut(StreamEvent) + Send),
         ) -> Result<(), String> {
-            // 每帧之间跨过一帧的节流窗口，让它们各自成帧（同步连续发会被合进同一帧）
-            let gap = || std::thread::sleep(std::time::Duration::from_millis(20));
+            // 每帧之间跨过一帧的节流窗口，让它们各自成帧（同步连续发会被合进同一帧）。
+            // 间隔必须 **大于** `STREAM_THROTTLE_MS`，否则这三条会被合并成一帧（断言见下）
+            let gap = || std::thread::sleep(std::time::Duration::from_millis(STREAM_THROTTLE_MS as u64 + 7));
             on_event(StreamEvent::ReasoningContentChange("想".into()));
             gap();
             on_event(StreamEvent::ReasoningContentChange("想一想".into()));
@@ -838,6 +850,7 @@ mod tests {
             None,
             1,
             &crate::session_db::NoopSessionRepo,
+            &Default::default(),
         ));
         let output = out.expect("llm round 应成功");
 
@@ -920,6 +933,7 @@ mod tests {
             None,
             1,
             &crate::session_db::NoopSessionRepo,
+            &Default::default(),
         ))
         .expect("llm round 应成功");
 
@@ -1015,6 +1029,7 @@ mod tests {
             None,
             1,
             &crate::session_db::NoopSessionRepo,
+            &Default::default(),
         ))
         .expect("llm round 应成功");
 
@@ -1064,6 +1079,7 @@ mod tests {
             None,
             1,
             &crate::session_db::NoopSessionRepo,
+            &Default::default(),
         ))
         .expect("llm round 应成功");
 
@@ -1141,6 +1157,7 @@ mod tests {
             None,
             1,
             &crate::session_db::NoopSessionRepo,
+            &Default::default(),
         ))
         .expect("llm round 应成功");
 

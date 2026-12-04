@@ -218,6 +218,7 @@ mod tests {
             provider_id: "p".into(),
             api_key: "k".into(),
             base_url: "https://example.com".into(),
+            provider_name: String::new(),
         };
         let err = verify_connection(&conn, "m").await.unwrap_err();
         assert!(err.contains("gemini"), "{}", err);

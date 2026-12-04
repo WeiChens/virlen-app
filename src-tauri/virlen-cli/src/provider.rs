@@ -487,6 +487,7 @@ async fn collect(
             provider_id: id.to_string(),
             api_key: effective_key.clone(),
             base_url: base_url.clone(),
+            provider_name: String::new(),
         };
         match verify_connection(&conn, &models[0]).await {
             Ok(text) => {
@@ -933,6 +934,7 @@ async fn run_test(
                 provider_id: id.to_string(),
                 api_key: api_key.clone(),
                 base_url: base_url.clone(),
+                provider_name: String::new(),
             };
             match verify_connection(&conn, m).await {
                 Ok(_) => {

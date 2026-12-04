@@ -16,7 +16,7 @@ import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import CodeBlock from './code-block'
 import LocalImage from '@/ui/components/shared/LocalImage'
-import { splitStablePrefix } from './streamMarkdown'
+import { createPrefixSplitter } from './streamMarkdown'
 import { attachDetailsFold } from './details-fold'
 import { allowImageSrc } from './markdown-url'
 import { handleMarkdownLinkClick } from './markdown-link'
@@ -241,6 +241,8 @@ export default memo(function MarkdownRenderer({
 }: Props) {
   // rAF 节流：避免流式高频更新导致 ReactMarkdown 重复解析
   const displayContent = useThrottledContent(content, streaming)
+  // 增量切分器：随组件存活，每帧只扫新增字节（见 `streamMarkdown.ts`）
+  const splitter = useMemo(createPrefixSplitter, [])
   const rootRef = useRef<HTMLDivElement>(null)
 
   // 折叠块（<details>）开合过渡：事件委托挂一次，后续流式 / 虚拟列表重建的节点自动生效
@@ -255,7 +257,7 @@ export default memo(function MarkdownRenderer({
 
   // 流式隔离：已定稿前缀冻结，每帧只重建尾部
   if (streaming) {
-    const [prefix, tail] = splitStablePrefix(displayContent)
+    const [prefix, tail] = splitter.split(displayContent)
     if (prefix) {
       return (
         <div className="markdown-renderer" ref={rootRef}>

@@ -145,6 +145,8 @@ pub async fn generate_title(
     messages: &[Message],
     provider: &dyn Provider,
     cancel: &CancellationToken,
+    // 下发给 hook 插件的供应商只读事实（不含 apiKey）
+    hook_provider: &crate::hooks::ProviderFacts,
 ) -> Result<TitleOutput, String> {
     let first_user_idx = messages
         .iter()
@@ -173,7 +175,7 @@ pub async fn generate_title(
         ..Default::default()
     });
 
-    let request = ChatRequest {
+    let mut request = ChatRequest {
         model: session.model_id.clone(),
         messages: req_messages,
         // 与 TS `systemPrompt: undefined` 一致：标题请求不带系统提示词
@@ -188,9 +190,23 @@ pub async fn generate_title(
         // 标题是一次极短输出（max_tokens=40）：必须**禁用思考**，否则推理模型会把预算
         // 耗在 reasoning 上、正文为空（与 TS `generate-title.ts` 的 `thinking: false` 对齐）
         thinking: Some(false),
-        // 标题生成不走 hook（不是用户发起的对话请求）
         extra_headers: Vec::new(),
     };
+
+    // ── request.before 插件钩子（kind = title）──
+    // 与压缩同理：标题生成也是一次真实发出去的模型调用，需要能带上自定义头。
+    // 插件可以用 `req.kind === 'title'` 区分，不读 `kind` 的老插件照常生效。
+    // 同样只应用 headers / systemPrompt，`block` 忽略：标题生成失败本来就会回退到
+    // 「首行截取」（见调用方），没有必要让插件把它升级成用户可见的错误。
+    let meta = crate::hooks::HookMeta {
+        kind: crate::hooks::HookKind::Title,
+        provider: hook_provider.clone(),
+        ..crate::hooks::HookMeta::chat(session.id.clone(), session.model_id.clone(), 0)
+    };
+    let hook_outcome = crate::hooks::host().before_request(&mut request, &meta).await;
+    if let Some(reason) = hook_outcome.blocked {
+        eprintln!("[hooks] 标题生成被插件拦下，已忽略（标题不受拦截约束）: {reason}");
+    }
 
     let started = crate::telemetry::now_ms();
     let response = provider.chat(&request, cancel).await?;
@@ -372,7 +388,7 @@ mod tests {
             msg("user", Value::String("帮我写个排序".into())),
             msg("assistant", Value::String("好的".into())),
         ];
-        let out = generate_title(&session(), &messages, &p, &CancellationToken::new())
+        let out = generate_title(&session(), &messages, &p, &CancellationToken::new(), &Default::default())
             .await
             .unwrap();
         assert_eq!(out.title, "对话主题");
@@ -398,7 +414,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let p = provider("x", seen.clone());
         let messages = vec![msg("assistant", Value::String("只有助手".into()))];
-        let err = generate_title(&session(), &messages, &p, &CancellationToken::new())
+        let err = generate_title(&session(), &messages, &p, &CancellationToken::new(), &Default::default())
             .await
             .unwrap_err();
         assert!(err.contains("用户消息"));
@@ -411,7 +427,7 @@ mod tests {
         // 只输出装饰符号 → 清洗后为空 → 报错（调用方回退首行截取）
         let p = provider("「」", seen);
         let messages = vec![msg("user", Value::String("你好".into()))];
-        let err = generate_title(&session(), &messages, &p, &CancellationToken::new())
+        let err = generate_title(&session(), &messages, &p, &CancellationToken::new(), &Default::default())
             .await
             .unwrap_err();
         assert!(err.contains("有效标题"));
@@ -422,7 +438,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(None));
         let p = provider("排序算法", seen.clone());
         let messages = vec![msg("user", Value::String("帮我写个排序".into()))];
-        let out = generate_title(&session(), &messages, &p, &CancellationToken::new())
+        let out = generate_title(&session(), &messages, &p, &CancellationToken::new(), &Default::default())
             .await
             .unwrap();
         assert_eq!(out.title, "排序算法");

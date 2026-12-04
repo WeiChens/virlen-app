@@ -40,10 +40,12 @@ pub struct RunIterationParams<'a> {
     pub settings: &'a dyn crate::session_db::SettingsRepo,
     /// 长期记忆仓储（`memories` 表）—— 原生工具 `memory_*` 直读它
     pub memory: &'a dyn crate::session_db::MemoryRepo,
-    /// Provider 类型（openai / anthropic / gemini），仅用于用量记账
+    /// Provider 类型（openai / anthropic / gemini）—— 用量记账 + 下发给插件
     pub provider_type: &'a str,
-    /// Provider 配置 id，仅用于用量记账
+    /// Provider 配置 id —— 用量记账 + 下发给插件
     pub provider_config_id: &'a str,
+    /// 下发给 hook 插件的供应商只读事实（地址 / 协议 / 名字，**不含 apiKey**）
+    pub hook_provider: &'a crate::hooks::ProviderFacts,
     pub persist_snapshot: Option<super::PersistSnapshotFn<'a>>,
     pub clear_snapshot: Option<&'a (dyn Fn(&str) + Sync + Send)>,
 }
@@ -74,6 +76,7 @@ pub async fn run_iteration(
         memory,
         provider_type,
         provider_config_id,
+        hook_provider,
         persist_snapshot,
         clear_snapshot,
     } = params;
@@ -124,6 +127,7 @@ pub async fn run_iteration(
             memory,
             provider_type,
             provider_config_id,
+            hook_provider,
             round: current_iteration,
         })
         .await?;

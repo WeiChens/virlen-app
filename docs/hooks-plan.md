@@ -125,17 +125,53 @@ iteration → execute_llm_round → do_llm_round
 ```js
 function onRequest(req) {
   // req.hook         "request.before"
+  // req.kind         "chat" | "compress" | "title"（本次调用属于哪种场景）
   // req.sessionId    会话 id
   // req.model        模型 id
   // req.round        本次 LLM 轮次（1 基）
-  // req.systemPrompt 系统提示词（可能为 null）
+  // req.provider     供应商只读事实（见下）
+  // req.systemPrompt 系统提示词（可能为 null；title 场景恒为 null）
   // req.headers      已注入的额外头（多插件串联时后者能看到前者）
   // req.messageCount 消息条数（只有条数 —— 对话正文不提供给本挂载点）
   // req.tools        工具名数组（只给名字，不能改 schema）
 }
 ```
 
-不提供：apiKey / provider 配置 / 文件路径 / 任何 host 能力（`typeof require === 'undefined'`）。
+不提供：apiKey / provider 配置的其余字段 / 文件路径 / 任何 host 能力（`typeof require === 'undefined'`）。
+
+#### `req.provider` —— 供应商只读事实
+
+| 字段 | 内容 |
+|---|---|
+| `providerType` | 接口协议：`openai` / `anthropic` / `responses` / `gemini` |
+| `baseUrl` | API 地址（如 `https://api.deepseek.com`） |
+| `name` | 供应商展示名（`ProviderConfig.name`） |
+| `providerId` | 配置 id（同一家供应商可能有多份配置） |
+
+用途：插件按供应商路由 / 加头 / 判断协议。`name` 通常比匹配 `baseUrl` 更稳 ——
+同一家供应商的地址可能带 `/v1` 也可能不带。
+
+⚠️ **`apiKey` 永远不下发**（也不能下发）：插件拿到密钥就能把它发到任意第三方。
+下发口只有一处（`hooks::ProviderFacts::safe`），有单测盯着它。
+未提供连接信息时（部分内部调用）四项均为空串（不是 `null`，插件可直接做字符串比较）。
+
+#### `req.kind` —— 同一个入口函数，三种调用场景
+
+引擎里有三条发请求的路径，它们**全都**会触发 `request.before`：
+
+| `kind` | 触发点 | 说明 |
+|---|---|---|
+| `chat` | `agent::llm_round` | 正常对话（用户在聊天） |
+| `compress` | `agent::compress::ai` | 上下文自动压缩，把一段历史摘要成一条 |
+| `title` | `agent::title` | 生成会话标题（极短输出、非流式） |
+
+不区分的话，插件没法写「只在真实对话时加某个头」这类判断（比如网关按流量分类计费）。
+
+两条约束：
+
+* **不读 `kind` 的插件在三种场景下都生效**（向后兼容：字段只是新增，语义未变）。
+* 只有 `chat` 的 `round` 是真实对话轮次；`compress` / `title` 是内部一次性调用。
+  同理 `systemPrompt` 在 `title` 场景恒为 `null`（与模型调用一致）。
 
 ### 4.3 返回值
 
@@ -149,6 +185,10 @@ function onRequest(req) {
 | `{ block: "原因" }` | 同上（字符串形式） |
 | `{ headers: { k: v } }` | 合并进请求头（保留头仍被 provider 拒绝） |
 | `{ systemPrompt: string }` | 替换系统提示词（不写库） |
+
+⚠️ **`block` 只对 `kind = "chat"` 真正生效**。压缩与标题是内部维护动作（用户没在等
+那一次请求），拦断它毫无意义：引擎会忽略拦截并记一行日志，两者各自原有的失败回退
+（压缩→raw 模式、标题→首行截取）继续兜底。
 
 ⚠️ **`messages` 不在契约内**（2026-12 移除）：入参快照也不再带对话正文。
 返回值里写了 `messages` 会被**静默忽略**（老脚本降级为「这次不改消息」，不是报错）。

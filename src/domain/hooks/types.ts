@@ -8,6 +8,29 @@
 /** v1 唯一的挂载点（Rust `KNOWN_HOOKS`）。新增挂载点必须两边同时登记 */
 export const HOOK_REQUEST_BEFORE = 'request.before'
 
+/**
+ * 同一个 `request.before` 会被三种调用触发，靠入参里的 `req.kind` 区分。
+ *
+ * 不读 `kind` 的插件照常生效（向后兼容）；要写「只在真实对话时加头」这类判断时看它。
+ */
+export type HookKind = 'chat' | 'compress' | 'title'
+
+/**
+ * 下发给插件的**供应商只读事实**（与 Rust `hooks::ProviderFacts` 逐字同形）。
+ *
+ * ⚠️ **没有 `apiKey`，也不该有**：插件拿到密钥就能把它发到任意地方。
+ */
+export interface HookProviderFacts {
+  /** 接口协议：openai / anthropic / responses / gemini */
+  providerType: string
+  /** API 地址（如 https://api.deepseek.com） */
+  baseUrl: string
+  /** 供应商展示名（`ProviderConfig.name`） */
+  name: string
+  /** 配置 id（同一家供应商可能有多份配置） */
+  providerId: string
+}
+
 /** 插件自身出错时的策略（与引擎语义一致） */
 export type HookErrorPolicy = 'continue' | 'block'
 

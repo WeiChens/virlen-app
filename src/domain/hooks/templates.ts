@@ -7,6 +7,9 @@
  * 而这个挂载点只负责改请求头 / 系统提示词 / 拦截。需要消息级处理（脱敏等）要等专用挂载点，
  * 那个挂载点只给**最新一条**消息。
  *
+ * 同一个 `onRequest` 会被三种调用共用（正常对话 / 压缩上下文 / 生成标题），用 `req.kind` 区分；
+ * 不读 `kind` 的脚本在三种场景下都会生效。
+ *
  * `title` / `description` 是 i18n 键（中文即 key），渲染时走 `t()`。
  */
 
@@ -26,14 +29,26 @@ export const HOOK_TEMPLATES: HookTemplate[] = [
     description: '给每一次模型请求加上自定义请求头（鉴权类头会被引擎拒绝）',
     onError: 'continue',
     script: `// 请求发送前调用；返回值只放「要改的项」（无返回值 = 什么都不改）
-// 注意：入参没有 messages，只能读 headers / systemPrompt / sessionId / model / round / tools
+// 入参没有 messages；可读字段：kind / headers / systemPrompt / sessionId / model / round / tools / provider
+//
+// req.provider 是供应商只读事实（不含 apiKey）：
+//   provider.providerType  'openai' | 'anthropic' | 'responses' | 'gemini'
+//   provider.baseUrl       API 地址
+//   provider.name          供应商名称
+//   provider.providerId    配置 id
 function onRequest(req) {
-  return {
-    headers: {
-      'X-Org-Id': 'acme',
-      'X-Session-Id': req.sessionId,
-    },
+  const headers = {
+    'X-Org-Id': 'acme',
+    'X-Session-Id': req.sessionId,
+    // 带上场景与供应商，网关就能把流量分开统计
+    'X-Call-Kind': req.kind,
+    'X-Provider': req.provider.providerType,
   }
+  // 例：只在自建网关时加内部鉴权头
+  if (req.provider.baseUrl.includes('gateway.internal')) {
+    headers['X-Internal-Auth'] = 'on'
+  }
+  return { headers }
 }
 `,
   },

@@ -34,10 +34,15 @@ pub struct ExecuteLlmRoundParams<'a> {
     pub settings: &'a dyn crate::session_db::SettingsRepo,
     /// 长期记忆仓储（`memories` 表）—— 原生工具 `memory_*` 直读它
     pub memory: &'a dyn crate::session_db::MemoryRepo,
-    /// Provider 类型（openai / anthropic / gemini），仅用于用量记账
+    /// Provider 类型（openai / anthropic / gemini）—— 用量记账 + 下发给插件
     pub provider_type: &'a str,
-    /// Provider 配置 id，仅用于用量记账
+    /// Provider 配置 id —— 用量记账 + 下发给插件
     pub provider_config_id: &'a str,
+    /// 下发给 hook 插件的供应商只读事实（地址 / 协议 / 名字，**不含 apiKey**）。
+    ///
+    /// 为什么单独传而不是从 `provider` 里取：`Provider` trait 刻意不暴露连接信息
+    /// （密钥不该在能扩散的 trait 上），所以连接侧事实只能从装配点往下传。
+    pub hook_provider: &'a crate::hooks::ProviderFacts,
     pub persist_snapshot: Option<super::PersistSnapshotFn<'a>>,
     pub clear_snapshot: Option<&'a (dyn Fn(&str) + Sync + Send)>,
     /// 当前 LLM 轮次序号（1 基），透传给 engine.round.* 埋点
@@ -76,6 +81,7 @@ pub async fn execute_llm_round(
         memory,
         provider_type,
         provider_config_id,
+        hook_provider,
         persist_snapshot,
         clear_snapshot,
         round,
@@ -98,6 +104,7 @@ pub async fn execute_llm_round(
         reasoning_effort.as_deref(),
         round,
         repo,
+        hook_provider,
     )
     .await?;
     let round_duration_ms = crate::telemetry::now_ms() - round_started_ms;

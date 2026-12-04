@@ -366,6 +366,8 @@ export function resolveProviderConnection(session: Session) {
     providerId: providerCfg.id,
     apiKey: providerCfg.apiKey,
     baseUrl: providerCfg.baseUrl,
+    // 供应商展示名：只供 hook 插件识别「这是哪家」（Rust 侧 ProviderFacts）
+    providerName: providerCfg.name,
   }
 }
 

@@ -420,6 +420,13 @@ pub struct ProviderConnection {
     pub provider_id: String,
     pub api_key: String,
     pub base_url: String,
+    /// 供应商展示名（`ProviderConfig.name`）。
+    ///
+    /// 只给插件看，不参与建连；老前端 / 老桥接协议不带时为 `None`（默认空串）。
+    /// 用途：插件按「供应商名字」做分支（如「只给某家代理加头」）比按 baseUrl 匹配更稳 ——
+    /// 同一家供应商的地址可能带 /v1 也可能不带。
+    #[serde(default)]
+    pub provider_name: String,
 }
 
 /// 原生工具执行所需的安全配置（前端 securityService / securityRepo 解析后传入）

@@ -358,6 +358,7 @@ mod tests {
     use super::*;
     use crate::agent::types::Message;
     use crate::hooks::config::HOOK_REQUEST_BEFORE;
+    use crate::hooks::HookKind;
     use serde_json::json;
 
     struct StubHost {
@@ -499,11 +500,7 @@ mod tests {
     }
 
     fn meta() -> HookMeta {
-        HookMeta {
-            session_id: "s-1".to_string(),
-            model: "m".to_string(),
-            round: 1,
-        }
+        HookMeta::chat("s-1", "m", 1)
     }
 
     fn cleanup(dir: &Path) {
@@ -533,8 +530,6 @@ mod tests {
     }
 
     /// 主用例：屏蔽关键字（用户需求的第 2 个场景）。
-    ///
-    /// ⚠️ 脚本里扫的是 **`systemPrompt`**，不是 `messages` —— 快照已经不提供 messages
     /// （见 `input.rs`）。这也顺带固定了一个事实：`request.before` 能拦截能改提示词，
     /// 但**看不到也改不了历史正文**。
     #[tokio::test]
@@ -552,6 +547,41 @@ mod tests {
         assert_eq!(out.blocked.as_deref(), Some("命中屏蔽词"));
         // 拦截时不动请求
         assert!(req.extra_headers.is_empty());
+        cleanup(&dir);
+    }
+
+    /// 压缩 / 标题与聊天共用同一个入口函数，插件必须能靠 `kind` 区分它们。
+    ///
+    /// 这个用例把三件事钉住：
+    /// 1. 快照里的 `kind` 真是调用方传的那个（否则插件分不开场景）；
+    /// 2. 插件能据此决定「只给真实对话加头」（典型的网关 / 路由场景）；
+    /// 3. 不读 `kind` 的老插件照常生效（向后兼容：同一个入口函数，行为不变）。
+    #[tokio::test]
+    async fn kind_distinguishes_call_sites() {
+        let (dir, host) = scratch("kind", vec![manifest("by-kind", "continue")]);
+        write_script(
+            &dir,
+            "by-kind.js",
+            "function onRequest(req) {\n  if (req.kind !== 'chat') return null\n  return { headers: { 'X-Kind': req.kind } }\n}",
+        );
+
+        // 聊天：插件加头
+        let mut chat = request(vec![user_message("hi")]);
+        host.before_request(&mut chat, &meta()).await;
+        assert_eq!(chat.extra_headers, vec![("X-Kind".to_string(), "chat".to_string())]);
+
+        // 压缩：同一个插件、同一份脚本，但 `kind` 不同 → 主动不加头
+        let mut compress = request(vec![user_message("hi")]);
+        let compress_meta = HookMeta {
+            kind: HookKind::Compress,
+            ..meta()
+        };
+        host.before_request(&mut compress, &compress_meta).await;
+        assert!(
+            compress.extra_headers.is_empty(),
+            "插件自己决定 compress 不加头: {:?}",
+            compress.extra_headers
+        );
         cleanup(&dir);
     }
 

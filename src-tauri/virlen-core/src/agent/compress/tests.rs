@@ -363,6 +363,7 @@ async fn raw_mode_produces_self_contained_summary_message() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: None, // raw 不需要 provider（传 None 也必须成功）
     }, &ctx_and_cancel())
     .await
@@ -413,6 +414,7 @@ async fn raw_keeps_active_todo_in_summary() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: None,
     }, &ctx_and_cancel())
     .await
@@ -431,6 +433,7 @@ async fn rejects_when_nothing_to_compress() {
         session: &s,
         messages: &[msg("user", "只有一条")],
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: None,
     }, &ctx_and_cancel())
     .await
@@ -443,6 +446,7 @@ async fn rejects_when_nothing_to_compress() {
         session: &s,
         messages: &[],
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: None,
     }, &ctx_and_cancel())
     .await
@@ -458,6 +462,7 @@ async fn ai_mode_requires_provider() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: None,
     }, &ctx_and_cancel())
     .await
@@ -487,6 +492,7 @@ async fn ai_mode_uses_provider_usage_and_keeps_two_accounting_scopes() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: Some(&provider),
     }, &ctx_and_cancel())
     .await
@@ -522,6 +528,7 @@ async fn ai_mode_marks_estimated_when_provider_omits_usage() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: Some(&provider),
     }, &ctx_and_cancel())
     .await
@@ -547,6 +554,7 @@ async fn ai_mode_rejects_session_without_model() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: Some(&provider),
     }, &ctx_and_cancel())
     .await
@@ -570,6 +578,7 @@ async fn raw_mode_stacks_on_previous_summary() {
         session: &s,
         messages: &msgs,
         tool_defs: &[],
+        hook_provider: Default::default(),
         provider: None,
     }, &ctx_and_cancel())
     .await
@@ -617,6 +626,7 @@ async fn ai_mode_uses_auto_tool_choice_to_keep_prompt_cache() {
             session: &s,
             messages: &msgs,
             tool_defs: &defs,
+            hook_provider: Default::default(),
             provider: Some(&provider),
         },
         &ctx_and_cancel(),
@@ -652,6 +662,7 @@ async fn ai_mode_falls_back_to_raw_when_model_calls_a_tool() {
             session: &s,
             messages: &msgs,
             tool_defs: &defs,
+            hook_provider: Default::default(),
             provider: Some(&provider),
         },
         &ctx_and_cancel(),
@@ -688,6 +699,7 @@ async fn ai_mode_falls_back_to_raw_when_summary_is_empty() {
             session: &s,
             messages: &msgs,
             tool_defs: &[],
+            hook_provider: Default::default(),
             provider: Some(&provider),
         },
         &ctx_and_cancel(),

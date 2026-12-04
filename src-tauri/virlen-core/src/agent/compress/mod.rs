@@ -295,6 +295,11 @@ pub struct CompressInput<'a> {
     pub tool_defs: &'a [ToolDefinition],
     /// `ai` 模式**必需**；`raw` 模式忽略
     pub provider: Option<&'a dyn Provider>,
+    /// 下发给 hook 插件的供应商只读事实（地址 / 协议 / 名字，**不含 apiKey**）。
+    ///
+    /// 与 `provider` 分开：trait 故意不暴露连接信息（密钥不应该在能扩散的接口上），
+    /// 而插件需要的是「这次请求要发到哪个端点」。默认空 → 不去填也编译得过（测试 / 无连接场景）。
+    pub hook_provider: crate::hooks::ProviderFacts,
 }
 
 /// `ai` 模式那次模型调用的记账信息（供调用方写用量账本）
@@ -396,7 +401,15 @@ pub async fn compress(
             let provider = input
                 .provider
                 .ok_or_else(|| "AI 摘要需要可用的 Provider（当前会话没有可用连接）".to_string())?;
-            let out = ai::summarize(input.session, slice, input.tool_defs, provider, cancel).await?;
+            let out = ai::summarize(
+                input.session,
+                slice,
+                input.tool_defs,
+                provider,
+                cancel,
+                &input.hook_provider,
+            )
+            .await?;
 
             // 契约护栏（见 `ai` 模块头）：`tool_choice = auto` 是换取前缀缓存的前提，
             // 模型理论上仍可发起工具调用或返回空正文 —— 两者都不能当摘要用
