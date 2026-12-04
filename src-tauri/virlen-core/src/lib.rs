@@ -22,6 +22,8 @@ pub mod git;
 pub mod host;
 /// Hook 插件（进程内 JS）：用户可写的「请求发送前」扩展点 —— GUI / CLI 共用同一份实现
 pub mod hooks;
+/// 出网 URL 的小工具：本机地址判定（系统代理会劫持 `127.0.0.1`，且必须只有一份实现）
+pub mod http_url;
 /// MCP（Model Context Protocol）客户端：协议层（命名 / 配置 / schema / JSON-RPC / 传输 / 单连接）
 pub mod mcp;
 pub mod rag;

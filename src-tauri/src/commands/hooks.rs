@@ -121,14 +121,7 @@ pub async fn cmd_hooks_remove(app: tauri::AppHandle, id: String) -> Result<serde
     hooks::save_manifests(settings.as_ref(), &remaining).await?;
 
     // 脚本是用户写的代码 → 走回收站语义（删错了能捞回来）；清理失败只提示，不回滚配置
-    //
-    // ⚠️ 两个文件都要清：`.ts` 是现在写的，`.js` 是升级前的旧文件（插件删了却留一个
-    //    孤儿脚本在目录里，下次建同名插件会直接捡到它 —— 那是最难解释的「新插件一建就跑起来」）。
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path) = hooks::script_path(&data_dir(&app), &target) {
-        candidates.push(path);
-    }
-    candidates.push(hooks::hooks_dir(&data_dir(&app)).join(target.legacy_script_file()));
+    let candidates = script_candidates(&data_dir(&app), &target);
     let existing: Vec<PathBuf> = candidates.into_iter().filter(|path| path.exists()).collect();
     let script_removed = if existing.is_empty() {
         false
@@ -144,6 +137,26 @@ pub async fn cmd_hooks_remove(app: tauri::AppHandle, id: String) -> Result<serde
         .map_err(|e| format!("Task join error: {}", e))?
     };
     Ok(json!({ "ok": true, "scriptRemoved": script_removed }))
+}
+
+/// 删除插件时要清理的脚本路径（`.ts` 与升级前的 `.js`）。
+///
+/// ⚠️ 两个都要清：留着孤儿脚本时，下次建同名插件会直接捡到它 ——
+///    那是最难解释的「新插件一建就跑起来」。
+///
+/// ⚠️ 清单不合法时返回**空表**：`legacy_script_file()` 只是字符串拼接，id 带 `../`
+///    时拼出来的路径落在 hooks/ 之外（手改配置 / 旧版导入都可能带这种 id），
+///    照删就是删到数据目录以外。
+fn script_candidates(data_root: &Path, manifest: &HookManifest) -> Vec<PathBuf> {
+    if manifest.validate().is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(2);
+    if let Ok(path) = hooks::script_path(data_root, manifest) {
+        out.push(path);
+    }
+    out.push(hooks::hooks_dir(data_root).join(manifest.legacy_script_file()));
+    out
 }
 
 /// 启停
@@ -296,6 +309,39 @@ mod tests {
         assert_eq!(value["scriptExists"], false);
         assert!(value.get("invalidReason").is_some());
         assert!(value.get("hook").is_none(), "旧字段不能下发回前端");
+    }
+
+    /// 🔒 **安全回归**：删除插件时不能凭一个非法 id 拼出 hooks/ 之外的路径。
+    ///
+    /// 曾经的写法是先 `script_path()`（内部校验、失败就跳过）再无条件
+    /// `hooks_dir().join(legacy_script_file())` —— 手改配置里那条 `id: "../evil"`
+    /// 的清单会把 `trash::delete` 指向数据目录上一层。
+    #[test]
+    fn delete_candidates_never_escape_the_hooks_dir() {
+        let root = Path::new("C:/data");
+        let hooks_root = hooks::hooks_dir(root);
+
+        let ok: HookManifest = serde_json::from_value(json!({
+            "id": "add-org",
+            "hooks": ["request.before"]
+        }))
+        .expect("清单应能解析");
+        let paths = script_candidates(root, &ok);
+        assert_eq!(paths.len(), 2, "`.ts` 与旧版 `.js` 都要清: {paths:?}");
+        for path in &paths {
+            assert!(path.starts_with(&hooks_root), "必须落在 hooks/ 内: {path:?}");
+        }
+
+        // 非法 id（路径穿越）：一条候选都不给 —— 配置照摘，文件不动
+        let evil: HookManifest = serde_json::from_value(json!({
+            "id": "../evil",
+            "hooks": ["request.before"]
+        }))
+        .expect("清单本身可以反序列化，只是校验不过");
+        assert!(
+            script_candidates(root, &evil).is_empty(),
+            "非法清单不得产生任何删除目标"
+        );
     }
 
     fn temp_data_dir(tag: &str) -> PathBuf {
