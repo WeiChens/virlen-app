@@ -115,23 +115,37 @@ pub async fn do_llm_round(
         extra_headers: Vec::new(),
     };
 
+    // `kind = Chat`：另两种调用（压缩 / 标题）共用同一个入口函数，靠 `kind` 区分。
+    // `provider` 是只读事实（地址 / 协议 / 名字）—— 插件据此分流，拿不到密钥。
+    let hook_meta = crate::hooks::HookMeta {
+        provider: hook_provider.clone(),
+        ..crate::hooks::HookMeta::chat(session_id, model.clone(), round)
+    };
+
+    // ── message.before 插件钩子 ──
+    // 只给**最新一条**消息：体积因此恒定（历史长短无关），语义也确定 —— 改的就是即将发出的那条。
+    // 逐条改历史是不提供的：改中间某条会让模型看到自相矛盾的轨迹。
+    // ⚠️ 含图片的块数组直接跳过（见 `hooks::input::is_text_rewritable`）：插件只拿得到文本，
+    //    把一个数组换成一段字符串等于把图片从上下文里静默删掉。
+    if let Some(index) = request.messages.len().checked_sub(1) {
+        if crate::hooks::input::is_text_rewritable(&request.messages[index].content) {
+            let total = request.messages.len();
+            if let Some(reason) = crate::hooks::host()
+                .before_message(&mut request.messages[index], index, total, &hook_meta)
+                .await
+            {
+                return Err(reason);
+            }
+        }
+    }
+
     // ── request.before 插件钩子 ──
     // 位置：在 `repair_tool_protocol` **之后**、provider 之前。
     // ⚠️ 插件**改不到 messages**（契约里没有这个字段，见 `hooks/outcome.rs`），
     //    它只能改 `extra_headers` / `system_prompt` 或拦截；两者都不影响工具协议，
     //    所以这里**不需要**再跑一次协议清洗（`messages_rewritten` 已随契约一起移除）。
     // 未 attach 时是 Noop，零开销。
-    let hook_outcome = crate::hooks::host()
-        .before_request(
-            &mut request,
-            // `kind = Chat`：另两种调用（压缩 / 标题）共用同一个入口函数，靠 `kind` 区分。
-            // `provider` 是只读事实（地址 / 协议 / 名字）—— 插件据此分流，拿不到密钥。
-            &crate::hooks::HookMeta {
-                provider: hook_provider.clone(),
-                ..crate::hooks::HookMeta::chat(session_id, model.clone(), round)
-            },
-        )
-        .await;
+    let hook_outcome = crate::hooks::host().before_request(&mut request, &hook_meta).await;
     if let Some(reason) = hook_outcome.blocked {
         // ⚠️ 不新增 `hook_blocked` 事件：`AgentEventType` 是 TS 类型 / TS emit / Rust emit /
         // chat-service 四方共享契约（铁律 2），单边新增等于静默失效。v1 先用既有错误通道
@@ -207,6 +221,14 @@ pub async fn do_llm_round(
         }
         return Err(e);
     }
+
+    // ── response.after 插件钩子 ──
+    // 流式增量已经上屏，但两条路径（这里与 `llm_loop`）的 `finalize_assistant_message` 都会用
+    // **全量正文**覆盖界面，所以这里改写是有效的：用户最终看到、库里落下的都是改写后的文本。
+    // 拦截无意义（回复已经产出），`onError: block` 对这个点不生效。
+    crate::hooks::host()
+        .after_response(&mut ctx.assistant_message, &hook_meta)
+        .await;
 
     // 没有 tool calls → 结束循环
     if ctx.tool_uses.is_empty() {

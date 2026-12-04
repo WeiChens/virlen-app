@@ -44,7 +44,13 @@ interface Props {
 }
 
 /** 新插件的骨架：先把「入口函数长什么样」摆出来，用户不至于对着一片空白 */
-const BLANK_SCRIPT = `// request.before 的入口：模型请求发出前调用一次，返回 { headers / systemPrompt / messages / block }
+const BLANK_SCRIPT = `// 每个挂载点一个入口函数（勾了哪个点就只调哪个，没写的点不生效、不算错误）
+//   request.before  -> onRequest(req)     { headers / systemPrompt / block }
+//   message.before  -> onMessage(msg)     { text / block }（只给最新一条）
+//   tool.before     -> onToolBefore(call) { args / block }
+//   tool.after      -> onToolAfter(call)  { result }
+//   response.after  -> onResponse(res)    { text }
+//   session.before  -> onSession(sess)    { systemPromptAppend / block }
 function onRequest(req) {
   return null
 }
@@ -150,9 +156,13 @@ export default function HookEditModal({
     if (!template) return
     setScript(template.script)
     setOnError(template.onError)
+    // 模板属于哪个挂载点就把它勾上：否则插入 `onMessage` 而只勾着 request.before，
+    // 脚本写得再对也不会被调用（表现为“插件启用了、就是没反应”）。
+    setHooks((prev) => (prev.includes(template.hook) ? prev : [...prev, template.hook]))
   }
 
-  const scriptFile = `${id.trim() || 'id'}.js`
+  // 还没填 id 时不能写 "id.js"（那看起来就像一个叫 id 的文件）
+  const scriptFile = `${id.trim() || '<插件 id>'}.js`
   // 模板按钮的 title 说明来自 HOOK_TEMPLATES（i18n 键，渲染时翻译）
 
   return (
@@ -163,7 +173,8 @@ export default function HookEditModal({
           ? tpl('编辑插件：$__name__', { name: entry?.name || entry?.id || '' })
           : t('新建 Hook 插件')
       }
-      width={880}
+      /* 960 是两栏舒服的宽度；窗口更窄时跟视口收（Modal 的 width 接受 CSS 字符串） */
+      width="min(960px, calc(100vw - 48px))"
       onClose={onClose}
       footer={
         <>
@@ -179,132 +190,138 @@ export default function HookEditModal({
         </>
       }>
       <div className="hook-editor">
-        <div className="form-row">
-          <div className="form-group">
-            <label htmlFor="hook-id">{t('插件 id')}</label>
-            <input
-              id="hook-id"
-              type="text"
-              spellCheck={false}
-              value={id}
-              disabled={isEdit}
-              placeholder="add-org-header"
-              onChange={(e) => setId(e.target.value)}
-            />
-            <p className="form-hint">
-              {isEdit
-                ? t('id 是插件身份，也是脚本文件名，创建后不可修改。')
-                : t('只能包含字母、数字、- 和 _，同时作为脚本文件名。')}
-            </p>
-          </div>
-          <div className="form-group">
-            <label htmlFor="hook-name">{t('显示名')}</label>
-            <input
-              id="hook-name"
-              type="text"
-              value={name}
-              placeholder={id}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <p className="form-hint">{t('留空时列表里显示 id。')}</p>
-          </div>
-        </div>
-
-        <div className="form-row">
-          <div className="form-group">
-            <label htmlFor="hook-timeout">{t('超时（ms）')}</label>
-            <input
-              id="hook-timeout"
-              type="number"
-              min={limits.minTimeoutMs}
-              max={limits.maxTimeoutMs}
-              value={timeoutMs}
-              onChange={(e) => setTimeoutMs(Number(e.target.value))}
-            />
-            <p className="form-hint">
-              {tpl('超出 $__min__–$__max__ ms 会被拒绝；插件串在每次请求前面，别给太长', {
-                min: limits.minTimeoutMs,
-                max: limits.maxTimeoutMs,
-              })}
-            </p>
-          </div>
-          <div className="form-group">
-            {/* 原生 <select> 在深色主题下只有系统配色，宽度也不受控 → 统一走公共 Select */}
-            <label>{t('出错时')}</label>
-            <Select
-              value={onError}
-              options={[
-                { value: 'continue', label: t('继续（放行本次请求）') },
-                { value: 'block', label: t('拦截本次请求并报错') },
-              ]}
-              ariaLabel={t('出错时')}
-              width="100%"
-              onChange={(next) => setOnError(next as HookErrorPolicy)}
-            />
-            <p className="form-hint">
-              {t('安全型插件（屏蔽词 / 脱敏）必须选「拦截」，否则脚本写坏就等于静默失效。')}
-            </p>
-          </div>
-        </div>
-
-        {/* 挂载点多选：一个插件一份脚本，可以同时挂在多个点上（每个点调自己的入口函数） */}
-        <div className="hook-section">
-          <div className="hook-section-head">
-            <h4>{t('挂载点')}</h4>
-            <span className="hook-editor-muted" title={dir}>
-              {tpl('脚本文件：$__file__', { file: scriptFile })}
-            </span>
-          </div>
-          <div className="hook-points">
-            {knownHooks.map((point) => (
-              <label
-                className={`hook-point${hooks.includes(point.hook) ? ' is-checked' : ''}`}
-                key={point.hook}>
+        <div className="hook-editor-grid">
+          {/* 左列：清单字段 + 挂载点 + 启用 —— 「这个插件是什么」 */}
+          <div className="hook-editor-side">
+            <section className="hook-section">
+              <div className="hook-section-head">
+                <h4>{t('基本信息')}</h4>
+              </div>
+              <div className="form-group">
+                <label htmlFor="hook-id">{t('插件 id')}</label>
                 <input
-                  type="checkbox"
-                  checked={hooks.includes(point.hook)}
-                  onChange={(e) => toggleHook(point.hook, e.target.checked)}
+                  id="hook-id"
+                  type="text"
+                  spellCheck={false}
+                  value={id}
+                  disabled={isEdit}
+                  placeholder="add-org-header"
+                  onChange={(e) => setId(e.target.value)}
                 />
-                <span className="hook-point-body">
-                  <code className="hook-point-name">{point.hook}</code>
-                  <span className="hook-point-entry">
-                    {tpl('入口函数：$__fn__', { fn: point.entry })}
-                  </span>
+                <p className="form-hint">
+                  {isEdit
+                    ? t('id 是插件身份，也是脚本文件名，创建后不可修改。')
+                    : t('只能包含字母、数字、- 和 _，同时作为脚本文件名。')}
+                </p>
+              </div>
+              <div className="form-group">
+                <label htmlFor="hook-name">{t('显示名')}</label>
+                <input
+                  id="hook-name"
+                  type="text"
+                  value={name}
+                  placeholder={id}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <p className="form-hint">{t('留空时列表里显示 id。')}</p>
+              </div>
+              <div className="hook-fields-inline">
+                <div className="form-group is-narrow">
+                  <label htmlFor="hook-timeout">{t('超时（ms）')}</label>
+                  <input
+                    id="hook-timeout"
+                    type="number"
+                    min={limits.minTimeoutMs}
+                    max={limits.maxTimeoutMs}
+                    value={timeoutMs}
+                    onChange={(e) => setTimeoutMs(Number(e.target.value))}
+                  />
+                </div>
+                <div className="form-group">
+                  {/* 原生 <select> 在深色主题下只有系统配色，宽度也不受控 → 统一走公共 Select */}
+                  <label>{t('出错时')}</label>
+                  <Select
+                    value={onError}
+                    options={[
+                      { value: 'continue', label: t('继续（放行本次请求）') },
+                      { value: 'block', label: t('拦截本次请求并报错') },
+                    ]}
+                    ariaLabel={t('出错时')}
+                    width="100%"
+                    onChange={(next) => setOnError(next as HookErrorPolicy)}
+                  />
+                </div>
+              </div>
+              <p className="form-hint">
+                {tpl(
+                  '超时超出 $__min__–$__max__ ms 会被拒绝；安全型插件（屏蔽词 / 脱敏）的出错策略必须选「拦截」，否则脚本写坏就等于静默失效。',
+                  { min: limits.minTimeoutMs, max: limits.maxTimeoutMs },
+                )}
+              </p>
+            </section>
+
+            {/* 挂载点多选：一个插件一份脚本，可以同时挂在多个点上（每个点调自己的入口函数） */}
+            <section className="hook-section">
+              <div className="hook-section-head">
+                <h4>{t('挂载点')}</h4>
+                <span className="hook-editor-muted" title={dir}>
+                  {tpl('脚本文件：$__file__', { file: scriptFile })}
                 </span>
-              </label>
-            ))}
-          </div>
-          <p className="form-hint">
-            {t(
-              '一个插件可以挂多个挂载点：脚本里为每个点实现对应入口函数，引擎只在对应时机调用它。没实现的那个点不生效，也不算错误。',
-            )}
-          </p>
-        </div>
+              </div>
+              <div className="hook-points">
+                {knownHooks.map((point) => (
+                  <label
+                    className={`hook-point${hooks.includes(point.hook) ? ' is-checked' : ''}`}
+                    key={point.hook}>
+                    <input
+                      type="checkbox"
+                      checked={hooks.includes(point.hook)}
+                      onChange={(e) => toggleHook(point.hook, e.target.checked)}
+                    />
+                    <span className="hook-point-body">
+                      <code className="hook-point-name">{point.hook}</code>
+                      <span className="hook-point-entry">
+                        {tpl('入口函数：$__fn__', { fn: point.entry })}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <p className="form-hint">
+                {t(
+                  '一个插件可以挂多个挂载点：脚本里为每个点实现对应入口函数，引擎只在对应时机调用它。没实现的那个点不生效，也不算错误。',
+                )}
+              </p>
+            </section>
 
-        <div className="hook-switches">
-          <div className="switch-row">
-            <div className="switch-text">
-              <span className="switch-title">{t('启用')}</span>
-              <span className="switch-hint">
-                {enabled
-                  ? t('保存后，下一次模型请求就会跑它（引擎每次请求都重读清单，不用重启）。')
-                  : t('先保存但不挂到请求上，随时可以打开。')}
-              </span>
+            <div className="hook-switches">
+              <div className="switch-row">
+                <div className="switch-text">
+                  <span className="switch-title">{t('启用')}</span>
+                  <span className="switch-hint">
+                    {enabled
+                      ? t('保存后，下一次模型请求就会跑它（引擎每次请求都重读清单，不用重启）。')
+                      : t('先保存但不挂到请求上，随时可以打开。')}
+                  </span>
+                </div>
+                <Toggle
+                  size="sm"
+                  checked={enabled}
+                  onChange={setEnabled}
+                  ariaLabel={t('启用')}
+                  title={t('启用 / 停用')}
+                />
+              </div>
             </div>
-            <Toggle
-              size="sm"
-              checked={enabled}
-              onChange={setEnabled}
-              ariaLabel={t('启用')}
-              title={t('启用 / 停用')}
-            />
           </div>
-        </div>
 
-        <div className="hook-section">
-          <div className="hook-section-head">
-            <h4>{t('脚本')}</h4>
-            <div className="hook-editor-templates">
+          {/* 右列：脚本正文 —— 「这个插件做什么」 */}
+          <div className="hook-editor-main">
+            <div className="hook-section-head">
+              <h4>{t('脚本')}</h4>
+            </div>
+            <div className="hook-templates">
+              <span className="hook-templates-label">{t('模板')}</span>
               {HOOK_TEMPLATES.map((template, index) => (
                 <button
                   key={template.title}
@@ -315,21 +332,21 @@ export default function HookEditModal({
                 </button>
               ))}
             </div>
+            <CodeEditor
+              value={script}
+              onChange={setScript}
+              language={HOOK_SCRIPT_LANGUAGE}
+              height={404}
+              readOnly={loadingScript}
+              ariaLabel={t('脚本')}
+              suggest
+            />
+            <p className="form-hint">
+              {t(
+                '脚本没有文件 / 网络 / 定时器能力（内存 32 MB、超时由左侧决定）。输入 req. 或按 Ctrl+Space 有补全。',
+              )}
+            </p>
           </div>
-          <CodeEditor
-            value={script}
-            onChange={setScript}
-            language={HOOK_SCRIPT_LANGUAGE}
-            height={300}
-            readOnly={loadingScript}
-            ariaLabel={t('脚本')}
-            suggest
-          />
-          <p className="form-hint">
-            {t(
-              '脚本没有文件 / 网络 / 定时器能力（内存 32 MB、超时由上方决定）。输入 req. 或按 Ctrl+Space 有补全。',
-            )}
-          </p>
         </div>
       </div>
     </Modal>

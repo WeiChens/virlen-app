@@ -9,22 +9,21 @@
 //! ⚠️ 本 trait **只做数据变换，不发事件**：拦截提示由调用方（`llm_round`，手里有 `EventSink`）
 //! emit。引擎的「谁持有 sink、谁发事件」边界不因为插件而破例。
 
-use crate::agent::types::ChatRequest;
+use crate::agent::types::{ChatRequest, Message, Session, ToolStep};
 use async_trait::async_trait;
 use once_cell::sync::OnceCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-/// 这次请求是「哪一类调用」。
+/// 这次调用是「哪一类」。
 ///
-/// 同一个 `request.before` 会被三种调用触发：正常对话、压缩上下文、生成标题。
-/// 它们的入参形状相同（都是 `ChatRequest`），但语义差别很大：
+/// 同一个挂载点可能被多种调用触发（`request.before` 被正常对话 / 压缩 / 标题共用）：
 /// * 压缩请求的 `messages` 是**整段待压缩历史**，且末尾多了一条摘要指令；
 /// * 标题请求不带系统提示词（`systemPrompt` 恒为 `None`）、`tools` 为空；
 /// * 只有 `Chat` 的 `round` 是真实的对话轮次，另外两种是内部一次性调用。
 ///
-/// 不区分的话，插件没法写「只在真实对话时加某个头」这类判断。
-/// 默认 `Chat`：老调用点（以及单向的 `HookMeta { .. }` 字面量）不必改。
+/// `tool.*` / `session.before` / `response.after` 各只有一种语义，但仍然下发 `kind`，
+/// 这样「一份脚本多个入口」时可以直接用同一个判断分支。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HookKind {
     /// 正常对话请求（用户在聊天）
@@ -34,6 +33,10 @@ pub enum HookKind {
     Compress,
     /// 生成会话标题：极短输出、非流式
     Title,
+    /// 工具调用（`tool.before` / `tool.after`）
+    Tool,
+    /// 一轮对话开始前（`session.before`）
+    Session,
 }
 
 impl HookKind {
@@ -43,6 +46,8 @@ impl HookKind {
             HookKind::Chat => "chat",
             HookKind::Compress => "compress",
             HookKind::Title => "title",
+            HookKind::Tool => "tool",
+            HookKind::Session => "session",
         }
     }
 }
@@ -118,11 +123,20 @@ impl HookMeta {
     }
 }
 
+/// 一轮对话的只读事实（`session.before` 用）
+#[derive(Debug, Clone, Default)]
+pub struct SessionFacts {
+    /// 库里还没有任何消息 = 这是这个会话的第一轮
+    pub is_new: bool,
+    /// 前端传来的历史条数
+    pub message_count: usize,
+}
+
 /// 钩子执行结果
 ///
 /// ⚠️ 曾经有个 `messages_rewritten`，插件改过消息时要让调用方重跑一次协议清洗。
-/// `messages` 已从契约移除（见 `outcome.rs`），这个字段也随之不存在了 ——
-/// 插件现在能动的东西里只有 `systemPrompt`，不涉及工具协议。
+/// `messages` 已从 `request.before` 的契约移除（见 `outcome.rs`），这个字段也随之不存在了
+/// —— 消息级处理走专门的 `message.before`（只给最新一条）。
 #[derive(Debug, Clone, Default)]
 pub struct RequestHookOutcome {
     /// `Some(reason)` → 调用方**必须**放弃本次请求（并把 reason 如实给用户）
@@ -131,8 +145,45 @@ pub struct RequestHookOutcome {
 
 #[async_trait]
 pub trait HookHost: Send + Sync {
-    /// 请求发送前：允许改 `req`（额外头 / 系统提示词 / 消息副本），或整体拦截。
+    /// 请求发送前：允许改 `req`（额外头 / 系统提示词），或整体拦截。
+    ///
+    /// 返回值里的 `blocked` = `Some(原因)` 时调用方**放弃本次请求**。
     async fn before_request(&self, req: &mut ChatRequest, meta: &HookMeta) -> RequestHookOutcome;
+
+    /// 最新一条消息发出前：只处理**这一条**（体积有界），可改文本或拦截。
+    ///
+    /// 入参是**请求副本里的那一条**：改了不写库，界面与库里仍是原文。
+    /// 返回 `Some(原因)` = 拦截本次请求。
+    async fn before_message(
+        &self,
+        msg: &mut Message,
+        index: usize,
+        total: usize,
+        meta: &HookMeta,
+    ) -> Option<String>;
+
+    /// 工具执行前：可改 `step.input`（参数），或拦下这次调用。
+    ///
+    /// 返回 `Some(原因)` = 不执行该工具，原因原样回给模型。
+    async fn before_tool(&self, step: &mut ToolStep, meta: &HookMeta) -> Option<String>;
+
+    /// 工具执行后：可改 `result`（即将交给模型的那份文本）。
+    ///
+    /// 不返回拦截：工具已经跑完了，拦断只能变成一条假错误。
+    async fn after_tool(&self, step: &ToolStep, result: &mut String, meta: &HookMeta);
+
+    /// 模型回复完成后：可改本轮最终文本。
+    ///
+    /// 拦断无意义（回复已经产出并流给了用户），所以没有返回值。
+    async fn after_response(&self, message: &mut Message, meta: &HookMeta);
+
+    /// 一轮对话开始前：可拦截本次对话，或给本轮追加系统提示词（不写库）。
+    async fn before_session(
+        &self,
+        session: &mut Session,
+        facts: &SessionFacts,
+        meta: &HookMeta,
+    ) -> Option<String>;
 }
 
 /// 未接入插件时的空实现
@@ -142,6 +193,33 @@ pub struct NoopHookHost;
 impl HookHost for NoopHookHost {
     async fn before_request(&self, _req: &mut ChatRequest, _meta: &HookMeta) -> RequestHookOutcome {
         RequestHookOutcome::default()
+    }
+
+    async fn before_message(
+        &self,
+        _msg: &mut Message,
+        _index: usize,
+        _total: usize,
+        _meta: &HookMeta,
+    ) -> Option<String> {
+        None
+    }
+
+    async fn before_tool(&self, _step: &mut ToolStep, _meta: &HookMeta) -> Option<String> {
+        None
+    }
+
+    async fn after_tool(&self, _step: &ToolStep, _result: &mut String, _meta: &HookMeta) {}
+
+    async fn after_response(&self, _message: &mut Message, _meta: &HookMeta) {}
+
+    async fn before_session(
+        &self,
+        _session: &mut Session,
+        _facts: &SessionFacts,
+        _meta: &HookMeta,
+    ) -> Option<String> {
+        None
     }
 }
 

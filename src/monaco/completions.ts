@@ -44,10 +44,13 @@ export interface CompletionItemSpec {
    * 「成员」补全：**只在 `<qualifier>.` 之后列出**（如 `req.` 之后才提示 `sessionId`），
    * 且 `insertText` 只写裸名 —— 成员位置上前缀已经敲过了。
    *
+   * 可以是数组：同一个字段在多个入口的参数上都有（如 `sessionId` 在 `req.` / `msg.` /
+   * `call.` 上含义相同），列一份就够，不必每个参数名抄一遍。
+   *
    * 反过来，一旦光标落在 `<qualifier>.` 后面，不带 qualifier 的项也不再列出
    *（否则打完 `req.` 还会看到 `onRequest` / 补丁字段，纯噪音）。
    */
-  qualifier?: string
+  qualifier?: string | string[]
 }
 
 export interface CompletionRegistration {
@@ -84,6 +87,12 @@ function kindOf(kind: CompletionKind | undefined): MonacoNs.languages.Completion
   }
 }
 
+/** 一个补全项所属的全部「对象」名（无 qualifier = 顶层项） */
+function qualifiersOf(item: CompletionItemSpec): string[] | null {
+  if (!item.qualifier) return null
+  return Array.isArray(item.qualifier) ? item.qualifier : [item.qualifier]
+}
+
 /** 光标处在 `<name>.<word>` 的成员位置时返回 `name`（否则 null） */
 function memberAccessOf(text: string): string | null {
   const matched = /([A-Za-z_$][\w$]*)\s*\.\s*\w*$/.exec(text)
@@ -113,16 +122,18 @@ export function registerCompletions(registration: CompletionRegistration): void 
       const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1)
       const all = registration.items()
       // 只有「认得的对象」后面才收紧范围：`foo.` 不属于本表，照旧列出顶层项
-      const knownQualifiers = new Set(
-        all.map((item) => item.qualifier).filter((name): name is string => !!name),
-      )
+      const knownQualifiers = new Set<string>()
+      for (const item of all) {
+        for (const name of qualifiersOf(item) ?? []) knownQualifiers.add(name)
+      }
       const access = memberAccessOf(before)
       const accessing = access && knownQualifiers.has(access) ? access : null
 
       const suggestions: MonacoNs.languages.CompletionItem[] = []
       for (const item of all) {
         // 成员项只在它所属的对象后面出现；顶点项在成员位置不出现（否则纯噪音）
-        if (item.qualifier ? item.qualifier !== accessing : accessing !== null) continue
+        const owners = qualifiersOf(item)
+        if (owners ? !owners.includes(accessing ?? '') : accessing !== null) continue
         suggestions.push({
           label: item.label,
           kind: kindOf(item.kind),

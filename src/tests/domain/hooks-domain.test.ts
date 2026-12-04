@@ -6,6 +6,7 @@
  * 屏蔽词模板必须带 `onError: block`（否则用户按模板新建的就是个会静默失效的安全插件）。
  */
 import {
+  HOOK_ENTRIES,
   HOOK_ID_PATTERN,
   HOOK_REQUEST_BEFORE,
   HOOK_TEMPLATES,
@@ -49,9 +50,10 @@ describe('Hook 插件清单校验（与 Rust 同语义）', () => {
     }
   })
 
-  it('未知挂载点被拒（v1 只有 request.before）', () => {
+  it('未知挂载点被拒（白名单来自后端，未登记的一律不行）', () => {
+    // 前端这张表还会随 Rust 新增，但不论怎样「不在后端下发的列表里」就得拒
     expect(
-      validateHookManifest(manifestOf({ hooks: ['tool.before'] }), LIMITS, KNOWN),
+      validateHookManifest(manifestOf({ hooks: ['tool.during'] }), LIMITS, KNOWN),
     ).not.toBeNull()
     expect(
       validateHookManifest(manifestOf({ hooks: [HOOK_REQUEST_BEFORE] }), LIMITS, KNOWN),
@@ -62,9 +64,14 @@ describe('Hook 插件清单校验（与 Rust 同语义）', () => {
     expect(validateHookManifest(manifestOf({ hooks: [] }), LIMITS, KNOWN)).not.toBeNull()
     // 多选里混进一个未登记的点：整条不合法（不做「能跑几个跑几个」）
     expect(
-      validateHookManifest(manifestOf({ hooks: [HOOK_REQUEST_BEFORE, 'tool.before'] }), LIMITS, KNOWN),
+      validateHookManifest(manifestOf({ hooks: [HOOK_REQUEST_BEFORE, 'tool.during'] }), LIMITS, KNOWN),
     ).not.toBeNull()
-    // v1 只有一个可选点，重复登记保持幂等
+    // 全部登记点一起挂：合法（一个插件管请求头 + 工具审计的真实形状）
+    const allKnown = Object.entries(HOOK_ENTRIES).map(([hook, entry]) => ({ hook, entry }))
+    expect(
+      validateHookManifest(manifestOf({ hooks: allKnown.map((p) => p.hook) }), LIMITS, allKnown),
+    ).toBeNull()
+    // 重复登记保持幂等
     expect(
       validateHookManifest(manifestOf({ hooks: [HOOK_REQUEST_BEFORE, HOOK_REQUEST_BEFORE] }), LIMITS, KNOWN),
     ).toBeNull()
@@ -81,14 +88,30 @@ describe('Hook 插件清单校验（与 Rust 同语义）', () => {
 })
 
 describe('示例模板', () => {
-  it('每个模板都定义了 onRequest 且返回/拦截语义完整', () => {
-    expect(HOOK_TEMPLATES.length).toBeGreaterThanOrEqual(2)
+  /** 入口函数名（Rust `config::entry_function` 登记的那六个） */
+  const ENTRIES = ['onRequest', 'onMessage', 'onToolBefore', 'onToolAfter', 'onResponse', 'onSession']
+
+  it('每个模板都属于一个已登记的挂载点，且写了它对应的入口函数', () => {
+    expect(HOOK_TEMPLATES.length).toBeGreaterThanOrEqual(6)
     for (const template of HOOK_TEMPLATES) {
-      expect(template.script).toContain('function onRequest')
+      const entry = HOOK_ENTRIES[template.hook]
+      expect(entry, `模板「${template.title}」的挂载点未登记`).toBeTruthy()
+      expect(template.script).toContain(`function ${entry}`)
       expect(['continue', 'block']).toContain(template.onError)
       // 标题 / 描述必须是 i18n 键（中文即 key），不能是空串
       expect(template.title.length).toBeGreaterThan(0)
       expect(template.description.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('六个挂载点每个都有模板（插入即可跑，不用用户从空白开始）', () => {
+    const covered = new Set(HOOK_TEMPLATES.map((item) => item.hook))
+    for (const hook of Object.keys(HOOK_ENTRIES)) {
+      expect(covered.has(hook), `缺少 ${hook} 的模板`).toBe(true)
+    }
+    // 入口函数名都在模板里真实出现过（防止写了个不存在的函数名）
+    for (const item of HOOK_TEMPLATES) {
+      expect(ENTRIES).toContain(HOOK_ENTRIES[item.hook])
     }
   })
 
@@ -118,11 +141,19 @@ describe('示例模板', () => {
   /**
    * 契约硬约束：模板里一律不能出现 `req.messages` / `messages:` ——
    * 快照已不提供对话正文，照模板写出来的脚本会直接报错。
+   * （消息级处理走 `onMessage`，它只给最新一条。）
    */
   it('没有任何模板使用 messages（快照已不提供）', () => {
     for (const item of HOOK_TEMPLATES) {
       expect(item.script).not.toContain('req.messages')
       expect(item.script).not.toContain('messages:')
     }
+  })
+
+  it('脱敏模板走 message.before，且只碰最新一条（msg.message）', () => {
+    const mask = HOOK_TEMPLATES.find((item) => item.title === '敏感信息脱敏')
+    expect(mask?.hook).toBe('message.before')
+    expect(mask?.script).toContain('function onMessage')
+    expect(mask?.script).toContain('msg.message.text')
   })
 })

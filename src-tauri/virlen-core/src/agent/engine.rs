@@ -264,7 +264,8 @@ impl AgentEngine {
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let session_id = options.session_id.clone();
-        let session = options.session.clone();
+        // `mut`：`session.before` 钩子可以往系统提示词末尾追加一段（**只作用于本轮**）
+        let mut session = options.session.clone();
 
         // 0. **崩溃修复**（必须在写入新用户消息之前）：上一轮若崩在中途，库里会留下未定稿占位
         //    （`ui_data.pending`）与悬空 tool_calls；补出来的工具结果必须紧跟在它所属的
@@ -299,6 +300,35 @@ impl AgentEngine {
         if let Err(e) = self.repo.upsert_session(&session).await {
             eprintln!("[session_db] upsert session 失败: {}", e);
         }
+
+        // 0′. **session.before 插件钩子** —— 一轮对话真正开始前（GUI / CLI / 手机都经这里）。
+        //
+        // ⚠️ 必须在 upsert **之后**：插件追加的系统提示词只作用于本轮请求，不能写进库。
+        //    （`session` 是局部拷贝，改它不影响下一次发送，也不影响库里的那一行。）
+        // ⚠️ 也必须在写用户消息**之前**：拦在这里，库里不会留下“用户说了话但永远没回复”的记录。
+        let hook_provider = match &options.provider {
+            Some(conn) => crate::hooks::ProviderFacts::safe(conn),
+            None => crate::hooks::ProviderFacts::default(),
+        };
+        let session_facts = crate::hooks::SessionFacts {
+            // 没有历史 + 不是断点恢复 = 这个会话的第一轮
+            is_new: options.resume_from_snapshot.is_none() && options.messages.is_empty(),
+            message_count: options.messages.len(),
+        };
+        // meta 先算：下面要把 `session` 可变借出去，再读它的字段就晚了
+        let session_hook_meta = crate::hooks::HookMeta {
+            kind: crate::hooks::HookKind::Session,
+            provider: hook_provider.clone(),
+            ..crate::hooks::HookMeta::chat(&session_id, session.model_id.clone(), 0)
+        };
+        let session_blocked = crate::hooks::host()
+            .before_session(&mut session, &session_facts, &session_hook_meta)
+            .await;
+        if let Some(reason) = session_blocked {
+            return Err(reason);
+        }
+
+        // 0b. 落库用户消息（上一步的后半段）。
         //    断点恢复（resume）时**不重复整表回写**：此时 `options.messages` 是全量历史，
         //    而它们在这之前就由引擎增量直落过（assistant / tool 结果各自落库，见
         //    `execute_llm_round` / `execute_tool_steps`）。整表 upsert 一遍纯属浪费，
@@ -330,11 +360,7 @@ impl AgentEngine {
             None => (String::new(), String::new()),
         };
         // 下发给 hook 插件的供应商只读事实（地址 / 协议 / 名字 / 配置 id，**不含 apiKey**）。
-        // 在这里算一次：`ProviderFacts::safe` 是唯一的下发口，不会有人半路顺手带上密钥。
-        let hook_provider = match &options.provider {
-            Some(conn) => crate::hooks::ProviderFacts::safe(conn),
-            None => crate::hooks::ProviderFacts::default(),
-        };
+        // ⚠️ 它已经在上面（`session.before` 之前）算过一次：`ProviderFacts::safe` 是唯一的下发口。
 
         // 2. 解析可用工具列表
         let tool_defs: Vec<ToolDefinition> = if options.enable_tools {
@@ -381,6 +407,16 @@ impl AgentEngine {
 
         // 4. 断点恢复：直接跳到执行未完成的 tool steps
         if let Some(snapshot) = &options.resume_from_snapshot {
+            // 恢复时同样要跑 `tool.before` / `tool.after`：快照里的待办步骤与正常执行同一个收口点
+            let resume_hook_meta = crate::hooks::HookMeta {
+                kind: crate::hooks::HookKind::Tool,
+                provider: hook_provider.clone(),
+                ..crate::hooks::HookMeta::chat(
+                    &session_id,
+                    session.model_id.clone(),
+                    snapshot.round,
+                )
+            };
             let resumed = self
                 .resume_run(
                     snapshot,
@@ -391,6 +427,7 @@ impl AgentEngine {
                     options.security.clone(),
                     &current_messages,
                     options.max_tool_rounds,
+                    &resume_hook_meta,
                 )
                 .await;
             match resumed {
@@ -485,6 +522,7 @@ impl AgentEngine {
         security: Option<NativeToolSecurity>,
         current_messages: &[Message],
         max_tool_rounds: i64,
+        hook_meta: &crate::hooks::HookMeta,
     ) -> Option<(Vec<Message>, i64)> {
         let mut run = snapshot_to_run(snapshot, session_id);
         let (completed, tool_result_messages) = execute_tool_steps(
@@ -504,6 +542,7 @@ impl AgentEngine {
             self.host.as_ref(),
             self.settings.as_ref(),
             self.memory.as_ref(),
+            hook_meta,
         )
         .await;
 

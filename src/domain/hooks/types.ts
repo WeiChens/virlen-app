@@ -5,15 +5,41 @@
  * 这里换一个名字（哪怕只是 `timeout` vs `timeoutMs`）就会变成「配置存进去、引擎读不出来」的静默失效。
  */
 
-/** v1 唯一的挂载点（Rust `KNOWN_HOOKS`）。新增挂载点必须两边同时登记 */
+/** 全部挂载点（Rust `KNOWN_HOOKS`）。新增挂载点必须两边同时登记 */
+/** 请求发送前（对话 / 压缩 / 标题共用，靠 `kind` 区分） */
 export const HOOK_REQUEST_BEFORE = 'request.before'
+/** 发请求前，**只处理最新一条**消息 */
+export const HOOK_MESSAGE_BEFORE = 'message.before'
+/** 工具执行前（可改参数 / 拦下这次调用） */
+export const HOOK_TOOL_BEFORE = 'tool.before'
+/** 工具执行后（可改结果文本） */
+export const HOOK_TOOL_AFTER = 'tool.after'
+/** 模型回复完成后（可改最终文本） */
+export const HOOK_RESPONSE_AFTER = 'response.after'
+/** 一轮对话开始前（可拦截 / 追加本轮系统提示词） */
+export const HOOK_SESSION_BEFORE = 'session.before'
 
 /**
- * 同一个 `request.before` 会被三种调用触发，靠入参里的 `req.kind` 区分。
+ * 挂载点 → 脚本入口函数（与 Rust `config::entry_function` 逐字同形）。
  *
- * 不读 `kind` 的插件照常生效（向后兼容）；要写「只在真实对话时加头」这类判断时看它。
+ * ⚠️ 这只是一份方便前端做模板 / 文案的**只读**映射：真正的可选列表由 `cmd_hooks_list` 下发，
+ * 界面不靠它校验（否则新增挂载点必漏一边）。
  */
-export type HookKind = 'chat' | 'compress' | 'title'
+export const HOOK_ENTRIES: Record<string, string> = {
+  [HOOK_REQUEST_BEFORE]: 'onRequest',
+  [HOOK_MESSAGE_BEFORE]: 'onMessage',
+  [HOOK_TOOL_BEFORE]: 'onToolBefore',
+  [HOOK_TOOL_AFTER]: 'onToolAfter',
+  [HOOK_RESPONSE_AFTER]: 'onResponse',
+  [HOOK_SESSION_BEFORE]: 'onSession',
+}
+
+/**
+ * 这次调用是哪个场景（快照里的 `kind`）。
+ *
+ * `chat` / `compress` / `title` 只出现在 `request.before`；`tool` 与 `session` 是各自挂载点专用。
+ */
+export type HookKind = 'chat' | 'compress' | 'title' | 'tool' | 'session'
 
 /**
  * 下发给插件的**供应商只读事实**（与 Rust `hooks::ProviderFacts` 逐字同形）。
@@ -57,6 +83,40 @@ export interface RequestHookPatch {
   reason?: string
   headers?: Record<string, string>
   systemPrompt?: string
+}
+
+/** `message.before` 的返回值（见 Rust `outcome.rs::MessagePatch`） */
+export interface MessageHookPatch {
+  /** 拦截本次请求 */
+  block?: boolean | string
+  reason?: string
+  /** 替换**这一条**消息的文本 */
+  text?: string
+}
+
+/** `tool.before` / `tool.after` 的返回值（见 Rust `outcome.rs::ToolPatch`） */
+export interface ToolHookPatch {
+  /** 只有 `tool.before` 生效：拦下这次调用（工具不会执行） */
+  block?: boolean | string
+  reason?: string
+  /** `tool.before`：替换工具参数（必须是 JSON 对象） */
+  args?: Record<string, unknown>
+  /** `tool.after`：替换结果文本（结果过长被截断时忽略） */
+  result?: string
+}
+
+/** `response.after` 的返回值（见 Rust `outcome.rs::ResponsePatch`） */
+export interface ResponseHookPatch {
+  /** 替换本轮最终回复的文本 */
+  text?: string
+}
+
+/** `session.before` 的返回值（见 Rust `outcome.rs::SessionPatch`） */
+export interface SessionHookPatch {
+  block?: boolean | string
+  reason?: string
+  /** 追加到**本轮**系统提示词末尾（不写库） */
+  systemPromptAppend?: string
 }
 
 /** 一个插件（一份清单 + 一个脚本文件） */

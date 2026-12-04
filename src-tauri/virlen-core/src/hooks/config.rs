@@ -16,24 +16,52 @@ use serde::{Deserialize, Serialize};
 /// `app_settings` 里的键名
 pub const SETTINGS_KEY: &str = "hooks";
 
-/// v1 唯一的挂载点。新增挂载点必须在 [`KNOWN_HOOKS`] 里显式登记，
+/// 挂载点清单。新增挂载点必须在这里显式登记，
 /// 否则清单校验会拒绝（避免「写了个不存在的 hook 名，插件永远不生效」的静默失败）。
 pub const HOOK_REQUEST_BEFORE: &str = "request.before";
-pub const KNOWN_HOOKS: &[&str] = &[HOOK_REQUEST_BEFORE];
+/// 最新一条消息（只给一条，见 [`super::input::message_snapshot`]）
+pub const HOOK_MESSAGE_BEFORE: &str = "message.before";
+/// 工具执行前（可改参数 / 拦下这次调用）
+pub const HOOK_TOOL_BEFORE: &str = "tool.before";
+/// 工具执行后（可改结果 / 打标记）
+pub const HOOK_TOOL_AFTER: &str = "tool.after";
+/// 模型回复后（可改最终文本）
+pub const HOOK_RESPONSE_AFTER: &str = "response.after";
+/// 一轮对话开始前（可拦截 / 追加系统提示词）
+pub const HOOK_SESSION_BEFORE: &str = "session.before";
 
-/// `request.before` 的脚本入口函数名。
+pub const KNOWN_HOOKS: &[&str] = &[
+    HOOK_REQUEST_BEFORE,
+    HOOK_MESSAGE_BEFORE,
+    HOOK_TOOL_BEFORE,
+    HOOK_TOOL_AFTER,
+    HOOK_RESPONSE_AFTER,
+    HOOK_SESSION_BEFORE,
+];
+
+/// 各挂载点的脚本入口函数名。
 ///
 /// ⚠️ 挂载点与入口函数是**成对**的契约：新增挂载点要同时改 [`KNOWN_HOOKS`] 与 [`entry_function`]，
 /// 否则脚本里写的函数名和引擎调的名字对不上 —— 表现为「插件配置好好的，一次也不跑」。
 pub const ENTRY_ON_REQUEST: &str = "onRequest";
+pub const ENTRY_ON_MESSAGE: &str = "onMessage";
+pub const ENTRY_ON_TOOL_BEFORE: &str = "onToolBefore";
+pub const ENTRY_ON_TOOL_AFTER: &str = "onToolAfter";
+pub const ENTRY_ON_RESPONSE: &str = "onResponse";
+pub const ENTRY_ON_SESSION: &str = "onSession";
 
 /// 挂载点 → 脚本入口函数名（未登记的点返回 `None`）。
 ///
-/// 同一份脚本可以定义多个入口（`onRequest` / 将来的 `onToolBefore`），插件在清单里勾了哪个点，
+/// 同一份脚本可以定义多个入口（`onRequest` / `onToolBefore` …），插件在清单里勾了哪个点，
 /// 引擎就只调该点对应的那个函数；勾了但没定义入口 = 该点不生效（不是错误，允许先写一半）。
 pub fn entry_function(hook: &str) -> Option<&'static str> {
     match hook {
         HOOK_REQUEST_BEFORE => Some(ENTRY_ON_REQUEST),
+        HOOK_MESSAGE_BEFORE => Some(ENTRY_ON_MESSAGE),
+        HOOK_TOOL_BEFORE => Some(ENTRY_ON_TOOL_BEFORE),
+        HOOK_TOOL_AFTER => Some(ENTRY_ON_TOOL_AFTER),
+        HOOK_RESPONSE_AFTER => Some(ENTRY_ON_RESPONSE),
+        HOOK_SESSION_BEFORE => Some(ENTRY_ON_SESSION),
         _ => None,
     }
 }
@@ -216,10 +244,10 @@ mod tests {
     #[test]
     fn unknown_hook_point_is_rejected() {
         let mut m = manifest("x");
-        m.hooks = vec!["tool.before".to_string()];
-        assert!(m.validate().is_err(), "v1 未登记的挂载点必须拒绝");
+        m.hooks = vec!["tool.during".to_string()];
+        assert!(m.validate().is_err(), "未登记的挂载点必须拒绝");
         // 多挂载点里混进一个未登记的点，整条清单仍然不合法（不做「能跑几个跑几个」）
-        m.hooks = vec![HOOK_REQUEST_BEFORE.to_string(), "tool.before".to_string()];
+        m.hooks = vec![HOOK_REQUEST_BEFORE.to_string(), "tool.during".to_string()];
         assert!(m.validate().is_err());
     }
 
@@ -227,7 +255,10 @@ mod tests {
     #[test]
     fn multiple_hooks_are_accepted() {
         let mut m = manifest("x");
-        // v1 只有一个可选点，重复登记也必须稳定（registry 用 contains 判定，不受重复影响）
+        // 全部登记点一起挂也必须合法（这是「一个插件管请求头 + 工具审计」的真实形状）
+        m.hooks = KNOWN_HOOKS.iter().map(|h| h.to_string()).collect();
+        assert!(m.validate().is_ok());
+        // 重复登记同样稳定（registry 用 contains 判定，不受重复影响）
         m.hooks = vec![HOOK_REQUEST_BEFORE.to_string(), HOOK_REQUEST_BEFORE.to_string()];
         assert!(m.validate().is_ok());
         assert_eq!(m.script_file(), "x.js");
@@ -240,14 +271,19 @@ mod tests {
         assert!(m.validate().is_err(), "没有挂载点的插件永远不生效，必须在保存那一刻就拦住");
     }
 
-    /// 每个登记的挂载点都必须有入口函数（漏登记 = 插件静默不生效）
+    /// 每个登记的挂载点都必须有入口函数（漏登记 = 插件静默不生效），且**函数名不能重复**
+    /// （同一个函数名挂在两个点上，插件就分不出自己被谁调用了）
     #[test]
-    fn every_known_hook_has_an_entry_function() {
+    fn every_known_hook_has_a_distinct_entry_function() {
+        let mut seen = std::collections::HashSet::new();
         for hook in KNOWN_HOOKS {
-            assert!(entry_function(hook).is_some(), "挂载点 {hook} 缺少入口函数");
+            let entry = entry_function(hook);
+            assert!(entry.is_some(), "挂载点 {hook} 缺少入口函数");
+            assert!(seen.insert(entry.unwrap()), "入口函数名重复: {entry:?}");
         }
         assert_eq!(entry_function(HOOK_REQUEST_BEFORE), Some(ENTRY_ON_REQUEST));
-        assert_eq!(entry_function("tool.before"), None);
+        assert_eq!(entry_function(HOOK_TOOL_BEFORE), Some(ENTRY_ON_TOOL_BEFORE));
+        assert_eq!(entry_function("tool.during"), None);
     }
 
     #[test]

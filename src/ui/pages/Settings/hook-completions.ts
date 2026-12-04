@@ -7,88 +7,191 @@
  *  ③ 补全项与运行时**真源**一致：返回值契约见 Rust `hooks/outcome.rs`，快照字段见 `hooks/input.rs`。
  *     这三处老死不相往来，改一边忘了另一边，用户就会照着补全写出一条「引擎根本不认」的脚本。
  *
+ * ⚠️ 一个脚本可以同时实现多个挂载点的入口（`onRequest` / `onMessage` / …）。表里是**并集**：
+ * 成员按参数名分组（`req.` / `msg.` / `call.` / `res.` / `sess.`），所以打出 `msg.` 只会看到
+ * `message.before` 的入参，不会混进别的点的字段。同一个字段在多个入口上同名同义时，
+ * 用一个 `qualifier` 数组列一次（见 `@/monaco/completions`）。
+ *
  * 文案走 `t()`，且**现算**（`items` 是函数）：语言切换后不必重新注册 provider。
  */
 import { registerCompletions, type CompletionItemSpec } from '@/monaco/completions'
 import { t } from '@/ui/i18n'
 
 /** 注册身份（全局唯一，重复注册会被忽略） */
-const COMPLETION_ID = 'hook.request.before'
+const COMPLETION_ID = 'hook.script'
 
 /** 脚本语言的 Monaco id（`.js` 插件脚本） */
 export const HOOK_SCRIPT_LANGUAGE = 'javascript'
 
-/** 补全项：入口函数 + 返回值字段 + `req` 快照成员 */
+/** 五个入口函数共用的事实字段（参数名不同、语义相同，故一个 qualifier 数组列一次） */
+const ALL_PARAMS = ['req', 'msg', 'call', 'res', 'sess']
+
+/** 补全项：入口函数 + 返回值字段 + 各入口的参数快照成员 */
 export function hookScriptCompletions(): CompletionItemSpec[] {
   return [
+    // ── 入口函数（挂载点 → 函数名，由 Rust `config::entry_function` 登记） ──
     {
       label: 'onRequest',
       kind: 'function',
-      detail: t('入口函数：(req) => 补丁 | null'),
-      documentation: t(
-        'request.before 的入口函数。每次模型请求发出前调用一次；返回 null（或不返回）表示这次请求一个字都不改。一个脚本可同时实现多个挂载点的入口，各点互不影响。',
-      ),
+      detail: t('request.before → (req) => 补丁 | null'),
       insertText: "function onRequest(req) {\n\t${1:return null}\n}",
       snippet: true,
-    },
-    {
-      label: 'headers',
-      kind: 'property',
-      detail: '{ [name]: value }',
       documentation: t(
-        '合并进本次请求的请求头。鉴权 / 内容协商类头（Authorization、Content-Type 等）会被引擎拒绝，值必须是字符串。',
+        'request.before 的入口：每次模型请求发出前调用一次（对话 / 压缩上下文 / 生成标题三种场景共用，靠 req.kind 区分）。返回 null 表示这次请求一个字都不改。',
       ),
-      insertText: "headers: {\n\t\t'${1:X-Name}': '${2:value}',\n\t},",
-      snippet: true,
     },
     {
-      label: 'provider',
-      kind: 'property',
-      qualifier: 'req',
-      detail: '{ providerType, baseUrl, name, providerId }',
+      label: 'onMessage',
+      kind: 'function',
+      detail: t('message.before → (msg) => 补丁 | null'),
+      insertText: "function onMessage(msg) {\n\t${1:return null}\n}",
+      snippet: true,
       documentation: t(
-        '本次请求的供应商信息（只读事实）。providerType 是接口协议（openai / anthropic / responses / gemini），baseUrl 是 API 地址，name 是供应商名称，providerId 是配置 id。⚠️ 不包含 apiKey。未提供时各项为空串。',
+        'message.before 的入口：只拿到**最新一条**消息（msg.message），可以改它的文本或拦下这次请求。整份历史不会提供 —— 那是体积与语义都不该走的路。',
       ),
-      insertText: 'provider',
     },
     {
-      label: 'systemPrompt',
-      kind: 'property',
-      detail: 'string',
-      documentation: t('替换本次请求的系统提示词。只影响这次请求，不写入会话历史。'),
-      insertText: "systemPrompt: '${1:新的系统提示词}',",
+      label: 'onToolBefore',
+      kind: 'function',
+      detail: t('tool.before → (call) => 补丁 | null'),
+      insertText: "function onToolBefore(call) {\n\t${1:return null}\n}",
       snippet: true,
+      documentation: t(
+        'tool.before 的入口：工具执行前调用。可以改工具参数（call.tool.args）或拦下这次调用（返回 block）—— 拦下后工具根本不会执行。',
+      ),
     },
+    {
+      label: 'onToolAfter',
+      kind: 'function',
+      detail: t('tool.after → (call) => 补丁 | null'),
+      insertText: "function onToolAfter(call) {\n\t${1:return null}\n}",
+      snippet: true,
+      documentation: t(
+        'tool.after 的入口：工具执行后调用，可以改写结果文本（返回 result）。结果超过 32K 字时只给你开头，此时改写会被忽略（避免拿半截替换真结果）。',
+      ),
+    },
+    {
+      label: 'onResponse',
+      kind: 'function',
+      detail: t('response.after → (res) => 补丁 | null'),
+      insertText: "function onResponse(res) {\n\t${1:return null}\n}",
+      snippet: true,
+      documentation: t(
+        'response.after 的入口：本轮模型回复完成后调用，可以改写最终文本（返回 text）。这个点没有拦截语义 —— 回复已经产出，拦断只能变成一条假错误。',
+      ),
+    },
+    {
+      label: 'onSession',
+      kind: 'function',
+      detail: t('session.before → (sess) => 补丁 | null'),
+      insertText: "function onSession(sess) {\n\t${1:return null}\n}",
+      snippet: true,
+      documentation: t(
+        'session.before 的入口：一轮对话开始前调用。可以拦下本次对话，或给本轮追加系统提示词（systemPromptAppend，不写入会话历史）。',
+      ),
+    },
+
+    // ── 返回值补丁字段（顶层） ──
     {
       label: 'block',
       kind: 'property',
       detail: 'true',
-      documentation: t(
-        '拦截这次请求：请求不会发出。reason 会原样显示给用户；也能直接写 block: "原因"。',
-      ),
       insertText: "block: true,\n\t\treason: '${1:命中屏蔽词}',",
       snippet: true,
+      documentation: t(
+        '拦截：request.before / message.before / tool.before / session.before 有效（也能直接写 block: "原因"）。response.after 与 tool.after 没有拦截语义，写了不生效。',
+      ),
     },
     {
       label: 'reason',
       kind: 'property',
       detail: 'string',
-      documentation: t('仅与 block: true 搭配。省略时用默认文案「插件拦截了本次请求」。'),
       insertText: "reason: '${1:拦截原因}',",
       snippet: true,
+      documentation: t('仅与 block 搭配。省略时用默认文案「插件拦截了本次请求」。'),
     },
+    {
+      label: 'headers',
+      kind: 'property',
+      detail: '{ [name]: value }',
+      insertText: "headers: {\n\t\t'${1:X-Name}': '${2:value}',\n\t},",
+      snippet: true,
+      documentation: t(
+        '仅 request.before：合并进本次请求的请求头。鉴权 / 内容协商类头（Authorization、Content-Type 等）会被引擎拒绝，值必须是字符串。',
+      ),
+    },
+    {
+      label: 'systemPrompt',
+      kind: 'property',
+      detail: 'string',
+      insertText: "systemPrompt: '${1:新的系统提示词}',",
+      snippet: true,
+      documentation: t('仅 request.before：替换本次请求的系统提示词。只影响这次请求，不写入会话历史。'),
+    },
+    {
+      label: 'systemPromptAppend',
+      kind: 'property',
+      detail: 'string',
+      insertText: "systemPromptAppend: '${1:【约定】…}',",
+      snippet: true,
+      documentation: t(
+        '仅 session.before：追加到本轮系统提示词末尾（不覆盖原文，也不写入会话历史）。多个插件各自追加的段会按顺序拼接。',
+      ),
+    },
+    {
+      label: 'text',
+      kind: 'property',
+      detail: 'string',
+      insertText: "text: '${1:改写后的文本}',",
+      snippet: true,
+      documentation: t(
+        'message.before：替换这一条消息的文本；response.after：替换本轮最终回复。只改发给模型 / 落库的那一份，不会回写会话历史。',
+      ),
+    },
+    {
+      label: 'args',
+      kind: 'property',
+      detail: '{ …工具参数 }',
+      insertText: 'args: {\n\t\t\t...call.tool.args,\n\t\t\t${1:key}: ${2:value},\n\t\t},',
+      snippet: true,
+      documentation: t(
+        '仅 tool.before：替换工具参数。必须是 JSON 对象（与工具 schema 的 parameters 同形），其它类型会被忽略。',
+      ),
+    },
+    {
+      label: 'result',
+      kind: 'property',
+      detail: 'string',
+      insertText: "result: '${1:改写后的工具结果}',",
+      snippet: true,
+      documentation: t('仅 tool.after：替换工具结果文本。结果被截断（truncated = true）时忽略。'),
+    },
+
+    // ── 所有入口共有的只读事实 ──
     {
       label: 'hook',
       kind: 'property',
-      qualifier: 'req',
+      qualifier: ALL_PARAMS,
       detail: 'string',
-      documentation: t('挂载点名（v1 只有 request.before）。'),
+      documentation: t(
+        '挂载点名：request.before / message.before / tool.before / tool.after / response.after / session.before。',
+      ),
       insertText: 'hook',
+    },
+    {
+      label: 'kind',
+      kind: 'property',
+      qualifier: ALL_PARAMS,
+      detail: "'chat' | 'compress' | 'title' | 'tool' | 'session'",
+      documentation: t(
+        '调用场景。request.before 的三种（chat / compress / title）共用同一个入口函数，不区分就写不出「只在真实对话时加头」这类判断；tool 与 session 是各自挂载点专用。',
+      ),
+      insertText: 'kind',
     },
     {
       label: 'sessionId',
       kind: 'property',
-      qualifier: 'req',
+      qualifier: ALL_PARAMS,
       detail: 'string',
       documentation: t('会话 id。'),
       insertText: 'sessionId',
@@ -96,35 +199,39 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'model',
       kind: 'property',
-      qualifier: 'req',
+      qualifier: ALL_PARAMS,
       detail: 'string',
-      documentation: t('本次请求使用的模型名。'),
+      documentation: t('本次使用的模型名。'),
       insertText: 'model',
     },
     {
       label: 'round',
       kind: 'property',
-      qualifier: 'req',
+      qualifier: ALL_PARAMS,
       detail: 'number',
-      documentation: t('本轮会话的轮次序号。'),
+      documentation: t(
+        '轮次序号。只有 request.before 的 chat 场景是真实对话轮次；压缩 / 标题是内部一次性调用，session.before 恒为 0。',
+      ),
       insertText: 'round',
     },
     {
-      label: 'kind',
+      label: 'provider',
       kind: 'property',
-      qualifier: 'req',
-      detail: "'chat' | 'compress' | 'title'",
+      qualifier: ALL_PARAMS,
+      detail: '{ providerType, baseUrl, name, providerId }',
       documentation: t(
-        '本次调用的场景：chat = 正常对话，compress = 压缩上下文，title = 生成会话标题。同一个 onRequest 会被这三种场景共用，不区分时很难写出「只在真实对话时加头」这类判断。不读它也能正常工作。',
+        '供应商只读事实。providerType 是接口协议（openai / anthropic / responses / gemini），baseUrl 是 API 地址，name 是供应商名称，providerId 是配置 id。⚠️ 不包含 apiKey。未提供时各项为空串。',
       ),
-      insertText: 'kind',
+      insertText: 'provider',
     },
+
+    // ── request.before（req） ──
     {
       label: 'systemPrompt',
       kind: 'property',
       qualifier: 'req',
       detail: 'string | null',
-      documentation: t('当前系统提示词；本次请求没有系统提示词时为 null。'),
+      documentation: t('当前系统提示词；本次请求没有系统提示词时为 null（title 场景恒为 null）。'),
       insertText: 'systemPrompt',
     },
     {
@@ -132,19 +239,15 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       kind: 'property',
       qualifier: 'req',
       detail: '{ [name]: string }',
-      documentation: t(
-        '已经注入的额外请求头。多个插件串联时，后面的插件能看到前面加的头。',
-      ),
+      documentation: t('已经注入的额外请求头。多个插件串联时，后面的插件能看到前面加的头。'),
       insertText: 'headers',
     },
     {
       label: 'messageCount',
       kind: 'property',
-      qualifier: 'req',
+      qualifier: ['req', 'msg', 'sess'],
       detail: 'number',
-      documentation: t(
-        '本次请求的消息条数（只有条数，没有正文）。需要按对话长度做判断时用它；对话正文不提供给本挂载点。',
-      ),
+      documentation: t('消息条数（只有条数，没有正文）。需要按对话长度做判断时用它。'),
       insertText: 'messageCount',
     },
     {
@@ -155,6 +258,184 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       documentation: t('本次请求可用的工具名（只有名字，插件不能改工具 schema）。'),
       insertText: 'tools',
     },
+
+    // ── message.before（msg） ──
+    {
+      label: 'message',
+      kind: 'property',
+      qualifier: 'msg',
+      detail: '{ id, role, index, text, toolCallId }',
+      documentation: t('最新那一条消息本身。整份历史不会提供，这里只有这一条。'),
+      insertText: 'message',
+    },
+    {
+      label: 'id',
+      kind: 'property',
+      qualifier: 'message',
+      detail: 'string',
+      documentation: t('消息 id。'),
+      insertText: 'id',
+    },
+    {
+      label: 'role',
+      kind: 'property',
+      qualifier: 'message',
+      detail: "'user' | 'tool' | …",
+      documentation: t('消息角色。工具循环里最新一条通常是 tool（工具结果）。'),
+      insertText: 'role',
+    },
+    {
+      label: 'index',
+      kind: 'property',
+      qualifier: 'message',
+      detail: 'number',
+      documentation: t('这条消息在本次请求里的下标（0 基）。'),
+      insertText: 'index',
+    },
+    {
+      label: 'text',
+      kind: 'property',
+      qualifier: 'message',
+      detail: 'string',
+      documentation: t('这条消息的纯文本内容（含图片的块数组不会触发本挂载点）。'),
+      insertText: 'text',
+    },
+    {
+      label: 'toolCallId',
+      kind: 'property',
+      qualifier: 'message',
+      detail: 'string | null',
+      documentation: t('工具结果消息所属的 tool_call id；其它角色为 null。'),
+      insertText: 'toolCallId',
+    },
+
+    // ── tool.before / tool.after（call） ──
+    {
+      label: 'tool',
+      kind: 'property',
+      qualifier: 'call',
+      detail: '{ name, callId, args, result, … }',
+      documentation: t('被调用的工具：名字、调用 id、参数（tool.after 还带结果）。'),
+      insertText: 'tool',
+    },
+    {
+      label: 'name',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'string',
+      documentation: t('工具名（如 read_file / execute_command）。'),
+      insertText: 'name',
+    },
+    {
+      label: 'callId',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'string',
+      documentation: t('本次工具调用的 id。'),
+      insertText: 'callId',
+    },
+    {
+      label: 'args',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'object | null',
+      documentation: t(
+        '工具参数（与工具 schema 同形）。参数体积过大时 args 为 null、argsOmitted 为 true。',
+      ),
+      insertText: 'args',
+    },
+    {
+      label: 'argsOmitted',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'boolean',
+      documentation: t('参数过大（如 write_file 的正文）时为 true，此时 args 为 null。'),
+      insertText: 'argsOmitted',
+    },
+    {
+      label: 'result',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'string',
+      documentation: t('工具结果文本（仅 tool.after）。'),
+      insertText: 'result',
+    },
+    {
+      label: 'resultChars',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'number',
+      documentation: t('结果的真实字符数（truncated 为 true 时它比 result 长）。'),
+      insertText: 'resultChars',
+    },
+    {
+      label: 'truncated',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'boolean',
+      documentation: t('结果过长、只给了开头时为 true。此时改写结果会被忽略。'),
+      insertText: 'truncated',
+    },
+    {
+      label: 'isError',
+      kind: 'property',
+      qualifier: 'tool',
+      detail: 'boolean',
+      documentation: t('这次工具调用是否失败（仅 tool.after）。'),
+      insertText: 'isError',
+    },
+
+    // ── response.after（res） ──
+    {
+      label: 'response',
+      kind: 'property',
+      qualifier: 'res',
+      detail: '{ text, toolCallCount, usage }',
+      documentation: t('本轮模型回复。'),
+      insertText: 'response',
+    },
+    {
+      label: 'toolCallCount',
+      kind: 'property',
+      qualifier: 'response',
+      detail: 'number',
+      documentation: t('本轮发了多少个工具调用（0 = 纯文本回答）。'),
+      insertText: 'toolCallCount',
+    },
+    {
+      label: 'usage',
+      kind: 'property',
+      qualifier: 'response',
+      detail: '{ promptTokens, completionTokens, totalTokens } | null',
+      documentation: t('本轮 token 用量（provider 回报时才有）。'),
+      insertText: 'usage',
+    },
+
+    // ── session.before（sess） ──
+    {
+      label: 'title',
+      kind: 'property',
+      qualifier: 'sess',
+      detail: 'string',
+      documentation: t('会话标题（可能为空串，标题通常是异步生成的）。'),
+      insertText: 'title',
+    },
+    {
+      label: 'isNewSession',
+      kind: 'property',
+      qualifier: 'sess',
+      detail: 'boolean',
+      documentation: t('这个会话还没有任何消息（第一轮）。常用于「只在新会话注入初始上下文」。'),
+      insertText: 'isNewSession',
+    },
+    {
+      label: 'systemPrompt',
+      kind: 'property',
+      qualifier: 'sess',
+      detail: 'string',
+      documentation: t('会话当前的系统提示词（追加用 systemPromptAppend，别整体替换）。'),
+      insertText: 'systemPrompt',
+    },
   ]
 }
 
@@ -162,7 +443,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
 registerCompletions({
   id: COMPLETION_ID,
   language: HOOK_SCRIPT_LANGUAGE,
-  // `.` 触发成员补全（打完 req. 立刻弹）；其余靠 Ctrl+Space
+  // `.` 触发成员补全（打完 req. / msg. 立刻弹）；其余靠 Ctrl+Space
   triggerCharacters: ['.'],
   items: hookScriptCompletions,
 })

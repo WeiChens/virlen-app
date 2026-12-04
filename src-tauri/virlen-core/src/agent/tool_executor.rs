@@ -66,6 +66,8 @@ pub async fn execute_tool_steps(
     settings: &dyn crate::session_db::SettingsRepo,
     // 长期记忆仓储（`memories` 表）：`memory_search` / `memory_recall` / `memory_write` 直读它
     memory: &dyn crate::session_db::MemoryRepo,
+    // hook 上下文：`tool.before` / `tool.after` 需要会话 id / 轮次 / 供应商事实
+    hook_meta: &crate::hooks::HookMeta,
 ) -> (bool, Vec<Message>) {
     let session_id = run.session_id.clone();
     let trace_id = crate::telemetry::get_session_trace(&session_id);
@@ -107,6 +109,7 @@ pub async fn execute_tool_steps(
                 host,
                 settings,
                 memory,
+                hook_meta,
             )
             .await;
         }
@@ -347,12 +350,56 @@ fn notify_step_start(step: &ToolStep, sink: &dyn EventSink, session_id: &str) {
     );
 }
 
-/// 执行单个 tool step，返回结果字符串或特殊标记 "__SHELVED__"
+/// 执行单个 tool step（**带 hook**）：返回结果字符串或特殊标记 `__SHELVED__`。
+///
+/// 实际执行在 [`execute_step_core`]；这里只包两层壳，因为「钩子必须在所有 return 之前 / 之后
+/// 各撞一次」—— 而 core 里有 MCP / 原生 / fail-closed 三条返回路径（还有交互挂起），
+/// 在每个 return 前面各插一段是必漏的写法。
+#[allow(clippy::too_many_arguments)]
+async fn execute_single_step(
+    session_id: &str,
+    step: &mut ToolStep,
+    cancel: &CancellationToken,
+    sink: &dyn EventSink,
+    bridge: &AgentBridgeState,
+    skills: Option<Vec<String>>,
+    security: Option<NativeToolSecurity>,
+    repo: &dyn SessionRepo,
+    host: &dyn HostEnv,
+    settings: &dyn crate::session_db::SettingsRepo,
+    memory: &dyn crate::session_db::MemoryRepo,
+    hook_meta: &crate::hooks::HookMeta,
+) -> String {
+    // ── tool.before ──
+    // 放在 StormBreaker **之前**：被插件拦下的调用不该计入「重复调用」的统计，
+    // 否则一个被拦三次的工具会被当成死循环。
+    if let Some(reason) = crate::hooks::host().before_tool(step, hook_meta).await {
+        step.status = ToolStepStatus::Failed;
+        step.error = Some(reason.clone());
+        return format!("error: {reason}");
+    }
+
+    let mut result = execute_step_core(
+        session_id, step, cancel, sink, bridge, skills, security, repo, host, settings, memory,
+    )
+    .await;
+
+    // ── tool.after ──
+    // `__SHELVED__` 是「暂停」标记（工具根本没执行完），不能当结果改写。
+    if result != "__SHELVED__" {
+        crate::hooks::host()
+            .after_tool(step, &mut result, hook_meta)
+            .await;
+    }
+    result
+}
+
+/// 真正的工具执行逻辑（不含 hook）
 /// 工具**全部**原生 Rust 执行（`is_native_tool` 已是全集 —— 没有桥接工具）。
 ///
 /// `#[allow(too_many_arguments)]`：同上，参数为装配链上的独立依赖，收结构体无收益。
 #[allow(clippy::too_many_arguments)]
-async fn execute_single_step(
+async fn execute_step_core(
     session_id: &str,
     step: &mut ToolStep,
     cancel: &CancellationToken,

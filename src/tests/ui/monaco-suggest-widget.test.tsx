@@ -141,7 +141,10 @@ it('在 req. 之后触发补全，面板里出现 req 的成员', async () => {
   const labels = rows()
   expect(document.querySelector('.suggest-widget')).not.toBeNull()
   expect(labels.join(' | ')).toContain('sessionId')
-  expect(labels.join(' | ')).toContain('messages')
+  expect(labels.join(' | ')).toContain('messageCount')
+  // ⚠️ `messages` 已不在契约内（快照只给条数，见 hooks/input.rs）：补全绝不能建议用户
+  //    写一个引擎会忽略、而且体积随上下文膨胀的字段。
+  expect(labels.some((label) => label.startsWith('messages'))).toBe(false)
   // 成员位置不该再出现顶层补丁字段（那会插出一条错的属性访问）
   expect(labels.some((label) => label.startsWith('onRequest'))).toBe(false)
 }, 60_000)

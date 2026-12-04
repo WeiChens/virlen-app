@@ -15,10 +15,10 @@
 | 插件放哪 | `virlen-core/src/hooks/`（GUI / CLI 共用；引擎在 `agent/llm_round.rs` 单点调用） |
 | 清单存哪 | `app_settings.hooks`（`HookManifest[]`） |
 | 脚本文件 | 固定 `<data_dir>/hooks/<id>.js`（文件名只由 id 推导；`entry` 字段已移除） |
-| 挂载点 | `hooks[]` 数组：一个插件可挂多个点；v1 登记 `request.before` → `onRequest(req)`（工具 / 会话级见 §7 待办） |
+| 挂载点 | `hooks[]` 数组：一个插件可挂多个点；已登记六个（`request.before` / `message.before` / `tool.before` / `tool.after` / `response.after` / `session.before`），点 → 入口函数见 §4.3 |
 | 执行模型 | 每次求值**新建 runtime**（内存 48 MB / 栈 1 MB / 超时由清单定 10–2000 ms / 零 host 函数），整条链在 `spawn_blocking` 里跑 |
 | 失败语义 | 每个插件声明 `onError: continue \| block`，默认 `continue`；安全型插件必须用 `block` |
-| 状态 | **P1–P3 已落地**（引擎接线 + 六个模块 + 设置页）；试跑面板已移除；事件 / 工具级挂载点未做 |
+| 状态 | **P1–P4 已落地**（引擎接线 + 六个模块 + 设置页 + 六个挂载点）；`hook_blocked` 事件与 bytecode 缓存未做（见 §7） |
 
 ---
 
@@ -26,19 +26,22 @@
 
 ### 1.1 v1 做
 
-1. `request.before`：注入/覆盖额外请求头（保留头除外）、替换系统提示词、替换消息副本（脱敏）、整体拦截。
-2. 清单校验：id 即文件名（挡路径穿越）、`hooks` 数组至少一项且每项都有登记的入口函数、超时上下界。
-3. 安全沙盒：零 host 能力、资源上限、输出上限 256 KB、死循环可中断。
-4. 出错策略三分：`continue`（放行）/ `block`（阻断），逐插件可配。
-5. 观测：`hook.run`（id / status / duration_ms）、`hook.blocked`、`hook.load.fail`、`hook.header.rejected` 埋点。
-6. CLI 同源：hook 收口在 core 的 `llm_round` 里，`virlen-cli` 自动获得同一行为。
+1. `request.before`：注入/覆盖额外请求头（保留头除外）、替换系统提示词、整体拦截。
+2. `message.before`：**只处理最新一条**消息（脱敏 / 改写 / 拦截）。
+3. `tool.before` / `tool.after`：工具参数可改可拦；工具结果可改写（超长时只读不写）。
+4. `response.after`：本轮最终回复可改写（无拦截语义）。
+5. `session.before`：一轮对话开始前拦截，或给本轮追加系统提示词。
+6. 清单校验：id 即文件名（挡路径穿越）、`hooks` 数组至少一项且每项都有登记的入口函数、超时上下界。
+7. 安全沙盒：零 host 能力、资源上限、输出上限 256 KB、死循环可中断。
+8. 出错策略三分：`continue`（放行）/ `block`（阻断），逐插件可配（无拦截语义的点自动忽略 `block`）。
+9. 观测：`hook.run`（id / hook / status / duration_ms）、`hook.blocked`、`hook.load.fail`、`hook.header.rejected` 埋点。
+10. CLI 同源：hook 收口在 core（`llm_round` / `tool_executor` / `engine::send_message`），`virlen-cli` 自动获得同一行为。
 
 ### 1.2 v1 不做
 
 | 不做 | 原因 |
 |---|---|
 | `hook_blocked` 新事件 | `AgentEventType` 是四方共享契约（铁律 2），单边新增 = 静默失效；v1 用既有错误通道把原因带给用户（P3′） |
-| 工具级挂载点（`tool.before` / `tool.after`） | P4，收口点已确定为 `tool_executor::execute_single_step` |
 | 插件市场 / 在线安装 / 签名 | 牵扯权限模型与更新链路，v1 只支持用户在本机手写脚本 |
 | 插件自定义 host 函数（fs / 网络 / 时间） | 一旦开放就再无「插件不是能力来源」这条边界，需要时单独设计能力声明 + 审批 |
 | 依赖树 / 第三方 npm 包 | 没有模块加载器（`typeof require === 'undefined'`），插件必须自包含；这也让「装个插件 = 输一次 npm install」的供应链风险不存在 |
@@ -65,33 +68,41 @@ virlen-core/src/hooks/
 ├── mod.rs        出口 + 三条不变量
 ├── config.rs     HookManifest（`hooks[]` 清单）+ 校验 + 入口函数登记（点 → 函数名）
 ├── runtime.rs    受限求值核心（rquickjs；限内存/栈/超时/输出；零 host）
-├── input.rs      ChatRequest → 快照 JSON（内联 base64 图片瘦身为 data:<omitted>）
-├── outcome.rs    返回值 → RequestPatch（block / headers / systemPrompt）
-├── registry.rs   加载链 + 脚本文件读写（hooks_dir / script_path / read·write_script_file / save_manifests）
+├── input.rs      六个挂载点的快照构造（各自只给必要字段，体积有界）
+├── outcome.rs    返回值 → 各挂载点的补丁（`HookPatch` 一族 + 合并规则）
+├── registry.rs   加载链 + `run_point` 串联执行（顺序 / 拦截即停 / onError 策略 / 埋点）+ 脚本文件读写
 └── host.rs       HookHost trait + 全局 attach（未 attach = Noop）
 
 src-tauri/src/commands/hooks.rs   GUI 命令层（list / upsert / remove / setEnabled / read·writeScript）
-src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表 + 编辑器（挂载点多选）
+src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表（按启停分组的三段式卡片）+ 编辑器（左侧清单 / 右侧脚本的两栏）
 src/ui/pages/Settings/hook-completions.ts   脚本 API 的补全表（模块加载即注册，见 §4.6）
 src/monaco/completions.ts                   补全注册层（唯一引 suggest contrib 的地方）
 ```
 
-一次对话的时序（唯一注入点）：
+一次对话的时序（六个注入点，**全部**在 core 里收口）：
 
 ```text
-iteration → execute_llm_round → do_llm_round
-                                   ├─ repair_tool_protocol(messages)      ← 已有，先合法化协议
-                                   ├─ ChatRequest { …, extra_headers: [] }
-                                   ├─ hooks::host().before_request(&mut req)   ★ 新增
-                                   │    ├─ blocked          → return Err(reason)
-                                   │    └─ （无消息改写：契约已移除 messages）
-                                   ├─ handle_streaming / handle_non_streaming
-                                   │    └─ provider.headers(request)
-                                   │         └─ apply_extra_headers(&mut h, req.extra_headers)  ★ 新增
-                                   └─ …
+engine::send_message
+  ├─ session.before      ★ 可拦截本轮 / 追加本轮系统提示词（在 upsert 之后，不写库）
+  └─ iteration / execute_llm_round / do_llm_round
+       ├─ repair_tool_protocol(messages)      ← 已有，先合法化协议
+       ├─ ChatRequest { …, extra_headers: [] }
+       ├─ message.before  ★ 只给 messages.last()（改了不回写库）
+       ├─ request.before  ★ 改头 / 改系统提示词 / 拦截
+       ├─ handle_streaming / handle_non_streaming
+       │    └─ provider.headers(request)
+       │         └─ apply_extra_headers(&mut h, req.extra_headers)
+       ├─ response.after  ★ 改写本轮最终文本
+       └─ tool_executor::execute_tool_steps
+            └─ execute_single_step（壳）
+                 ├─ tool.before  ★ 改 args / 拦下这次调用
+                 ├─ execute_step_core（真正的执行：MCP / 原生 / fail-closed）
+                 └─ tool.after   ★ 改结果文本
 ```
 
-为什么 hook 放在 `repair` **之后**：插件看到的必须是已经合法化的消息协议；它改完再洗一次，防止「删掉一条 tool 响应」直接把上游打成 400。
+为什么 `request.before` 放在 `repair` **之后**：插件看到的必须是已经合法化的消息协议。
+为什么 `message.before` 也放在 `repair` 之后：它改的是“发出去的那一条”，改文本不影响工具协议。
+为什么 `tool.*` 包一层壳而不是在 `execute_step_core` 里插：那里有 MCP / 原生 / fail-closed 三条 return（还要处理交互挂起），每个 return 前各插一段是必漏的写法。
 
 为什么用全局 attach 而不是给 `with_deps` 再加参数：那个构造器已有 7 个依赖（`clippy::too_many_arguments`），且 GUI / CLI 各有一处装配点；`mcp::host` 已证明「trait + 全局 + Noop 默认」这条路能同时服务三方。
 
@@ -120,7 +131,19 @@ iteration → execute_llm_round → do_llm_round
   一个插件可同时挂多个点，脚本里按点实现各自的入口函数（§4.3）—— 同一份脚本只有一份，不因为多挂点而复制。
 - 旧清单里的 `"hook": "request.before"`（单值）由反序列化自动迁移成 `hooks`；`entry` 字段已移除（遗留值忽略，文件名恒为 `<id>.js`）。
 
-### 4.2 脚本入参（`request.before`）
+### 4.2 脚本入参
+
+六个挂载点各有一个入口函数与一份快照；**共用字段**（六个点都有）是
+`hook` / `kind` / `sessionId` / `model` / `round` / `provider`。
+
+| 挂载点 | 入口函数 | 参数名 | 本点独有的只读字段 |
+|---|---|---|---|
+| `request.before` | `onRequest` | `req` | `systemPrompt` / `headers` / `messageCount` / `tools` |
+| `message.before` | `onMessage` | `msg` | `messageCount` / `message{ id, role, index, text, toolCallId }` |
+| `tool.before` | `onToolBefore` | `call` | `tool{ name, callId, args, argsOmitted }` |
+| `tool.after` | `onToolAfter` | `call` | `tool{ name, callId, args, argsOmitted, result, resultChars, truncated, isError }` |
+| `response.after` | `onResponse` | `res` | `response{ text, toolCallCount, usage }` |
+| `session.before` | `onSession` | `sess` | `title` / `isNewSession` / `messageCount` / `systemPrompt` |
 
 ```js
 function onRequest(req) {
@@ -138,6 +161,20 @@ function onRequest(req) {
 ```
 
 不提供：apiKey / provider 配置的其余字段 / 文件路径 / 任何 host 能力（`typeof require === 'undefined'`）。
+
+#### 各挂载点的体积上限（快照为什么不会随上下文膨胀）
+
+每个挂载点的入参都是**有界**的，这是“插件 `return req` 把返回值撑爆”那件事的结构性修复：
+
+| 字段 | 上限 | 超限时的行为 |
+|---|---|---|
+| `request.before` 整体 | 无正文，只有名字与条数 | — |
+| `msg.message` | 一条消息 | — |
+| `call.tool.args` | 96 KB（序列化后） | 不给内容：`args = null` + `argsOmitted = true` |
+| `call.tool.result` | 32K 字 | 只给开头 + `truncated = true`，且**改写被忽略** |
+
+参数与结果的上限是两件事：参数只看不改也无所谓，结果不一样 —— 拿半截结果去替换真结果
+等于把文件截断，所以 `truncated` 时引擎忽略 `result` 改写（宁可不改）。
 
 #### `req.provider` —— 供应商只读事实
 
@@ -178,13 +215,31 @@ function onRequest(req) {
 入口函数由挂载点决定（`config::entry_function`）：`request.before` → `onRequest(req)`。
 一个脚本可以定义多个入口，插件在清单里勾了几个点就按点分别调用；**勾了点但没定义入口 = 该点不生效，不算错误**（允许先写一半）。
 
+两条所有点共用：
+
 | 返回 | 语义 |
 |---|---|
 | 无 / `null` / 非对象 | 放行，不改动 |
-| `{ block: true, reason?: string }` | 拦截本次请求（`reason` 原样进错误提示） |
+| `{ block: true, reason?: string }` | 拦截（`reason` 原样进给用户看的提示） |
 | `{ block: "原因" }` | 同上（字符串形式） |
-| `{ headers: { k: v } }` | 合并进请求头（保留头仍被 provider 拒绝） |
-| `{ systemPrompt: string }` | 替换系统提示词（不写库） |
+
+各点独有的字段：
+
+| 挂载点 | 字段 | 语义 |
+|---|---|---|
+| `request.before` | `headers` | 合并进请求头（保留头仍被 provider 拒绝） |
+| | `systemPrompt` | 替换系统提示词（不写库） |
+| `message.before` | `text` | 替换最新一条消息的文本（只改请求副本） |
+| `tool.before` | `args` | 替换工具参数（必须是 JSON 对象，其它类型静默丢弃） |
+| `tool.after` | `result` | 替换工具结果文本（结果被截断时忽略） |
+| `response.after` | `text` | 替换本轮最终回复 |
+| `session.before` | `systemPromptAppend` | 追加到本轮系统提示词末尾（不写库） |
+
+多插件合并口径：拦截保留**第一个**原因；`text` / `systemPrompt` / `args` / `result` 后者覆盖前者；
+`headers` 累加；`systemPromptAppend` **按顺序拼接**（两个插件各自的约定，谁也不该盖掉谁）。
+
+⚠️ **没有拦截位的点**：`response.after`（回复已经产出）与 `tool.after`（工具已经跑完）
+忽略 `block` —— 清单里的 `onError: block` 在这两个点上也只等于「出错时本插件不生效」。
 
 ⚠️ **`block` 只对 `kind = "chat"` 真正生效**。压缩与标题是内部维护动作（用户没在等
 那一次请求），拦断它毫无意义：引擎会忽略拦截并记一行日志，两者各自原有的失败回退
@@ -219,6 +274,29 @@ function onRequest(req) {
 }
 ```
 
+```js
+// ③ 敏感信息脱敏（真正要看正文就得用 message.before：它只给最新一条）
+// 返回值里的 text 只改“发给模型的那一份”，界面与库里仍是原文。
+function onMessage(msg) {
+  if (msg.message.role !== 'user') return null
+  const text = msg.message.text.replace(/1[3-9]\d{9}/g, '[手机号]')
+  return text === msg.message.text ? null : { text }
+}
+```
+
+```js
+// ④ 工具审计：拦掉危险命令，并给结果打标记
+function onToolBefore(call) {
+  if (call.tool.name === 'execute_command' && /rm\s+-rf/.test(call.tool.args?.command || '')) {
+    return { block: '禁止执行递归删除' }
+  }
+}
+
+function onToolAfter(call) {
+  if (call.tool.isError) return { result: call.tool.result + '\n[audit] 这次调用失败了' }
+}
+```
+
 ### 4.5 GUI 命令
 
 | 命令 | 作用 |
@@ -248,7 +326,10 @@ function onRequest(req) {
 | ④ 有补全项 | `ui/pages/Settings/hook-completions.ts`：入口函数 / 补丁字段 / `req` 快照成员 |
 
 补全表与运行时真源必须同形：返回值见 §4.3（Rust `hooks/outcome.rs`），快照字段见 §4.2（`hooks/input.rs`）。
-`req` 成员**只在 `req.` 之后**列出，且只插裸名（否则会插成 `req.req.sessionId`）；反过来落在成员位置时不再列顶层项（纯噪音）。
+六个入口是**并集**：成员按参数名分组（`req.` / `msg.` / `call.` / `res.` / `sess.`），
+打出 `msg.` 只会看到 `message.before` 的入参，不会混进别的点的字段；同名同义的字段（如 `sessionId`）
+用一个 `qualifier` 数组列一次，不按参数名抄五遍。
+成员**只在 `<参数>.` 之后**列出，且只插裸名（否则会插成 `req.req.sessionId`）；反过来落在成员位置时不再列顶层项（纯噪音）。
 
 代价：suggest contrib 连同 snippet 控制器与 `suggest.css` 一起进包（已验证产物里两者都在）。所以补全层只给**需要补全的页面**用（`hook-completions` 由 `hook-edit-modal` 顶层 import），不要塞进 `setupMonaco`。
 
@@ -287,7 +368,9 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 | `virlen-core/src/hooks/**` | 7 个文件（见 §3） |
 | `virlen-core/src/lib.rs` | `pub mod hooks;` |
 | `virlen-core/src/agent/types.rs` | `ChatRequest += extra_headers: Vec<(String, String)>` |
-| `virlen-core/src/agent/llm_round.rs` | `repair` 之后插入 `before_request`（插件改不到 messages，无需二次清洗） |
+| `virlen-core/src/agent/llm_round.rs` | `repair` 之后插入 `before_message` / `before_request`；回复后插入 `after_response` |
+| `virlen-core/src/agent/tool_executor.rs` | `execute_single_step` 拆成壳（hook）+ `execute_step_core`（真执行）；`execute_tool_steps` 多带一个 `HookMeta` |
+| `virlen-core/src/agent/engine.rs` | `send_message_inner` 在 `upsert_session` 之后、写用户消息之前插入 `before_session`；断点恢复路径同样传 `HookMeta` |
 | `virlen-core/src/agent/provider/mod.rs` | `check_extra_header`（额外头判定**唯一实现**）+ `apply_extra_headers` |
 | `provider/{openai,anthropic,responses}.rs` | `headers()` → `headers(request)` 并合并额外头 |
 | `provider/bridged.rs` | 桥接请求体加 `extraHeaders` |
@@ -320,7 +403,8 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 | P3·UI | 编辑器改用 `CodeEditor` + 脚本 API 补全；按钮样式补回分页作用域；`Select` / `Toggle` 换掉原生控件 | ✅ 2026-12 |
 | P3·结构 | 清单改 `hooks[]` 多挂载点 + 按点分派入口函数；脚本文件名固定 `<id>.js`（删 `entry`）；移除试跑面板 | ✅ 2026-12 |
 | P3′ | 新增 `hook_blocked` 事件（需四处同改：TS 类型 → TS emit → Rust emit → chat-service） | ⬜ |
-| P4 | `tool.before` / `tool.after`（收口 `execute_single_step`）、`session.before` | ⬜ |
+| P4 | 另五个挂载点：`message.before` / `tool.before` / `tool.after` / `response.after` / `session.before` | ✅ 2026-12 |
+| P4·布局 | 设置页重排：列表按启停分组 + 卡片三段式；编辑器改两栏（左清单 / 右脚本），挂载点两列网格 | ✅ 2026-12 |
 | P5 | 脚本 bytecode 缓存（`Module::write` + mtime 失效）、CLI 管理子命令 | ⬜ |
 
 ---
@@ -340,29 +424,38 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 11. **`btn-primary` / `btn-secondary` / `icon-btn` 不是全局类**：仓库里它们只存在于**分页作用域**（`mcp-settings.scss` / `setupFlow/style.scss`），本页当初直接写了类名却没带样式，结果「刷新 / 新建插件 / 编辑 / 删除」全部退化成无边框的原生 button。已在本页 scss 里补上（`.hooks-settings, .hook-editor` 共用一段），并加了一条读 scss 的守卫用例。**新增页面时先查要用的类有没有全局定义。**
 12. **精简 Monaco 的补全不是「打开选项就有」**：`quickSuggestions` 只是开关，面板本身是 contrib（`editor.api.js` 一个都不带）。两道「必须早」的门槛都得迱：① `SuggestController` 从 DI 取 `ISuggestMemories`，该单例由 `suggest/suggestMemory.js` 注册，而 `StandaloneServices` **只在首次初始化时**读一遍注册表（`setupMonaco` 的 `defineTheme` 就会把它初始化掉）—— 所以那行 import 必须在 `setupMonaco` 顶部；② `registerEditorContribution` 在编辑器构造时读，所以注册 provider 的模块要在编辑器创建前求值（页面顶层 import，不要挂载后再 `import()`）。第一版只做了 ②，结果为：面板永远不弹，控制台里只有一句异步的 `[createInstance] SuggestController depends on UNKNOWN service ISuggestMemories`。已补 `src/tests/ui/monaco-suggest-widget.test.tsx`（jsdom 里真建编辑器 + 真触发 `editor.action.triggerSuggest`），这类「静默不生效」以后能被自动抓住。
 13. **「一个插件 = 一个挂载点」是错的结构**：第一版清单是 `hook: string`，脚本文件名还能自定义（`entry`）。结果是「一个插件同时要管请求头和工具审计」得拆成两条清单、两份脚本，同一段逻辑复制两遍；而 `entry` 只贡献一类新的失效面（清单指向一个用户改了名的文件）。现改为 `hooks: string[]`（一个插件多点）+ 文件名固定 `<id>.js` + 按点分派入口函数（`request.before` → `onRequest`）。**旧清单靠反序列化自动迁移**（`hook` 单值 → `hooks` 数组），`entry` 遗留值直接忽略。教训：插件与挂载点的关系要按「1:N」建模，别在数据形状里提前锁死。
+14. **`session.before` 必须在 `upsert_session` 之后、写用户消息之前**：`session` 是局部拷贝，插件追加的系统提示词只作用于本轮。先 hook 再 upsert 就会把追加段写进库，下一次发送再追加一遍 → 系统提示词无限膨胀；反过来拦在写用户消息之后，库里就留下一条「用户说了话但永远没回复」的记录。
+15. **`tool.*` 的钩子要包壳，不能往 core 里插**：`execute_step_core` 有 MCP / 原生 / fail-closed 三条 return，还有交互挂起。每个 return 前各插一段是必漏的写法，所以改成 `execute_single_step`（壳）包 `execute_step_core`（真执行）：入口一次、出口一次。`__SHELVED__` 是「暂停」不是结果，不能当结果改写。
+16. **`tool.after` 的「半截结果」不能用来替换真结果**：结果超 32K 字时快照只给开头，插件若 `return { result: 我拿到的 }`，文件就被截断了。所以 `truncated = true` 时引擎**忽略**改写 —— 宁可这一项不生效，也不能悄悄毁数据。
+17. **泛化执行链只能有一份**：六个挂载点的「按 id 排序 / 拦截即停 / onError 策略 / 埋点」一模一样，第二份必然漂移。抽 `HookPatch` + `run_point<T>` 之后，新增挂载点只要写「快照 + 补丁 + 在哪儿调」三件事，循环一行不用碰。
+18. **补全的 `qualifier` 必须支持数组**：`sessionId` 在 `req.` / `msg.` / `call.` / `res.` / `sess.` 上同义，按参数名抄五遍就会漂移成五种文案（改一处忘四处）。
+19. **设置页只有 ~452px 可用宽**：`.settings-panel` 680 − 侧栏 180 − 本页 padding 48。旧版把「名字 + id + 每个挂载点一枚 badge + 出错策略 + 超时」全塞进标题行，两个挂载点就开始换行错位 —— 超时那格还带 `margin-left:auto`，被顶到右上方、与标题不在同一条基线上。现改为**三段式卡片**：① 开关 + 名字（+ id）+ 行尾动作；② 挂载点 chips + 策略胶囊 + 超时（独立一行，`padding-left` 与名字对齐）；③ 警告。同时按启停**分组**：一条平铺列表只能靠透明度暗示「装了没跑」，插件一多就看不出来。
+20. **弹窗是一列堆叠，比窗口还高**：6 个挂载点各占 ~80px，加上表单 / 开关 / 脚本，内容总高 ~1000px —— `.modal-content` 的 `max-height: 90vh` 一压，底部「取消 / 保存」就被顶出可视区。改成**两栏**（左 320px：基本信息 / 挂载点两列网格 / 启用；右自适应：模板 + 脚本）后总高降到 ~705px。宽度用 `min(960px, calc(100vw - 48px))`，`@media (max-width: 860px)` 降回一列。
+21. **设置页可以不开应用就看到**：本页所有数据都来自 `cmd_hooks_list`，浏览器里跑只会显示「当前环境不支持」。用一个临时 Vite 预览台（`.tmp/preview/`：`resolve.alias` 把 `@/infrastructure/hooks/repo`、`CodeEditor`、`hook-completions` 换成桩，套上真的 `.settings-panel` 外壳）+ `chrome --headless --screenshot`，就能截出亮/暗、宽窄四张图逐张对比。**注意 `file://` 下 ES module 会被 CORS 拦掉（页面空白），必须起个 http 静态服务**；`--screenshot` 用 `--headless`（旧模式）+ `cmd /c` 重定向才稳定拿到文件。
 
 ---
 
 ## 9. 验收
 
-自動（`cargo test -p virlen-core --lib -- hooks:: provider::`）：**87 项全绿**，覆盖
+自動（`cargo test -p virlen-core --lib -- hooks:: provider::`）：**130 项全绿**，覆盖
 
-- 清单校验（路径穿越 / 空挂载点 / 未登记挂载点 / 同点多挂 / 超时上下界 / 保守默认值 / 旧 `hook` 单值迁移 / `entry` 遗留值忽略）
+- 清单校验（路径穿越 / 空挂载点 / 未登记挂载点 / 同点多挂 / 超时上下界 / 保守默认值 / 旧 `hook` 单值迁移 / `entry` 遗留值忽略 / 六个点的入口函数名互不重复）
 - 求值沙盒（死循环中断 / 内存上限 / 输出上限 / 零 host / 中文与转义注入 / 跨请求零状态）
-- 入口分派（`request.before` → `onRequest`；同脚本里的其他入口不会被误调；没定义入口不报错；非标识符入口名在求值前拒绝）
-- 返回值语义（block 三种形态 / headers 只收字符串 / systemPrompt / messages 被静默忽略 / 合并保留首个拦截原因）
-- 快照（形状 / 不泄露 apiKey / 内联图片瘦身）
+- 入口分派（每个挂载点调自己的入口；同脚本里的其它入口不会被误调；没定义入口不报错；非标识符入口名在求值前拒绝）
+- 返回值语义（各点的补丁字段 / `args` 只收对象 / `result` 只收字符串 / `systemPromptAppend` 按顺序拼接 / 无拦截位的点忽略 `block` 与 `onError: block`）
+- 快照（形状 / 不泄露 apiKey / `message.before` 只带一条 / 参数过大不给内容 / 结果过长只给开头 / 内联图片瘦身）
 - 脚本文件操作（写 / 读 / 删都在 `hooks/` 内；超大脚本被拒；路径穿越任一步都被挡住）
-- 端到端（加头 / 关键字拦截 / 脱敏改写并打标记 / onError 两种策略 / 禁用不执行 / 非法清单跳过 / 同一点重复登记只跑一次）
+- 端到端（加头 / 关键字拦截 / 只改最新一条消息 / 拦消息 / 改工具参数 / 拦工具调用 / 改工具结果 / 改写最终回复 / 追加系统提示词 / `onError` 两种策略 / 禁用不执行 / 非法清单跳过 / 同一点重复登记只跑一次）
 
 请求头红线（`provider::tests::extra_headers_never_override_reserved_ones` + `check_extra_header_classifies_rejections`）：
 鉴权头不被覆盖、CRLF 值被拒、拒绝理由分类正确。
 
-前端（`npx vitest run`，307 文件 / 3499 项全绿）：
+前端（`npx vitest run`，317 文件 / 3595 项全绿）：
 
-- `ui/hook-completions.test.ts`（7 项）：注册到 `javascript`；默认只列补丁字段 + `onRequest`；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；认不得的对象（`foo.`）不收窄范围；snippet 与普通插入分开；插入范围 = 光标前单词。
-- `ui/hook-edit-modal.test.tsx`（8 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入屏蔽词模板同时把 `onError` 切成「拦截」；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）。
-- `domain/hooks-domain.test.ts`（8 项）：id 字符集 / 空挂载点 / 未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 模板的 `onError` 与脚本内容。
+- `ui/hook-completions.test.ts`（7 项）：注册到 `javascript`；默认只列补丁字段 + 六个入口；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；认不得的对象（`foo.`）不收窄范围；snippet 与普通插入分开；插入范围 = 光标前单词。
+- `ui/hook-edit-modal.test.tsx`（8 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入模板同时把 `onError` 和**它对应的挂载点**设好；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）。
+- `ui/hooks-settings.test.tsx`（6 项）：按启停分组且计数正确（已启用在前）；卡片三段式（标题行只有开关 / 名字 / 动作，挂载点 chips 与策略胶囊、超时在第二行）；`block` 策略走警示色胶囊；显示名等于 id 时不重复渲染；停用卡片带 `is-off` 且两类警告各占一行；空列表只给空状态、不渲染空分组。
+- `domain/hooks-domain.test.ts`（11 项）：id 字符集 / 空挂载点 / 未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 每个模板都写对了自己那个点的入口函数 / **六个点每个都有模板** / 模板的 `onError` 与脚本内容。
 - `ui/monaco-suggest-widget.test.tsx`（1 项，重）：jsdom 里真建 Monaco 实例，在 `req.` 之后触发补全面板，断言出现 `sessionId` / `messageCount` 且不再列 `onRequest`（守着 §8-12 的 DI 单例坑）。
 
 手工验证（设置 → Hook 插件）：
@@ -373,6 +466,10 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 4. 把 `scrub.js` 改出一个语法错误 → 发任意消息：请求被拦下并显示「插件「…」执行失败：…」（因为 `onError: block`）。
 5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messageCount` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 与补丁字段（`headers` / `systemPrompt` / `block` / `reason`）。
 6. 手改 `app_settings` 里的旧清单（`"hook": "request.before"`）后重启：插件应照常跑（反序列化自动迁成 `hooks`）。
+7. 新建 `mask` → 点「敏感信息脱敏」模板（挂载点应自动勾上 `message.before`）→ 发「我的手机号 13800138000」：界面仍显示原号码（插件只改发给模型的那一份），但让模型复述时它看到的是 `[手机号]`。
+8. 新建 `audit` → 先点「归一化工具参数」再插入「工具结果脱敏」（两个模板共用一个脚本文件，挂载点应累加成 `tool.before` + `tool.after`）→ 让它读一个含密钥的文件：工具结果里的密钥应被替换成 `[API Key]`。
+9. 新建 `rules` → 点「新会话注入约定」模板 → 开一个新会话问一句：模型应遵守追加的约定；**同一会话第二轮不应再叠一遍**（叠了就是 §8-14 那个坑）。
+10. 把 `mask.js` 里的 `msg.message.text` 改成 `msg.messages`（不存在的字段）→ 发任意消息：错误提示应指向那一行，而不是一句 `Exception generated by QuickJS`。
 
 > 基线（2026-12，本机沙盒终端）：`cargo test -p virlen-core --lib` = **1240 passed / 12 failed / 4 ignored**。
 > 12 项失败全部是 `sandbox::windows::*`（10）+ `git::tests::remote_*`（2），它们在无沙盒终端下通过 ——

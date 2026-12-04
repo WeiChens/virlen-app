@@ -185,6 +185,13 @@ pub async fn execute_llm_round(
     });
     let persist_ref: Option<&(dyn Fn(&Run) + Sync + Send)> = persist_closure.as_deref();
 
+    // tool.before / tool.after 的上下文：`kind = Tool`（与 request.before 的 chat/compress/title 区分）
+    let tool_hook_meta = crate::hooks::HookMeta {
+        kind: crate::hooks::HookKind::Tool,
+        provider: hook_provider.clone(),
+        ..crate::hooks::HookMeta::chat(session_id, model.clone(), round)
+    };
+
     let (completed, tool_result_messages) = execute_tool_steps(
         &mut run,
         cancel,
@@ -197,6 +204,7 @@ pub async fn execute_llm_round(
         host,
         settings,
         memory,
+        &tool_hook_meta,
     )
     .await;
 

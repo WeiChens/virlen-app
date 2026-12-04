@@ -3,6 +3,10 @@
  * 两段作用域分开写：列表挂 `.hooks-settings`，编辑器挂 `.hook-editor`。
  * 弹窗内容与列表是同一棵组件树，但把编辑器单独成段更稳（它也可能被其它入口复用）。
  *
+ * ⚠️ 本页的实际可用宽度只有 **约 450px**（`.settings-panel` 680 − 侧栏 180 − 本页 padding），
+ * 所以布局按「窄列」设计：任何横排元素都必须能换行或截断，不许假设有宽屏余量。
+ * 弹窗是浮在整个窗口上的，才用得上两栏。
+ *
  * ⚠️ `btn-primary` / `btn-secondary` / `icon-btn` 这些**不是全局类**：仓库里每个页面各带一份
  *（见 mcp-settings.scss / setupFlow/style.scss）。本页曾经直接用这些类名而没带样式，结果按钮
  * 退化成无边框的原生 button（连「新建插件」都看不出来是个按钮）。新增页面时先查这里有没有。 */
@@ -122,7 +126,7 @@
 }
 
 .hooks-settings {
-  padding: 24px;
+  padding: 20px 22px 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -140,20 +144,22 @@
     gap: 12px 16px;
 
     .hooks-header-text {
-      flex: 1 1 240px;
+      flex: 1 1 200px;
       min-width: 0;
     }
 
     h3 {
       display: flex;
       align-items: baseline;
-      gap: 10px;
+      flex-wrap: wrap;
+      gap: 4px 10px;
       margin: 0 0 4px;
       font-size: var(--font-size-xl);
       font-weight: 600;
       color: var(--text-primary, #1a1a1a);
     }
 
+    /* 「3 / 5 个已启用」：标题旁的轻量计数，不抢标题 */
     .hooks-header-count {
       font-size: var(--font-size-xs);
       font-weight: 400;
@@ -172,6 +178,7 @@
       display: flex;
       gap: 8px;
       flex-shrink: 0;
+      margin-left: auto;
     }
   }
 
@@ -205,9 +212,70 @@
       margin-top: 3px;
       fill: currentColor;
     }
+
+    /* 关闭键与正文同色：中性灰在红条上会显得「这是个次要按钮」 */
+    .icon-btn {
+      color: inherit;
+
+      &:hover:not(:disabled) {
+        background: color-mix(in srgb, currentColor 14%, transparent);
+        color: inherit;
+      }
+
+      svg {
+        width: 12px;
+        height: 12px;
+        margin-top: 0;
+      }
+    }
   }
 
-  // ==================== 列表 ====================
+  // ==================== 分组（已启用 / 未启用） ====================
+  //
+  // 一条平铺列表只能靠透明度区分「装了在跑」和「装了没跑」，插件一多就看不出来。
+  // 分组把这件事变成结构：组标题 + 计数，顺序固定「已启用」在前。
+  .hooks-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+
+    .hooks-group-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 2px;
+    }
+
+    .hooks-group-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--text-tertiary, #999);
+    }
+
+    &.is-on .hooks-group-dot {
+      background: var(--color-success-text, #2e7d32);
+    }
+
+    .hooks-group-label {
+      font-size: var(--font-size-xs);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-secondary, #666);
+    }
+
+    .hooks-group-count {
+      padding: 0 6px;
+      border-radius: 999px;
+      /* 不用 --tag-bg：它暗色档偏亮，10px 数字压在 #45475A 上对比只有 3.4:1 */
+      background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+      color: var(--text-secondary, #666);
+      font-size: var(--font-size-2xs);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.6;
+    }
+  }
 
   .hooks-list {
     display: flex;
@@ -215,18 +283,23 @@
     gap: 8px;
   }
 
-  .hooks-row {
+  // ==================== 卡片 ====================
+  //
+  // 三段式：① 开关 + 名字 + 动作 ② 挂载点 / 策略 / 超时 ③ 警告。
+  // 旧版把三项全塞进一条 flex 行，挂载点一多就换行错位、超时被 margin-left:auto
+  // 顶到右上方，与标题不在同一条基线上。
+  .hooks-card {
     display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 12px 14px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px 11px;
     border: 1px solid var(--border-color, #e5e5e5);
     border-radius: 10px;
     background: var(--bg-primary, #fff);
-    transition: border-color 0.15s;
+    transition: border-color 0.15s, background 0.15s;
 
     &:hover {
-      border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 40%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 26%, var(--border-color));
     }
 
     &.is-busy {
@@ -234,90 +307,145 @@
       pointer-events: none;
     }
 
-    /* 停用的插件整体降一档：一眼分清「装了但没跑」与「装了在跑」 */
-    &.is-off .hooks-row-main {
-      opacity: 0.65;
+    /* 停用的插件整体下沉一档：面比卡片低、名字转灰，不靠透明度硬压 */
+    &.is-off {
+      background: var(--bg-secondary, #f7f7f8);
+
+      .hooks-name {
+        color: var(--text-secondary, #666);
+        font-weight: 500;
+      }
     }
 
-    .hooks-row-main {
-      flex: 1;
-      min-width: 0;
+    .hooks-card-top {
       display: flex;
-      flex-direction: column;
-      gap: 4px;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
     }
 
-    .hooks-row-title {
+    .hooks-card-title {
       display: flex;
       align-items: baseline;
-      flex-wrap: wrap;
-      gap: 8px;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
     }
 
     .hooks-name {
       font-size: var(--font-size-base);
       font-weight: 600;
       color: var(--text-primary, #1a1a1a);
+      /* 名字可以截断，但 id / 动作不能被挤走 */
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
     }
 
     .hooks-id {
+      flex-shrink: 0;
+      max-width: 45%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-family: var(--code-font-family, monospace);
       font-size: var(--font-size-xs);
-      color: var(--text-secondary, #888);
-    }
-
-    .hooks-badge {
-      font-size: var(--font-size-2xs);
-      padding: 0.15em 0.6em;
-      border-radius: 1em;
-      background: var(--hover-bg, #f0f0f0);
-      color: var(--text-secondary, #666);
-      white-space: nowrap;
-
-      /* 安全型插件的出错策略：出错即拦截是关键信息，用醒目色 */
-      &.is-block {
-        background: var(--warning-bg, rgba(180, 83, 9, 0.1));
-        color: var(--warning-color, #b45309);
-      }
-
-      &.is-continue {
-        background: transparent;
-        border: 1px solid var(--border-color, #e5e5e5);
-      }
-    }
-
-    .hooks-meta {
-      font-size: var(--font-size-xs);
       color: var(--text-tertiary, #999);
-      margin-left: auto;
-      white-space: nowrap;
     }
 
-    .hooks-row-warn {
-      display: flex;
-      align-items: flex-start;
-      gap: 6px;
-      font-size: var(--font-size-xs);
-      line-height: 1.5;
-      color: var(--warning-color, #b45309);
-
-      svg {
-        flex-shrink: 0;
-        width: 12px;
-        height: 12px;
-        margin-top: 2px;
-        fill: currentColor;
-      }
-
-      span {
-        overflow-wrap: anywhere;
-      }
-    }
-
-    .hooks-row-actions {
+    /* 动作区固定在右上角：与标题同一行，卡片多高都不动 */
+    .hooks-card-actions {
       display: flex;
       gap: 2px;
       flex-shrink: 0;
+      opacity: 0.55;
+      transition: opacity 0.15s;
+    }
+
+    &:hover .hooks-card-actions,
+    &:focus-within .hooks-card-actions {
+      opacity: 1;
+    }
+
+    /* 第二段与名字左对齐（开关 32px + 间距 8px），读起来是一条竖直的信息列 */
+    .hooks-card-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      padding-left: 40px;
+    }
+  }
+
+  /* 挂载点 chip：等宽 + 品牌色描边，和「策略 / 超时」这些元信息区分开 */
+  .hooks-chip {
+    padding: 1px 7px;
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--primary) 7%, transparent);
+    color: color-mix(in srgb, var(--primary) 72%, var(--text-primary));
+    font-family: var(--code-font-family, monospace);
+    font-size: var(--font-size-2xs);
+    line-height: 1.7;
+    white-space: nowrap;
+  }
+
+  /* 出错策略胶囊：带一枚状态点，安全型（出错即拦截）用警示色 */
+  .hooks-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    padding: 1px 8px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 999px;
+    color: var(--text-secondary, #666);
+    font-size: var(--font-size-2xs);
+    line-height: 1.7;
+    white-space: nowrap;
+
+    .hooks-pill-dot {
+      width: 0.45em;
+      height: 0.45em;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: currentColor;
+    }
+
+    &.is-block {
+      border-color: color-mix(in srgb, var(--color-warning-text, #b45309) 35%, transparent);
+      background: var(--color-warning-bg, rgba(180, 83, 9, 0.1));
+      color: var(--color-warning-text, #b45309);
+    }
+  }
+
+  .hooks-meta {
+    margin-left: auto;
+    font-size: var(--font-size-2xs);
+    color: var(--text-tertiary, #999);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hooks-card-warn {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding-left: 40px;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    color: var(--color-warning-text, #b45309);
+
+    svg {
+      flex-shrink: 0;
+      width: 12px;
+      height: 12px;
+      margin-top: 2px;
+      fill: currentColor;
+    }
+
+    span {
+      overflow-wrap: anywhere;
     }
   }
 
@@ -326,7 +454,8 @@
     align-items: center;
     gap: 6px;
     margin: 0;
-    font-size: var(--font-size-xs);
+    padding-top: 4px;
+    font-size: var(--font-size-2xs);
     color: var(--text-tertiary, #999);
 
     svg {
@@ -347,40 +476,55 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 40px 20px;
+    gap: 8px;
+    padding: 32px 20px;
+    border: 1px dashed var(--border-color, #e5e5e5);
+    border-radius: 12px;
     text-align: center;
 
+    /* 图标只当「这里是什么」的锚点：低对比，不与 CTA 抢注意力 */
     .hooks-empty-icon {
-      margin-bottom: 16px;
-      color: var(--text-tertiary, #ccc);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      margin-bottom: 2px;
+      border-radius: 12px;
+      background: var(--bg-tertiary);
+      color: var(--text-tertiary, #999);
 
       svg {
-        width: 40px;
-        height: 40px;
+        width: 20px;
+        height: 20px;
         fill: currentColor;
       }
     }
 
     .hooks-empty-title {
-      margin: 0 0 8px;
-      font-size: var(--font-size-lg);
-      font-weight: 500;
+      margin: 0;
+      font-size: var(--font-size-base);
+      font-weight: 600;
       color: var(--text-primary, #1a1a1a);
     }
 
     .hooks-empty-desc {
-      margin: 0 0 16px;
-      max-width: 420px;
+      margin: 0;
+      max-width: 46ch;
       font-size: var(--font-size-md);
-      line-height: 1.5;
-      color: var(--text-secondary, #888);
+      line-height: 1.6;
+      color: var(--text-secondary, #666);
+    }
+
+    button {
+      margin-top: 6px;
     }
 
     .hooks-empty-hint {
-      margin: 16px 0 0;
-      max-width: 420px;
+      margin: 4px 0 0;
+      max-width: 52ch;
       font-size: var(--font-size-xs);
-      line-height: 1.5;
+      line-height: 1.6;
       color: var(--text-tertiary, #999);
     }
   }
@@ -390,46 +534,83 @@
     font-size: var(--font-size-md);
     color: var(--text-secondary, #888);
   }
-
-  /* 行首开关走公共 `Toggle` 组件（不再自带一份 .toggle）：行内多行文字时与首行基线对齐 */
-  .hooks-row > .virlen-toggle {
-    margin-top: 3px;
-  }
 }
 
 // ==================== 编辑器（弹窗） ====================
+//
+// 两栏：左「这个插件是什么」（清单字段 / 挂载点 / 启用），右「它做什么」（脚本）。
+// 旧版是一列堆叠，6 个挂载点各占 80px，整块内容比 1000px 高的窗口还高，
+// 弹窗底部的取消 / 保存被顶出屏幕。
 
 .hook-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 4px 0;
-
-  /* 表单两列/多列自适应（窄弹窗自动降为一列） */
-  .form-row {
+  .hook-editor-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 12px 16px;
+    grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
   }
+
+  /* 窗口窄（或系统缩放把视口压小）时降成一列：弹窗宽度已经是 min(960px, 100vw-48px) */
+  @media (max-width: 860px) {
+    .hook-editor-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .hook-editor-side,
+  .hook-editor-main {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .hook-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* 段头：左边标题，右边动作 / 事实（脚本文件名） */
+  .hook-section-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+
+    h4 {
+      margin: 0;
+      font-size: var(--font-size-md);
+      font-weight: 600;
+      color: var(--text-primary, #1a1a1a);
+    }
+  }
+
+  .hook-editor-muted {
+    font-size: var(--font-size-2xs);
+    color: var(--text-tertiary, #999);
+    overflow-wrap: anywhere;
+  }
+
+  // ---------- 表单 ----------
 
   .form-group {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
 
     label {
-      font-size: var(--font-size-md);
+      font-size: var(--font-size-sm);
       font-weight: 500;
       color: var(--text-primary, #1a1a1a);
     }
 
     input[type='text'],
-    input[type='number'],
-    select,
-    textarea {
+    input[type='number'] {
       width: 100%;
-      padding: 8px 12px;
+      padding: 7px 10px;
       border: 1px solid var(--border-color, #e5e5e5);
       border-radius: 8px;
       font-size: var(--font-size-md);
@@ -456,14 +637,84 @@
     }
   }
 
-  .form-hint {
-    margin: 0;
-    font-size: var(--font-size-xs);
-    line-height: 1.5;
-    color: var(--text-secondary, #999);
+  /* 超时 + 出错策略并排：左边只放数字，右边给下拉框留满宽 */
+  .hook-fields-inline {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
   }
 
-  /* 「启用」独占一行：开关右边紧跟着它的后果说明（与 MCP 编辑器同一个 switch-row 口径） */
+  .form-hint {
+    margin: 0;
+    font-size: var(--font-size-2xs);
+    line-height: 1.6;
+    color: var(--text-tertiary, #999);
+  }
+
+  // ---------- 挂载点 ----------
+  //
+  // 两列网格：6 个点从 480px 高压到 170px，弹窗才装得下。
+  .hook-points {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .hook-point {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 6px 8px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 8px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 55%, transparent);
+    }
+
+    /* 勾选态由 React 算好后加类（不用 :has，也不依赖 checkbox 的伪类穿透父级） */
+    &.is-checked {
+      border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 55%, transparent);
+      background: color-mix(in srgb, var(--accent-color, #4f46e5) 7%, transparent);
+    }
+
+    input {
+      margin: 3px 0 0;
+      flex-shrink: 0;
+      accent-color: var(--accent-color, #4f46e5);
+    }
+  }
+
+  .hook-point-body {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .hook-point-name {
+    font-family: var(--code-font-family, monospace);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    color: var(--text-primary, #1a1a1a);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hook-point-entry {
+    font-size: var(--font-size-2xs);
+    line-height: 1.5;
+    color: var(--text-tertiary, #999);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // ---------- 启用 ----------
+
   .hook-switches {
     border: 1px solid var(--border-color, #e5e5e5);
     border-radius: 10px;
@@ -474,7 +725,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding: 10px 12px;
+      padding: 9px 11px;
     }
 
     .switch-text {
@@ -490,113 +741,47 @@
     }
 
     .switch-hint {
-      font-size: var(--font-size-xs);
+      font-size: var(--font-size-2xs);
       line-height: 1.5;
-      color: var(--text-secondary, #999);
+      color: var(--text-tertiary, #999);
     }
   }
 
-  /* 挂载点多选：一行一个点，下面挂着它的入口函数名（入口名由后端下发，前端不写死） */
-  .hook-points {
+  // ---------- 脚本 ----------
+
+  .hook-templates {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .hook-point {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 8px;
-    cursor: pointer;
-    transition: border-color 0.15s, background 0.15s;
-
-    &:hover {
-      border-color: var(--accent-color, #4f46e5);
-    }
-
-    /* 勾选态由 React 算好后加类（不用 :has，也不依赖 checkbox 的伪类穿透父级） */
-    &.is-checked {
-      border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 55%, transparent);
-      background: color-mix(in srgb, var(--accent-color, #4f46e5) 6%, transparent);
-    }
-
-    input {
-      margin: 2px 0 0;
-      flex-shrink: 0;
-      accent-color: var(--accent-color, #4f46e5);
-    }
-  }
-
-  .hook-point-body {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .hook-point-name {
-    font-family: var(--code-font-family, monospace);
-    font-size: var(--font-size-sm);
-    color: var(--text-primary, #1a1a1a);
-  }
-
-  .hook-point-entry {
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #888);
-  }
-
-  .hook-editor-muted {
-    font-size: var(--font-size-xs);
-    color: var(--text-tertiary, #999);
-    overflow-wrap: anywhere;
-  }
-
-  /* 分区（挂载点 / 脚本）：段头 + 内容；段间距由父级 gap 统一给 */
-  .hook-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  /* 段头：左边标题，右边动作（模板按钮 / 脚本文件名） */
-  .hook-section-head {
-    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 8px 12px;
-
-    h4 {
-      margin: 0;
-      font-size: var(--font-size-md);
-      font-weight: 600;
-      color: var(--text-primary, #1a1a1a);
-    }
+    gap: 6px;
   }
 
-  .hook-editor-templates {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .hook-templates-label {
+    font-size: var(--font-size-2xs);
+    color: var(--text-tertiary, #999);
+    margin-right: 2px;
   }
 
   .hook-template-btn {
-    padding: 3px 10px;
+    padding: 2px 9px;
     border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 12px;
+    border-radius: 999px;
     background: var(--bg-primary, #fff);
     color: var(--text-secondary, #666);
-    font-size: var(--font-size-xs);
+    font-size: var(--font-size-2xs);
     font-weight: 400;
+    line-height: 1.7;
     cursor: pointer;
     transition: all 0.15s;
 
     &:hover {
       border-color: var(--accent-color, #4f46e5);
       color: var(--accent-color, #4f46e5);
+    }
+
+    &:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: 1px;
     }
   }
 }

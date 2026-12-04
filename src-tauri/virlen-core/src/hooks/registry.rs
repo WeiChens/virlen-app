@@ -15,11 +15,16 @@
 //! 它的 `timeoutMs`（默认 200ms）—— 直接在 reactor 线程上跑会卡住同进程的其它会话。
 
 use super::config::{self, HookErrorPolicy, HookManifest};
-use super::host::{HookHost, HookMeta, RequestHookOutcome};
-use super::input::request_snapshot;
-use super::outcome::RequestPatch;
+use super::host::{HookHost, HookMeta, RequestHookOutcome, SessionFacts};
+use super::input::{
+    message_snapshot, request_snapshot, response_snapshot, session_snapshot, tool_after_snapshot,
+    tool_before_snapshot,
+};
+use super::outcome::{
+    HookPatch, MessagePatch, RequestPatch, ResponsePatch, SessionPatch, ToolPatch,
+};
 use super::runtime;
-use crate::agent::types::ChatRequest;
+use crate::agent::types::{ChatRequest, Message, Session, ToolStep};
 use crate::host::HostEnv;
 use crate::session_db::SettingsRepo;
 use async_trait::async_trait;
@@ -224,27 +229,44 @@ struct HookStat {
     duration_ms: i64,
 }
 
-#[async_trait]
-impl HookHost for LocalHookHost {
-    async fn before_request(&self, req: &mut ChatRequest, meta: &HookMeta) -> RequestHookOutcome {
-        let hooks = self.collect(config::HOOK_REQUEST_BEFORE).await;
+impl LocalHookHost {
+    /// 在某个挂载点上**串联**执行插件，返回合并后的补丁。
+    ///
+    /// 三条纪律全在这一处（所以新增挂载点不需要再写一遍循环）：
+    /// 1. **顺序确定**：按 `id` 字典序串联（不按配置数组顺序）；
+    /// 2. **拦截即停**：任一插件给出 `blocked` 就中断后续插件；
+    /// 3. **出错看清单**：`continue` 跳过该插件，`block` 把「插件 X 执行失败：…」写进拦截位。
+    ///
+    /// ⚠️ 求值整条链放在 `spawn_blocking`：QuickJS runtime 不是 `Send`，而且单个插件最多阻塞到
+    /// 它的 `timeoutMs`（默认 200ms）—— 直接在 reactor 线程上跑会卡住同进程的其它会话。
+    async fn run_point<T: HookPatch>(
+        &self,
+        point: &'static str,
+        input: serde_json::Value,
+        meta: &HookMeta,
+    ) -> T {
+        let hooks = self.collect(point).await;
         if hooks.is_empty() {
-            return RequestHookOutcome::default();
+            return T::default();
         }
-        let input = request_snapshot(req, meta);
         let input_json = match serde_json::to_string(&input) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("[hooks] 请求快照序列化失败（本次跳过插件）: {}", e);
-                return RequestHookOutcome::default();
+                eprintln!("[hooks] {point} 快照序列化失败（本次跳过插件）: {e}");
+                return T::default();
             }
         };
+        // 只有 Send 的拷贝进 blocking 线程（`HookMeta` 本身不必跨线）
+        let session_id = meta.session_id.clone();
+        let round = meta.round;
 
         let joined = tokio::task::spawn_blocking(move || {
-            // 入口函数由挂载点决定（`KNOWN_HOOKS` 与 `entry_function` 成对，见 config.rs 单测）
-            let entry = config::entry_function(config::HOOK_REQUEST_BEFORE)
-                .expect("request.before 必须登记入口函数");
-            let mut patch = RequestPatch::default();
+            let Some(entry) = config::entry_function(point) else {
+                // 不可能发生：清单校验已要求每个挂载点都有入口函数
+                eprintln!("[hooks] 挂载点 {point} 没有登记入口函数，跳过");
+                return (T::default(), Vec::new());
+            };
+            let mut patch = T::default();
             let mut stats: Vec<HookStat> = Vec::new();
             for (manifest, script) in hooks {
                 let began = Instant::now();
@@ -254,7 +276,7 @@ impl HookHost for LocalHookHost {
                     &input_json,
                     Duration::from_millis(manifest.timeout_ms),
                 )
-                .and_then(|value| RequestPatch::from_value(&value));
+                .and_then(|value| T::parse(&value));
                 let duration_ms = began.elapsed().as_millis() as i64;
                 match outcome {
                     Ok(own) => {
@@ -263,9 +285,9 @@ impl HookHost for LocalHookHost {
                             status: "ok",
                             duration_ms,
                         });
-                        let blocked = own.blocked.clone();
+                        let blocked = own.blocked().is_some();
                         patch.merge(own);
-                        if blocked.is_some() {
+                        if blocked {
                             // 拦截即停：安全类插件命中后，后面的插件没有执行的意义
                             break;
                         }
@@ -279,16 +301,14 @@ impl HookHost for LocalHookHost {
                         match manifest.on_error {
                             HookErrorPolicy::Continue => {
                                 eprintln!(
-                                    "[hooks] 插件「{}」执行失败（onError=continue，已跳过）: {}",
+                                    "[hooks] 插件「{}」在 {point} 执行失败（onError=continue，已跳过）: {e}",
                                     manifest.display_name(),
-                                    e
                                 );
                             }
                             HookErrorPolicy::Block => {
-                                patch.blocked = Some(format!(
-                                    "插件「{}」执行失败：{}",
+                                patch.set_blocked(format!(
+                                    "插件「{}」执行失败：{e}",
                                     manifest.display_name(),
-                                    e
                                 ));
                                 break;
                             }
@@ -303,9 +323,9 @@ impl HookHost for LocalHookHost {
         let (patch, stats) = match joined {
             Ok(v) => v,
             Err(e) => {
-                // 只可能是 panic / 任务被取消：不猜插件干了什么，直接放行本次请求
-                eprintln!("[hooks] 插件链任务异常（本次跳过插件）: {}", e);
-                return RequestHookOutcome::default();
+                // 只可能是 panic / 任务被取消：不猜插件干了什么，直接放行
+                eprintln!("[hooks] {point} 插件链任务异常（本次跳过插件）: {e}");
+                return T::default();
             }
         };
 
@@ -314,14 +334,38 @@ impl HookHost for LocalHookHost {
                 "hook.run",
                 json!({
                     "id": stat.id,
-                    "hook": config::HOOK_REQUEST_BEFORE,
+                    "hook": point,
                     "status": stat.status,
                     "duration_ms": stat.duration_ms,
-                    "session_id": crate::telemetry::hash_id(&meta.session_id),
-                    "round": meta.round,
+                    "session_id": crate::telemetry::hash_id(&session_id),
+                    "round": round,
                 }),
             );
         }
+
+        // 先取出字数：`patch` 要在后面被返回，不能带走引用
+        if let Some(reason_chars) = patch.blocked().map(|r| r.chars().count()) {
+            crate::telemetry::track(
+                "hook.blocked",
+                json!({
+                    "hook": point,
+                    "session_id": crate::telemetry::hash_id(&session_id),
+                    "round": round,
+                    "reason_chars": reason_chars,
+                }),
+            );
+        }
+
+        patch
+    }
+}
+
+#[async_trait]
+impl HookHost for LocalHookHost {
+    async fn before_request(&self, req: &mut ChatRequest, meta: &HookMeta) -> RequestHookOutcome {
+        let patch: RequestPatch = self
+            .run_point(config::HOOK_REQUEST_BEFORE, request_snapshot(req, meta), meta)
+            .await;
 
         if patch.blocked.is_none() {
             if let Some(system_prompt) = patch.system_prompt {
@@ -335,21 +379,100 @@ impl HookHost for LocalHookHost {
             //    所以请求的 `req.messages` 永远不可能被插件改到 —— 也就不需要重跑协议清洗。
         }
 
-        if let Some(reason) = &patch.blocked {
-            crate::telemetry::track(
-                "hook.blocked",
-                json!({
-                    "hook": config::HOOK_REQUEST_BEFORE,
-                    "session_id": crate::telemetry::hash_id(&meta.session_id),
-                    "round": meta.round,
-                    "reason_chars": reason.chars().count(),
-                }),
-            );
-        }
-
         RequestHookOutcome {
             blocked: patch.blocked,
         }
+    }
+
+    async fn before_message(
+        &self,
+        msg: &mut Message,
+        index: usize,
+        total: usize,
+        meta: &HookMeta,
+    ) -> Option<String> {
+        // 快照是**一条**消息（体积有界），不是整份历史 —— 这是本挂载点的核心约束
+        let input = message_snapshot(msg, index, total, meta);
+        let patch: MessagePatch = self
+            .run_point(config::HOOK_MESSAGE_BEFORE, input, meta)
+            .await;
+        if patch.blocked.is_some() {
+            return patch.blocked;
+        }
+        if let Some(text) = patch.text {
+            // 只改请求副本：界面与库里仍是原文（不变量 1）
+            msg.content = serde_json::Value::String(text);
+        }
+        None
+    }
+
+    async fn before_tool(&self, step: &mut ToolStep, meta: &HookMeta) -> Option<String> {
+        let input = tool_before_snapshot(step, meta);
+        let patch: ToolPatch = self
+            .run_point(config::HOOK_TOOL_BEFORE, input, meta)
+            .await;
+        if patch.blocked.is_some() {
+            return patch.blocked;
+        }
+        if let Some(args) = patch.args {
+            step.input = args;
+        }
+        None
+    }
+
+    async fn after_tool(&self, step: &ToolStep, result: &mut String, meta: &HookMeta) {
+        let (input, truncated) = tool_after_snapshot(step, result, meta);
+        let patch: ToolPatch = self
+            .run_point(config::HOOK_TOOL_AFTER, input, meta)
+            .await;
+        if let Some(new_result) = patch.result {
+            if truncated {
+                // 插件只看到了开头（见 `TOOL_RESULT_MAX_CHARS`）：拿半截去替换真结果
+                // 等于把文件 / 输出截断，宁可不动
+                eprintln!(
+                    "[hooks] 工具结果过长（>{} 字），已忽略插件的结果改写",
+                    super::input::TOOL_RESULT_MAX_CHARS
+                );
+            } else {
+                *result = new_result;
+            }
+        }
+        // `block` 在工具执行后没有意义（活已经干完了），这里不处理
+    }
+
+    async fn after_response(&self, message: &mut Message, meta: &HookMeta) {
+        let input = response_snapshot(message, meta);
+        let patch: ResponsePatch = self
+            .run_point(config::HOOK_RESPONSE_AFTER, input, meta)
+            .await;
+        if let Some(text) = patch.text {
+            // 流式增量已经上屏，但 `finalize_assistant_message` 会用全量正文覆盖，
+            // 所以界面最终看到的仍是这段改写后的文本
+            message.content = serde_json::Value::String(text);
+        }
+    }
+
+    async fn before_session(
+        &self,
+        session: &mut Session,
+        facts: &SessionFacts,
+        meta: &HookMeta,
+    ) -> Option<String> {
+        let input = session_snapshot(session, facts, meta);
+        let patch: SessionPatch = self
+            .run_point(config::HOOK_SESSION_BEFORE, input, meta)
+            .await;
+        if patch.blocked.is_some() {
+            return patch.blocked;
+        }
+        if let Some(append) = patch.system_prompt_append {
+            // 追加到**本轮**的系统提示词（会话对象是局部拷贝，库里的那份不动）
+            if !session.system_prompt.trim().is_empty() {
+                session.system_prompt.push_str("\n\n");
+            }
+            session.system_prompt.push_str(&append);
+        }
+        None
     }
 }
 
@@ -715,6 +838,281 @@ mod tests {
         let mut req = request(vec![user_message("hi")]);
         let out = host.before_request(&mut req, &meta()).await;
         assert!(out.blocked.is_none(), "非法清单应被跳过而不是报错或读外部文件");
+        cleanup(&dir);
+    }
+
+    // ==================== 新增的五个挂载点 ====================
+
+    /// 把一个插件挂到指定挂载点（`manifest()` 固定挂 `request.before`）
+    fn manifest_at(id: &str, hook: &str, on_error: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "hooks": [hook],
+            "enabled": true,
+            "timeoutMs": 500,
+            "onError": on_error,
+        })
+    }
+
+    fn step(name: &str, args: serde_json::Value) -> ToolStep {
+        ToolStep {
+            tool_call_id: "call_1".to_string(),
+            tool_name: name.to_string(),
+            input: args,
+            status: crate::agent::types::ToolStepStatus::Completed,
+            result: Some("ok".to_string()),
+            error: None,
+            started_at: Some(0),
+            ui_data: None,
+        }
+    }
+
+    fn session() -> crate::agent::types::Session {
+        crate::agent::types::Session {
+            id: "s-1".to_string(),
+            title: "标题".to_string(),
+            messages: Vec::new(),
+            provider_config_id: "p1".to_string(),
+            model_id: "m".to_string(),
+            system_prompt: "原有提示词".to_string(),
+            params: crate::agent::types::SessionParams {
+                temperature: 0.7,
+                top_p: 1.0,
+                max_tokens: 100,
+                stream: true,
+                reasoning_effort: None,
+            },
+            created_at: 0,
+            updated_at: 0,
+            pinned: false,
+            archived: false,
+            tags: Vec::new(),
+            workspace: None,
+            agent_id: None,
+            allowed_tools: None,
+            skills: None,
+            system_prompt_manually_edited: None,
+        }
+    }
+
+    /// `message.before`：插件只能改**传进去的那一条**（历史一个字不动）
+    #[tokio::test]
+    async fn message_before_rewrites_only_the_given_message() {
+        let (dir, host) = scratch(
+            "msg",
+            vec![manifest_at("mask", config::HOOK_MESSAGE_BEFORE, "continue")],
+        );
+        write_script(
+            &dir,
+            "mask.js",
+            "function onMessage(msg) {\n  return { text: msg.message.text.replace(/\\d{11}/g, '***') }\n}",
+        );
+        let mut req = request(vec![user_message("13800138000"), user_message("13900139000")]);
+        let blocked = host.before_message(&mut req.messages[1], 1, 2, &meta()).await;
+        assert!(blocked.is_none());
+        assert_eq!(req.messages[1].text_content(), "***");
+        assert_eq!(
+            req.messages[0].text_content(),
+            "13800138000",
+            "历史不得被插件改到"
+        );
+        cleanup(&dir);
+    }
+
+    /// `message.before` 可以拦下本次请求（典型：命中敏感词）
+    #[tokio::test]
+    async fn message_before_can_block_the_request() {
+        let (dir, host) = scratch(
+            "msg-block",
+            vec![manifest_at("guard", config::HOOK_MESSAGE_BEFORE, "continue")],
+        );
+        write_script(
+            &dir,
+            "guard.js",
+            "function onMessage(msg) {\n  if (msg.message.text.includes('绝密')) return { block: '不允许发送绝密内容' }\n}",
+        );
+        let mut msg = user_message("这是绝密文件");
+        let blocked = host.before_message(&mut msg, 0, 1, &meta()).await;
+        assert_eq!(blocked.as_deref(), Some("不允许发送绝密内容"));
+        assert_eq!(msg.text_content(), "这是绝密文件", "拦截时不得改动内容");
+        cleanup(&dir);
+    }
+
+    /// `tool.before`：可改工具参数（真实用例：归一化路径，挡住 `..`）
+    #[tokio::test]
+    async fn tool_before_rewrites_args() {
+        let (dir, host) = scratch(
+            "tool-args",
+            vec![manifest_at("paths", config::HOOK_TOOL_BEFORE, "continue")],
+        );
+        write_script(
+            &dir,
+            "paths.js",
+            "function onToolBefore(call) {\n  const p = call.tool.args.file_path\n  if (typeof p === 'string' && p.includes('..')) {\n    return { args: { ...call.tool.args, file_path: p.split('..').join('') } }\n  }\n}",
+        );
+        let mut st = step("read_file", json!({ "file_path": "../../etc/passwd" }));
+        let blocked = host.before_tool(&mut st, &meta()).await;
+        assert!(blocked.is_none());
+        // 参数被插件改过：`..` 已经不在里面了（精确形状不重要，重点是“改真的生效了”）
+        let path = st.input["file_path"].as_str().unwrap();
+        assert!(!path.contains(".."), "插件应把 .. 去掉，实得 {path}");
+        assert!(path.ends_with("etc/passwd"), "其余部分应保留，实得 {path}");
+        cleanup(&dir);
+    }
+
+    /// `tool.before`：可以拦下这次调用（工具根本不会执行）
+    #[tokio::test]
+    async fn tool_before_can_block_one_call() {
+        let (dir, host) = scratch(
+            "tool-block",
+            vec![manifest_at("deny", config::HOOK_TOOL_BEFORE, "continue")],
+        );
+        write_script(
+            &dir,
+            "deny.js",
+            "function onToolBefore(call) {\n  if (call.tool.name === 'execute_command') return { block: '本会话禁用命令执行' }\n}",
+        );
+        let mut st = step("execute_command", json!({ "command": "rm -rf /" }));
+        let blocked = host.before_tool(&mut st, &meta()).await;
+        assert_eq!(blocked.as_deref(), Some("本会话禁用命令执行"));
+        assert_eq!(st.input["command"], "rm -rf /", "拦截时不得改参数");
+        cleanup(&dir);
+    }
+
+    /// `tool.after`：可改工具结果（典型：裁掉超长输出、给结果打标记）
+    #[tokio::test]
+    async fn tool_after_rewrites_result() {
+        let (dir, host) = scratch(
+            "tool-result",
+            vec![manifest_at("trim", config::HOOK_TOOL_AFTER, "continue")],
+        );
+        write_script(
+            &dir,
+            "trim.js",
+            "function onToolAfter(call) {\n  const t = call.tool.result\n  if (t.length > 20) return { result: t.slice(0, 20) + '…（已截断）' }\n}",
+        );
+        let mut result = "0123456789".repeat(10);
+        host.after_tool(&step("read_file", json!({})), &mut result, &meta())
+            .await;
+        assert_eq!(result, format!("{}…（已截断）", "0123456789".repeat(2)));
+        cleanup(&dir);
+    }
+
+    /// 结果过长时插件只能看到开头 → **不得改写**（拿半截去替真结果 = 把文件截断）
+    #[tokio::test]
+    async fn tool_after_ignores_rewrite_when_result_was_truncated() {
+        let (dir, host) = scratch(
+            "tool-trunc",
+            vec![manifest_at("trim", config::HOOK_TOOL_AFTER, "continue")],
+        );
+        write_script(
+            &dir,
+            "trim.js",
+            "function onToolAfter(call) { return { result: '被改写' } }",
+        );
+        let original = "x".repeat(super::super::input::TOOL_RESULT_MAX_CHARS + 10);
+        let mut result = original.clone();
+        host.after_tool(&step("read_file", json!({})), &mut result, &meta())
+            .await;
+        assert_eq!(result, original, "截断的快照不得用于替换真结果");
+        cleanup(&dir);
+    }
+
+    /// `response.after`：可改本轮最终文本
+    #[tokio::test]
+    async fn response_after_rewrites_final_text() {
+        let (dir, host) = scratch(
+            "resp",
+            vec![manifest_at("sig", config::HOOK_RESPONSE_AFTER, "continue")],
+        );
+        write_script(
+            &dir,
+            "sig.js",
+            "function onResponse(res) {\n  return { text: res.response.text + ' [签名]' }\n}",
+        );
+        let mut msg = Message {
+            id: "a1".to_string(),
+            role: "assistant".to_string(),
+            content: serde_json::Value::String("你好".to_string()),
+            ..Default::default()
+        };
+        host.after_response(&mut msg, &meta()).await;
+        assert_eq!(msg.text_content(), "你好 [签名]");
+        cleanup(&dir);
+    }
+
+    /// `response.after` **没有拦截语义**：插件返回 `block` 也不会变成错误
+    #[tokio::test]
+    async fn response_after_ignores_block() {
+        let (dir, host) = scratch(
+            "resp-block",
+            vec![manifest_at("sig", config::HOOK_RESPONSE_AFTER, "block")],
+        );
+        // 语法错误 + onError=block：这个点没有拦截位，错误只能被忽略
+        write_script(&dir, "sig.js", "function onResponse( {");
+        let mut msg = Message {
+            id: "a1".to_string(),
+            role: "assistant".to_string(),
+            content: serde_json::Value::String("原样".to_string()),
+            ..Default::default()
+        };
+        host.after_response(&mut msg, &meta()).await;
+        assert_eq!(msg.text_content(), "原样");
+        cleanup(&dir);
+    }
+
+    /// `session.before`：可给本轮追加系统提示词（不写库 —— 调用方传的是局部拷贝）
+    #[tokio::test]
+    async fn session_before_appends_system_prompt() {
+        let (dir, host) = scratch(
+            "session",
+            vec![manifest_at("rules", config::HOOK_SESSION_BEFORE, "continue")],
+        );
+        write_script(
+            &dir,
+            "rules.js",
+            "function onSession(s) {\n  if (!s.isNewSession) return null\n  return { systemPromptAppend: '【约定】回答使用简体中文。' }\n}",
+        );
+        let mut sess = session();
+        let facts = crate::hooks::SessionFacts {
+            is_new: true,
+            message_count: 0,
+        };
+        let blocked = host.before_session(&mut sess, &facts, &meta()).await;
+        assert!(blocked.is_none());
+        assert_eq!(
+            sess.system_prompt,
+            "原有提示词\n\n【约定】回答使用简体中文。"
+        );
+        cleanup(&dir);
+    }
+
+    /// `session.before` 可以拦下整轮对话（`isNewSession = false` 时不动）
+    #[tokio::test]
+    async fn session_before_can_block_and_sees_is_new() {
+        let (dir, host) = scratch(
+            "session-block",
+            vec![manifest_at("guard", config::HOOK_SESSION_BEFORE, "continue")],
+        );
+        write_script(
+            &dir,
+            "guard.js",
+            "function onSession(s) {\n  if (s.title === '禁止的会话') return { block: '这个会话不允许继续' }\n}",
+        );
+        let mut sess = session();
+        sess.title = "禁止的会话".to_string();
+        let blocked = host
+            .before_session(
+                &mut sess,
+                &crate::hooks::SessionFacts {
+                    is_new: false,
+                    message_count: 3,
+                },
+                &meta(),
+            )
+            .await;
+        assert_eq!(blocked.as_deref(), Some("这个会话不允许继续"));
+        assert_eq!(sess.system_prompt, "原有提示词", "拦截时不得改提示词");
         cleanup(&dir);
     }
 }
