@@ -1,12 +1,16 @@
 /**
  * hook-edit-modal — 单个插件的编辑器（清单字段 + 脚本正文）。
  *
- * 一个插件 = 一条清单 + 一个脚本（`hooks/<id>.js`，文件名**只由 id 推导**，不再可配）。
+ * 一个插件 = 一条清单 + 一个脚本（`hooks/<id>.ts`，文件名**只由 id 推导**，不再可配）。
  * 挂载点是**多选**：同一份脚本可挂在多个点上，每个点调它自己的入口函数（`request.before` → `onRequest`）。
  * 「点 → 入口函数」由 `cmd_hooks_list` 的 `knownHooks` 下发，界面不另存一份映射（否则新增点必漏一边）。
  *
+ * 脚本是 **TypeScript**：编辑器里装的是真实的 TS 语言服务（红线 / 悬浮 / 参数提示），
+ * 保存时后端再用 oxc 编译一遍 —— 两层都要过（前端不信任自己，后端不信任前端）。
+ *
  * 保存顺序：校验 → `upsert`（清单）→ `writeScript`（正文）。反过来的话，清单校验失败会留下
  * 一个没有对应插件的孤儿脚本；而现在失败最多是「插件存在、脚本还没写」，列表会明确提示。
+ * 脚本**编译不过就不会落盘**（磁盘上仍是上次能跑的版本），诊断显示在编辑器下方。
  *
  * ⚠️ `./hook-completions` 必须**顶层** import：它在模块加载时注册补全 provider，而 Monaco 的
  *    补全贡献只在编辑器实例创建之前就位才生效（见 `@/monaco/completions` 的文件头）。
@@ -26,9 +30,11 @@ import {
   type HookListEntry,
   type HookManifest,
   type HookPointInfo,
+  type HookScriptDiagnostic,
 } from '@/domain/hooks'
 import { hooksRepo } from '@/infrastructure/hooks/repo'
 import { HOOK_SCRIPT_LANGUAGE } from './hook-completions'
+import { countErrorMarkers } from '@/monaco/tsService'
 import { t, tpl } from '@/ui/i18n'
 
 interface Props {
@@ -51,7 +57,11 @@ const BLANK_SCRIPT = `// 每个挂载点一个入口函数（勾了哪个点就�
 //   tool.after      -> onToolAfter(call)  { result }
 //   response.after  -> onResponse(res)    { text }
 //   session.before  -> onSession(sess)    { systemPromptAppend / block }
-function onRequest(req) {
+//
+// 脚本是 TypeScript：下面这些类型由编辑器提供（写错字段名会立刻标红线）。
+// 能用的原生接口只有 virlen.*：hash / base64 / uuid / now / timestampMs / readText / fetch / log。
+// 没有 fs、没有定时器、没有 DOM（document / window / setTimeout 都不可用）。
+function onRequest(req: HookRequestInput): HookResult<HookRequestPatch> {
   return null
 }
 `
@@ -78,12 +88,22 @@ export default function HookEditModal({
   const [saving, setSaving] = useState(false)
   /** 脚本编辑器全屏中（只是把它放大盖住弹窗，DOM 与实例都不换） */
   const [scriptFullscreen, setScriptFullscreen] = useState(false)
+  /** 编辑器算出的类型错误数（TS 语言服务；不是「能不能跑」，只提示） */
+  const [typeErrors, setTypeErrors] = useState(0)
+  /** 保存被 oxc 拒掉时的编译诊断（行列 + 文案） */
+  const [compileDiagnostics, setCompileDiagnostics] = useState<HookScriptDiagnostic[]>([])
+  /** 正文来自旧版 `.js`（升级前的插件）：提示用户保存后会写到 `.ts` */
+  const [scriptLegacy, setScriptLegacy] = useState(false)
 
   // 打开时装载：编辑态从磁盘读正文，新增态放骨架脚本（每次打开都重置，避免串上一个插件的状态）
   useEffect(() => {
     if (!visible) return
     // 全屏是临时视图，不能跟着到下一个插件 / 下一次打开
     setScriptFullscreen(false)
+    // 诊断与「旧脚本」标记同理：换插件就重算，不能把上一个插件的错误挂到下一个上
+    setTypeErrors(0)
+    setCompileDiagnostics([])
+    setScriptLegacy(false)
     if (!entry) {
       const blank = emptyManifest(limits)
       setId('')
@@ -109,6 +129,7 @@ export default function HookEditModal({
         const result = await hooksRepo.readScript(entry.id)
         // 还没写脚本时给骨架，而不是空白：用户点保存就等于「建了个空插件」，那没有意义
         setScript(result.exists ? result.content : BLANK_SCRIPT)
+        setScriptLegacy(Boolean(result.legacy))
       } catch (e: any) {
         showToast(t('读取脚本失败：') + (e?.message ?? String(e)))
         setScript(BLANK_SCRIPT)
@@ -148,8 +169,17 @@ export default function HookEditModal({
     setSaving(true)
     try {
       await hooksRepo.upsert(manifest)
-      // 脚本总是写：清空后保存应该真的变成空脚本，而不是“台上空了、磁盘上还是旧的”
-      await hooksRepo.writeScript(manifest.id, script)
+      // 脚本总是写：清空后保存应该真的变成空脚本，而不是“台上空了、磁盘上还是旧的”。
+      // ⚠️ 编译不过时后端**不落盘**（`ok=false` + 诊断）：磁盘上仍是上次能跑的版本，
+      //    否则 onError=block 的插件会因为一个手误把用户锁在对话外面。
+      const written = await hooksRepo.writeScript(manifest.id, script)
+      if (!written.ok) {
+        setCompileDiagnostics(written.diagnostics ?? [])
+        showToast(written.error || t('脚本编译失败，未保存'))
+        return
+      }
+      setCompileDiagnostics([])
+      setScriptLegacy(false)
       showToast(t('已保存'))
       onSaved()
     } catch (e: any) {
@@ -169,8 +199,8 @@ export default function HookEditModal({
     setHooks((prev) => (prev.includes(template.hook) ? prev : [...prev, template.hook]))
   }
 
-  // 还没填 id 时不能写 "id.js"（那看起来就像一个叫 id 的文件）
-  const scriptFile = `${id.trim() || '<插件 id>'}.js`
+  // 还没填 id 时不能写 "id.ts"（那看起来就像一个叫 id 的文件）
+  const scriptFile = `${id.trim() || '<插件 id>'}.ts`
   // 模板按钮的 title 说明来自 HOOK_TEMPLATES（i18n 键，渲染时翻译）
 
   return (
@@ -388,12 +418,19 @@ export default function HookEditModal({
             </div>
             <CodeEditor
               value={script}
-              onChange={setScript}
+              onChange={(next) => {
+                setScript(next)
+                // 一改就把上次的编译诊断清掉：那是「上一版」的结论，留着只会误导
+                setCompileDiagnostics((prev) => (prev.length > 0 ? [] : prev))
+              }}
               language={HOOK_SCRIPT_LANGUAGE}
               height={404}
               readOnly={loadingScript}
               ariaLabel={t('脚本')}
               suggest
+              /* 真实 TS 语言服务：类型错误直接标红线（懒加载，只在本编辑器打开期间生效） */
+              typeCheck
+              onMarkers={(markers) => setTypeErrors(countErrorMarkers(markers))}
               fullscreen={scriptFullscreen}
               onFullscreenChange={setScriptFullscreen}
               /* Ctrl/Cmd+S 与全屏工具条上的「保存」都走同一条保存链路（校验 → 清单 → 正文） */
@@ -401,9 +438,37 @@ export default function HookEditModal({
                 if (!saving && !loadingScript) void handleSave()
               }}
             />
+            {/* 状态条：类型诊断（编辑器算的）与编译诊断（后端 oxc 算的）分两行，语义不同不能混 */}
+            <div className="hook-script-status">
+              <span
+                className={`hook-script-status-item${typeErrors > 0 ? ' is-error' : ''}`}
+                aria-live="polite">
+                {typeErrors > 0
+                  ? tpl('$__n__ 处类型错误', { n: typeErrors })
+                  : t('类型检查：没有问题')}
+              </span>
+              {scriptLegacy && (
+                <span className="hook-script-status-item is-muted">
+                  {t('这个脚本还是旧版 .js，保存后会写成 .ts')}
+                </span>
+              )}
+            </div>
+            {compileDiagnostics.length > 0 && (
+              <ul className="hook-script-diags">
+                {compileDiagnostics.map((diag) => (
+                  <li key={`${diag.line}:${diag.column}:${diag.message}`}>
+                    {tpl('第 $__line__ 行第 $__column__ 列：$__message__', {
+                      line: diag.line,
+                      column: diag.column,
+                      message: diag.message,
+                    })}
+                  </li>
+                ))}
+              </ul>
+            )}
             <p className="form-hint">
               {t(
-                '脚本没有文件 / 网络 / 定时器能力（内存 32 MB、超时由左侧决定）。输入 req. 或按 Ctrl+Space 有补全。',
+                '脚本是 TypeScript：类型错误会当场标红，保存时后端再编译一遍（编译不过是不会落盘的，磁盘上仍是上一版）。运行时只有 virlen.* 这组原生接口（hash / base64 / uuid / time / readText / fetch）—— 没有 fs、没有定时器、没有 DOM。',
               )}
             </p>
           </div>

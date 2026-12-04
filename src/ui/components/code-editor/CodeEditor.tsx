@@ -37,6 +37,7 @@ import { tameFindWidget } from '@/monaco/findWidget'
  */
 import 'monaco-editor/editor/contrib/find/browser/findController.js'
 import { useCodeDisplay } from '@/ui/hooks/useCodeDisplay'
+import { acquireTsTypeCheck, releaseTsTypeCheck } from '@/monaco/tsService'
 import {
   codeLineHeightPx,
   type ResolvedCodeDisplay,
@@ -68,6 +69,19 @@ export interface CodeEditorProps {
    * 两件都做到之前打开它，用户按 Ctrl+Space 只会看到「无建议」。
    */
   suggest?: boolean
+  /**
+   * 打开 **TypeScript 语言服务**（默认 false）：真实的类型诊断（红线）/ 悬浮类型 / 参数提示。
+   *
+   * ⚠️ 只有 hook 脚本编辑器需要它：语言服务是**全局**的（一个 TS 程序管所有模型），
+   * 所以它按引用计数开关（见 `@/monaco/tsService`），不打开就不会去加载 12MB 的 worker。
+   * 打开后本组件的 `hover` / `parameterHints` 也随之打开（默认关着：没语言服务时它们只会显示「无内容」）。
+   */
+  typeCheck?: boolean
+  /**
+   * 模型上的标记（诊断）变化时回调 —— 只在传了 `typeCheck` 时有内容。
+   * 调用方拿它算「有几处类型错误」，好把结果放在编辑器下方的状态条上。
+   */
+  onMarkers?: (markers: MonacoNs.editor.IMarker[]) => void
   /** 无障碍标签（Monaco 会把 aria-label 落在输入区） */
   ariaLabel?: string
   /** 样式覆盖用 class */
@@ -99,6 +113,7 @@ function buildEditorOptions(
     fontSize = display.fontSize,
     readOnly = false,
     suggest = false,
+    typeCheck = false,
     ariaLabel,
   } = props
 
@@ -113,11 +128,12 @@ function buildEditorOptions(
     stickyScroll: { enabled: false },
     // 无语言服务：补全 / 参数提示 / 悬浮默认全关（开着只会显示「无内容」）。
     // 补全由调用方决定：注册过 provider 才打开（`suggest`），参数提示与悬浮始终关着
-    quickSuggestions: suggest ? { other: true, comments: false, strings: false } : false,
-    suggestOnTriggerCharacters: suggest,
+    quickSuggestions: suggest || typeCheck ? { other: true, comments: false, strings: false } : false,
+    suggestOnTriggerCharacters: suggest || typeCheck,
     wordBasedSuggestions: 'off',
-    parameterHints: { enabled: false },
-    hover: { enabled: 'off' },
+    // 悬浮 / 参数提示只有 TS 语言服务能给（Monarch 只负责上色），所以跟着 typeCheck 走
+    parameterHints: { enabled: typeCheck },
+    hover: { enabled: typeCheck ? 'on' : 'off' },
     links: false,
     codeLens: false,
     colorDecorators: false,
@@ -329,6 +345,18 @@ export default function CodeEditor(props: CodeEditorProps) {
     return () => node.removeEventListener('keydown', onKeyDown, true)
   }, [fullscreen])
 
+  /**
+   * TypeScript 语言服务：挂载即加载（懒），卸载即释放。
+   *
+   * ⚠️ 加载是异步的（还可能是 12MB 的 worker chunk）：失败只降级、不让编辑器白屏，
+   * 所以这里 `catch` 掉并吞掉错误（`acquireTsTypeCheck` 自己会 warn 一次）。
+   */
+  useEffect(() => {
+    if (!props.typeCheck) return
+    void acquireTsTypeCheck()
+    return () => releaseTsTypeCheck()
+  }, [props.typeCheck])
+
   const handleMount: OnMount = (editor) => {
     editorRef.current = editor
     // 挂载时按 props 兜底一次，避免复用实例残留上一次的只读态
@@ -422,6 +450,8 @@ export default function CodeEditor(props: CodeEditorProps) {
           theme={display.themeId}
           onMount={handleMount}
           onChange={(v) => onChange(v ?? '')}
+          /* 模型上的诊断（TS 语言服务算出来的）：调用方拿它显示“有几处类型错误” */
+          onValidate={props.onMarkers}
           options={buildEditorOptions(props, display)}
         />
       </div>

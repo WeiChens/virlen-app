@@ -32,6 +32,13 @@ import '@mono-codicon/codicon.css'
 import 'monaco-editor/editor/contrib/suggest/browser/suggestMemory.js'
 // 通用 editor worker（差异计算用）；子入口写法与 editor.api.js 同理（见 monacoInternal.d.ts）
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
+/**
+ * TypeScript 语言服务 worker（`tsService.ts` 懒加载的那份）。
+ *
+ * ⚠️ 这里是**静态** import：`?worker` 会被 Vite 打成一个独立 chunk，但**只有真的 new 它**才下载/启动。
+ *    所以它不会因为出现在本文件就先跑起来 —— 打开 hook 编辑器才会（见下方 `getWorker` 的按 label 分发）。
+ */
+import TsWorker from 'monaco-editor/languages/features/typescript/ts.worker.js?worker'
 
 // ── Monarch 词法定义（conf = 语言配置 / language = tokenizer，纯高亮）──
 import { conf as tsConf, language as tsLanguage } from 'monaco-editor/languages/definitions/typescript/typescript.js'
@@ -202,11 +209,25 @@ export const virlenDarkTheme = buildMonacoThemeData(
   CODE_THEMES[DEFAULT_CODE_THEME_ID],
 )
 
-// ── 通用 editor worker ──
+// ── worker 分发 ──
+//
 // diff 编辑器算差异走 editorWorkerService.computeDiff；不配这一段 monaco 会静默回退主线程，
-// 大文件会卡住 UI。只含通用 worker，语言服务的 worker 仍不进产物。
+// 大文件会卡住 UI。
+//
+// ⚠️⚠️ `getWorker` **必须按 label 分发**，这是踩过的坑（表现是「Ctrl+Space 完全没反应」）：
+//
+//   monaco 的语言服务 worker 是走这条路的（`internal/common/workers.js`）：
+//     `MonacoEnvironment.getWorker('workerMain.js', descriptor.label)`
+//   其中 TS 的 `descriptor.label === 'typescript'`。早期这里无条件 `return new EditorWorker()`，
+//   于是 TS 语言服务拿到的是一个**通用** editor worker —— 它里面根本没有 `TypeScriptWorker`，
+//   `editorWorkerService.js` 里那句 `await proxy.$ping()`（**没有超时**）于是永远不 resolve：
+//   补全 / 悬浮 / 诊断全部永久 pending，控制台一句错都不报。
+//   而 `hook-completions` 的 `yieldTo` 又因为「语言服务已加载」把自有补全表让掉 → **一条建议都没有**。
+//
+//   所以：typescript / javascript 的 label 给 TS worker，其余给通用 worker。
 ;(globalThis as unknown as { MonacoEnvironment?: unknown }).MonacoEnvironment = {
-  getWorker: () => new EditorWorker(),
+  getWorker: (_workerId: string, label: string) =>
+    label === 'typescript' || label === 'javascript' ? new TsWorker() : new EditorWorker(),
 }
 
 // 让 @monaco-editor/react 使用这份精简版 monaco 实例

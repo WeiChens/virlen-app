@@ -19,12 +19,22 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 vi.mock('@/ui/components/code-editor/CodeEditor', () => ({
-  default: ({ value, suggest, readOnly, fullscreen, onFullscreenChange, onSave }: any) => (
+  default: ({
+    value,
+    suggest,
+    readOnly,
+    fullscreen,
+    typeCheck,
+    onMarkers,
+    onFullscreenChange,
+    onSave,
+  }: any) => (
     <div
       className="stub-code-editor"
       data-suggest={String(!!suggest)}
       data-readonly={String(!!readOnly)}
-      data-fullscreen={String(!!fullscreen)}>
+      data-fullscreen={String(!!fullscreen)}
+      data-typecheck={String(!!typeCheck)}>
       {value}
       {/* 全屏工具条上的两个按钮：本用例只看组件接线，真正的工具条在 code-editor-fullscreen 里守 */}
       <button
@@ -33,12 +43,20 @@ vi.mock('@/ui/components/code-editor/CodeEditor', () => ({
         onClick={() => onFullscreenChange?.(false)}
       />
       <button type="button" className="stub-save" onClick={() => onSave?.()} />
+      {/* 诊断回传：真实编辑器由 TS 语言服务驱动，这里手推一批标记 */}
+      <button type="button" className="stub-markers" onClick={() => onMarkers?.([{ severity: 8 }])} />
     </div>
   ),
 }))
 // 该模块在加载时注册补全 provider（会拉起 monaco）：这里只要语言 id
 vi.mock('@/ui/pages/Settings/hook-completions', () => ({
-  HOOK_SCRIPT_LANGUAGE: 'javascript',
+  HOOK_SCRIPT_LANGUAGE: 'typescript',
+}))
+// TS 语言服务在 jsdom 里没有 worker：只要它导出的那个计数函数
+vi.mock('@/monaco/tsService', () => ({
+  countErrorMarkers: (markers: { severity: number }[] | null) =>
+    (markers ?? []).filter((marker) => marker.severity === 8).length,
+  isTsTypeCheckReady: () => false,
 }))
 vi.mock('@/ui/components/shared/Toast', () => ({ showToast: vi.fn() }))
 // 保存链路要断言「介绍字段真的进了清单」：repo 换成桩（不桩就落到 noop 实现，什么也看不到）
@@ -51,6 +69,7 @@ const { repo } = vi.hoisted(() => ({
     setEnabled: vi.fn(),
     readScript: vi.fn(),
     writeScript: vi.fn(),
+    checkScript: vi.fn(),
   },
 }))
 vi.mock('@/infrastructure/hooks/repo', () => ({ hooksRepo: repo }))
@@ -119,7 +138,9 @@ beforeEach(() => {
   document.body.innerHTML = ''
   vi.mocked(showToast).mockClear()
   repo.upsert.mockReset().mockResolvedValue({ ok: true, id: '' })
-  repo.writeScript.mockReset().mockResolvedValue({ ok: true, path: '' })
+  repo.writeScript
+    .mockReset()
+    .mockResolvedValue({ ok: true, saved: true, path: '', diagnostics: [] })
   render()
 })
 
@@ -128,11 +149,13 @@ afterEach(() => {
   host.remove()
 })
 
-it('脚本区用代码编辑器，并打开补全', () => {
+it('脚本区用代码编辑器，并打开补全 + TS 类型检查', () => {
   expect(document.querySelector('.stub-code-editor')).not.toBeNull()
   // 弹窗里不再有承载脚本的 textarea
   expect(document.querySelector('#hook-id')).not.toBeNull()
   expect(document.querySelector('.stub-code-editor')!.getAttribute('data-suggest')).toBe('true')
+  // 类型检查是这次改造的核心：编辑器得拿到 typeCheck 才会去加载 TS 语言服务
+  expect(document.querySelector('.stub-code-editor')!.getAttribute('data-typecheck')).toBe('true')
 })
 
 it('出错策略走公共 Select（没有原生 select）', () => {
@@ -171,10 +194,10 @@ it('脚本文件名只由 id 推导：没有脚本文件输入框，也不再有
   expect(document.querySelector('#hook-entry')).toBeNull()
   expect(document.querySelector('.hook-editor-test')).toBeNull()
   expect(document.querySelector('.hook-probe-report')).toBeNull()
-  // id 一改，挂载点段头的文件名提示跟着变
+  // id 一改，挂载点段头的文件名提示跟着变（脚本是 .ts，后端要剥类型）
   typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'add-org')
   expect(document.querySelector('.hook-section-head .hook-editor-muted')!.textContent).toContain(
-    'add-org.js',
+    'add-org.ts',
   )
 })
 
@@ -257,4 +280,57 @@ it('全屏工具条的「退出全屏」会写回状态（Esc 走同一条回调
   expect(document.querySelector('.stub-code-editor')!.getAttribute('data-fullscreen')).toBe(
     'false',
   )
+})
+
+it('编译不过就不保存：不调 onSaved，诊断带行列显示在编辑器下方', async () => {
+  const onSaved = vi.fn()
+  // 重新渲染一份带 onSaved 的（beforeEach 里那份拿不到它）
+  act(() => root.unmount())
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  act(() =>
+    root.render(
+      <HookEditModal
+        visible
+        entry={null}
+        limits={LIMITS}
+        knownHooks={KNOWN_HOOKS}
+        dir="/data/hooks"
+        onClose={() => {}}
+        onSaved={onSaved}
+      />,
+    ),
+  )
+
+  repo.writeScript.mockResolvedValueOnce({
+    ok: false,
+    saved: false,
+    path: '/data/hooks/x.ts',
+    error: '脚本编译失败：第 2 行第 18 列：Unexpected token',
+    diagnostics: [{ line: 2, column: 18, message: 'Unexpected token' }],
+  })
+  typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'add-org')
+
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.modal-footer .btn-confirm')!.click()
+  })
+
+  expect(onSaved).not.toHaveBeenCalled()
+  // 行列必须原样展示：用户靠它去编辑器里跳
+  const diags = document.querySelector('.hook-script-diags')
+  expect(diags?.textContent).toContain('第 2 行第 18 列')
+  expect(diags?.textContent).toContain('Unexpected token')
+  // 一次性提示也要说清楚没保存
+  expect(vi.mocked(showToast).mock.calls.map((c) => String(c[0])).join(' ')).toContain(
+    'Unexpected token',
+  )
+})
+
+it('状态条显示类型错误数（TS 语言服务算的，与能不能保存无关）', () => {
+  expect(document.querySelector('.hook-script-status')?.textContent).toContain('没有问题')
+
+  act(() => document.querySelector<HTMLButtonElement>('.stub-markers')!.click())
+
+  expect(document.querySelector('.hook-script-status')?.textContent).toContain('1 处类型错误')
 })

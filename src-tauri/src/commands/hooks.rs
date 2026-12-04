@@ -121,15 +121,27 @@ pub async fn cmd_hooks_remove(app: tauri::AppHandle, id: String) -> Result<serde
     hooks::save_manifests(settings.as_ref(), &remaining).await?;
 
     // 脚本是用户写的代码 → 走回收站语义（删错了能捞回来）；清理失败只提示，不回滚配置
-    let script_removed = match hooks::script_path(&data_dir(&app), &target) {
-        Ok(path) if path.exists() => {
-            tokio::task::spawn_blocking(move || trash::delete(&path)).await
-                .map_err(|e| format!("Task join error: {}", e))?
-                .map(|_| true)
-                .unwrap_or(false)
-        }
-        // 路径不合法（清单本来就坏了）或文件不存在：没什么可删的
-        _ => false,
+    //
+    // ⚠️ 两个文件都要清：`.ts` 是现在写的，`.js` 是升级前的旧文件（插件删了却留一个
+    //    孤儿脚本在目录里，下次建同名插件会直接捡到它 —— 那是最难解释的「新插件一建就跑起来」）。
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(path) = hooks::script_path(&data_dir(&app), &target) {
+        candidates.push(path);
+    }
+    candidates.push(hooks::hooks_dir(&data_dir(&app)).join(target.legacy_script_file()));
+    let existing: Vec<PathBuf> = candidates.into_iter().filter(|path| path.exists()).collect();
+    let script_removed = if existing.is_empty() {
+        false
+    } else {
+        tokio::task::spawn_blocking(move || {
+            let mut removed = false;
+            for path in existing {
+                removed |= trash::delete(&path).is_ok();
+            }
+            removed
+        })
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
     };
     Ok(json!({ "ok": true, "scriptRemoved": script_removed }))
 }
@@ -151,7 +163,10 @@ pub async fn cmd_hooks_set_enabled(
     Ok(json!({ "ok": true }))
 }
 
-/// 读脚本正文（编辑器打开时调）
+/// 读脚本正文（编辑器打开时调）。
+///
+/// 返回里带 `legacy`：正文本来自旧版的 `<id>.js`。界面据此提示「保存后会写到 `.ts`」，
+/// 而不是让用户以为自己的文件莫名其妙换了名字。
 #[tauri::command]
 pub async fn cmd_hooks_read_script(
     app: tauri::AppHandle,
@@ -162,16 +177,61 @@ pub async fn cmd_hooks_read_script(
     let Some(manifest) = all.iter().find(|item| item.id == id) else {
         return Err(format!("找不到插件：{id}"));
     };
-    let path = hooks::script_path(&data_dir(&app), manifest)?;
-    let content = hooks::read_script_file(&data_dir(&app), manifest).await?;
+    let data_root = data_dir(&app);
+    let path = hooks::script_path(&data_root, manifest)?;
+    let content = hooks::read_script_file(&data_root, manifest).await?;
+    let legacy = content.is_none();
+    // 新版没写但旧版在：把旧正文读出来（用户一保存就迁成 .ts）
+    let content = match content {
+        Some(text) => Some(text),
+        None => {
+            let old = hooks::hooks_dir(&data_root).join(manifest.legacy_script_file());
+            tokio::fs::read_to_string(&old).await.ok()
+        }
+    };
     Ok(json!({
         "path": path.to_string_lossy(),
         "exists": content.is_some(),
         "content": content.unwrap_or_default(),
+        "legacy": legacy,
     }))
 }
 
+/// 校验脚本（不落盘）：把 TS 编译成 JS，编译不过就带行列报回来。
+///
+/// 为什么单独一个命令：编辑器要在**保存之前**就把「第 3 行第 12 列」指给用户，
+/// 而保存会写盘 —— 不能为了看诊断就先改磁盘上的文件。
+#[tauri::command]
+pub async fn cmd_hooks_check_script(content: String) -> Result<serde_json::Value, String> {
+    if content.len() > hooks::MAX_SCRIPT_BYTES {
+        return Err(format!(
+            "脚本 {} 字节，超过上限 {} 字节",
+            content.len(),
+            hooks::MAX_SCRIPT_BYTES
+        ));
+    }
+    // oxc 是纯 CPU：搬到 blocking 线程，别占 IPC 的 reactor
+    let (ok, diagnostics, js_bytes) = tokio::task::spawn_blocking(move || {
+        match hooks::compile_script(&content) {
+            Ok(js) => (true, Vec::new(), js.len()),
+            Err(diagnostics) => (
+                false,
+                diagnostics.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
+                0,
+            ),
+        }
+    })
+    .await
+    .map_err(|e| format!("校验任务异常: {}", e))?;
+    Ok(json!({ "ok": ok, "diagnostics": diagnostics, "jsBytes": js_bytes }))
+}
+
 /// 写脚本正文（编辑器保存时调）。`id` 必须是已存在的插件：不允许落成孤儿脚本。
+///
+/// ⚠️ **先编译再落盘**：编译不过就当没保存（`ok: false` + 诊断），磁盘上仍是上一次能跑的版本。
+/// 为什么不能「先存下来再报错」：`onError: block` 的插件一旦存下一份编译不过的脚本，
+/// 下一次请求就会被拦住 —— 一个手误把自己锁在对话外面，这比「保存失败」難受得多。
+/// 用户写的文本在编辑器里（受控 state），一个字都不会丢。
 #[tauri::command]
 pub async fn cmd_hooks_write_script(
     app: tauri::AppHandle,
@@ -183,8 +243,27 @@ pub async fn cmd_hooks_write_script(
     let Some(manifest) = all.iter().find(|item| item.id == id) else {
         return Err(format!("找不到插件：{id}"));
     };
-    let path = hooks::write_script_file(&data_dir(&app), manifest, &content).await?;
-    Ok(json!({ "ok": true, "path": path.to_string_lossy() }))
+    let path = hooks::script_path(&data_dir(&app), manifest)?;
+    let source = content.clone();
+    let compiled = tokio::task::spawn_blocking(move || hooks::compile_script(&source))
+        .await
+        .map_err(|e| format!("编译任务异常: {}", e))?;
+    if let Err(diagnostics) = compiled {
+        return Ok(json!({
+            "ok": false,
+            "saved": false,
+            "path": path.to_string_lossy(),
+            "error": hooks::compile_error_text(&diagnostics),
+            "diagnostics": diagnostics.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
+        }));
+    }
+    let written = hooks::write_script_file(&data_dir(&app), manifest, &content).await?;
+    Ok(json!({
+        "ok": true,
+        "saved": true,
+        "path": written.to_string_lossy(),
+        "diagnostics": [],
+    }))
 }
 
 // 试跑命令已移除（2026-12）：UI 不再提供干跑面板，调试走真实请求 + 错误提示。

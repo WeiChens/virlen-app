@@ -8,7 +8,13 @@
  * 非 Tauri 环境（浏览器 dev / vitest）全部降级为空实现：设置页能渲染，但显示「不可用」。
  */
 import { invoke } from '@tauri-apps/api/core'
-import type { HookManifest, HookScript, HooksListResult } from '@/domain/hooks'
+import type {
+  HookManifest,
+  HookScript,
+  HookScriptCheckResult,
+  HookScriptWriteResult,
+  HooksListResult,
+} from '@/domain/hooks'
 
 /** 是否在 Tauri 环境（与本仓库其它 infra 同一判据） */
 function isTauriEnv(): boolean {
@@ -25,10 +31,12 @@ export interface HooksRepo {
   /** 删除（脚本走回收站语义） */
   remove(id: string): Promise<{ ok: boolean; scriptRemoved: boolean }>
   setEnabled(id: string, enabled: boolean): Promise<{ ok: boolean }>
-  /** 读脚本正文（不存在时 `exists=false`、内容为空） */
+  /** 读脚本正文（不存在时 `exists=false`、内容为空；`legacy=true` 表示来自旧版 `.js`） */
   readScript(id: string): Promise<HookScript>
-  /** 写脚本正文（`id` 必须已存在，避免落成孤儿脚本） */
-  writeScript(id: string, content: string): Promise<{ ok: boolean; path: string }>
+  /** 写脚本正文（`id` 必须已存在；**编译不过不会落盘**，返回 `ok=false` + 诊断） */
+  writeScript(id: string, content: string): Promise<HookScriptWriteResult>
+  /** 只校验不写盘（保存前想先看诊断时用） */
+  checkScript(content: string): Promise<HookScriptCheckResult>
 }
 
 const EMPTY_LIST: HooksListResult = {
@@ -46,7 +54,9 @@ const tauriRepo: HooksRepo = {
   setEnabled: (id, enabled) => invoke('cmd_hooks_set_enabled', { id, enabled }),
   readScript: (id) => invoke<HookScript>('cmd_hooks_read_script', { id }),
   writeScript: (id, content) =>
-    invoke('cmd_hooks_write_script', { id, content }),
+    invoke<HookScriptWriteResult>('cmd_hooks_write_script', { id, content }),
+  checkScript: (content) =>
+    invoke<HookScriptCheckResult>('cmd_hooks_check_script', { content }),
 }
 
 const noopRepo: HooksRepo = {
@@ -56,7 +66,8 @@ const noopRepo: HooksRepo = {
   remove: async () => ({ ok: false, scriptRemoved: false }),
   setEnabled: async () => ({ ok: false }),
   readScript: async () => ({ path: '', exists: false, content: '' }),
-  writeScript: async () => ({ ok: false, path: '' }),
+  writeScript: async () => ({ ok: false, saved: false, path: '', diagnostics: [] }),
+  checkScript: async () => ({ ok: false, diagnostics: [], jsBytes: 0 }),
 }
 
 export const hooksRepo: HooksRepo = {
@@ -71,4 +82,6 @@ export const hooksRepo: HooksRepo = {
     isTauriEnv() ? tauriRepo.readScript(id) : noopRepo.readScript(id),
   writeScript: (id, content) =>
     isTauriEnv() ? tauriRepo.writeScript(id, content) : noopRepo.writeScript(id, content),
+  checkScript: (content) =>
+    isTauriEnv() ? tauriRepo.checkScript(content) : noopRepo.checkScript(content),
 }

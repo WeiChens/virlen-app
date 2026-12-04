@@ -490,6 +490,7 @@ pub fn run() {
             commands::hooks::cmd_hooks_set_enabled,
             commands::hooks::cmd_hooks_read_script,
             commands::hooks::cmd_hooks_write_script,
+            commands::hooks::cmd_hooks_check_script,
             // 长期记忆：面板 CRUD + 建会话注入段
             commands::memory::cmd_memory_list,
             commands::memory::cmd_memory_upsert,

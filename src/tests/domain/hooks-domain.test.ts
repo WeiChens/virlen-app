@@ -124,10 +124,12 @@ describe('示例模板', () => {
 
   it('加请求头模板走 headers，追加提示词模板走 systemPrompt', () => {
     const header = HOOK_TEMPLATES.find((item) => item.title === '加请求头')
-    // 模板可以写成 `return { headers }` 或 `return { headers: {...} }`，
-    // 断言只看「用了 headers 字段」这个事实（用 bare 名会误伤前者）
-    expect(header?.script).toMatch(/\bheaders\b/)
-    expect(header?.script).not.toContain('headers:')
+    // 断言只看「返回值里用了 headers 字段」这个事实：
+    // 模板该是 `return { headers }`，不是 `return { headers: {…} }`（内联字面量）。
+    // 不能笼统检查 `headers:` —— TypeScript 化的模板里 `const headers: Record<string, string>`
+    // 和 `headers['X'] = ...` 都包含这个子串，会把正确写法误判成失败。
+    expect(header?.script).toMatch(/return\s*\{\s*headers\s*\}/)
+    expect(header?.script).not.toMatch(/return\s*\{[^}]*headers\s*:\s*\{/)
     expect(header?.onError).toBe('continue')
     // 请求头模板顺带演示供应商事实（req.provider 是只读的）
     expect(header?.script).toContain('req.provider')

@@ -162,9 +162,43 @@ export interface HooksListResult {
 
 /** `cmd_hooks_read_script` 的返回 */
 export interface HookScript {
+  /** 会写入的位置（`.ts`） */
   path: string
   exists: boolean
   content: string
+  /**
+   * 正文来自旧版的 `<id>.js`（升级前的插件）。
+   *
+   * 界面据此提示「保存后会写到 `.ts`」—— 否则用户会发现自己的文件莫名换了前缀。
+   */
+  legacy?: boolean
+}
+
+/** 一条**编译**诊断（Rust 侧 oxc 给的，行列都是 1 基） */
+export interface HookScriptDiagnostic {
+  line: number
+  column: number
+  message: string
+}
+
+/** `cmd_hooks_write_script` 的返回 */
+export interface HookScriptWriteResult {
+  /** 写成功了（= 编译通过 + 落盘成功） */
+  ok: boolean
+  saved: boolean
+  /** 写入位置（`ok=false` 时是「本该写到哪里」） */
+  path: string
+  /** 编译不过时的整体文案（已含「第 N 行第 M 列」） */
+  error?: string
+  diagnostics: HookScriptDiagnostic[]
+}
+
+/** `cmd_hooks_check_script` 的返回（只校验，不落盘） */
+export interface HookScriptCheckResult {
+  ok: boolean
+  diagnostics: HookScriptDiagnostic[]
+  /** 编译出来的 JS 字节数（给「脚本有多大」一个概念，0 = 编译失败） */
+  jsBytes: number
 }
 
 /** 新插件的空白清单 */

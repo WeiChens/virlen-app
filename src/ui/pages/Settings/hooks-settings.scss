@@ -647,6 +647,54 @@
     color: var(--text-tertiary, #999);
   }
 
+  // ---------- 脚本诊断（编辑器算的类型错误 + 后端算的编译诊断）----------
+  //
+  // 两件事必须分开显示：
+  // * `.hook-script-status`：TS 语言服务给的**类型**错误数（不影响保存）；
+  // * `.hook-script-diags`：oxc 给的**编译**错误（保存被拒，磁盘上仍是上一版）。
+  // 混在一起用户就分不清「能不能存」与「写得对不对」。
+  .hook-script-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    margin-top: -6px;
+    font-size: var(--font-size-2xs);
+    line-height: 1.6;
+    color: var(--text-tertiary, #999);
+  }
+
+  .hook-script-status-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+
+    &.is-error {
+      color: var(--danger-color, #e5484d);
+    }
+
+    &.is-muted {
+      color: var(--text-tertiary, #999);
+    }
+  }
+
+  .hook-script-diags {
+    margin: -4px 0 0;
+    padding: 8px 10px 8px 24px;
+    border: 1px solid color-mix(in srgb, var(--danger-color, #e5484d) 35%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--danger-color, #e5484d) 6%, transparent);
+    color: var(--danger-color, #e5484d);
+    font-size: var(--font-size-2xs);
+    line-height: 1.6;
+    max-height: 96px;
+    overflow: auto;
+
+    li + li {
+      margin-top: 2px;
+    }
+  }
+
   // ---------- 挂载点 ----------
   //
   // 两列网格：6 个点从 480px 高压到 170px，弹窗才装得下。

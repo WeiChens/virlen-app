@@ -121,14 +121,14 @@ it('在 req. 之后触发补全，面板里出现 req 的成员', async () => {
   document.body.appendChild(container)
   editor = monaco.editor.create(container, {
     value: 'function onRequest(req) {\n  req.\n}',
-    language: 'javascript',
+    language: 'typescript',
     // 与 CodeEditor 的 `suggest` 分支同一组选项（那边改了口径这里也要跟）
     quickSuggestions: { other: true, comments: false, strings: false },
     suggestOnTriggerCharacters: true,
     wordBasedSuggestions: 'off',
     automaticLayout: false,
   })
-  expect(editor.getModel()?.getLanguageId()).toBe('javascript')
+  expect(editor.getModel()?.getLanguageId()).toBe('typescript')
   // 贡献注册成功才拿得到这个 action
   const trigger = editor.getAction('editor.action.triggerSuggest')
   expect(trigger).toBeTruthy()
@@ -153,7 +153,7 @@ it('在 req. 之后触发补全，面板里出现 req 的成员', async () => {
 async function suggestFor(text: string, position: { lineNumber: number; column: number }) {
   const target = editor ??
     monaco.editor.create(container ?? document.body.appendChild(document.createElement('div')), {
-      language: 'javascript',
+      language: 'typescript',
       quickSuggestions: { other: true, comments: false, strings: false },
       suggestOnTriggerCharacters: true,
       wordBasedSuggestions: 'off',

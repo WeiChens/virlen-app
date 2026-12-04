@@ -14,6 +14,24 @@
  *
  * 文案走 `t()`，且**现算**（`items` 是函数）：语言切换后不必重新注册 provider。
  *
+ * ## 为什么它现在只是「兜底」
+ * 脚本语言是 **TypeScript**，编辑器会加载真实的 TS 语言服务（`@/monaco/tsService`）。
+ * 语言服务一旦**真的能用**，它的补全（带 `.d.ts` 里的中文 JSDoc、局部变量）比这张手写表更全；
+ * 两套同时弹出只会让每个字段出现两次（Monaco **不会**帮你去重）。
+ * 所以 `registerCompletions` 传了 `yieldTo: isTsTypeCheckReady`。
+ *
+ * ⚠️ 但「让位」必须建立在「对方真能给项」上，否则就是用户报过两次的那个事故：
+ * 「Ctrl+Space 完全没反应」（没崩、没报错、面板就不出现）。踩过两个坑：
+ *  ① 判据曾经是「语言服务模块加载完了」—— 模块加载是同步成功的，worker 却可能永远不回应；
+ *  ② 更阴的：monaco 用 `await Promise.all(...)` 聚合**同一组** provider（同为 typescript，score 都是 10），
+ *    所以只要 TS 那个 provider 永不 resolve（`$ping` 没有超时，不是 reject），
+ *    **本表已经算好的建议也会一起被卡死**，而且控制台一句错都不报。
+ *
+ * 所以现在两边各承担一半：`tsService` 负责「worker 体检不过就**一个 TS provider 都不注册**」，
+ * 本文件负责「体检没过就照常给项」。两边合起来的不变式是：
+ * **面板要么拿到 TS 的建议，要么拿到这张表的建议，绝不会两边都空。**
+ * （`?hang=1` 预览台可复现：worker 挂死时面板 154ms 就给 10 条。）
+ *
  * 排序也在这里给：补全层的 `priority` 越小越靠前，否则 Ctrl+Space 打开的是一屏字母序
  *（`args` / `block` / `headers` 排在最前，入口函数得往下找）。四档：
  * 10–15 入口函数（按挂载点顺序，`onRequest` 最先；纯字母序会把 `onMessage` 顶到第一位）
@@ -22,13 +40,14 @@
  * 成员项用 `qualifier` 声明归属，支持多级路径与后缀匹配（`call.tool.` → `qualifier: 'tool'`）。
  */
 import { registerCompletions, type CompletionItemSpec } from '@/monaco/completions'
+import { isTsTypeCheckReady } from '@/monaco/tsService'
 import { t } from '@/ui/i18n'
 
 /** 注册身份（全局唯一，重复注册会被忽略） */
 const COMPLETION_ID = 'hook.script'
 
-/** 脚本语言的 Monaco id（`.js` 插件脚本） */
-export const HOOK_SCRIPT_LANGUAGE = 'javascript'
+/** 脚本语言的 Monaco id：hook 脚本是 **TypeScript**（编译剥类型由 Rust 侧的 oxc 做） */
+export const HOOK_SCRIPT_LANGUAGE = 'typescript'
 
 /** 五个入口函数共用的事实字段（参数名不同、语义相同，故一个 qualifier 数组列一次） */
 const ALL_PARAMS = ['req', 'msg', 'call', 'res', 'sess']
@@ -41,8 +60,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'onRequest',
       kind: 'function',
       priority: 10,
-      detail: t('request.before → (req) => 补丁 | null'),
-      insertText: "function onRequest(req) {\n\t${1:return null}\n}",
+      detail: t('request.before → (req: HookRequestInput) => HookRequestPatch | null'),
+      insertText:
+        'function onRequest(req: HookRequestInput): HookResult<HookRequestPatch> {\n\t${1:return null}\n}',
       snippet: true,
       documentation: t(
         'request.before 的入口：每次模型请求发出前调用一次（对话 / 压缩上下文 / 生成标题三种场景共用，靠 req.kind 区分）。返回 null 表示这次请求一个字都不改。',
@@ -52,8 +72,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'onMessage',
       kind: 'function',
       priority: 11,
-      detail: t('message.before → (msg) => 补丁 | null'),
-      insertText: "function onMessage(msg) {\n\t${1:return null}\n}",
+      detail: t('message.before → (msg: HookMessageInput) => HookMessagePatch | null'),
+      insertText:
+        'function onMessage(msg: HookMessageInput): HookResult<HookMessagePatch> {\n\t${1:return null}\n}',
       snippet: true,
       documentation: t(
         'message.before 的入口：只拿到**最新一条**消息（msg.message），可以改它的文本或拦下这次请求。整份历史不会提供 —— 那是体积与语义都不该走的路。',
@@ -63,8 +84,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'onToolBefore',
       kind: 'function',
       priority: 12,
-      detail: t('tool.before → (call) => 补丁 | null'),
-      insertText: "function onToolBefore(call) {\n\t${1:return null}\n}",
+      detail: t('tool.before → (call: HookToolInput) => HookToolPatch | null'),
+      insertText:
+        'function onToolBefore(call: HookToolInput): HookResult<HookToolPatch> {\n\t${1:return null}\n}',
       snippet: true,
       documentation: t(
         'tool.before 的入口：工具执行前调用。可以改工具参数（call.tool.args）或拦下这次调用（返回 block）—— 拦下后工具根本不会执行。',
@@ -74,8 +96,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'onToolAfter',
       kind: 'function',
       priority: 13,
-      detail: t('tool.after → (call) => 补丁 | null'),
-      insertText: "function onToolAfter(call) {\n\t${1:return null}\n}",
+      detail: t('tool.after → (call: HookToolInput) => HookToolPatch | null'),
+      insertText:
+        'function onToolAfter(call: HookToolInput): HookResult<HookToolPatch> {\n\t${1:return null}\n}',
       snippet: true,
       documentation: t(
         'tool.after 的入口：工具执行后调用，可以改写结果文本（返回 result）。结果超过 32K 字时只给你开头，此时改写会被忽略（避免拿半截替换真结果）。',
@@ -85,8 +108,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'onResponse',
       kind: 'function',
       priority: 14,
-      detail: t('response.after → (res) => 补丁 | null'),
-      insertText: "function onResponse(res) {\n\t${1:return null}\n}",
+      detail: t('response.after → (res: HookResponseInput) => HookResponsePatch | null'),
+      insertText:
+        'function onResponse(res: HookResponseInput): HookResult<HookResponsePatch> {\n\t${1:return null}\n}',
       snippet: true,
       documentation: t(
         'response.after 的入口：本轮模型回复完成后调用，可以改写最终文本（返回 text）。这个点没有拦截语义 —— 回复已经产出，拦断只能变成一条假错误。',
@@ -96,8 +120,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'onSession',
       kind: 'function',
       priority: 15,
-      detail: t('session.before → (sess) => 补丁 | null'),
-      insertText: "function onSession(sess) {\n\t${1:return null}\n}",
+      detail: t('session.before → (sess: HookSessionInput) => HookSessionPatch | null'),
+      insertText:
+        'function onSession(sess: HookSessionInput): HookResult<HookSessionPatch> {\n\t${1:return null}\n}',
       snippet: true,
       documentation: t(
         'session.before 的入口：一轮对话开始前调用。可以拦下本次对话，或给本轮追加系统提示词（systemPromptAppend，不写入会话历史）。',
@@ -533,6 +558,135 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       insertText: 'systemPrompt',
     },
 
+    // ── 原生接口（Rust 实现，见 Rust `hooks/native.rs`）──
+    // 这一组是脚本能拿到的**全部**宿主能力：没有 fs、没有进程、没有定时器。
+    {
+      label: 'virlen',
+      kind: 'property',
+      priority: 50,
+      detail: '{ hash, base64, uuid, now, readText, fetch, log, … }',
+      insertText: 'virlen.',
+      documentation: t(
+        '由 Rust 注入的原生接口（脚本没有 fs / 进程 / 定时器）。打 `virlen.` 看全部成员；下面每一项都是同步完成的，可以直接 await。',
+      ),
+    },
+    {
+      label: 'hash',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: "(value, algo?: 'sha256' | 'sha512') => string",
+      insertText: "hash('${1:value}', 'sha256')",
+      snippet: true,
+      documentation: t('算摘要（十六进制）。默认 sha256，写错算法名也按 sha256 走，不会静默返回空串。'),
+    },
+    {
+      label: 'base64',
+      kind: 'property',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '{ encode(text), decode(text) }',
+      insertText: 'base64.',
+      documentation: t('文本与 Base64 互转（UTF-8）。解码失败会抛异常。'),
+    },
+    {
+      label: 'encode',
+      kind: 'function',
+      qualifier: 'virlen.base64',
+      priority: 50,
+      detail: '(value) => string',
+      insertText: 'encode(${1:value})',
+      snippet: true,
+      documentation: t('UTF-8 文本 → Base64。'),
+    },
+    {
+      label: 'decode',
+      kind: 'function',
+      qualifier: 'virlen.base64',
+      priority: 50,
+      detail: '(text) => string',
+      insertText: 'decode(${1:text})',
+      snippet: true,
+      documentation: t('Base64 → UTF-8 文本。不是合法 Base64 时**抛异常**（可以用 try/catch 兜住）。'),
+    },
+    {
+      label: 'uuid',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '() => string',
+      insertText: 'uuid()',
+      snippet: true,
+      documentation: t('随机 UUID v4（幂等键 / 请求 id）。'),
+    },
+    {
+      label: 'now',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '() => string',
+      insertText: 'now()',
+      snippet: true,
+      documentation: t('当前 UTC 时间，RFC3339（如 2026-12-03T08:15:30.123Z）。'),
+    },
+    {
+      label: 'timestampMs',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '() => number',
+      insertText: 'timestampMs()',
+      snippet: true,
+      documentation: t('当前时间戳（毫秒）。'),
+    },
+    {
+      label: 'readText',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '(path: string) => string',
+      insertText: "readText('${1:blocklist.txt}')",
+      snippet: true,
+      documentation: t(
+        '读**插件目录里**的文本文件（相对路径、单文件 ≤ 512KB）。屏蔽词 / 词典放成同目录的 txt，比塞进脚本正文强：越界路径（../、绝对路径、指向目录外的链接）会抛异常。',
+      ),
+    },
+    {
+      label: 'fetch',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '(url, init?) => Promise<VirlenFetchResponse>',
+      insertText:
+        "await virlen.fetch('${1:https://example.com}', { method: '${2:GET}' })",
+      snippet: true,
+      documentation: t(
+        '发 HTTP 请求（只认 http / https，超时上限是插件的 timeoutMs）。返回 { ok, status, headers, body, truncated, json() }。网络失败会抛异常，记得 try/catch —— 入口函数可以直接写成 async。',
+      ),
+    },
+    {
+      label: 'log',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '(...args) => void',
+      insertText: "log('${1:…}')",
+      snippet: true,
+      documentation: t(
+        '写一条日志（与 console.log 等价，最多 200 条）。插件出错时这些日志会跟在错误提示后面 —— 这是排查「插件到底跑到哪一步」的唯一手段。',
+      ),
+    },
+    {
+      label: 'warn',
+      kind: 'function',
+      qualifier: 'virlen',
+      priority: 50,
+      detail: '(...args) => void',
+      insertText: "warn('${1:…}')",
+      snippet: true,
+      documentation: t('写一条警告日志（同样会在出错时回显）。'),
+    },
+
     // ── 环境内建（QuickJS 标准库，不是 hook API）──
     // 脚本没有 console / fetch / setTimeout（见 Rust `hooks/runtime.rs` 的 no_host_functions_are_exposed），
     // 但标准库齐全：判类型、序列化、取键名都得靠它们。列进来只为了少切一次浏览器查文档。
@@ -598,4 +752,8 @@ registerCompletions({
   // `.` 触发成员补全（打完 req. / msg. 立刻弹）；其余靠 Ctrl+Space
   triggerCharacters: ['.'],
   items: hookScriptCompletions,
+  // 只在「TS provider 真的注册了、worker 也真的能算」时让位（不是「模块加载完」）——
+  // 体检不过时 TS 的 provider 根本没注册，本表就是**唯一**来源，不能让位。
+  // 详见文件头与 `@/monaco/tsService`。
+  yieldTo: isTsTypeCheckReady,
 })

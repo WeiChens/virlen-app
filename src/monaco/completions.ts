@@ -79,6 +79,14 @@ export interface CompletionRegistration {
   items: () => CompletionItemSpec[]
   /** 触发字符（如 `['.']`），默认不自动弹（用户按 Ctrl+Space） */
   triggerCharacters?: string[]
+  /**
+   * 「语言服务已接手」的判据：返回 true 时本 provider 直接给空建议。
+   *
+   * 为什么要它：某些调用方同时有**手写补全表**与**真语言服务**（hook 脚本装了 TS 语言服务）。
+   * Monaco 不会跨 provider 去重，两套并存的结果就是每个字段在面板里出现两次。
+   * 传函数而不是布尔值：就绲绪状态是运行期变的，而注册只发生一次。
+   */
+  yieldTo?: () => boolean
 }
 
 const registered = new Set<string>()
@@ -209,6 +217,8 @@ export function registerCompletions(registration: CompletionRegistration): void 
   monaco.languages.registerCompletionItemProvider(registration.language, {
     triggerCharacters: registration.triggerCharacters ?? ['.'],
     provideCompletionItems(model, position) {
+      // 语言服务（TS）已经接手：让位，否则同一个字段会在面板里出现两次
+      if (registration.yieldTo?.()) return { suggestions: [] }
       // 插入范围 = 光标前的当前单词（Monaco 会替换掉这段，不能从整行开头算）
       const word = model.getWordUntilPosition(position)
       const range: MonacoNs.IRange = {

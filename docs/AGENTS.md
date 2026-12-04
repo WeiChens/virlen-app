@@ -32,7 +32,7 @@
 | [`agents/13-locate-table.md`](agents/13-locate-table.md) | §12 快速定位表（「我要做的事 → 去哪里」，按功能域列出落点） | 知道要改什么、不知道文件在哪 |
 | [`agents/14-git-management.md`](agents/14-git-management.md) | §5.10 源代码管理（图形化 Git）分层落点表 · §11.53 实施期的十个坑 | 改 Git 入口 / 变更列表 / 差异视图 |
 | [`mcp-plan.md`](mcp-plan.md) | MCP 客户端：协议层 / 引擎接入 / 审批闸门 / 工具卡片 / 白名单可见性的方案与逐阶段实施状态（含落地偏差） | 接 MCP 服务器、改 `mcp/` 或 MCP 审批 / 卡片 |
-| [`hooks-plan.md`](hooks-plan.md) | Hook 插件（进程内 JS，rquickjs）：`hooks[]` 多挂载点契约 / 沙盒边界 / 请求头保留头红线 / 引擎接线点 / GUI 命令 / 脚本编辑器的补全（suggest contrib + 补全表）/ 逐阶段实施状态与坑 | 改 `hooks/`、插件脚本契约、设置页的插件编辑器 / 脚本补全、请求头注入或 rquickjs |
+| [`hooks-plan.md`](hooks-plan.md) | Hook 插件（进程内脚本，rquickjs）：**脚本是 TypeScript**（编辑器 Monaco TS 真类型检查 + 保存时 oxc 剥类型编译）/ `hooks[]` 多挂载点契约 / 白名单原生接口（console / hash / base64 / uuid / now / readText / fetch）/ 沙盒边界 / 请求头保留头红线 / 引擎接线点 / GUI 命令 / 脚本编辑器的补全（suggest contrib + 补全表）/ 逐阶段实施状态与坑 | 改 `hooks/`、插件脚本契约或原生接口、设置页的插件编辑器 / 脚本补全 / 类型声明、请求头注入或 rquickjs |
 
 ## 章节 → 分册
 

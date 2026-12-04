@@ -95,7 +95,7 @@ vi.mock('@/ui/components/shared/Toast', () => ({ showToast: vi.fn() }))
 vi.mock('@/ui/components/code-editor/CodeEditor', () => ({
   default: () => <div className="stub-code-editor" />,
 }))
-vi.mock('@/ui/pages/Settings/hook-completions', () => ({ HOOK_SCRIPT_LANGUAGE: 'javascript' }))
+vi.mock('@/ui/pages/Settings/hook-completions', () => ({ HOOK_SCRIPT_LANGUAGE: 'typescript' }))
 
 import HooksSettings from '@/ui/pages/Settings/hooks-settings'
 

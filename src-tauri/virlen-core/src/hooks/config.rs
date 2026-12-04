@@ -214,8 +214,19 @@ impl HookManifest {
         Ok(())
     }
 
-    /// 脚本文件名：**只由 id 推导**（`<id>.js`），不提供自定义入口 —— 一个插件一个脚本文件。
+    /// 脚本文件名：**只由 id 推导**（`<id>.ts`），不提供自定义入口 —— 一个插件一个脚本文件。
+    ///
+    /// ⚠️ 从 `.js` 改成 `.ts`：脚本现在按 TypeScript 编译（见 `hooks/ts.rs`：剥掉类型再交给 QuickJS）。
+    ///    旧文件仍能读到（[`HookManifest::legacy_script_file`]），但**保存只会写 `.ts`**。
     pub fn script_file(&self) -> String {
+        format!("{}.ts", self.id)
+    }
+
+    /// 旧版脚本文件名（`.js`）：只用于**读**兼容，不用于写。
+    ///
+    /// 为什么保留：升级前写好的插件不能因为它叫 `.js` 就静默失效。两个文件都在时以 `.ts` 为准
+    /// （见 `registry::read_script`），用户在编辑器里一保存就自然转成 `.ts`。
+    pub fn legacy_script_file(&self) -> String {
         format!("{}.js", self.id)
     }
 }
@@ -269,7 +280,8 @@ mod tests {
         // 重复登记同样稳定（registry 用 contains 判定，不受重复影响）
         m.hooks = vec![HOOK_REQUEST_BEFORE.to_string(), HOOK_REQUEST_BEFORE.to_string()];
         assert!(m.validate().is_ok());
-        assert_eq!(m.script_file(), "x.js");
+        assert_eq!(m.script_file(), "x.ts");
+        assert_eq!(m.legacy_script_file(), "x.js", "旧文件名仍要能算出来（只用于读）");
     }
 
     #[test]
@@ -315,7 +327,7 @@ mod tests {
         assert!(!m.enabled, "缺省必须是关闭");
         assert_eq!(m.timeout_ms, DEFAULT_TIMEOUT_MS);
         assert_eq!(m.on_error, HookErrorPolicy::Continue);
-        assert_eq!(m.script_file(), "x.js");
+        assert_eq!(m.script_file(), "x.ts");
         assert_eq!(m.display_name(), "x");
         assert_eq!(m.description, "", "老清单没有介绍字段，缺省是空串而不是解析失败");
     }
@@ -348,7 +360,7 @@ mod tests {
         assert!(!text.contains("entry"), "entry 字段已移除: {text}");
     }
 
-    /// 新形状（数组）照常读；`entry` 已被移除，遗留值一律忽略（脚本名恒为 `<id>.js`）
+    /// 新形状（数组）照常读；`entry` 已被移除，遗留值一律忽略（脚本名恒为 `<id>.ts`）
     #[test]
     fn array_hooks_are_read_and_entry_is_ignored() {
         let m: HookManifest = serde_json::from_str(
@@ -356,6 +368,6 @@ mod tests {
         )
         .expect("应能解析");
         assert_eq!(m.hooks, vec![HOOK_REQUEST_BEFORE.to_string()]);
-        assert_eq!(m.script_file(), "x.js", "文件名只由 id 推导");
+        assert_eq!(m.script_file(), "x.ts", "文件名只由 id 推导（新版是 .ts）");
     }
 }

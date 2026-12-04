@@ -110,6 +110,26 @@ quasivision = "0.2.1"
 #    - `parallel`：只影响 Runtime 的 Send/Sync，这里每次求值新建 runtime，不需要。
 rquickjs = "0.15"
 
+# ── TypeScript 插件脚本的编译（hooks）──
+# 用户的 hook 脚本是 `.ts`：写的是带类型的代码，跑的是去掉类型后的 JS。
+# oxc 只做**语法层**的事（parse → 剥类型 → codegen），不做类型检查（那是编辑器里 TS 语言服务的活，
+# 见 `src/monaco/tsService.ts`）；这里报出来的错误一律带「第 N 行第 M 列」，用户能直接定位。
+#
+# ⚠️ 五个 crate 必须**同版本**：oxc 的 AST 类型跨版本不兼容（0.116 的 Span 是 u32 偏移，
+#    0.159 换了新 AST 布局）。升级要一起升，别只动一个。
+# ⚠️ 不要开 `oxc_transformer` 的 `isolated_declarations` / browserslist 相关特性：
+#    我们只要 TS→JS 的语法降级，不需要 polyfill 推导。
+oxc_allocator = "0.116"
+# `Statement` 枚举：用来在编译期认出 import / export（非模块源类型下 oxc 不会报错，见 `ts.rs`）
+oxc_ast = "0.116"
+oxc_codegen = "0.116"
+# 诊断类型是 oxc parser / transformer 的错误出口，必须与之同版本才能直接读写
+oxc_diagnostics = "0.116"
+oxc_parser = "0.116"
+oxc_semantic = "0.116"
+oxc_span = "0.116"
+oxc_transformer = "0.116"
+
 # ── Windows 平台：沙盒（Job Object / 受限令牌 / ACL）与进程树 ──
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [

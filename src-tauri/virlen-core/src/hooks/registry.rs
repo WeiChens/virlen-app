@@ -139,7 +139,11 @@ pub async fn load_manifests(settings: &dyn SettingsRepo) -> Vec<HookManifest> {
 
 struct CachedScript {
     mtime_ms: u64,
-    script: String,
+    /// **编译后的 JS**（不是磁盘上的 TS 正文）。
+    ///
+    /// 插件在每次 LLM 请求前都要跑，而剥类型要 parse 整篇 AST —— 不能每次都做。
+    /// 缓存以**文件 mtime** 为键：用户在编辑器里一保存，下次请求就重新编译。
+    compiled: String,
 }
 
 /// 生产实现：配置来自 `app_settings`，脚本来自宿主数据目录
@@ -159,11 +163,33 @@ impl LocalHookHost {
         }
     }
 
+    /// 读出插件脚本的**可执行 JS**（TS → 剥类型后的 JS），按文件 mtime 缓存。
+    ///
+    /// 两种失败语义必须分开（调用方靠 `Result` 区分不了，所以都进同一张表）：
+    /// * 文件不存在 → 插件还没写，按出错策略处理（`onError: block` 的插件不能静默失效）；
+    /// * 编译失败 → 同上，且错误文案带上「第 N 行第 M 列」。
+    ///
+    /// ⚠️ 找不到 `<id>.ts` 时回退到旧版的 `<id>.js`：升级不能把已写好的插件变成失效。
+    ///    两个都在时**永远以 `.ts` 为准**（保存只写 `.ts`，`.js` 从此是历史文件）。
     async fn read_script(&self, manifest: &HookManifest) -> Result<String, String> {
-        let path = script_path(self.host.data_dir().as_path(), manifest)?;
-        let meta = tokio::fs::metadata(&path)
-            .await
-            .map_err(|e| format!("读不到插件脚本 {}: {}", path.display(), e))?;
+        let data_dir = self.host.data_dir();
+        let path = script_path(data_dir.as_path(), manifest)?;
+        let (path, meta) = match tokio::fs::metadata(&path).await {
+            Ok(meta) => (path, meta),
+            Err(_) => {
+                let legacy = hooks_dir(data_dir.as_path()).join(manifest.legacy_script_file());
+                match tokio::fs::metadata(&legacy).await {
+                    Ok(meta) => (legacy, meta),
+                    Err(_) => {
+                        return Err(format!(
+                            "插件「{}」还没有脚本文件（{}）",
+                            manifest.display_name(),
+                            path.display()
+                        ))
+                    }
+                }
+            }
+        };
         let mtime_ms = meta
             .modified()
             .ok()
@@ -174,28 +200,45 @@ impl LocalHookHost {
         if let Ok(guard) = self.cache.lock() {
             if let Some(cached) = guard.get(&key) {
                 if cached.mtime_ms == mtime_ms {
-                    return Ok(cached.script.clone());
+                    return Ok(cached.compiled.clone());
                 }
             }
         }
-        let script = tokio::fs::read_to_string(&path)
+        let source = tokio::fs::read_to_string(&path)
             .await
             .map_err(|e| format!("读取插件脚本 {} 失败: {}", path.display(), e))?;
+        // 编译在 blocking 线程池里做：oxc 的 parse+codegen 是纯 CPU，别占 reactor
+        let display_name = manifest.display_name().to_string();
+        let compiled = tokio::task::spawn_blocking(move || {
+            crate::hooks::ts::compile_script(&source).map_err(|diagnostics| {
+                format!(
+                    "插件「{}」{}",
+                    display_name,
+                    crate::hooks::ts::compile_error_text(&diagnostics)
+                )
+            })
+        })
+        .await
+        .map_err(|e| format!("插件编译任务异常: {}", e))??;
         if let Ok(mut guard) = self.cache.lock() {
             guard.insert(
                 key,
                 CachedScript {
                     mtime_ms,
-                    script: script.clone(),
+                    compiled: compiled.clone(),
                 },
             );
         }
-        Ok(script)
+        Ok(compiled)
     }
 
-    /// 取出本挂载点上**可用**的插件（已校验、脚本已读到），按 id 排序后截断
-    async fn collect(&self, point: &str) -> Vec<(HookManifest, String)> {
-        let mut out: Vec<(HookManifest, String)> = Vec::new();
+    /// 取出本挂载点上**可用**的插件（已校验、脚本已编译），按 id 排序后截断。
+    ///
+    /// 第二个元素是 `Result`：编译失败 / 文件没写不能在这里就静默丢掉 —— 那会让
+    /// `onError: block` 的安全插件在脚本写坏时**当成没装**，正好和它的意图相反。
+    /// 出错语义统一由 [`LocalHookHost::run_point`] 按清单决定。
+    async fn collect(&self, point: &str) -> Vec<(HookManifest, Result<String, String>)> {
+        let mut out: Vec<(HookManifest, Result<String, String>)> = Vec::new();
         for manifest in load_manifests(self.settings.as_ref()).await {
             // 一个插件可挂多个点：用 `any` 而不是嵌套循环 —— 数组里重复登记也只跑一次
             if !manifest.enabled || !manifest.hooks.iter().any(|hook| hook == point) {
@@ -205,16 +248,15 @@ impl LocalHookHost {
                 eprintln!("[hooks] 清单不合法，已跳过该插件: {}", e);
                 continue;
             }
-            match self.read_script(&manifest).await {
-                Ok(script) => out.push((manifest, script)),
-                Err(e) => {
-                    eprintln!("[hooks] {}", e);
-                    crate::telemetry::track(
-                        "hook.load.fail",
-                        json!({ "id": manifest.id, "hook": point }),
-                    );
-                }
+            let script = self.read_script(&manifest).await;
+            if let Err(e) = &script {
+                eprintln!("[hooks] {}", e);
+                crate::telemetry::track(
+                    "hook.load.fail",
+                    json!({ "id": manifest.id, "hook": point }),
+                );
             }
+            out.push((manifest, script));
         }
         out.sort_by(|a, b| a.0.id.cmp(&b.0.id));
         out.truncate(MAX_HOOKS_PER_POINT);
@@ -259,6 +301,10 @@ impl LocalHookHost {
         // 只有 Send 的拷贝进 blocking 线程（`HookMeta` 本身不必跨线）
         let session_id = meta.session_id.clone();
         let round = meta.round;
+        // `readText` 的根：插件目录。在这里算好再搬进 blocking 线程（那里只有纯 Rust）
+        let native_env = crate::hooks::native::HookNativeEnv {
+            hooks_dir: hooks_dir(self.host.data_dir().as_path()),
+        };
 
         let joined = tokio::task::spawn_blocking(move || {
             let Some(entry) = config::entry_function(point) else {
@@ -270,13 +316,26 @@ impl LocalHookHost {
             let mut stats: Vec<HookStat> = Vec::new();
             for (manifest, script) in hooks {
                 let began = Instant::now();
-                let outcome = runtime::call_hook(
-                    &script,
-                    entry,
-                    &input_json,
-                    Duration::from_millis(manifest.timeout_ms),
-                )
-                .and_then(|value| T::parse(&value));
+                let outcome = match script {
+                    // `script` 已经是编译好的 JS（未编译 / 编译失败的错误在 `collect` 里定下）
+                    Ok(script) => runtime::call_hook(
+                        &script,
+                        entry,
+                        &input_json,
+                        Duration::from_millis(manifest.timeout_ms),
+                        &native_env,
+                    )
+                    .map(|run| {
+                        // 成功时的日志只进 stderr（界面上没有呈现的位置）：用户主动写了日志，
+                        // 就该能在日志文件里找到它，同时不扰民（空日志不输出）。
+                        for log in &run.logs {
+                            eprintln!("[hooks] {} {}", manifest.id, log.line());
+                        }
+                        run.value
+                    })
+                    .and_then(|value| T::parse(&value)),
+                    Err(load_error) => Err(load_error),
+                };
                 let duration_ms = began.elapsed().as_millis() as i64;
                 match outcome {
                     Ok(own) => {
@@ -793,6 +852,83 @@ mod tests {
             assert_eq!(out.blocked.is_some(), should_block, "policy={}", policy);
             cleanup(&dir);
         }
+    }
+
+    /// 编译错误也要走清单的出错策略，且文案带**行列**（用户靠它定位到具体那一格）
+    #[tokio::test]
+    async fn compile_error_message_carries_line_and_column() {
+        let (dir, host) = scratch("compile-msg", vec![manifest("bad-ts", "block")]);
+        write_script(
+            &dir,
+            "bad-ts.ts",
+            "function onRequest() {\n  const x: number = ;\n}",
+        );
+        let mut req = request(vec![user_message("hi")]);
+        let out = host.before_request(&mut req, &meta()).await;
+        let reason = out.blocked.expect("onError=block 时必须拦下");
+        assert!(reason.contains("第 2 行"), "文案要带行号: {reason}");
+        cleanup(&dir);
+    }
+
+    /// `.ts` 是被**真编译**的：类型标注不能漏到 QuickJS（否则运行期报语法错）
+    #[tokio::test]
+    async fn typescript_script_is_compiled_before_running() {
+        let (dir, host) = scratch("ts", vec![manifest("typed", "continue")]);
+        write_script(
+            &dir,
+            "typed.ts",
+            "interface Patch { headers: Record<string, string> }\n\
+             type Req = { sessionId: string }\n\
+             function onRequest(req: Req): Patch {\n\
+               const h: Record<string, string> = { 'x-id': req.sessionId }\n\
+               return { headers: h }\n\
+             }",
+        );
+        let mut req = request(vec![user_message("hi")]);
+        let out = host.before_request(&mut req, &meta()).await;
+        assert!(out.blocked.is_none(), "TS 脚本应能跑起来");
+        assert_eq!(
+            req.extra_headers,
+            vec![("x-id".to_string(), "s-1".to_string())]
+        );
+        cleanup(&dir);
+    }
+
+    /// 旧版 `.js` 继续可读（升级不打断已有插件），但两个都在时以 `.ts` 为准
+    #[tokio::test]
+    async fn legacy_js_script_still_runs_and_ts_wins() {
+        let only_legacy = || {
+            format!(
+                "function onRequest() {{ return {{ headers: {{ 'x-from': '{}' }} }} }}",
+                "js"
+            )
+        };
+        let (dir, host) = scratch("legacy", vec![manifest("legacy", "continue")]);
+        write_script(&dir, "legacy.js", &only_legacy());
+        let mut req = request(vec![user_message("hi")]);
+        host.before_request(&mut req, &meta()).await;
+        assert_eq!(
+            req.extra_headers,
+            vec![("x-from".to_string(), "js".to_string())],
+            "只有 .js 时应当照常跑"
+        );
+        cleanup(&dir);
+
+        let (dir, host) = scratch("legacy-both", vec![manifest("legacy", "continue")]);
+        write_script(&dir, "legacy.js", &only_legacy());
+        write_script(
+            &dir,
+            "legacy.ts",
+            "function onRequest(): { headers: Record<string, string> } {\n  return { headers: { 'x-from': 'ts' } }\n}",
+        );
+        let mut req = request(vec![user_message("hi")]);
+        host.before_request(&mut req, &meta()).await;
+        assert_eq!(
+            req.extra_headers,
+            vec![("x-from".to_string(), "ts".to_string())],
+            ".ts 存在时不能被旧的 .js 顶掉"
+        );
+        cleanup(&dir);
     }
 
     /// 未启用的插件一律不跑（默认关闭，用户必须显式打开）

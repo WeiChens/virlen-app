@@ -114,8 +114,8 @@ beforeEach(() => {
   expect(providers[0].language).toBe(HOOK_SCRIPT_LANGUAGE)
 })
 
-it('语言是 javascript：插件的脚本文件就是 .js', () => {
-  expect(HOOK_SCRIPT_LANGUAGE).toBe('javascript')
+it('语言是 typescript：插件的脚本文件就是 .ts（类型由 Rust 侧 oxc 剥掉）', () => {
+  expect(HOOK_SCRIPT_LANGUAGE).toBe('typescript')
 })
 
 it('默认列出补丁字段与入口函数，且不列成员补全', () => {
@@ -173,6 +173,28 @@ it('环境内建（QuickJS 标准库）也有补全：JSON. / Object. / Array.',
   expect(labels('const a = Array.')).toEqual(['isArray'])
 })
 
+it('原生接口：`virlen.` 列全套，`virlen.base64.` 再列一层', () => {
+  const top = labels('const x = virlen.')
+  expect(top).toEqual(
+    expect.arrayContaining([
+      'hash',
+      'base64',
+      'uuid',
+      'now',
+      'timestampMs',
+      'readText',
+      'fetch',
+      'log',
+      'warn',
+    ]),
+  )
+  // 成员项只插裸名：前缀 `virlen.` 已经敲过了
+  expect(byLabel('const x = virlen.', 'hash').insertText).toBe("hash('${1:value}', 'sha256')")
+  expect(labels('const x = virlen.base64.')).toEqual(expect.arrayContaining(['encode', 'decode']))
+  // 成员位置不列顶层项（否则打完 `virlen.` 还会看到 onRequest）
+  expect(top).not.toContain('onRequest')
+})
+
 it('认不得的对象后面一项都不列（否则会插出 `foo.onRequest`）', () => {
   expect(labels('const id = foo.')).toEqual([])
   expect(labels('const id = console.')).toEqual([])
@@ -191,6 +213,12 @@ it('字符串里不弹，但光标出了闭合引号就照常弹', () => {
 
 it('成员名只在成员位置出现，别的地方不插', () => {
   expect(labels('const id = ses')).not.toContain('sessionId')
+})
+
+it('入口函数的 snippet 带 TS 类型标注（不标就是隐式 any，保存能过、编辑器会标红）', () => {
+  const entry = byLabel('return { ', 'onRequest')
+  expect(entry.insertText).toContain('req: HookRequestInput')
+  expect(entry.insertText).toContain('HookResult<HookRequestPatch>')
 })
 
 it('需要占位符的项走 snippet，纯字段走普通插入', () => {
@@ -219,4 +247,34 @@ it('每一项都有说明文案（i18n 键在中文环境即原文），且没�
     expect(seen.has(key)).toBe(false)
     seen.add(key)
   }
+})
+
+/**
+ * ⭐ 回归：**TS 不可用时本表必须顶上**。
+ *
+ * 用户报的「按 Ctrl+Space 完全没反应」就是这个 bug：
+ * - TypeScript 语言服务的 worker 因为 `MonacoEnvironment.getWorker` 分发错了（拿了通用 worker）
+ *   而永远不回应，`SuggestAdapter` 的 Promise 永久 pending；
+ * - `suggest.js` 对 provider 是 `try { … } catch { … }`，**pending 不是 reject**，catch 抓不到；
+ * - 而此时 `yieldTo` 却返回 true（当时的判据是「语言服务模块加载完」）→ 本表也交白卷。
+ *
+ * 两边都空 → `suggestWidget` 拿到 0 条 → 状态直接进 `Hidden`（手动触发时才是 `Empty`）→
+ * **面板根本不出现**，控制台一句错都不报。
+ *
+ * 所以这里钉住两件事：
+ * ① 健康状态未确认（`pending` / `broken`）时，本表**不让位**；
+ * ② 让位只是「不返回建议」，不影响本表自身的完整度。
+ */
+it('TS 未就绪时不让位：面板不能因为语言服务没起来而整片空', async () => {
+  const { isTsTypeCheckReady, isTsTypeCheckLoaded } = await import('@/monaco/tsService')
+  // 本用例没有 acquire 过语言服务（也没 mock），所以两个都应是否
+  expect(isTsTypeCheckLoaded()).toBe(false)
+  // ⭐ 关键：不是「加载完就让位」，而是「worker 真算得出补全才让位」
+  expect(isTsTypeCheckReady()).toBe(false)
+
+  // 让位与否的最终仲裁者是 yieldTo；它必须与上面一致
+  expect(providers[0].provider.yieldTo?.() ?? false).toBe(false)
+
+  // 而且本表此时确实给得出东西（否则「不让位」也没意义）
+  expect(labels('const id = req.')).toContain('sessionId')
 })
