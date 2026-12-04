@@ -425,6 +425,29 @@ function lastAssistantPreview(sessionId: string): string {
   return ''
 }
 
+/**
+ * 本轮结束的三种事实 —— `finishWorking` 的返回值，供调用方判「算不算正常跑完」。
+ *
+ * 
+ * 三者分开记的理由：取消**不是失败**（不写错误条、托盘不报 error），但它和报错一样
+ * 属于「模型只看到半截对话」—— 依赖「正常跑完」的旁路能力（自动压缩）必须把它们归一类。
+ */
+export interface RoundOutcome {
+  paused: boolean
+  errored: boolean
+  cancelled: boolean
+}
+
+/**
+ * 本轮是否**正常跑完**（没挂起、没报错、没被用户停止）。
+ *
+ * ⚠️ 自动压缩只认这个结论：压缩会整体替换消息列表，在被打断的一轮上压，等于让用户
+ * 下一步的请求建立在半截历史上（模型还没看到它自己刚要的后续结果就被摘掉了）。
+ */
+export function isNormalRoundEnd(outcome: RoundOutcome): boolean {
+  return !outcome.paused && !outcome.errored && !outcome.cancelled
+}
+
 /** 收尾：清理本轮运行的 runtime state（暂停态则保留 working/paused）。 */
 export async function finishWorking(
   sessionId: string,
@@ -432,19 +455,27 @@ export async function finishWorking(
   events?: ChatServiceEvents,
   content?: MessageContent,
   traceId?: string,
-): Promise<void> {
+): Promise<RoundOutcome> {
   const snapshot = await getEngine().getRunSnapshot(sessionId)
 
   const isPaused = !!snapshot
   const tr = activeTraces.get(sessionId)
+  // 结论必须在 `activeTraces.delete` **之前**取：那里之后本轮链路上下文就没了，
+  // 而下方的自动压缩还得靠它判「是不是被打断的一轮」。
+  const outcome: RoundOutcome = {
+    paused: isPaused,
+    errored: !!tr?.errored,
+    cancelled: !!tr?.cancelled,
+  }
   if (traceId) {
     track('engine.finish', {
       trace_id: traceId,
       total_ms: tr ? Date.now() - tr.startTime : undefined,
       rounds: tr?.rounds,
       tool_calls_total: tr?.toolCallIds.size,
-      status: tr?.errored ? 'fail' : 'success',
+      status: outcome.errored ? 'fail' : 'success',
       paused: isPaused,
+      cancelled: outcome.cancelled,
     })
   }
   // 无论是否带 traceId 都回收链路上下文，否则 activeTraces / sessionTraces 持续残留。
@@ -456,7 +487,7 @@ export async function finishWorking(
   })
 
   if (!isPaused) {
-    const errored = !!tr?.errored
+    const errored = outcome.errored
     updateSessionRuntime(sessionId, {
       streamingMessageId: null,
       // 本轮结束：工具进度必须一起收，否则界面会一直挂着「正在生成…」
@@ -533,4 +564,5 @@ export async function finishWorking(
       }
     }
   }
+  return outcome
 }

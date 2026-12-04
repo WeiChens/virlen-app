@@ -321,6 +321,42 @@ describe('maybeAutoCompress —— 并发保护', () => {
 })
 
 /**
+ * 本轮被打断（报错 / 用户手动停止）→ **不压**（用户报回，2026-12）。
+ *
+ * 场景：上下文早就超阈值，但这一轮没跑完 —— 要么 provider 报错收场，要么用户直接点了停止。
+ * 两条路都会走到同一个收尾，若只按「占用 + idle」判就会在一条半截对话上压一次：
+ * 模型还没看到它自己要的后续结果，整段历史就被换成摘要了。
+ */
+describe('maybeAutoCompress —— 本轮被打断（报错 / 用户停止）不压', () => {
+  const normal = { paused: false, errored: false, cancelled: false }
+
+  it('正常跑完 → 照压（闸不能过宽）', async () => {
+    settingsState.setValue('contextAutoCompress', true)
+    dbPage.messages = round(DEFAULT_WINDOW * 2)
+    expect(await maybeAutoCompress('s1', undefined, normal)).toBe(true)
+    expect(mockedCompress).toHaveBeenCalledTimes(1)
+  })
+
+  it('本轮报错 → 不压', async () => {
+    settingsState.setValue('contextAutoCompress', true)
+    dbPage.messages = round(DEFAULT_WINDOW * 2)
+    expect(
+      await maybeAutoCompress('s1', undefined, { ...normal, errored: true }),
+    ).toBe(false)
+    expect(mockedCompress).not.toHaveBeenCalled()
+  })
+
+  it('用户手动停止 → 不压（取消不是失败，但同样算打断）', async () => {
+    settingsState.setValue('contextAutoCompress', true)
+    dbPage.messages = round(DEFAULT_WINDOW * 2)
+    expect(
+      await maybeAutoCompress('s1', undefined, { ...normal, cancelled: true }),
+    ).toBe(false)
+    expect(mockedCompress).not.toHaveBeenCalled()
+  })
+})
+
+/**
  * 回归（真实踩到的 bug）：调用点曾经写成
  *
  *     finishWorking(...)          // 没 await

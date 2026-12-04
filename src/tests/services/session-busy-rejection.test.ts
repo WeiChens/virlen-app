@@ -54,6 +54,7 @@ function startTrace(id: string, traceId: string): void {
     startTime: Date.now(),
     firstTokenSeen: false,
     errored: false,
+    cancelled: false,
     rounds: 1,
     toolCallIds: new Set(),
   })

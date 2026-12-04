@@ -47,6 +47,8 @@ import { showToast } from '@/ui/components/shared/Toast'
 import { t, tpl } from '@/ui/i18n'
 import { track } from '@/utils/telemetry'
 import { compressContext } from './flow'
+import { isNormalRoundEnd } from './event-handler'
+import type { RoundOutcome } from './event-handler'
 import { getSessionMessages } from './messages'
 import type { ChatServiceEvents } from './types'
 
@@ -115,13 +117,35 @@ function lastCompressedTokensOf(messages: readonly Message[]): number | null {
 
 /**
  * 一轮回复循环跑完后调用：满足全部判据就自动压一次。
+ *
+ * @param roundEnd 本轮结束的结论（`finishWorking` 的返回值）。**不传 = 当作正常结束** ——
+ *   只有「刚跑完一轮」的调用方才有这个结论，省略它只发生在直接调本函数的测试与内部工具里。
  * @returns 是否真的发起了压缩
  */
 export async function maybeAutoCompress(
   sessionId: string,
   events?: ChatServiceEvents,
+  roundEnd?: RoundOutcome,
 ): Promise<boolean> {
   if (!settingsState.value.contextAutoCompress) return false
+  /*
+   * ⓪ 本轮必须**正常跑完**。
+   *
+   * 报错收场（provider 报错 / 调用失败）与用户手动停止都会走到收尾，且上下文同样早就超了阈值 ——
+   * 但此时模型看到的是一条被打断的对话：压缩会把整段历史换成一段摘要，用户下一步的请求
+   * 就建在半截历史上（他要的后续结果在被摘掉的正文里）。
+   * 报错还有一种更具体的危害：错误可能是「上下文真的超了模型硬限制」引起的，此时先压一次
+   * 看起来正好，但把“为什么报错”和“压完再试”两件事搅在一起，用户看到的是两个现象叠加。
+   */
+  if (roundEnd && !isNormalRoundEnd(roundEnd)) {
+    track('chat.context.auto_compress', {
+      status: 'round_interrupted',
+      errored: roundEnd.errored,
+      cancelled: roundEnd.cancelled,
+      paused: roundEnd.paused,
+    })
+    return false
+  }
   // 会话必须真正闲着：暂停等回答 / 又开了新一轮都不压（压缩会整体替换消息列表）
   if (!isSessionIdle(sessionId)) return false
   if (!sessionStore.getSession(sessionId)) return false
