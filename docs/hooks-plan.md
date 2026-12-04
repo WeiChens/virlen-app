@@ -74,7 +74,7 @@ virlen-core/src/hooks/
 └── host.rs       HookHost trait + 全局 attach（未 attach = Noop）
 
 src-tauri/src/commands/hooks.rs   GUI 命令层（list / upsert / remove / setEnabled / read·writeScript）
-src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表（按启停分组的三段式卡片）+ 编辑器（左侧清单 / 右侧脚本的两栏）
+src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表（按启停分组的卡片：名称 + 介绍，开关在右）+ 编辑器（左侧清单 / 右侧脚本的两栏）
 src/ui/pages/Settings/hook-completions.ts   脚本 API 的补全表（模块加载即注册，见 §4.6）
 src/monaco/completions.ts                   补全注册层（唯一引 suggest contrib 的地方）
 ```
@@ -117,6 +117,7 @@ engine::send_message
   {
     "id": "add-org-header",
     "name": "组织请求头",
+    "description": "给组织内网的请求带上 X-Org-Id 请求头",
     "enabled": true,
     "hooks": ["request.before"],
     "timeoutMs": 200,
@@ -127,6 +128,8 @@ engine::send_message
 
 - `id`：`[A-Za-z0-9_-]{1,64}`，**同时是脚本文件名**（固定 `hooks/<id>.js`，所以必须挡 `../`）。
 - `enabled` 默认 **false**（新插件不自动挂到每一次请求上）。
+- `description`：一句话介绍，**只给列表页看**（引擎不读、不参与校验）。放在清单里而不是脚本注释里，
+  是因为列表要显示它 —— 读脚本正文意味着每条插件一次文件 IO（§8-22）。老清单没这个键读成空串。
 - `hooks`：**数组**，至少一项；每项必须在 `KNOWN_HOOKS` 里**且有登记的入口函数**，否则整条清单校验失败 → 跳过该插件。
   一个插件可同时挂多个点，脚本里按点实现各自的入口函数（§4.3）—— 同一份脚本只有一份，不因为多挂点而复制。
 - 旧清单里的 `"hook": "request.before"`（单值）由反序列化自动迁移成 `hooks`；`entry` 字段已移除（遗留值忽略，文件名恒为 `<id>.js`）。
@@ -333,6 +336,28 @@ function onToolAfter(call) {
 
 代价：suggest contrib 连同 snippet 控制器与 `suggest.css` 一起进包（已验证产物里两者都在）。所以补全层只给**需要补全的页面**用（`hook-completions` 由 `hook-edit-modal` 顶层 import），不要塞进 `setupMonaco`。
 
+**补全层的三个行为（2026-12 重构，`monaco/completions.ts`）**
+
+| 行为 | 为什么 | 实现 |
+|---|---|---|
+| **分组排序** | 不写 `sortText` 时 Monaco 按 label 字母序排，Ctrl+Space 第一屏是 `args` / `block` / `headers`，入口函数得往下找 | `CompletionItemSpec.priority`（越小越靠前）→ `sortText` 前缀；10–15 入口函数（按挂载点顺序，`onRequest` 最先；纯字母序会把 `onMessage` 顶到第一位）→ 20 补丁字段 → 30 只读事实 → 40 成员（默认）→ 50 内建 |
+| **多级成员路径** | `call.tool.` / `res.response.usage.` 是两层以上的对象，只认最后一段会把 `foo.tool.` 也当成认得的 | `accessPathOf` 取出整条访问链（末段正在敲的半截词不算），`qualifier` 按**后缀**匹配：`'tool'` 命中 `call.tool`，`'req.provider'` 只认完整两级 |
+| **注释 / 字符串里不弹** | 在 `// req.` 或 `'headers:'` 里弹脚本 API，补下去只会生成语法错误的代码 | `contextAtCursor` 走 `monaco.editor.tokenize`（逐行带状态，跨行块注释也准），并要求光标**落在 token 内部**（停在闭合引号上不算）；结果按模型版本缓存。拿不到分词（测试桩 / 未注册语言）就一律「照常弹」 |
+
+认不得的对象（`foo.` / `console.`）后面**一项都不列** —— 把顶层字段插成 `foo.onRequest` 比什么都不弹错得多。
+环境内建（`JSON.stringify` / `Object.entries` / `Array.isArray` …）也列：脚本没有 `console` / `fetch` / `setTimeout`（见 §5），但 QuickJS 标准库是齐的。
+
+**全屏编辑**
+
+脚本段头右侧有「全屏」按钮（不放编辑器右上角：那里是 Ctrl+F 查找框的地盘），全屏后：
+
+- 容器 `position: fixed` 铺满 —— **同一个 Monaco 实例、只换定位**，撤销栈 / 光标 / 滚动位置都留着；
+  另开一个实例共享 `value` 会把这三样全丢掉（受控 `value` 回写是一次整篇替换，光标会跳到文末）。
+- `top: var(--window-top-bar-height, 30px)`：让开自绘标题栏（与 `.modal-overlay` 同一口径），全屏时窗口照样可拖、最小化 / 关闭按钮照样在。
+- `z-index: 1400`：高于 `.modal-overlay` 的 1300（弹窗里的编辑器全屏时要盖住弹窗），低于 Toast 的 3012（保存失败的提示仍要看得见）。
+- 顶部工具条自带「保存」（弹窗页脚被盖住了，这是唯一的保存入口）与「退出全屏」；`Ctrl/Cmd+S` 走同一条保存链路。
+- **Esc 先退全屏**：Modal 的「Esc 关闭」是 document 上的冒泡监听，React 合成的 `stopPropagation` 拦不住 —— 必须在 `.code-editor` 上挂**原生捕获**监听；补全面板 / 查找框开着时让给 Monaco（先关面板）。
+
 ---
 
 ## 5. 安全
@@ -385,7 +410,7 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 | `src/infrastructure/hooks/repo.ts` | 命令封装 + 非 Tauri 降级 |
 | `src/ui/pages/Settings/hooks-settings.{tsx,scss}` + `hook-edit-modal.tsx` | 设置页：列表 / 编辑器（挂载点多选） |
 | `src/ui/pages/Settings/hook-completions.ts` + `src/monaco/completions.ts` | 脚本补全表 + 补全注册层（§4.6） |
-| `src/ui/components/code-editor/CodeEditor.tsx` | 新增 `suggest` 开关（只影响补全选项，其它调用方行为不变） |
+| `src/ui/components/code-editor/CodeEditor.tsx` | 新增 `suggest` 开关（只影响补全选项）与**全屏**（受控 `fullscreen` / `onFullscreenChange`：只换定位、不换 DOM，见 §4.6） |
 | `src/monaco/setupMonaco.ts` | 顶部引 `suggest/suggestMemory.js`（DI 单例必须早于 `defineTheme`，见 §8-12） |
 | `vitest.config.ts` | 补 `@mono-codicon` 别名（与 `vite.config.ts` 同口径，否则 import 到 setupMonaco 的用例转译失败） |
 | `src/ui/pages/Settings/settings-view.tsx` · `src/ui/i18n/lang/en-US.json` | 导航入口 + 英文文案 |
@@ -405,6 +430,9 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 | P3′ | 新增 `hook_blocked` 事件（需四处同改：TS 类型 → TS emit → Rust emit → chat-service） | ⬜ |
 | P4 | 另五个挂载点：`message.before` / `tool.before` / `tool.after` / `response.after` / `session.before` | ✅ 2026-12 |
 | P4·布局 | 设置页重排：列表按启停分组 + 卡片三段式；编辑器改两栏（左清单 / 右脚本），挂载点两列网格 | ✅ 2026-12 |
+| P4·布局2 | 卡片只留「名称 + 介绍」（挂载点 / 出错策略 / 超时下移编辑器），开关移到右侧；清单新增 `description`（Rust + TS + 编辑器输入框） | ✅ 2026-12 |
+| P4·补全 | 补全层重构：`priority` 分组排序、多级成员路径（`res.response.usage.`）、注释 / 字符串里不弹；表补齐 `response.text` / `provider.*` / `usage.*` / QuickJS 内建 | ✅ 2026-12 |
+| P4·全屏 | 脚本编辑器全屏：段头按钮 + 全屏工具条（保存 / 退出全屏），Esc 先退全屏而不是关弹窗 | ✅ 2026-12 |
 | P5 | 脚本 bytecode 缓存（`Module::write` + mtime 失效）、CLI 管理子命令 | ⬜ |
 
 ---
@@ -429,9 +457,16 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 16. **`tool.after` 的「半截结果」不能用来替换真结果**：结果超 32K 字时快照只给开头，插件若 `return { result: 我拿到的 }`，文件就被截断了。所以 `truncated = true` 时引擎**忽略**改写 —— 宁可这一项不生效，也不能悄悄毁数据。
 17. **泛化执行链只能有一份**：六个挂载点的「按 id 排序 / 拦截即停 / onError 策略 / 埋点」一模一样，第二份必然漂移。抽 `HookPatch` + `run_point<T>` 之后，新增挂载点只要写「快照 + 补丁 + 在哪儿调」三件事，循环一行不用碰。
 18. **补全的 `qualifier` 必须支持数组**：`sessionId` 在 `req.` / `msg.` / `call.` / `res.` / `sess.` 上同义，按参数名抄五遍就会漂移成五种文案（改一处忘四处）。
-19. **设置页只有 ~452px 可用宽**：`.settings-panel` 680 − 侧栏 180 − 本页 padding 48。旧版把「名字 + id + 每个挂载点一枚 badge + 出错策略 + 超时」全塞进标题行，两个挂载点就开始换行错位 —— 超时那格还带 `margin-left:auto`，被顶到右上方、与标题不在同一条基线上。现改为**三段式卡片**：① 开关 + 名字（+ id）+ 行尾动作；② 挂载点 chips + 策略胶囊 + 超时（独立一行，`padding-left` 与名字对齐）；③ 警告。同时按启停**分组**：一条平铺列表只能靠透明度暗示「装了没跑」，插件一多就看不出来。
+19. **设置页只有 ~452px 可用宽**：`.settings-panel` 680 − 侧栏 180 − 本页 padding 48。旧版把「名字 + id + 每个挂载点一枚 badge + 出错策略 + 超时」全塞进标题行，两个挂载点就开始换行错位 —— 超时那格还带 `margin-left:auto`，被顶到右上方、与标题不在同一条基线上。后来改成「三段式」（标题 / 挂载点与元信息 / 警告）仍然太吵：一行卡片里 90% 的字在讲「怎么跑」，而扫列表时只想知道「装了哪些、跑没跑、它干什么」。
+    最终形态是**两栏卡片**：左 `hooks-card-text`（名称 + 介绍，介绍 `-webkit-line-clamp: 2` 两行封顶），右 `hooks-card-side`（编辑 / 删除 + 启停开关；开关贴右边缘，`align-items: flex-start` 让开关中心线正好落在名称行中心）。挂载点 / 出错策略 / 超时全部下移到编辑器 —— 它们是实现细节。同时按启停**分组**（组头带绿点 + 计数）：一条平铺列表只能靠透明度暗示「装了没跑」，插件一多就看不出来。
 20. **弹窗是一列堆叠，比窗口还高**：6 个挂载点各占 ~80px，加上表单 / 开关 / 脚本，内容总高 ~1000px —— `.modal-content` 的 `max-height: 90vh` 一压，底部「取消 / 保存」就被顶出可视区。改成**两栏**（左 320px：基本信息 / 挂载点两列网格 / 启用；右自适应：模板 + 脚本）后总高降到 ~705px。宽度用 `min(960px, calc(100vw - 48px))`，`@media (max-width: 860px)` 降回一列。
+    塞进「介绍」输入框后左列又高了 ~60px（三段分别是 391 / 217 / 69px）：1000px 高的窗口里 `.modal-body` 只滚 16px，900px 高滚 ~106px。
+    页脚「取消 / 保存」是 Modal 自己的一行、始终在视口内，所以这里选择让它滚，而不是继续压表单。
 21. **设置页可以不开应用就看到**：本页所有数据都来自 `cmd_hooks_list`，浏览器里跑只会显示「当前环境不支持」。用一个临时 Vite 预览台（`.tmp/preview/`：`resolve.alias` 把 `@/infrastructure/hooks/repo`、`CodeEditor`、`hook-completions` 换成桩，套上真的 `.settings-panel` 外壳）+ `chrome --headless --screenshot`，就能截出亮/暗、宽窄四张图逐张对比。**注意 `file://` 下 ES module 会被 CORS 拦掉（页面空白），必须起个 http 静态服务**；`--screenshot` 用 `--headless`（旧模式）+ `cmd /c` 重定向才稳定拿到文件。
+22. **「介绍」是清单字段，不是脚本注释**：列表要显示一句话说明；如果它躺在脚本正文里，列表就得为每条插件读一次文件（几十个插件 = 几十次 IO），而这条文案恰好是用户决定「要不要启用它」时最想看的。所以 `HookManifest` 新增 `description`（Rust `#[serde(default)]` + TS 同名字段）：老清单缺这个键读成空串、下次保存写回；引擎不读它，也不参与校验（`validate` 只看 id / 挂载点 / 超时）。前端 `maxLength=120`、保存时 `trim()`，空串时卡片不渲染介绍行。
+
+23. **补全的「排序」和「成员归属」是两件独立的事**：Monaco 在没有 `sortText` 时按 label 字母序排 —— 面板打开第一屏是 `args` / `block` / `headers`，入口函数被埋在中段；而 `qualifier` 只按最后一段匹配时，`call.tool.` 与 `foo.tool.` 会同时命中，`res.response.usage.` 这种两级以上根本表达不了。两条都在 `monaco/completions.ts` 收口（`priority` → `sortText` 前缀；`qualifier` 后缀匹配整条访问链），业务表里**不要**用 `insertText: 'req.sessionId'` 自救 —— 成员位置的前缀已经敲过了，那样会插成 `req.req.sessionId`。
+24. **全屏必须是「同一实例换定位」**：另开一个全屏编辑器共享 `value` 会丢掉撤销栈与光标位置（受控 `value` 回写是一次整篇替换）。CSS 侧两个让位：`top` 要给自绘标题栏（否则全屏时拖不动窗口、点不到关闭按钮），`z-index` 夹在 `.modal-overlay`（1300）与 Toast（3012）之间。键盘侧最关键：**Esc 必须在原生捕获阶段拦** —— Modal 的「Esc 关闭」是 `document.addEventListener('keydown')`（冒泡），React 合成的 `stopPropagation` 拦不住，不拦就是「按一次 Esc 整个弹窗被关掉、脚本一起没」；补全面板 / 查找框开着时再把这一次 Esc 让给 Monaco。
 
 ---
 
@@ -450,13 +485,14 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 请求头红线（`provider::tests::extra_headers_never_override_reserved_ones` + `check_extra_header_classifies_rejections`）：
 鉴权头不被覆盖、CRLF 值被拒、拒绝理由分类正确。
 
-前端（`npx vitest run`，317 文件 / 3595 项全绿）：
+前端（`npx vitest run`，318 文件 / 3615 项全绿）：
 
-- `ui/hook-completions.test.ts`（7 项）：注册到 `javascript`；默认只列补丁字段 + 六个入口；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；认不得的对象（`foo.`）不收窄范围；snippet 与普通插入分开；插入范围 = 光标前单词。
-- `ui/hook-edit-modal.test.tsx`（8 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入模板同时把 `onError` 和**它对应的挂载点**设好；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）。
-- `ui/hooks-settings.test.tsx`（6 项）：按启停分组且计数正确（已启用在前）；卡片三段式（标题行只有开关 / 名字 / 动作，挂载点 chips 与策略胶囊、超时在第二行）；`block` 策略走警示色胶囊；显示名等于 id 时不重复渲染；停用卡片带 `is-off` 且两类警告各占一行；空列表只给空状态、不渲染空分组。
+- `ui/hook-completions.test.ts`（13 项）：注册到 `javascript`；默认只列补丁字段 + 六个入口；**排序：入口函数（010）在补丁字段（020）之前**；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；**多级成员：`req.provider.` / `res.response.`（含 `text`）/ `res.response.usage.` / `call.tool.` 各列自己的字段**；环境内建（`JSON.` / `Object.` / `Array.`）；认不得的对象（`foo.` / `console.`）一项都不列；**注释 / 字符串里不弹，但光标出了闭合引号照常弹**；snippet 与普通插入分开；插入范围 = 光标前单词；表里没有「同归属同名」的重复项。
+- `ui/hook-edit-modal.test.tsx`（12 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入模板同时把 `onError` 和**它对应的挂载点**设好；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）；**介绍字段是 120 字上限的文本框，保存时随清单一起提交（两端空白已去掉）**；**段头「全屏」按钮双向切换 `fullscreen`**；**全屏工具条的保存与页脚走同一条链路（校验 → 清单 → 正文）**。
+- `ui/hooks-settings.test.tsx`（6 项）：按启停分组且计数正确（已启用在前）；卡片只讲「名称 + 介绍」（挂载点 chip / 策略胶囊 / 超时都不再出现）；启停开关在右侧，点击就用新状态调 `setEnabled`；没填介绍不渲染介绍行，名字为空时退回 id 且只出现一次；停用卡片带 `is-off` 且两类警告各占一行；空列表只给空状态、不渲染空分组。
 - `domain/hooks-domain.test.ts`（11 项）：id 字符集 / 空挂载点 / 未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 每个模板都写对了自己那个点的入口函数 / **六个点每个都有模板** / 模板的 `onError` 与脚本内容。
-- `ui/monaco-suggest-widget.test.tsx`（1 项，重）：jsdom 里真建 Monaco 实例，在 `req.` 之后触发补全面板，断言出现 `sessionId` / `messageCount` 且不再列 `onRequest`（守着 §8-12 的 DI 单例坑）。
+- `ui/monaco-suggest-widget.test.tsx`（3 项，重）：jsdom 里真建 Monaco 实例：`req.` 之后弹出成员且不列 `onRequest`（守着 §8-12 的 DI 单例坑）；**`res.response.` 之后能补到 `text`**；**注释里唤补全一项都不弹**（真 Monarch 分词，不是测试桩）。
+- `ui/code-editor-fullscreen.test.tsx`（8 项）：默认不铺满、无工具条；全屏时容器 `is-fullscreen` / 编辑器高度 100% / 有「退出全屏」；`onSave` 传了才出现「保存」；**Esc 先退全屏且不冒泡到 document**；**补全面板开着时 Esc 让给 Monaco**；非全屏时 Esc 不管；切回普通态高度还原。
 
 手工验证（设置 → Hook 插件）：
 
@@ -464,7 +500,8 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 2. 启用开关打开 → 发一条消息：用第三方网关（可抓包）或看模型服务返回的报错里的 `x-org-id` 确认头已带上。
 3. 再建一个 `scrub`：点「屏蔽关键字」模板（`onError` 自动切成「拦截」）→ 启用后发「我的密码：123」：对话直接报错并显示原因（v1 拦截走既有错误通道，没有专门的 `hook_blocked` 事件）。
 4. 把 `scrub.js` 改出一个语法错误 → 发任意消息：请求被拦下并显示「插件「…」执行失败：…」（因为 `onError: block`）。
-5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messageCount` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 与补丁字段（`headers` / `systemPrompt` / `block` / `reason`）。
+5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messageCount` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 在最前、六个入口函数成一排（`onMessage` / `onToolBefore` …），再往下是 `headers` / `systemPrompt` / `block` / `reason`；在 `res.response.` 之后应弹出 `text` / `toolCallCount` / `usage`；在 `// req.` 注释里唤补全应什么都弹不出来。
+5b. 点脚本段头的「全屏」：编辑器铺满窗口（标题栏还在，窗口仍可拖）→ 在工具条上点「保存」能保存 → 按 Esc 退回弹窗（**不能把整个弹窗关掉**）。
 6. 手改 `app_settings` 里的旧清单（`"hook": "request.before"`）后重启：插件应照常跑（反序列化自动迁成 `hooks`）。
 7. 新建 `mask` → 点「敏感信息脱敏」模板（挂载点应自动勾上 `message.before`）→ 发「我的手机号 13800138000」：界面仍显示原号码（插件只改发给模型的那一份），但让模型复述时它看到的是 `[手机号]`。
 8. 新建 `audit` → 先点「归一化工具参数」再插入「工具结果脱敏」（两个模板共用一个脚本文件，挂载点应累加成 `tool.before` + `tool.after`）→ 让它读一个含密钥的文件：工具结果里的密钥应被替换成 `[API Key]`。

@@ -148,3 +148,40 @@ it('在 req. 之后触发补全，面板里出现 req 的成员', async () => {
   // 成员位置不该再出现顶层补丁字段（那会插出一条错的属性访问）
   expect(labels.some((label) => label.startsWith('onRequest'))).toBe(false)
 }, 60_000)
+
+/** 在给定文本 / 光标处唤起一次补全，返回面板里的行文本 */
+async function suggestFor(text: string, position: { lineNumber: number; column: number }) {
+  const target = editor ??
+    monaco.editor.create(container ?? document.body.appendChild(document.createElement('div')), {
+      language: 'javascript',
+      quickSuggestions: { other: true, comments: false, strings: false },
+      suggestOnTriggerCharacters: true,
+      wordBasedSuggestions: 'off',
+      automaticLayout: false,
+    })
+  editor = target
+  target.setValue(text)
+  target.setPosition(position)
+  target.focus()
+  await target.getAction('editor.action.triggerSuggest')!.run()
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  return rows().join(' | ')
+}
+
+it('多级成员：`res.response.` 之后能补到正文 text（以前只到 toolCallCount）', async () => {
+  const shown = await suggestFor('function onResponse(res) {\n  res.response.\n}', {
+    lineNumber: 2,
+    column: 16,
+  })
+  expect(shown).toContain('text')
+  expect(shown).toContain('toolCallCount')
+  expect(shown).toContain('usage')
+}, 60_000)
+
+it('注释里唤补全：一项都不弹（真 Monarch 分词，不是测试桩）', async () => {
+  const shown = await suggestFor('// req.\nfunction onRequest() {\n}', {
+    lineNumber: 1,
+    column: 8,
+  })
+  expect(shown).toBe('')
+}, 60_000)

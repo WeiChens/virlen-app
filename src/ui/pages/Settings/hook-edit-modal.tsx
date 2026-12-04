@@ -68,6 +68,7 @@ export default function HookEditModal({
   const isEdit = entry !== null
   const [id, setId] = useState('')
   const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
   const [enabled, setEnabled] = useState(false)
   const [hooks, setHooks] = useState<string[]>([])
   const [timeoutMs, setTimeoutMs] = useState(limits.defaultTimeoutMs)
@@ -75,14 +76,19 @@ export default function HookEditModal({
   const [script, setScript] = useState(BLANK_SCRIPT)
   const [loadingScript, setLoadingScript] = useState(false)
   const [saving, setSaving] = useState(false)
+  /** 脚本编辑器全屏中（只是把它放大盖住弹窗，DOM 与实例都不换） */
+  const [scriptFullscreen, setScriptFullscreen] = useState(false)
 
   // 打开时装载：编辑态从磁盘读正文，新增态放骨架脚本（每次打开都重置，避免串上一个插件的状态）
   useEffect(() => {
     if (!visible) return
+    // 全屏是临时视图，不能跟着到下一个插件 / 下一次打开
+    setScriptFullscreen(false)
     if (!entry) {
       const blank = emptyManifest(limits)
       setId('')
       setName('')
+      setDescription('')
       setEnabled(blank.enabled)
       setHooks(blank.hooks)
       setTimeoutMs(blank.timeoutMs)
@@ -92,6 +98,7 @@ export default function HookEditModal({
     }
     setId(entry.id)
     setName(entry.name)
+    setDescription(entry.description)
     setEnabled(entry.enabled)
     setHooks(entry.hooks)
     setTimeoutMs(entry.timeoutMs)
@@ -117,6 +124,7 @@ export default function HookEditModal({
     return {
       id: id.trim(),
       name: name.trim(),
+      description: description.trim(),
       enabled,
       hooks,
       timeoutMs: Number(timeoutMs) || 0,
@@ -225,6 +233,20 @@ export default function HookEditModal({
                 />
                 <p className="form-hint">{t('留空时列表里显示 id。')}</p>
               </div>
+              {/* 介绍只给列表页看：它不参与引擎逻辑，但决定了用户能不能一眼看出这个插件干什么 */}
+              <div className="form-group">
+                <label htmlFor="hook-description">{t('介绍')}</label>
+                <textarea
+                  id="hook-description"
+                  rows={2}
+                  /* 120 字：一行卡片放得下两行字，再长列表就变成段落了 */
+                  maxLength={120}
+                  value={description}
+                  placeholder={t('给组织内的请求带上 X-Org-Id 请求头')}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+                <p className="form-hint">{t('一句话说清这个插件做什么，会显示在插件列表里。')}</p>
+              </div>
               <div className="hook-fields-inline">
                 <div className="form-group is-narrow">
                   <label htmlFor="hook-timeout">{t('超时（ms）')}</label>
@@ -319,6 +341,38 @@ export default function HookEditModal({
           <div className="hook-editor-main">
             <div className="hook-section-head">
               <h4>{t('脚本')}</h4>
+              {/* 全屏按钮放在这里而不是编辑器右上角：那儿是 Monaco 查找框（Ctrl+F）的地盘 */}
+              <button
+                type="button"
+                className="hook-head-btn"
+                aria-pressed={scriptFullscreen}
+                title={t('全屏编辑脚本（Esc 退出）')}
+                onClick={() => setScriptFullscreen((prev) => !prev)}>
+                {scriptFullscreen ? (
+                  // 向内收：表示「退出全屏」
+                  <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                    <path
+                      d="M6 2v4H2M10 14v-4h4M14 6h-4V2M2 10h4v4"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                ) : (
+                  // 向外张：表示「全屏」
+                  <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                    <path
+                      d="M2 6V2h4M14 10v4h-4M10 2h4v4M6 14H2v-4"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+                {scriptFullscreen ? t('退出全屏') : t('全屏')}
+              </button>
             </div>
             <div className="hook-templates">
               <span className="hook-templates-label">{t('模板')}</span>
@@ -340,6 +394,12 @@ export default function HookEditModal({
               readOnly={loadingScript}
               ariaLabel={t('脚本')}
               suggest
+              fullscreen={scriptFullscreen}
+              onFullscreenChange={setScriptFullscreen}
+              /* Ctrl/Cmd+S 与全屏工具条上的「保存」都走同一条保存链路（校验 → 清单 → 正文） */
+              onSave={() => {
+                if (!saving && !loadingScript) void handleSave()
+              }}
             />
             <p className="form-hint">
               {t(

@@ -1,12 +1,13 @@
 /**
  * hooks-settings · 列表页的结构与几条硬约定。
  *
- * 守四件事（都是「改布局时最容易悄悄丢掉」的）：
+ * 守五件事（都是「改布局时最容易悄悄丢掉」的）：
  *  ① **按启停分组**：「跑着」与「没跑」是结构差异，不是靠透明度暗示；
- *  ② 每张卡片三段式：标题行（开关 + 名字 + 动作）/ 挂载点与元信息一行 / 警告；
- *     挂载点 chips **不在标题行里** —— 否则挂载点一多就把标题挤成三行（旧版就是这样）；
- *  ③ 显示名等于 id 时不重复渲染（旧版会出「broken broken」）；
- *  ④ 空列表给空状态，不渲染空分组。
+ *  ② 每张卡片**只讲「名称 + 介绍」**，启停开关在**右侧**：挂载点 / 出错策略 / 超时
+ *     不再上卡片（本页只有 ~452px，塞回去会把名称挤成两行）；
+ *  ③ 没填介绍时整行不渲染，名字为空时退回 id（旧版会渲染成「broken broken」）；
+ *  ④ 警告（配置不合法 / 脚本缺失）仍然单独成行 —— 这两条是「点了没反应」的唯一线索；
+ *  ⑤ 空列表给空状态，不渲染空分组。
  *
  * Monaco / MessageBox 全部走桩：本用例只看列表页的接线与 DOM 结构。
  */
@@ -30,6 +31,7 @@ const LIST: HooksListResult = {
     {
       id: 'add-org',
       name: '组织请求头',
+      description: '给组织内网的请求带上 X-Org-Id 请求头',
       enabled: true,
       hooks: ['request.before'],
       timeoutMs: 200,
@@ -40,6 +42,7 @@ const LIST: HooksListResult = {
     {
       id: 'mask',
       name: '敏感信息脱敏',
+      description: '把消息里的手机号替换成星号后再发给模型',
       enabled: true,
       hooks: ['message.before', 'response.after'],
       timeoutMs: 200,
@@ -49,7 +52,9 @@ const LIST: HooksListResult = {
     },
     {
       id: 'audit',
+      // name / description 都空：卡片只显示 id，且不渲染空的介绍行
       name: '',
+      description: '',
       enabled: false,
       hooks: ['tool.before', 'tool.after'],
       timeoutMs: 500,
@@ -60,6 +65,7 @@ const LIST: HooksListResult = {
     {
       id: 'broken',
       name: '',
+      description: '',
       enabled: false,
       hooks: ['session.before'],
       timeoutMs: 200,
@@ -144,42 +150,47 @@ it('按启停分组：已启用在前，未启用在后，各自带计数', asyn
   expect(groups[1].className).not.toContain('is-on')
 })
 
-it('卡片三段式：挂载点 chips 与元信息在第二行，不挤标题行', async () => {
+it('卡片只讲名称 + 介绍：挂载点 / 出错策略 / 超时都不再上卡片', async () => {
   await render(LIST)
   const mask = cardOf('敏感信息脱敏')
-  const top = mask.querySelector('.hooks-card-top')!
-  const meta = mask.querySelector('.hooks-card-meta')!
+  const text = mask.querySelector('.hooks-card-text')!
+  expect(text.querySelector('.hooks-name')!.textContent).toBe('敏感信息脱敏')
+  expect(text.querySelector('.hooks-desc')!.textContent).toBe(
+    '把消息里的手机号替换成星号后再发给模型',
+  )
 
-  // 标题行 = 开关 + 名字 / id + 动作
-  expect(top.querySelector('.virlen-toggle')).not.toBeNull()
-  expect(top.querySelector('.hooks-name')!.textContent).toBe('敏感信息脱敏')
-  expect(top.querySelector('.hooks-id')!.textContent).toBe('mask')
-  expect(top.querySelectorAll('.hooks-card-actions button').length).toBe(2)
-
-  // 两个挂载点各一枚 chip，且都在第二行
-  const chips = Array.from(meta.querySelectorAll('.hooks-chip')).map((n) => n.textContent)
-  expect(chips).toEqual(['message.before', 'response.after'])
-  expect(top.querySelectorAll('.hooks-chip').length).toBe(0)
-
-  // 元信息同排：出错策略胶囊 + 超时
-  expect(meta.querySelector('.hooks-pill')!.textContent).toContain('出错即拦截')
-  expect(meta.querySelector('.hooks-pill')!.className).toContain('is-block')
-  expect(meta.querySelector('.hooks-meta')!.textContent).toBe('200 ms')
+  // 这些是编辑器里的实现细节，列表页不该再出现（用户明确要求去掉）
+  expect(mask.querySelector('.hooks-card-meta')).toBeNull()
+  expect(mask.querySelector('.hooks-chip')).toBeNull()
+  expect(mask.querySelector('.hooks-pill')).toBeNull()
+  expect(mask.querySelector('.hooks-meta')).toBeNull()
+  expect(mask.textContent).not.toContain('message.before')
+  expect(mask.textContent).not.toContain('200 ms')
+  expect(mask.textContent).not.toContain('出错')
 })
 
-it('「出错放行」用中性胶囊，「出错即拦截」用警示色', async () => {
+it('启停开关在右侧（与编辑 / 删除同区），点击就用新状态调 setEnabled', async () => {
   await render(LIST)
-  expect(cardOf('组织请求头').querySelector('.hooks-pill')!.className).toContain('is-continue')
-  expect(cardOf('组织请求头').querySelector('.hooks-pill')!.textContent).toContain('出错放行')
-  expect(cardOf('敏感信息脱敏').querySelector('.hooks-pill')!.className).toContain('is-block')
+  const card = cardOf('组织请求头')
+  const side = card.querySelector('.hooks-card-side')!
+  expect(side.querySelector('.virlen-toggle')).not.toBeNull()
+  expect(side.querySelectorAll('.hooks-card-actions button').length).toBe(2)
+  // 文字列里不再有开关（旧版开关在左边第一格）
+  expect(card.querySelector('.hooks-card-text .virlen-toggle')).toBeNull()
+
+  const toggle = side.querySelector<HTMLInputElement>('.virlen-toggle input')!
+  await act(async () => {
+    toggle.click()
+    await Promise.resolve()
+  })
+  expect(repo.setEnabled).toHaveBeenCalledWith('add-org', false)
 })
 
-it('显示名等于 id 时不重复渲染 id', async () => {
+it('没填介绍不渲染介绍行；名字为空时退回 id 且只出现一次', async () => {
   await render(LIST)
-  // audit 的 name 为空 → 名字退回 id，此时不该再出现一枚 <code>audit</code>
   const audit = cardOf('audit')
   expect(audit.querySelector('.hooks-name')!.textContent).toBe('audit')
-  expect(audit.querySelector('.hooks-id')).toBeNull()
+  expect(audit.querySelector('.hooks-desc')).toBeNull()
   expect(audit.textContent!.match(/audit/g)!.length).toBe(1)
 })
 

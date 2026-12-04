@@ -110,34 +110,45 @@ function HooksSettings() {
   }
 
   /**
-   * 一个插件 = 一张卡片。三段式：
-   *  ① 开关 + 名字（+ id）+ 行尾动作（同一行，动作永远在右上角）
-   *  ② 挂载点 chips + 出错策略 + 超时（独立一行：挂载点多的时候不再挤标题）
-   *  ③ 警告（配置不合法 / 脚本还没写）
-   * 旧版把 ①②③ 全塞进一条 flex 行，挂载点一多就换行错位，超时还会被
-   * `margin-left:auto` 顶到右上方，跟标题不在同一条基线上。
+   * 一个插件 = 一张卡片：**左边名称 + 介绍，右边开关与动作**。
+   *
+   * 挂载点 / 出错策略 / 超时都不上卡片（用户明确要求）：它们是「怎么跑」的实现细节，
+   * 列表只回答「装了哪些、跑没跑、它干什么」—— 前两条由分组 + 右侧开关回答，
+   * 第三条就靠这一句介绍。要看细节就点开编辑器。
    */
   function renderCard(entry: HookListEntry) {
     const busy = busyId === entry.id
+    const name = entry.name || entry.id
     return (
       <div
         className={`hooks-card${entry.enabled ? '' : ' is-off'}${busy ? ' is-busy' : ''}`}
         key={entry.id}
         aria-busy={busy}>
-        <div className="hooks-card-top">
-          <Toggle
-            size="sm"
-            checked={entry.enabled}
-            disabled={busy}
-            ariaLabel={tpl('启用 $__name__', { name: entry.name || entry.id })}
-            title={t('启用 / 停用')}
-            onChange={() => void handleToggle(entry)}
-          />
-          <div className="hooks-card-title">
-            <span className="hooks-name">{entry.name || entry.id}</span>
-            {/* 显示名与 id 相同时不重复写两遍（旧版会渲染成「broken broken」） */}
-            {entry.name !== '' && <code className="hooks-id">{entry.id}</code>}
-          </div>
+        <div className="hooks-card-text">
+          <span className="hooks-name" title={name}>
+            {name}
+          </span>
+          {/* 没填介绍时整行不渲染：留一行空白只会让卡片变高、信息量不变 */}
+          {entry.description !== '' && <p className="hooks-desc">{entry.description}</p>}
+
+          {entry.invalidReason && (
+            <div className="hooks-card-warn" title={entry.invalidReason}>
+              <AlertSvg />
+              <span>
+                {tpl('配置不合法，引擎会跳过它：$__reason__', { reason: entry.invalidReason })}
+              </span>
+            </div>
+          )}
+          {!entry.scriptExists && (
+            <div className="hooks-card-warn">
+              <AlertSvg />
+              <span>{t('脚本文件还不存在，保存一次编辑器即可创建。')}</span>
+            </div>
+          )}
+        </div>
+
+        {/* 右侧：动作在左、开关在最右 —— 一列卡片的开关能对齐成一条竖线，扫一眼就知道谁跑着 */}
+        <div className="hooks-card-side">
           <div className="hooks-card-actions">
             <button
               className="icon-btn"
@@ -156,36 +167,15 @@ function HooksSettings() {
               <DeleteSvg />
             </button>
           </div>
+          <Toggle
+            size="sm"
+            checked={entry.enabled}
+            disabled={busy}
+            ariaLabel={tpl('启用 $__name__', { name })}
+            title={t('启用 / 停用')}
+            onChange={() => void handleToggle(entry)}
+          />
         </div>
-
-        <div className="hooks-card-meta">
-          {entry.hooks.map((hook) => (
-            <span className="hooks-chip" key={hook}>
-              {hook}
-            </span>
-          ))}
-          {/* 安全型插件的出错策略是「一眼必须看见」的信息：它决定脚本坏掉时会不会静默失效 */}
-          <span className={`hooks-pill ${entry.onError === 'block' ? 'is-block' : 'is-continue'}`}>
-            <span className="hooks-pill-dot" aria-hidden="true" />
-            {entry.onError === 'block' ? t('出错即拦截') : t('出错放行')}
-          </span>
-          <span className="hooks-meta">{tpl('$__ms__ ms', { ms: entry.timeoutMs })}</span>
-        </div>
-
-        {entry.invalidReason && (
-          <div className="hooks-card-warn" title={entry.invalidReason}>
-            <AlertSvg />
-            <span>
-              {tpl('配置不合法，引擎会跳过它：$__reason__', { reason: entry.invalidReason })}
-            </span>
-          </div>
-        )}
-        {!entry.scriptExists && (
-          <div className="hooks-card-warn">
-            <AlertSvg />
-            <span>{t('脚本文件还不存在，保存一次编辑器即可创建。')}</span>
-          </div>
-        )}
       </div>
     )
   }
@@ -203,7 +193,6 @@ function HooksSettings() {
     { key: 'on', label: t('已启用'), items: hooks.filter((item) => item.enabled) },
     { key: 'off', label: t('未启用'), items: hooks.filter((item) => !item.enabled) },
   ].filter((group) => group.items.length > 0)
-
   if (!available) {
     return (
       <div className="hooks-settings">

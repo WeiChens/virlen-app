@@ -19,9 +19,20 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 vi.mock('@/ui/components/code-editor/CodeEditor', () => ({
-  default: ({ value, suggest, readOnly }: any) => (
-    <div className="stub-code-editor" data-suggest={String(!!suggest)} data-readonly={String(!!readOnly)}>
+  default: ({ value, suggest, readOnly, fullscreen, onFullscreenChange, onSave }: any) => (
+    <div
+      className="stub-code-editor"
+      data-suggest={String(!!suggest)}
+      data-readonly={String(!!readOnly)}
+      data-fullscreen={String(!!fullscreen)}>
       {value}
+      {/* 全屏工具条上的两个按钮：本用例只看组件接线，真正的工具条在 code-editor-fullscreen 里守 */}
+      <button
+        type="button"
+        className="stub-exit-fullscreen"
+        onClick={() => onFullscreenChange?.(false)}
+      />
+      <button type="button" className="stub-save" onClick={() => onSave?.()} />
     </div>
   ),
 }))
@@ -30,6 +41,19 @@ vi.mock('@/ui/pages/Settings/hook-completions', () => ({
   HOOK_SCRIPT_LANGUAGE: 'javascript',
 }))
 vi.mock('@/ui/components/shared/Toast', () => ({ showToast: vi.fn() }))
+// 保存链路要断言「介绍字段真的进了清单」：repo 换成桩（不桩就落到 noop 实现，什么也看不到）
+const { repo } = vi.hoisted(() => ({
+  repo: {
+    isAvailable: () => true,
+    list: vi.fn(),
+    upsert: vi.fn(),
+    remove: vi.fn(),
+    setEnabled: vi.fn(),
+    readScript: vi.fn(),
+    writeScript: vi.fn(),
+  },
+}))
+vi.mock('@/infrastructure/hooks/repo', () => ({ hooksRepo: repo }))
 
 import HookEditModal from '@/ui/pages/Settings/hook-edit-modal'
 import { showToast } from '@/ui/components/shared/Toast'
@@ -82,9 +106,20 @@ function typeInto(input: HTMLInputElement, value: string) {
 const editorText = () =>
   document.querySelector('.stub-code-editor')?.textContent ?? ''
 
+/** textarea 用的是它自己的 value setter（HTMLInputElement 的不管用） */
+function typeIntoArea(area: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+  setter.call(area, value)
+  act(() => {
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
 beforeEach(() => {
   document.body.innerHTML = ''
   vi.mocked(showToast).mockClear()
+  repo.upsert.mockReset().mockResolvedValue({ ok: true, id: '' })
+  repo.writeScript.mockReset().mockResolvedValue({ ok: true, path: '' })
   render()
 })
 
@@ -162,4 +197,64 @@ it('本页自带按钮样式：btn-primary / btn-secondary / icon-btn 都在 hoo
   for (const cls of ['.btn-primary', '.btn-secondary', '.icon-btn', '.link-btn']) {
     expect(scss).toContain(cls)
   }
+})
+
+it('介绍字段：文本框、限 120 字，保存时随清单一并提交', async () => {
+  const area = document.querySelector<HTMLTextAreaElement>('#hook-description')
+  expect(area).not.toBeNull()
+  // 120 字：一行卡片放得下两行字，再长列表就变成段落了
+  expect(area!.getAttribute('maxlength')).toBe('120')
+
+  typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'add-org-header')
+  typeIntoArea(area!, '  给组织内网的请求带上 X-Org-Id 请求头  ')
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.modal-footer .btn-confirm')!.click()
+  })
+
+  expect(repo.upsert).toHaveBeenCalledTimes(1)
+  // 两端空白要去掉（否则列表里会出现一个空一格的名字下的空白行）
+  expect(repo.upsert.mock.calls[0][0]).toMatchObject({
+    id: 'add-org-header',
+    description: '给组织内网的请求带上 X-Org-Id 请求头',
+  })
+})
+
+it('脚本可以全屏：段头按钮切换 fullscreen（全屏只是放大，不另开编辑器实例）', () => {
+  const editor = () => document.querySelector('.stub-code-editor')!
+  expect(editor().getAttribute('data-fullscreen')).toBe('false')
+  // 普通态只有「全屏」
+  expect(button('全屏')).toBeTruthy()
+  expect(button('退出全屏')).toBeUndefined()
+
+  act(() => button('全屏')!.click())
+  expect(editor().getAttribute('data-fullscreen')).toBe('true')
+  // 段头按钮跟着回显当前状态（与全屏工具条上的「退出全屏」是两个入口）
+  expect(button('退出全屏')).toBeTruthy()
+
+  act(() => button('退出全屏')!.click())
+  expect(editor().getAttribute('data-fullscreen')).toBe('false')
+})
+
+it('全屏工具条上的保存 = 页脚的保存：校验 → 清单 → 正文', async () => {
+  typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'add-org-header')
+
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.stub-save')!.click()
+  })
+
+  expect(repo.upsert).toHaveBeenCalledTimes(1)
+  expect(repo.writeScript).toHaveBeenCalledTimes(1)
+})
+
+it('全屏工具条的「退出全屏」会写回状态（Esc 走同一条回调）', () => {
+  act(() => button('全屏')!.click())
+  expect(document.querySelector('.stub-code-editor')!.getAttribute('data-fullscreen')).toBe(
+    'true',
+  )
+
+  act(() => document.querySelector<HTMLButtonElement>('.stub-exit-fullscreen')!.click())
+
+  expect(document.querySelector('.stub-code-editor')!.getAttribute('data-fullscreen')).toBe(
+    'false',
+  )
 })

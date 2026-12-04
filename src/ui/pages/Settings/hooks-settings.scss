@@ -270,7 +270,8 @@
       border-radius: 999px;
       /* 不用 --tag-bg：它暗色档偏亮，10px 数字压在 #45475A 上对比只有 3.4:1 */
       background: color-mix(in srgb, var(--text-primary) 10%, transparent);
-      color: var(--text-secondary, #666);
+      /* 10px 的小字不能再用 --text-secondary：浅色下只剩 4.6:1，压不住那个 10% 底色 */
+      color: color-mix(in srgb, var(--text-primary) 70%, transparent);
       font-size: var(--font-size-2xs);
       font-variant-numeric: tabular-nums;
       line-height: 1.6;
@@ -285,14 +286,14 @@
 
   // ==================== 卡片 ====================
   //
-  // 三段式：① 开关 + 名字 + 动作 ② 挂载点 / 策略 / 超时 ③ 警告。
-  // 旧版把三项全塞进一条 flex 行，挂载点一多就换行错位、超时被 margin-left:auto
-  // 顶到右上方，与标题不在同一条基线上。
+  // 一张卡只讲两件事：**它叫什么、它做什么**（名称 + 介绍），右侧是启停开关。
+  // 挂载点 / 出错策略 / 超时不再上卡片：它们是「怎么跑」的实现细节，要看就点开编辑器；
+  // 本页只有 ~452px，把这些塞回来只会把名称挤成两行、把开关挤到下一行。
   .hooks-card {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px 11px;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
     border: 1px solid var(--border-color, #e5e5e5);
     border-radius: 10px;
     background: var(--bg-primary, #fff);
@@ -317,17 +318,11 @@
       }
     }
 
-    .hooks-card-top {
+    /* 文字列：名称 / 介绍 / 警告，占满剩余宽度（长介绍在卡片内换行，不会把开关挤走） */
+    .hooks-card-text {
       display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .hooks-card-title {
-      display: flex;
-      align-items: baseline;
-      gap: 6px;
+      flex-direction: column;
+      gap: 3px;
       flex: 1;
       min-width: 0;
     }
@@ -335,30 +330,41 @@
     .hooks-name {
       font-size: var(--font-size-base);
       font-weight: 600;
+      line-height: 1.4;
       color: var(--text-primary, #1a1a1a);
-      /* 名字可以截断，但 id / 动作不能被挤走 */
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      min-width: 0;
     }
 
-    .hooks-id {
+    /* 介绍：两行封顶。120 字刚好填满两行，再多列表就变成了段落 */
+    .hooks-desc {
+      margin: 0;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
+      font-size: var(--font-size-sm);
+      line-height: 1.5;
+      color: var(--text-secondary, #666);
+      overflow-wrap: anywhere;
+    }
+
+    /* 右侧：动作在左、开关贴着右边缘 —— 一列卡片的开关能对齐成竖线，扫一眼就知道谁跑着 */
+    .hooks-card-side {
+      display: flex;
+      /* flex-start：开关顶边对齐、中心线正好落在名称行中心（居中对齐会被 28px 的图标按钮拉低 4~5px） */
+      align-items: flex-start;
+      gap: 6px;
       flex-shrink: 0;
-      max-width: 45%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: var(--code-font-family, monospace);
-      font-size: var(--font-size-xs);
-      color: var(--text-tertiary, #999);
+      padding-top: 1px;
     }
 
-    /* 动作区固定在右上角：与标题同一行，卡片多高都不动 */
+    /* 动作按钮常驻但压暗，悬停抬亮（比只靠 hover 才出现更不容易「找不到」） */
     .hooks-card-actions {
       display: flex;
       gap: 2px;
-      flex-shrink: 0;
       opacity: 0.55;
       transition: opacity 0.15s;
     }
@@ -368,70 +374,13 @@
       opacity: 1;
     }
 
-    /* 第二段与名字左对齐（开关 32px + 间距 8px），读起来是一条竖直的信息列 */
-    .hooks-card-meta {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 4px 6px;
-      padding-left: 40px;
-    }
   }
 
-  /* 挂载点 chip：等宽 + 品牌色描边，和「策略 / 超时」这些元信息区分开 */
-  .hooks-chip {
-    padding: 1px 7px;
-    border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--primary) 7%, transparent);
-    color: color-mix(in srgb, var(--primary) 72%, var(--text-primary));
-    font-family: var(--code-font-family, monospace);
-    font-size: var(--font-size-2xs);
-    line-height: 1.7;
-    white-space: nowrap;
-  }
-
-  /* 出错策略胶囊：带一枚状态点，安全型（出错即拦截）用警示色 */
-  .hooks-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45em;
-    padding: 1px 8px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 999px;
-    color: var(--text-secondary, #666);
-    font-size: var(--font-size-2xs);
-    line-height: 1.7;
-    white-space: nowrap;
-
-    .hooks-pill-dot {
-      width: 0.45em;
-      height: 0.45em;
-      border-radius: 50%;
-      flex-shrink: 0;
-      background: currentColor;
-    }
-
-    &.is-block {
-      border-color: color-mix(in srgb, var(--color-warning-text, #b45309) 35%, transparent);
-      background: var(--color-warning-bg, rgba(180, 83, 9, 0.1));
-      color: var(--color-warning-text, #b45309);
-    }
-  }
-
-  .hooks-meta {
-    margin-left: auto;
-    font-size: var(--font-size-2xs);
-    color: var(--text-tertiary, #999);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-
+  /* 警告行与名称左对齐（卡片里没有第二列了，不再需要 40px 缩进） */
   .hooks-card-warn {
     display: flex;
     align-items: flex-start;
     gap: 6px;
-    padding-left: 40px;
     font-size: var(--font-size-xs);
     line-height: 1.5;
     color: var(--color-warning-text, #b45309);
@@ -593,6 +542,43 @@
     overflow-wrap: anywhere;
   }
 
+  /* 段头右侧的行内按钮（目前只有「全屏」）：与 .hook-editor-muted 同一行位置的两种角色 */
+  .hook-head-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary, #666);
+    font-size: var(--font-size-2xs);
+    line-height: 1.6;
+    cursor: pointer;
+    /* 与段头的 h4 基线对齐（baseline 对齐时按钮的文字不居中，改用自对齐） */
+    align-self: center;
+    transition:
+      color 0.15s,
+      border-color 0.15s,
+      background-color 0.15s;
+
+    svg {
+      display: block;
+      flex: none;
+    }
+
+    &:hover {
+      color: var(--accent-color, #4f46e5);
+      border-color: var(--accent-color, #4f46e5);
+      background: color-mix(in srgb, var(--accent-color, #4f46e5) 8%, transparent);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-shadow);
+    }
+  }
+
   // ---------- 表单 ----------
 
   .form-group {
@@ -608,7 +594,8 @@
     }
 
     input[type='text'],
-    input[type='number'] {
+    input[type='number'],
+    textarea {
       width: 100%;
       padding: 7px 10px;
       border: 1px solid var(--border-color, #e5e5e5);
@@ -635,6 +622,14 @@
         cursor: not-allowed;
       }
     }
+  }
+
+  /* 「介绍」文本框：只允许纵向拉伸（横向会把两栏网格挤坏） */
+  .form-group textarea {
+    min-height: 52px;
+    line-height: 1.6;
+    font-family: inherit;
+    resize: vertical;
   }
 
   /* 超时 + 出错策略并排：左边只放数字，右边给下拉框留满宽 */

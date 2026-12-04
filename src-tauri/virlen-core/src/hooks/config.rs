@@ -129,6 +129,13 @@ pub struct HookManifest {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    /// 一句话介绍：**只给列表页看**，引擎不读它，也不参与校验。
+    ///
+    /// 放在清单里而不是脚本注释里，是因为列表要显示它：读脚本正文意味着列表页
+    /// 得为每条插件拉一次文件（几十个插件就是几十次 IO），而这条文案恰恰是用户
+    /// 在「要不要启用它」时最想看到的东西。
+    #[serde(default)]
+    pub description: String,
     /// 默认关闭：新插件不自动挂到每一次请求上（用户必须显式打开）
     #[serde(default)]
     pub enabled: bool,
@@ -221,6 +228,7 @@ mod tests {
         HookManifest {
             id: id.to_string(),
             name: String::new(),
+            description: String::new(),
             enabled: true,
             hooks: vec![HOOK_REQUEST_BEFORE.to_string()],
             timeout_ms: DEFAULT_TIMEOUT_MS,
@@ -309,6 +317,19 @@ mod tests {
         assert_eq!(m.on_error, HookErrorPolicy::Continue);
         assert_eq!(m.script_file(), "x.js");
         assert_eq!(m.display_name(), "x");
+        assert_eq!(m.description, "", "老清单没有介绍字段，缺省是空串而不是解析失败");
+    }
+
+    /// 介绍是纯展示字段：写进清单、读得回来，且**不参与校验**（再长也不该让插件失效）
+    #[test]
+    fn description_round_trips_and_is_not_validated() {
+        let mut m = manifest("x");
+        m.description = "给请求加上组织标识".to_string();
+        assert!(m.validate().is_ok());
+        let text = serde_json::to_string(&m).expect("应能序列化");
+        assert!(text.contains("\"description\""), "实际写出: {text}");
+        let back: HookManifest = serde_json::from_str(&text).expect("应能读回");
+        assert_eq!(back.description, "给请求加上组织标识");
     }
 
     /// 旧清单的 `hook: "request.before"`（单值）必须能直接读成 `hooks`（数组），

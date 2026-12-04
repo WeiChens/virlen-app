@@ -125,6 +125,8 @@ export interface HookManifest {
   id: string
   /** 展示名（空则退回 id） */
   name: string
+  /** 一句话介绍（列表页展示；引擎不读，纯展示字段，空串表示没填） */
+  description: string
   /** 默认关闭：新插件不会自动挂到每一次请求上 */
   enabled: boolean
   /** 挂载点（至少一个）：同一份脚本可挂在多个点上，各自实现自己的入口函数 */
@@ -170,6 +172,7 @@ export function emptyManifest(limits?: HookLimits): HookManifest {
   return {
     id: '',
     name: '',
+    description: '',
     enabled: false,
     hooks: [HOOK_REQUEST_BEFORE],
     timeoutMs: limits?.defaultTimeoutMs ?? 200,

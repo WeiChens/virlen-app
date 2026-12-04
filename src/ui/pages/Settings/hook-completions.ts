@@ -13,6 +13,13 @@
  * 用一个 `qualifier` 数组列一次（见 `@/monaco/completions`）。
  *
  * 文案走 `t()`，且**现算**（`items` 是函数）：语言切换后不必重新注册 provider。
+ *
+ * 排序也在这里给：补全层的 `priority` 越小越靠前，否则 Ctrl+Space 打开的是一屏字母序
+ *（`args` / `block` / `headers` 排在最前，入口函数得往下找）。四档：
+ * 10–15 入口函数（按挂载点顺序，`onRequest` 最先；纯字母序会把 `onMessage` 顶到第一位）
+ * → 20 返回值补丁字段 → 30 只读事实（成员项默认 40）→ 50 环境内建。
+ *
+ * 成员项用 `qualifier` 声明归属，支持多级路径与后缀匹配（`call.tool.` → `qualifier: 'tool'`）。
  */
 import { registerCompletions, type CompletionItemSpec } from '@/monaco/completions'
 import { t } from '@/ui/i18n'
@@ -33,6 +40,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'onRequest',
       kind: 'function',
+      priority: 10,
       detail: t('request.before → (req) => 补丁 | null'),
       insertText: "function onRequest(req) {\n\t${1:return null}\n}",
       snippet: true,
@@ -43,6 +51,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'onMessage',
       kind: 'function',
+      priority: 11,
       detail: t('message.before → (msg) => 补丁 | null'),
       insertText: "function onMessage(msg) {\n\t${1:return null}\n}",
       snippet: true,
@@ -53,6 +62,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'onToolBefore',
       kind: 'function',
+      priority: 12,
       detail: t('tool.before → (call) => 补丁 | null'),
       insertText: "function onToolBefore(call) {\n\t${1:return null}\n}",
       snippet: true,
@@ -63,6 +73,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'onToolAfter',
       kind: 'function',
+      priority: 13,
       detail: t('tool.after → (call) => 补丁 | null'),
       insertText: "function onToolAfter(call) {\n\t${1:return null}\n}",
       snippet: true,
@@ -73,6 +84,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'onResponse',
       kind: 'function',
+      priority: 14,
       detail: t('response.after → (res) => 补丁 | null'),
       insertText: "function onResponse(res) {\n\t${1:return null}\n}",
       snippet: true,
@@ -83,6 +95,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'onSession',
       kind: 'function',
+      priority: 15,
       detail: t('session.before → (sess) => 补丁 | null'),
       insertText: "function onSession(sess) {\n\t${1:return null}\n}",
       snippet: true,
@@ -95,6 +108,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'block',
       kind: 'property',
+      priority: 20,
       detail: 'true',
       insertText: "block: true,\n\t\treason: '${1:命中屏蔽词}',",
       snippet: true,
@@ -105,6 +119,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'reason',
       kind: 'property',
+      priority: 20,
       detail: 'string',
       insertText: "reason: '${1:拦截原因}',",
       snippet: true,
@@ -113,6 +128,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'headers',
       kind: 'property',
+      priority: 20,
       detail: '{ [name]: value }',
       insertText: "headers: {\n\t\t'${1:X-Name}': '${2:value}',\n\t},",
       snippet: true,
@@ -123,6 +139,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'systemPrompt',
       kind: 'property',
+      priority: 20,
       detail: 'string',
       insertText: "systemPrompt: '${1:新的系统提示词}',",
       snippet: true,
@@ -131,6 +148,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'systemPromptAppend',
       kind: 'property',
+      priority: 20,
       detail: 'string',
       insertText: "systemPromptAppend: '${1:【约定】…}',",
       snippet: true,
@@ -141,6 +159,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'text',
       kind: 'property',
+      priority: 20,
       detail: 'string',
       insertText: "text: '${1:改写后的文本}',",
       snippet: true,
@@ -151,6 +170,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'args',
       kind: 'property',
+      priority: 20,
       detail: '{ …工具参数 }',
       insertText: 'args: {\n\t\t\t...call.tool.args,\n\t\t\t${1:key}: ${2:value},\n\t\t},',
       snippet: true,
@@ -161,6 +181,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
     {
       label: 'result',
       kind: 'property',
+      priority: 20,
       detail: 'string',
       insertText: "result: '${1:改写后的工具结果}',",
       snippet: true,
@@ -223,6 +244,43 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
         '供应商只读事实。providerType 是接口协议（openai / anthropic / responses / gemini），baseUrl 是 API 地址，name 是供应商名称，providerId 是配置 id。⚠️ 不包含 apiKey。未提供时各项为空串。',
       ),
       insertText: 'provider',
+    },
+
+    // ── provider 的成员（只读事实的下一层）──
+    // 插件拿不到 apiKey（刻意不给），所以「按域名加头」这类判断只能看 baseUrl / providerType。
+    {
+      label: 'providerType',
+      kind: 'property',
+      qualifier: 'provider',
+      detail: "'openai' | 'anthropic' | 'responses' | 'gemini'",
+      documentation: t(
+        '接口协议，不是供应商名字。同一家供应商可能用不同协议（例如走 responses 接口），按协议分支时才用它。',
+      ),
+      insertText: 'providerType',
+    },
+    {
+      label: 'baseUrl',
+      kind: 'property',
+      qualifier: 'provider',
+      detail: 'string',
+      documentation: t('API 地址。按域名 / 内网网关判断只能用它（apiKey 不在快照里）。'),
+      insertText: 'baseUrl',
+    },
+    {
+      label: 'name',
+      kind: 'property',
+      qualifier: 'provider',
+      detail: 'string',
+      documentation: t('供应商名称（用户在设置里填的显示名，可能重复，不适合当唯一标识）。'),
+      insertText: 'name',
+    },
+    {
+      label: 'providerId',
+      kind: 'property',
+      qualifier: 'provider',
+      detail: 'string',
+      documentation: t('供应商配置 id。同一协议配了多个供应商时用它区分。'),
+      insertText: 'providerId',
     },
 
     // ── request.before（req） ──
@@ -394,6 +452,18 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       documentation: t('本轮模型回复。'),
       insertText: 'response',
     },
+
+    // ── res.response（response） ──
+    {
+      label: 'text',
+      kind: 'property',
+      qualifier: 'response',
+      detail: 'string',
+      documentation: t(
+        '本轮的回复正文（纯文本，不含工具调用）。要改最终回复时读它，返回 `text` 补丁写回。',
+      ),
+      insertText: 'text',
+    },
     {
       label: 'toolCallCount',
       kind: 'property',
@@ -409,6 +479,32 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       detail: '{ promptTokens, completionTokens, totalTokens } | null',
       documentation: t('本轮 token 用量（provider 回报时才有）。'),
       insertText: 'usage',
+    },
+
+    // ── res.response.usage（usage） ──
+    {
+      label: 'promptTokens',
+      kind: 'property',
+      qualifier: 'usage',
+      detail: 'number',
+      documentation: t('输入 token 数。'),
+      insertText: 'promptTokens',
+    },
+    {
+      label: 'completionTokens',
+      kind: 'property',
+      qualifier: 'usage',
+      detail: 'number',
+      documentation: t('输出 token 数。'),
+      insertText: 'completionTokens',
+    },
+    {
+      label: 'totalTokens',
+      kind: 'property',
+      qualifier: 'usage',
+      detail: 'number',
+      documentation: t('总 token 数。'),
+      insertText: 'totalTokens',
     },
 
     // ── session.before（sess） ──
@@ -435,6 +531,62 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       detail: 'string',
       documentation: t('会话当前的系统提示词（追加用 systemPromptAppend，别整体替换）。'),
       insertText: 'systemPrompt',
+    },
+
+    // ── 环境内建（QuickJS 标准库，不是 hook API）──
+    // 脚本没有 console / fetch / setTimeout（见 Rust `hooks/runtime.rs` 的 no_host_functions_are_exposed），
+    // 但标准库齐全：判类型、序列化、取键名都得靠它们。列进来只为了少切一次浏览器查文档。
+    {
+      label: 'stringify',
+      kind: 'function',
+      qualifier: 'JSON',
+      priority: 50,
+      detail: '(value) => string',
+      documentation: t('序列化成 JSON 文本。'),
+      insertText: 'stringify(${1:value})',
+      snippet: true,
+    },
+    {
+      label: 'parse',
+      kind: 'function',
+      qualifier: 'JSON',
+      priority: 50,
+      detail: '(text) => any',
+      documentation: t(
+        '把 JSON 文本解回对象。参数不是合法 JSON 时**会抛异常**，整次插件调用按出错策略处理（插件被中断）。',
+      ),
+      insertText: 'parse(${1:text})',
+      snippet: true,
+    },
+    {
+      label: 'keys',
+      kind: 'function',
+      qualifier: 'Object',
+      priority: 50,
+      detail: '(value) => string[]',
+      documentation: t('取对象自身的键名。检查工具参数里多了 / 少了哪个字段时用它。'),
+      insertText: 'keys(${1:value})',
+      snippet: true,
+    },
+    {
+      label: 'entries',
+      kind: 'function',
+      qualifier: 'Object',
+      priority: 50,
+      detail: '(value) => [key, value][]',
+      documentation: t('把对象拆成 [键, 值] 数组，适合遍历参数逐个脱敏。'),
+      insertText: 'entries(${1:value})',
+      snippet: true,
+    },
+    {
+      label: 'isArray',
+      kind: 'function',
+      qualifier: 'Array',
+      priority: 50,
+      detail: '(value) => boolean',
+      documentation: t('判断是不是数组。参数可能是对象 / 数组 / null 时，先判再取。'),
+      insertText: 'isArray(${1:value})',
+      snippet: true,
     },
   ]
 }

@@ -80,6 +80,15 @@ export interface CodeEditorProps {
    * 见 `applyTextChange`）—— 受控 value 走的是整篇替换，光标会被冲到文末。
    */
   onEditorMount?: (editor: MonacoNs.editor.IStandaloneCodeEditor | null) => void
+  /**
+   * 全屏编辑中（受控，默认 false）。
+   *
+   * 组件自己**不放**触发按钮：右上角是 Monaco 查找框的地盘（Ctrl+F 一开就叠上去），
+   * 硬塞一个浮层按钮只会互相遮。由调用方在自己的段头放按钮，把状态传进来即可。
+   */
+  fullscreen?: boolean
+  /** 全屏状态变化（全屏工具条上的「退出全屏」/ Esc 走这里；不传 = 只能由调用方退出） */
+  onFullscreenChange?: (next: boolean) => void
 }
 
 function buildEditorOptions(
@@ -260,6 +269,7 @@ export default function CodeEditor(props: CodeEditorProps) {
     height = 180,
     readOnly = false,
     className = '',
+    fullscreen = false,
   } = props
 
   // addCommand 注册后闭包不会更新：保存回调走 ref，始终指向最新一次渲染
@@ -268,6 +278,12 @@ export default function CodeEditor(props: CodeEditorProps) {
   // 实例只在挂载时交出去一次，同样走 ref（调用方每帧可能是新的箭头函数）
   const onEditorMountRef = useRef(props.onEditorMount)
   onEditorMountRef.current = props.onEditorMount
+  // 全屏退出回调同理（Esc 的监听只挂一次，不能每次都重新绑定）
+  const onFullscreenChangeRef = useRef(props.onFullscreenChange)
+  onFullscreenChangeRef.current = props.onFullscreenChange
+  const rootRef = useRef<HTMLDivElement>(null)
+  /** 就全屏后把焦点收回编辑器（否则光标停在触发按钮上，敲键盘没反应） */
+  const editorRef = useRef<MonacoNs.editor.IStandaloneCodeEditor | null>(null)
 
   /**
    * 右键菜单：自绘窗口全局 preventDefault 了原生菜单，Monaco 自己的菜单又没在精简构建里
@@ -286,7 +302,35 @@ export default function CodeEditor(props: CodeEditorProps) {
     return () => subscription.dispose()
   }, [menu.state])
 
+  /**
+   * 全屏时 Esc = 退出全屏。
+   *
+   * ⚠️ 必须挂**原生捕获**监听，不能用 React 的 onKeyDown：Modal 的「Esc 关闭」是
+   * `document.addEventListener('keydown', ...)`（冒泡阶段），React 合成事件的
+   * `stopPropagation` 拦不住原生监听器 —— 那样按一次 Esc 会把整个弹窗关掉，脚本一起没。
+   *
+   * 另外让一手：补全面板 / 查找框开着时，这一次 Esc 归 Monaco（关面板），用户再按一次才退全屏。
+   * 否则「想关掉补全列表」会连带退出全屏，属于最烦人的那种意外。
+   */
+  useEffect(() => {
+    if (!fullscreen) return
+    const node = rootRef.current
+    if (!node) return
+    // 全屏是用户明确的「我要专心写」，焦点直接回到正文
+    editorRef.current?.focus()
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      if (node.querySelector('.suggest-widget.visible, .find-widget.visible')) return
+      event.preventDefault()
+      event.stopPropagation()
+      onFullscreenChangeRef.current?.(false)
+    }
+    node.addEventListener('keydown', onKeyDown, true)
+    return () => node.removeEventListener('keydown', onKeyDown, true)
+  }, [fullscreen])
+
   const handleMount: OnMount = (editor) => {
+    editorRef.current = editor
     // 挂载时按 props 兜底一次，避免复用实例残留上一次的只读态
     editor.updateOptions({ readOnly, domReadOnly: readOnly })
 
@@ -330,6 +374,7 @@ export default function CodeEditor(props: CodeEditorProps) {
     }
     node?.addEventListener('contextmenu', onContextMenu, true)
     editor.onDidDispose(() => {
+      editorRef.current = null
       node?.removeEventListener('contextmenu', onContextMenu, true)
       // 实例没了：调用方手里的引用必须失效，否则会往一个已 dispose 的 model 上写
       onEditorMountRef.current?.(null)
@@ -340,16 +385,46 @@ export default function CodeEditor(props: CodeEditorProps) {
   }
 
   return (
-    <div className={`code-editor${className ? ` ${className}` : ''}`}>
-      <Editor
-        height={height}
-        language={language}
-        value={value}
-        theme={display.themeId}
-        onMount={handleMount}
-        onChange={(v) => onChange(v ?? '')}
-        options={buildEditorOptions(props, display)}
-      />
+    <div
+      ref={rootRef}
+      className={`code-editor${fullscreen ? ' is-fullscreen' : ''}${className ? ` ${className}` : ''}`}>
+      {/* 全屏工具条：模态弹窗的页脚会被全屏盖住，保存按钮得在这里再给一次 */}
+      {fullscreen && (
+        <div className="code-editor-fs-bar">
+          <span className="code-editor-fs-title">
+            {props.ariaLabel || t('全屏编辑')}
+            {/* 全屏只是把编辑器放大，保存 / 校验规则与弹窗里完全一样 */}
+            <span className="code-editor-fs-hint">{t('Esc 退出全屏')}</span>
+          </span>
+          <div className="code-editor-fs-actions">
+            {props.onSave && (
+              <button
+                type="button"
+                className="code-editor-fs-btn is-primary"
+                onClick={() => onSaveRef.current?.()}>
+                {t('保存')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="code-editor-fs-btn"
+              onClick={() => onFullscreenChangeRef.current?.(false)}>
+              {t('退出全屏')}
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="code-editor-surface">
+        <Editor
+          height={fullscreen ? '100%' : height}
+          language={language}
+          value={value}
+          theme={display.themeId}
+          onMount={handleMount}
+          onChange={(v) => onChange(v ?? '')}
+          options={buildEditorOptions(props, display)}
+        />
+      </div>
       {/* 右键菜单（portal 挂 body）：剪切 / 复制 / 粘贴 / 全选 */}
       {menu.state && (
         <ContextMenu

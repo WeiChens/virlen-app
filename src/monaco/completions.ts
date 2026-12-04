@@ -41,14 +41,28 @@ export interface CompletionItemSpec {
   /** 展开补全时显示的说明（纯文本，调用方负责 i18n） */
   documentation?: string
   /**
+   * 排序权重：**数字小的排前面**（同权按 label）。
+   *
+   * Monaco 在没有 `sortText` 时按 label 的字母序排 —— 一按 Ctrl+Space，
+   * `args` / `block` / `headers` 会挤在入口函数 `onRequest` 前面，用户得先扫过半屏才看见它。
+   * 默认值：成员项（带 qualifier）40，其余 100；表里给入口函数 10、补丁字段 20、只读事实 30。
+   */
+  priority?: number
+  /**
    * 「成员」补全：**只在 `<qualifier>.` 之后列出**（如 `req.` 之后才提示 `sessionId`），
    * 且 `insertText` 只写裸名 —— 成员位置上前缀已经敲过了。
    *
    * 可以是数组：同一个字段在多个入口的参数上都有（如 `sessionId` 在 `req.` / `msg.` /
    * `call.` 上含义相同），列一份就够，不必每个参数名抄一遍。
    *
-   * 反过来，一旦光标落在 `<qualifier>.` 后面，不带 qualifier 的项也不再列出
-   *（否则打完 `req.` 还会看到 `onRequest` / 补丁字段，纯噪音）。
+   * 支持**多级路径**（`'call.tool'` / `'res.response.usage'`），匹配规则是**后缀**：
+   * `'tool'` 在 `call.tool.` 后面也命中（`tool` 的成员在哪儿都是那几个），
+   * 而 `'req.provider'` 只认完整两级，不会把其它 `provider.` 抢过来。
+   *
+   * 反过来，一旦光标落在成员位置上，不带 qualifier 的项也不再列出
+   *（否则打完 `req.` 还会看到 `onRequest` / 补丁字段，纯噪音）；
+   * 连对象都认不得时（`JSON.` / `foo.`）**一项都不列** —— 把顶层字段插成 `foo.onRequest`
+   * 比什么都不弹选得更离谱。
    */
   qualifier?: string | string[]
 }
@@ -93,10 +107,94 @@ function qualifiersOf(item: CompletionItemSpec): string[] | null {
   return Array.isArray(item.qualifier) ? item.qualifier : [item.qualifier]
 }
 
-/** 光标处在 `<name>.<word>` 的成员位置时返回 `name`（否则 null） */
-function memberAccessOf(text: string): string | null {
-  const matched = /([A-Za-z_$][\w$]*)\s*\.\s*\w*$/.exec(text)
-  return matched ? matched[1] : null
+/**
+ * 光标前的成员访问链：`call.tool.` → `['call','tool']`，`req.ses` → `['req']`
+ *（末段是正在敲的半截词，不算链的一部分）。不在成员位置时返回 null。
+ *
+ * 比「只取最后一段」多一层信息：`req.provider.` 与 `provider.` 不是一回事，
+ * 而 `call.tool.` 的成员与 `tool.` 的成员是同一批（后缀匹配，见 `matchesPath`）。
+ */
+function accessPathOf(before: string): string[] | null {
+  const tail = /[A-Za-z_$][\w$]*$/.exec(before)
+  const head = (tail ? before.slice(0, tail.index) : before).trimEnd()
+  if (!/\.$/.test(head)) return null
+  const chain: string[] = []
+  let rest = head
+  for (;;) {
+    const matched = /([A-Za-z_$][\w$]*)\s*\.$/.exec(rest)
+    if (!matched) break
+    chain.unshift(matched[1])
+    rest = rest.slice(0, matched.index).trimEnd()
+  }
+  return chain.length > 0 ? chain : null
+}
+
+/** qualifier 是不是这条访问链的**后缀**（`tool` 命中 `call.tool`；`req.provider` 只命中完整两级） */
+function matchesPath(path: string[], qualifier: string): boolean {
+  const segments = qualifier.split('.')
+  if (segments.length > path.length) return false
+  const offset = path.length - segments.length
+  return segments.every((segment, index) => segment === path[offset + index])
+}
+
+/** `monaco.editor.tokenize` 的签名（测试桩里可能没有，故走可选调用） */
+type TokenizeFn = (text: string, languageId: string) => MonacoNs.Token[][]
+
+/** 按「模型版本」缓存分词结果：一次补全请求里模型没变，重复分词是白花钱 */
+const tokenCache = new WeakMap<object, { version: number; lines: MonacoNs.Token[][] }>()
+
+function tokenLinesOf(model: MonacoNs.editor.ITextModel): MonacoNs.Token[][] | null {
+  const api = monaco as unknown as { editor?: { tokenize?: TokenizeFn } }
+  const tokenize = api.editor?.tokenize
+  if (typeof tokenize !== 'function') return null
+  const version = model.getVersionId()
+  const cached = tokenCache.get(model)
+  if (cached && cached.version === version) return cached.lines
+  const lines = tokenize(model.getValue(), model.getLanguageId())
+  tokenCache.set(model, { version, lines })
+  return lines
+}
+
+/**
+ * 光标处是不是注释 / 字符串 / 正则字面量。
+ *
+ * 在那些地方弹「脚本 API」纯属噪音：补下去就是 `// req.sessionId` 或 `'headers:'` 这种垃圾代码。
+ * 判断走 Monarch 分词（`monaco.editor.tokenize` 会逐行带着状态走完整篇文本，跨行块注释也准），
+ * 并且要求光标**落在 token 内部**（不是停在闭合引号上）—— 否则 `const a = 'x'|` 这种
+ * 「光标已经出了字符串」的位置会被误判成字符串，补全就整片哑了。
+ *
+ * ⚠️ 任何一步拿不到（语言没注册 tokenizer / 测试桩没有 editor API）都返回 null = 「照常弹」：
+ *    宁可多弹，也不要因为判断不了而让补全整体失效。
+ */
+function contextAtCursor(
+  model: MonacoNs.editor.ITextModel,
+  position: MonacoNs.Position,
+): 'comment' | 'string' | 'regexp' | null {
+  let tokens: MonacoNs.Token[] | undefined
+  let lineLength = 0
+  try {
+    tokens = tokenLinesOf(model)?.[position.lineNumber - 1]
+    lineLength = model.getLineLength(position.lineNumber)
+  } catch {
+    return null
+  }
+  if (!tokens || tokens.length === 0) return null
+  // 光标**前**一个字符所在的 token（offset 是行内 0 基下标）
+  const column = position.column - 2
+  if (column < 0 || column >= lineLength) return null
+  let type = ''
+  for (let index = 0; index < tokens.length; index += 1) {
+    const start = tokens[index].offset
+    const end = index + 1 < tokens.length ? tokens[index + 1].offset : lineLength
+    if (column >= start && column < end) {
+      type = tokens[index].type
+      break
+    }
+  }
+  if (type.startsWith('comment')) return 'comment'
+  if (type.startsWith('string')) return 'string'
+  if (type.startsWith('regexp')) return 'regexp'
+  return null
 }
 
 /**
@@ -119,21 +217,22 @@ export function registerCompletions(registration: CompletionRegistration): void 
         startColumn: word.startColumn,
         endColumn: word.endColumn,
       }
+      // 注释 / 字符串 / 正则里不弹：那里无论插什么都只会生成语法错误的代码
+      if (contextAtCursor(model, position) !== null) return { suggestions: [] }
+
       const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1)
-      const all = registration.items()
-      // 只有「认得的对象」后面才收紧范围：`foo.` 不属于本表，照旧列出顶层项
-      const knownQualifiers = new Set<string>()
-      for (const item of all) {
-        for (const name of qualifiersOf(item) ?? []) knownQualifiers.add(name)
-      }
-      const access = memberAccessOf(before)
-      const accessing = access && knownQualifiers.has(access) ? access : null
+      const path = accessPathOf(before)
 
       const suggestions: MonacoNs.languages.CompletionItem[] = []
-      for (const item of all) {
-        // 成员项只在它所属的对象后面出现；顶点项在成员位置不出现（否则纯噪音）
+      for (const item of registration.items()) {
         const owners = qualifiersOf(item)
-        if (owners ? !owners.includes(accessing ?? '') : accessing !== null) continue
+        if (path) {
+          // 成员位置：只列这个对象的成员；连对象都认不得（`JSON.` / `foo.`）就一项都不列
+          if (!owners || !owners.some((qualifier) => matchesPath(path, qualifier))) continue
+        } else if (owners) {
+          // 不在成员位置就不列成员项（那是纯噪音，插出去也是错的）
+          continue
+        }
         suggestions.push({
           label: item.label,
           kind: kindOf(item.kind),
@@ -145,6 +244,8 @@ export function registerCompletions(registration: CompletionRegistration): void 
           documentation: item.documentation
             ? { value: item.documentation }
             : undefined,
+          // 分组排序：入口函数 → 补丁字段 → 只读事实 → 成员（同一组内仍按 label）
+          sortText: `${String(item.priority ?? (owners ? 40 : 100)).padStart(3, '0')}${item.label}`,
           range,
         })
       }
