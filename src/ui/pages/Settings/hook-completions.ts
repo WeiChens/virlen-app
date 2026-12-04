@@ -50,16 +50,6 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       snippet: true,
     },
     {
-      label: 'messages',
-      kind: 'property',
-      detail: 'Message[]',
-      documentation: t(
-        '替换本次请求的消息副本（不写入会话历史）。结构不合法会让整条补丁作废 —— 宁可整份不改，也不要留下半改的消息列表。',
-      ),
-      insertText: 'messages: ${1:rewritten},',
-      snippet: true,
-    },
-    {
       label: 'block',
       kind: 'property',
       detail: 'true',
@@ -128,14 +118,14 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       insertText: 'headers',
     },
     {
-      label: 'messages',
+      label: 'messageCount',
       kind: 'property',
       qualifier: 'req',
-      detail: 'Message[]',
+      detail: 'number',
       documentation: t(
-        '消息快照。content 可能是字符串，也可能是 { type, text } / { type, image_url } 块数组；内联图片已换成 data:<omitted>。',
+        '本次请求的消息条数（只有条数，没有正文）。需要按对话长度做判断时用它；对话正文不提供给本挂载点。',
       ),
-      insertText: 'messages',
+      insertText: 'messageCount',
     },
     {
       label: 'tools',

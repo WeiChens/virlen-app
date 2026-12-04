@@ -9,13 +9,12 @@
 //! | `{ block: "原因" }` | 同上（字符串形式当原因） |
 //! | `{ headers: { k: v } }` | 合并进本次请求头（保留头仍会被 `provider::apply_extra_headers` 拒绝） |
 //! | `{ systemPrompt: string }` | 替换本次请求的系统提示词（**不写库**） |
-//! | `{ messages: Message[] }` | 替换本次请求的消息副本（**不写库**），改完必须重跑协议清洗 |
 //!
-//! ⚠️ `messages` 解析失败 → **整条补丁作废**（返回 Err），绝不「能改几条改几条」：
-//! 半改的消息列表比不改更危险 —— 缺一条 tool 响应上游就整轮 400
-//!（`tool must be a response to a preceding message with 'tool_calls'`，引擎侧已踩过一次）。
+//! ⚠️ **`messages` 已不在契约内**（2026-12 移除）：入参快照也不再带 `messages`
+//! （理由见 `input.rs` 的模块文档）。插件若仍返回 `messages`，这里**静默忽略**，
+//! 不报错也不生效 —— 旧脚本降级为「这次请求不做消息改写」，而不是把对话打断。
+//! 将来要做消息级处理，另开挂载点、只处理**最新一条** message，不复用这个补丁。
 
-use crate::agent::types::Message;
 use serde_json::Value;
 
 /// 一次请求要施加的改动（多个插件的结果合并后一次性 apply）
@@ -26,8 +25,6 @@ pub struct RequestPatch {
     /// 额外请求头（后者覆盖前者，与 `provider` 的合并顺序一致）
     pub headers: Vec<(String, String)>,
     pub system_prompt: Option<String>,
-    /// 替换后的消息副本
-    pub messages: Option<Vec<Message>>,
 }
 
 impl RequestPatch {
@@ -70,14 +67,8 @@ impl RequestPatch {
             patch.system_prompt = Some(sp.to_string());
         }
 
-        if let Some(messages) = obj.get("messages") {
-            if !messages.is_null() {
-                let parsed: Vec<Message> = serde_json::from_value(messages.clone())
-                    .map_err(|e| format!("messages 不是合法的消息数组: {}", e))?;
-                patch.messages = Some(parsed);
-            }
-        }
-
+        // `messages` 一律忽略（契约已移除）。这里不报错：老脚本还能继续用，
+        // 只是「消息改写」这一项不再有效果 —— 比让整个插件失败温和得多。
         Ok(patch)
     }
 
@@ -90,16 +81,10 @@ impl RequestPatch {
         if other.system_prompt.is_some() {
             self.system_prompt = other.system_prompt;
         }
-        if other.messages.is_some() {
-            self.messages = other.messages;
-        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.blocked.is_none()
-            && self.headers.is_empty()
-            && self.system_prompt.is_none()
-            && self.messages.is_none()
+        self.blocked.is_none() && self.headers.is_empty() && self.system_prompt.is_none()
     }
 }
 
@@ -147,25 +132,42 @@ mod tests {
         assert_eq!(p.system_prompt.as_deref(), Some("新提示词"));
     }
 
+    /// `messages` 已从契约移除：返回它 **不报错、也不生效**（老脚本温和降级）。
+    ///
+    /// 为什么不报错：契约变更不该把还在跑的旧插件变成「每次都失败」；
+    /// 也不该生效：消息级处理要走独立挂载点，只针对最新一条（见 `input.rs`）。
     #[test]
-    fn messages_roundtrip() {
-        let msg = crate::agent::types::Message {
-            id: "m1".to_string(),
-            role: "user".to_string(),
-            content: json!("原文"),
-            ..Default::default()
-        };
-        let p = RequestPatch::from_value(&json!({ "messages": [msg] })).unwrap();
-        assert_eq!(p.messages.as_ref().unwrap().len(), 1);
+    fn messages_are_ignored_not_applied() {
+        let p = RequestPatch::from_value(&json!({
+            "messages": [{ "role": "user", "content": "改写" }],
+            "headers": { "X-A": "1" },
+        }))
+        .expect("返回 messages 不应报错");
+        assert!(p.is_empty() == false, "其余字段仍要生效");
+        assert_eq!(p.headers.len(), 1);
+        // 结构不合法也不再是致命的：这个字段根本不被读取
+        assert!(RequestPatch::from_value(&json!({ "messages": "not-an-array" })).is_ok());
+        assert!(RequestPatch::from_value(&json!({ "messages": [{ "role": 1 }] })).is_ok());
     }
 
-    /// 结构不对的 messages 必须整条作废 —— 半改的消息列表会在上游 400
+    /// `return req`（把入参快照原样返回）现在天然安全：快照里没有 messages，
+    /// 也就是没有随历史膨胀的字段。
     #[test]
-    fn invalid_messages_void_the_whole_patch() {
-        let r = RequestPatch::from_value(&json!({ "messages": "not-an-array" }));
-        assert!(r.is_err());
-        let r = RequestPatch::from_value(&json!({ "messages": [{ "role": 1 }] }));
-        assert!(r.is_err());
+    fn returning_the_snapshot_is_harmless() {
+        let snapshot = json!({
+            "hook": "request.before",
+            "sessionId": "s-1",
+            "model": "m",
+            "round": 3,
+            "systemPrompt": "sys",
+            "headers": { "X-A": "1" },
+            "messageCount": 42,
+            "tools": ["read_file"],
+        });
+        let p = RequestPatch::from_value(&snapshot).unwrap();
+        assert!(p.blocked.is_none());
+        assert_eq!(p.headers.len(), 1, "快照里的 headers 被原样接受");
+        assert_eq!(p.system_prompt.as_deref(), Some("sys"));
     }
 
     #[test]

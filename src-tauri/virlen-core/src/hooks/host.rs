@@ -25,12 +25,14 @@ pub struct HookMeta {
 }
 
 /// 钩子执行结果
+///
+/// ⚠️ 曾经有个 `messages_rewritten`，插件改过消息时要让调用方重跑一次协议清洗。
+/// `messages` 已从契约移除（见 `outcome.rs`），这个字段也随之不存在了 ——
+/// 插件现在能动的东西里只有 `systemPrompt`，不涉及工具协议。
 #[derive(Debug, Clone, Default)]
 pub struct RequestHookOutcome {
     /// `Some(reason)` → 调用方**必须**放弃本次请求（并把 reason 如实给用户）
     pub blocked: Option<String>,
-    /// 消息被插件改写 → 调用方要**重跑一次** `repair_tool_protocol`（否则可能上游 400）
-    pub messages_rewritten: bool,
 }
 
 #[async_trait]
@@ -123,7 +125,6 @@ mod tests {
             )
             .await;
         assert!(out.blocked.is_none());
-        assert!(!out.messages_rewritten);
         assert!(req.extra_headers.is_empty());
         assert!(req.system_prompt.is_none());
         assert!(!is_attached());

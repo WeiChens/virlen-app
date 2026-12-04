@@ -114,8 +114,10 @@ pub async fn do_llm_round(
     };
 
     // ── request.before 插件钩子 ──
-    // 位置很关键：在 `repair_tool_protocol` **之后**、provider 之前 ——
-    // 插件看到的是已经合法化的消息协议；它改完再冲洗一次，避免插件删/增 tool 消息后上游 400。
+    // 位置：在 `repair_tool_protocol` **之后**、provider 之前。
+    // ⚠️ 插件**改不到 messages**（契约里没有这个字段，见 `hooks/outcome.rs`），
+    //    它只能改 `extra_headers` / `system_prompt` 或拦截；两者都不影响工具协议，
+    //    所以这里**不需要**再跑一次协议清洗（`messages_rewritten` 已随契约一起移除）。
     // 未 attach 时是 Noop，零开销。
     let hook_outcome = crate::hooks::host()
         .before_request(
@@ -132,23 +134,6 @@ pub async fn do_llm_round(
         // chat-service 四方共享契约（铁律 2），单边新增等于静默失效。v1 先用既有错误通道
         // 把原因如实带给用户（前端 error banner），P3 接插件界面时再四处一起加事件。
         return Err(reason);
-    }
-    if hook_outcome.messages_rewritten {
-        // 插件改过消息副本 → 必须重跑协议清洗（只修副本，不回写库）
-        let (fixed, hook_repair) = super::message_protocol::repair_tool_protocol(request.messages);
-        request.messages = fixed;
-        if hook_repair.changed() {
-            crate::telemetry::track(
-                "engine.protocol.repair",
-                json!({
-                    "source": "hook",
-                    "removed_duplicate": hook_repair.removed_duplicate,
-                    "removed_orphan": hook_repair.removed_orphan,
-                    "moved": hook_repair.moved,
-                    "filled": hook_repair.filled,
-                }),
-            );
-        }
     }
 
     let trace_id = crate::telemetry::get_session_trace(session_id).unwrap_or_default();

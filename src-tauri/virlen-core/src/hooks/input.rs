@@ -1,18 +1,33 @@
 //! 请求快照（插件入参）构造：`ChatRequest` → JSON。
 //!
-//! ⚠️ 必须**瘦身**：图片以 data URL 内联在 `content` 里，一张就几 MB。关键字 / 脱敏类插件看的是
-//! 文本，把 base64 搬进 JS 只会让每一次请求都多拷贝几 MB，还要在 JS 堆里再算一次内存上限。
-//! 这里把 `data:` 开头的 URL 换成 `data:<omitted>`，其余原样保留（含 `attachment://` 引用，它很短）。
+//! ## 为什么不给插件 `messages`
 //!
-//! 只给插件**只读事实**：会话 id / 模型 / 轮次 / 系统提示词 / 已有额外头 / 消息 / 工具名。
+//! v1 曾经把整份对话历史（已做 base64 图片瘦身）塞进快照，结果踩了一个必炸的坑：
+//!
+//! > 插件为了「顺便改一下」把入参原样 `return req` → 返回值必然 ≥ 入参体积 →
+//! > 上下文一长就撞 256 KB 返回值上限，报「插件返回值 X 字节，超过上限 262144 字节」。
+//!
+//! 而且从**语义**上讲，让 `request.before` 看整份历史也不合理：这个挂载点的职责是
+//! 「改请求头 / 改系统提示词 / 拦截」，逐条改历史是另一件事，且必须**只针对最新一条**
+//! 才有确定语义（改历史中间某条会让模型看到自相矛盾的轨迹）。
+//!
+//! 所以 messages 在这里**直接不给**。将来要做消息级处理，另开挂载点（如 `message.before`），
+//! 入参只带**最新那一条** message —— 体积有界，语义确定。
+//!
+//! ## 只给只读事实
+//!
+//! 会话 id / 模型 / 轮次 / 系统提示词 / 已有额外头 / 消息**条数** / 工具名。
 //! 不给配置、不给密钥、不给 provider 的 apiKey —— 插件不该看到这些东西。
 
 use super::host::HookMeta;
-use crate::agent::types::{ChatRequest, Message};
-use serde_json::{json, Value};
+use crate::agent::types::ChatRequest;
+use serde_json::json;
 
-/// 构造一次 `request.before` 的入参快照
-pub fn request_snapshot(req: &ChatRequest, meta: &HookMeta) -> Value {
+/// 构造一次 `request.before` 的入参快照。
+///
+/// ⚠️ `messageCount` 只是**条数**，不是内容：给插件一个「这轮对话多长了」的只读信号，
+/// 需要按长度做决策（比如只在长对话时加某个头）时够用，又不搬运任何正文。
+pub fn request_snapshot(req: &ChatRequest, meta: &HookMeta) -> serde_json::Value {
     json!({
         "hook": super::config::HOOK_REQUEST_BEFORE,
         "sessionId": meta.session_id,
@@ -23,38 +38,20 @@ pub fn request_snapshot(req: &ChatRequest, meta: &HookMeta) -> Value {
         "headers": req
             .extra_headers
             .iter()
-            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-            .collect::<serde_json::Map<String, Value>>(),
-        "messages": slim_messages(&req.messages),
+            .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+            .collect::<serde_json::Map<String, serde_json::Value>>(),
+        // ⚠️ 这里**刻意没有 `messages`**（见模块文档）：它的体积随上下文线性增长，
+        //    而本挂载点不需要它。需要消息级处理请另开挂载点，只带最新一条。
+        "messageCount": req.messages.len(),
         // 只给名字：插件不需要也不该改工具 schema（那是 definitions.json / MCP 的权威源）
         "tools": req.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
     })
 }
 
-/// 消息瘦身：内联 base64 图片替换成占位符
-fn slim_messages(messages: &[Message]) -> Vec<Value> {
-    messages
-        .iter()
-        .map(|m| {
-            let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
-            if let Some(blocks) = v.get_mut("content").and_then(Value::as_array_mut) {
-                for block in blocks {
-                    if let Some(url) = block.get_mut("image_url").and_then(|i| i.get_mut("url")) {
-                        if url.as_str().map(|s| s.starts_with("data:")).unwrap_or(false) {
-                            *url = Value::String("data:<omitted>".to_string());
-                        }
-                    }
-                }
-            }
-            v
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::ToolDefinition;
+    use crate::agent::types::{Message, ToolDefinition};
     use serde_json::json;
 
     fn meta() -> HookMeta {
@@ -101,26 +98,67 @@ mod tests {
         assert_eq!(snap["systemPrompt"], "sys");
         assert_eq!(snap["headers"]["X-A"], "1");
         assert_eq!(snap["tools"][0], "read_file");
-        assert_eq!(snap["messages"].as_array().unwrap().len(), 1);
         // 不泄露 provider 密钥（快照里根本没有这个字段）
         assert!(snap.get("apiKey").is_none());
     }
 
-    /// 内联图片必须被瘦身：真实请求里一张图就是几 MB，不能让每次插件求值都搬一遍
+    /// **核心不变量**：快照里不能有 `messages`。
+    ///
+    /// 这是「历史一长就炸」的根因 —— 插件 `return req` 时，返回值体积等于入参体积。
+    /// 一旦有人把 messages 加回来，这条断言会立刻红。
     #[test]
-    fn inline_images_are_omitted() {
+    fn messages_are_not_in_the_snapshot() {
+        let snap = request_snapshot(
+            &request(vec![
+                Message {
+                    content: json!("一二三四五六七八九十".repeat(100)),
+                    ..Default::default()
+                };
+                3
+            ]),
+            &meta(),
+        );
+        assert!(snap.get("messages").is_none(), "快照不得携带 messages: {snap}");
+        // 只留条数，让插件还能做「长对话才加头」这类判断
+        assert_eq!(snap["messageCount"], 3);
+    }
+
+    /// 快照体积必须与历史长度**无关**：把正文从 10 字撑到 10 万字，快照大小不变
+    #[test]
+    fn snapshot_size_is_independent_of_history_length() {
+        let short = request_snapshot(
+            &request(vec![Message {
+                content: json!("短"),
+                ..Default::default()
+            }]),
+            &meta(),
+        )
+        .to_string()
+        .len();
+        let long = request_snapshot(
+            &request(vec![Message {
+                content: json!("长".repeat(100_000)),
+                ..Default::default()
+            }]),
+            &meta(),
+        )
+        .to_string()
+        .len();
+        assert_eq!(short, long, "快照体积不得随历史增长");
+    }
+
+    /// 内联 base64 图片也不在快照里了（messages 整个没给，自然也不会有 data URL）
+    #[test]
+    fn inline_image_data_urls_never_reach_the_plugin() {
         let msg = Message {
             content: json!([
                 { "type": "text", "text": "看图" },
-                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
-                { "type": "image_url", "image_url": { "url": "attachment://abc.png" } }
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }
             ]),
             ..Default::default()
         };
-        let snap = request_snapshot(&request(vec![msg]), &meta());
-        let blocks = snap["messages"][0]["content"].as_array().unwrap();
-        assert_eq!(blocks[1]["image_url"]["url"], "data:<omitted>");
-        // 短引用保留：插件可能需要按文件名做判断
-        assert_eq!(blocks[2]["image_url"]["url"], "attachment://abc.png");
+        let text = request_snapshot(&request(vec![msg]), &meta()).to_string();
+        assert!(!text.contains("data:image/png"), "图片 data URL 不应进插件: {text}");
+        assert!(!text.contains("base64"), "base64 不应进插件: {text}");
     }
 }

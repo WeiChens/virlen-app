@@ -99,11 +99,22 @@ describe('示例模板', () => {
     expect(blocking?.script).toContain('block: true')
   })
 
-  it('加请求头模板走 headers，脱敏模板走 messages', () => {
+  it('加请求头模板走 headers，追加提示词模板走 systemPrompt', () => {
     const header = HOOK_TEMPLATES.find((item) => item.title === '加请求头')
     expect(header?.script).toContain('headers:')
     expect(header?.onError).toBe('continue')
-    const mask = HOOK_TEMPLATES.find((item) => item.title === '脱敏手机号')
-    expect(mask?.script).toContain('messages:')
+    const prompt = HOOK_TEMPLATES.find((item) => item.title === '追加系统提示词')
+    expect(prompt?.script).toContain('systemPrompt:')
+  })
+
+  /**
+   * 契约硬约束：模板里一律不能出现 `req.messages` / `messages:` ——
+   * 快照已不提供对话正文，照模板写出来的脚本会直接报错。
+   */
+  it('没有任何模板使用 messages（快照已不提供）', () => {
+    for (const item of HOOK_TEMPLATES) {
+      expect(item.script).not.toContain('req.messages')
+      expect(item.script).not.toContain('messages:')
+    }
   })
 })

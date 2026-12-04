@@ -16,7 +16,7 @@
 | 清单存哪 | `app_settings.hooks`（`HookManifest[]`） |
 | 脚本文件 | 固定 `<data_dir>/hooks/<id>.js`（文件名只由 id 推导；`entry` 字段已移除） |
 | 挂载点 | `hooks[]` 数组：一个插件可挂多个点；v1 登记 `request.before` → `onRequest(req)`（工具 / 会话级见 §7 待办） |
-| 执行模型 | 每次求值**新建 runtime**（内存 32 MB / 栈 512 KB / 超时由清单定 10–2000 ms / 零 host 函数），整条链在 `spawn_blocking` 里跑 |
+| 执行模型 | 每次求值**新建 runtime**（内存 48 MB / 栈 1 MB / 超时由清单定 10–2000 ms / 零 host 函数），整条链在 `spawn_blocking` 里跑 |
 | 失败语义 | 每个插件声明 `onError: continue \| block`，默认 `continue`；安全型插件必须用 `block` |
 | 状态 | **P1–P3 已落地**（引擎接线 + 六个模块 + 设置页）；试跑面板已移除；事件 / 工具级挂载点未做 |
 
@@ -66,7 +66,7 @@ virlen-core/src/hooks/
 ├── config.rs     HookManifest（`hooks[]` 清单）+ 校验 + 入口函数登记（点 → 函数名）
 ├── runtime.rs    受限求值核心（rquickjs；限内存/栈/超时/输出；零 host）
 ├── input.rs      ChatRequest → 快照 JSON（内联 base64 图片瘦身为 data:<omitted>）
-├── outcome.rs    返回值 → RequestPatch（block / headers / systemPrompt / messages）
+├── outcome.rs    返回值 → RequestPatch（block / headers / systemPrompt）
 ├── registry.rs   加载链 + 脚本文件读写（hooks_dir / script_path / read·write_script_file / save_manifests）
 └── host.rs       HookHost trait + 全局 attach（未 attach = Noop）
 
@@ -84,7 +84,7 @@ iteration → execute_llm_round → do_llm_round
                                    ├─ ChatRequest { …, extra_headers: [] }
                                    ├─ hooks::host().before_request(&mut req)   ★ 新增
                                    │    ├─ blocked          → return Err(reason)
-                                   │    └─ messages_rewritten → repair_tool_protocol 再跑一次
+                                   │    └─ （无消息改写：契约已移除 messages）
                                    ├─ handle_streaming / handle_non_streaming
                                    │    └─ provider.headers(request)
                                    │         └─ apply_extra_headers(&mut h, req.extra_headers)  ★ 新增
@@ -130,7 +130,7 @@ function onRequest(req) {
   // req.round        本次 LLM 轮次（1 基）
   // req.systemPrompt 系统提示词（可能为 null）
   // req.headers      已注入的额外头（多插件串联时后者能看到前者）
-  // req.messages     Message[]（内联 base64 图片已替换为 "data:<omitted>"）
+  // req.messageCount 消息条数（只有条数 —— 对话正文不提供给本挂载点）
   // req.tools        工具名数组（只给名字，不能改 schema）
 }
 ```
@@ -149,10 +149,14 @@ function onRequest(req) {
 | `{ block: "原因" }` | 同上（字符串形式） |
 | `{ headers: { k: v } }` | 合并进请求头（保留头仍被 provider 拒绝） |
 | `{ systemPrompt: string }` | 替换系统提示词（不写库） |
-| `{ messages: Message[] }` | 替换消息副本（不写库），改完自动重跑协议清洗 |
 
-`messages` 结构不合法 → **整条补丁作废**（不「能改几条改几条」：半改的历史必定 400）。
-返回空 `messages: []` → 忽略（会清空对话历史）。
+⚠️ **`messages` 不在契约内**（2026-12 移除）：入参快照也不再带对话正文。
+返回值里写了 `messages` 会被**静默忽略**（老脚本降级为「这次不改消息」，不是报错）。
+
+为什么移除：v1 曾把整份历史塞进快照，于是插件 `return req`（很自然的写法）会让返回值
+体积等于入参体积 —— 上下文一长必然超过 256 KB 上限，报「插件返回值 265929 字节，
+超过上限 262144 字节」。而且从语义上说，逐条改历史也不是 `request.before` 该干的事：
+改中间某条会让模型看到自相矛盾的轨迹。**消息级处理要另开挂载点，只处理最新一条。**
 
 ### 4.4 两个目标用例
 
@@ -165,16 +169,12 @@ function onRequest(req) {
 
 ```js
 // ② 屏蔽关键字（清单里必须写 onError: "block" —— 脚本坏了宁可停下，也不能静默放行）
+// 注意：只能检查 systemPrompt，本挂载点拿不到对话正文（messages）
 const PATTERNS = [/密码\s*[:：]/, /sk-[A-Za-z0-9]{20,}/]
 function onRequest(req) {
-  for (const m of req.messages) {
-    const text =
-      typeof m.content === 'string'
-        ? m.content
-        : (m.content || []).filter(b => b.type === 'text').map(b => b.text).join(' ')
-    if (PATTERNS.some(p => p.test(text))) {
-      return { block: true, reason: '命中屏蔽词，已阻止发送' }
-    }
+  const text = req.systemPrompt || ''
+  if (PATTERNS.some(p => p.test(text))) {
+    return { block: true, reason: '命中屏蔽词，已阻止发送' }
   }
 }
 ```
@@ -221,7 +221,7 @@ function onRequest(req) {
 | 层 | 内容 |
 |---|---|
 | 能力 | 不注册任何 host 函数（无 fs / 网络 / 定时器 / 模块加载器 / console） |
-| 资源 | 内存 32 MB、栈 512 KB、单次超时 10–2000 ms（超时抛**不可 catch** 的中断异常）、每次新建 runtime（跨请求零状态残留） |
+| 资源 | 内存 48 MB、栈 1 MB、单次超时 10–2000 ms（超时抛**不可 catch** 的中断异常）、每次新建 runtime（跨请求零状态残留） |
 | 输出 | 返回值 JSON ≤ 256 KB；同一挂载点最多 16 个插件 |
 
 请求头红线（`provider::check_extra_header` 是唯一实现：真正合并的 `apply_extra_headers` 只走它；
@@ -247,7 +247,7 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 | `virlen-core/src/hooks/**` | 7 个文件（见 §3） |
 | `virlen-core/src/lib.rs` | `pub mod hooks;` |
 | `virlen-core/src/agent/types.rs` | `ChatRequest += extra_headers: Vec<(String, String)>` |
-| `virlen-core/src/agent/llm_round.rs` | `repair` 之后插入 `before_request`；`messages_rewritten` 时再洗一次协议 |
+| `virlen-core/src/agent/llm_round.rs` | `repair` 之后插入 `before_request`（插件改不到 messages，无需二次清洗） |
 | `virlen-core/src/agent/provider/mod.rs` | `check_extra_header`（额外头判定**唯一实现**）+ `apply_extra_headers` |
 | `provider/{openai,anthropic,responses}.rs` | `headers()` → `headers(request)` 并合并额外头 |
 | `provider/bridged.rs` | 桥接请求体加 `extraHeaders` |
@@ -291,8 +291,8 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
    依赖自己的 feature 必须自己声明 —— 已在 `virlen-core/Cargo.toml` 显式加上并留注释。这条坑对所有「删依赖」的改动都成立：**被删的依赖可能正替某个 crate 提供 feature**。
 2. **`bindgen` 随 `quickjs_runtime` 一起消失**：`src-tauri/Cargo.toml` 里「async-trait 不能升到 0.1.92（bindgen 要 syn 2）」的理由已失效。升级属独立变更（要重跑全量构建），本次未动。
 3. **桥接 provider（gemini）是第二份 headers 实现**：Rust 侧过滤规则与 TS 侧必须逐字同口径，否则 gemini 走桥接时能绕过保留头拦截。两处都已写 ⚠️ 注释互指。
-4. **`messages` 空数组**：插件 `return { messages: [] }` 会把历史清空 → 上游 400。`registry` 里已显式忽略并打日志。
-5. **不要把整份 messages 原样搬进 JS**：内联 base64 图片一张就几 MB，每次请求都多拷贝一遍。`input.rs` 统一瘦身为 `data:<omitted>`。
+4. **插件 `return req` 不再危险**：快照不含 messages，返回值体积与历史长度无关（曾因带整份历史而必撞 256 KB 上限）。
+5. **入参里不给对话正文**：`input.rs` 只给 `messageCount`（条数）。要消息级处理请另开挂载点，只带最新一条。
 6. **QuickJS runtime 不是 `Send`**：求值必须在 `spawn_blocking` 里完成并即用即毁，跨 await 持有 `Ctx` 一旦写出来就是随机崩溃。
 7. **P2 漏了 GUI 装配点**：`LocalHookHost` 写完了、`llm_round` 也调了 `hooks::host()`，但 `init_agent_engine` 里**没人 `attach`** —— 引擎拿到的一直是 `NoopHookHost`。这种漏洞完全静默（插件配置好好的、一次也不跑），只有把「attach 在哪」当成改动的一部分才不会漏。已补在 `init_agent_engine`（与 `mcp::init_mcp` 同级），并把 `TauriHost` / `SettingsRepo` 改成 `Arc` 克隆后再传。
 9. **领域层不能返回拼好的句子**：`validate` 一开始直接返回中文字符串，英文界面就会跳出中文。改成返回「i18n 键 + 占位符变量」，由 UI 走 `t` / `tpl`。
@@ -310,7 +310,7 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 - 清单校验（路径穿越 / 空挂载点 / 未登记挂载点 / 同点多挂 / 超时上下界 / 保守默认值 / 旧 `hook` 单值迁移 / `entry` 遗留值忽略）
 - 求值沙盒（死循环中断 / 内存上限 / 输出上限 / 零 host / 中文与转义注入 / 跨请求零状态）
 - 入口分派（`request.before` → `onRequest`；同脚本里的其他入口不会被误调；没定义入口不报错；非标识符入口名在求值前拒绝）
-- 返回值语义（block 三种形态 / headers 只收字符串 / systemPrompt / messages 往返 / 非法 messages 整条作废 / 合并保留首个拦截原因）
+- 返回值语义（block 三种形态 / headers 只收字符串 / systemPrompt / messages 被静默忽略 / 合并保留首个拦截原因）
 - 快照（形状 / 不泄露 apiKey / 内联图片瘦身）
 - 脚本文件操作（写 / 读 / 删都在 `hooks/` 内；超大脚本被拒；路径穿越任一步都被挡住）
 - 端到端（加头 / 关键字拦截 / 脱敏改写并打标记 / onError 两种策略 / 禁用不执行 / 非法清单跳过 / 同一点重复登记只跑一次）
@@ -323,7 +323,7 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 - `ui/hook-completions.test.ts`（7 项）：注册到 `javascript`；默认只列补丁字段 + `onRequest`；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；认不得的对象（`foo.`）不收窄范围；snippet 与普通插入分开；插入范围 = 光标前单词。
 - `ui/hook-edit-modal.test.tsx`（8 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入屏蔽词模板同时把 `onError` 切成「拦截」；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）。
 - `domain/hooks-domain.test.ts`（8 项）：id 字符集 / 空挂载点 / 未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 模板的 `onError` 与脚本内容。
-- `ui/monaco-suggest-widget.test.tsx`（1 项，重）：jsdom 里真建 Monaco 实例，在 `req.` 之后触发补全面板，断言出现 `sessionId` / `messages` 且不再列 `onRequest`（守着 §8-12 的 DI 单例坑）。
+- `ui/monaco-suggest-widget.test.tsx`（1 项，重）：jsdom 里真建 Monaco 实例，在 `req.` 之后触发补全面板，断言出现 `sessionId` / `messageCount` 且不再列 `onRequest`（守着 §8-12 的 DI 单例坑）。
 
 手工验证（设置 → Hook 插件）：
 
@@ -331,7 +331,7 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 2. 启用开关打开 → 发一条消息：用第三方网关（可抓包）或看模型服务返回的报错里的 `x-org-id` 确认头已带上。
 3. 再建一个 `scrub`：点「屏蔽关键字」模板（`onError` 自动切成「拦截」）→ 启用后发「我的密码：123」：对话直接报错并显示原因（v1 拦截走既有错误通道，没有专门的 `hook_blocked` 事件）。
 4. 把 `scrub.js` 改出一个语法错误 → 发任意消息：请求被拦下并显示「插件「…」执行失败：…」（因为 `onError: block`）。
-5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messages` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 与补丁字段（`headers` / `systemPrompt` / `messages` / `block` / `reason`）。
+5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messageCount` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 与补丁字段（`headers` / `systemPrompt` / `block` / `reason`）。
 6. 手改 `app_settings` 里的旧清单（`"hook": "request.before"`）后重启：插件应照常跑（反序列化自动迁成 `hooks`）。
 
 > 基线（2026-12，本机沙盒终端）：`cargo test -p virlen-core --lib` = **1240 passed / 12 failed / 4 ignored**。

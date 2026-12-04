@@ -19,6 +19,23 @@ export interface HookPointInfo {
   entry: string
 }
 
+/**
+ * `request.before` 的返回值契约（与 Rust `hooks/outcome.rs` 逐字同形）。
+ *
+ * ⚠️ **没有 `messages`**：插件入参也不再带对话历史（整份历史会随上下文线性膨胀，
+ * 而本挂载点的职责只是改头 / 改提示词 / 拦截）。返回值里写了 `messages` 会被静默忽略。
+ *
+ * - `{ block: true, reason?: string }` → 拦截本次请求
+ * - `{ headers: { k: v } }`          → 合并进请求头
+ * - `{ systemPrompt: string }`        → 替换本次请求的系统提示词（不写库）
+ */
+export interface RequestHookPatch {
+  block?: boolean | string
+  reason?: string
+  headers?: Record<string, string>
+  systemPrompt?: string
+}
+
 /** 一个插件（一份清单 + 一个脚本文件） */
 export interface HookManifest {
   /** 稳定标识，**同时是脚本文件名**（`[A-Za-z0-9_-]{1,64}`） */

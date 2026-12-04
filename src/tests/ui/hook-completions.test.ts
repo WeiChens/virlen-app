@@ -2,7 +2,7 @@
  * Hook 脚本补全表（`ui/pages/Settings/hook-completions.ts`）与它的注册层（`@/monaco/completions`）。
  *
  * 守三条行为（真值来源：Rust `hooks/outcome.rs` 的返回值契约、`hooks/input.rs` 的快照字段）：
- *  ① 默认列出补丁字段（headers / systemPrompt / messages / block / reason）与入口函数；
+ *  ① 默认列出补丁字段（headers / systemPrompt / block / reason）与入口函数（**没有 messages**）；
  *  ② 成员补全只在 `req.` 之后出现，且此时**只插裸名**（否则会插成 `req.req.sessionId`）；
  *  ③ 需要占位符的项走 snippet（否则 Tab 不跳转，用户得手删示例值）。
  *
@@ -75,9 +75,11 @@ it('语言是 javascript：插件的脚本文件就是 .js', () => {
 
 it('默认列出补丁字段与入口函数，且不列成员补全', () => {
   const all = labels('return {\n  ')
-  for (const field of ['onRequest', 'headers', 'systemPrompt', 'messages', 'block', 'reason']) {
+  for (const field of ['onRequest', 'headers', 'systemPrompt', 'block', 'reason']) {
     expect(all).toContain(field)
   }
+  // messages 已不在契约内：补全不能建议用户写一个会被忽略的字段
+  expect(all).not.toContain('messages')
   // 没有 `req.` 就不该冒出 sessionId 这类成员
   expect(all).not.toContain('req.sessionId')
 })
