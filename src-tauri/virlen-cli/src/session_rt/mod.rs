@@ -20,6 +20,7 @@
 
 
 pub(crate) mod compress;
+pub(crate) mod manage;
 pub(crate) mod resources;
 pub(crate) mod session;
 pub(crate) mod settings;
@@ -30,6 +31,7 @@ mod tests;
 // 再导出：调用方（`run.rs` 的 `use crate::session_rt::*;`、`tui` 的具名导入）与
 // `run/tests.rs` 的 `use super::*` 都靠它 —— 搬了文件，**调用点一行都没改**。
 pub(crate) use self::compress::*;
+pub(crate) use self::manage::*;
 pub(crate) use self::resources::*;
 pub(crate) use self::session::*;
 pub(crate) use self::settings::*;

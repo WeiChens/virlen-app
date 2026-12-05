@@ -12,30 +12,14 @@
 
 #![cfg(test)]
 
-use super::{render, RIGHT_MARGIN};
+use super::RIGHT_MARGIN;
 use crate::tui::state::UiState;
 use crate::tui::view::draw::disp_width;
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
-/// 渲染一整帧并按行取回文本（宽字符后面的填充格要跳过：逐格取 `symbol()` 会得到 `你 好`）
+/// 渲染一整帧并按行取回文本（实现已挪到 `view::draw::frame_text`：selftest 也要用同一份）
 pub(crate) fn frame_rows(st: &mut UiState, w: u16, h: u16) -> Vec<String> {
-    let mut t = Terminal::new(TestBackend::new(w, h)).expect("TestBackend 构造不会失败");
-    t.draw(|f| render(f, st)).expect("TestBackend 绘制不会失败");
-    let buf = t.backend().buffer();
-    let mut rows = Vec::with_capacity(usize::from(buf.area.height));
-    for y in 0..buf.area.height {
-        let mut line = String::new();
-        let mut x = 0u16;
-        while x < buf.area.width {
-            let sym = buf[(x, y)].symbol();
-            line.push_str(sym);
-            x += UnicodeWidthStr::width(sym).max(1) as u16;
-        }
-        rows.push(line);
-    }
-    rows
+    super::draw::frame_text(st, w, h)
 }
 
 /// 约定 #1：每一行的**显示宽度**都不许超过内容宽度（= 终端宽度 - 右侧保留列）

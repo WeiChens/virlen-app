@@ -96,6 +96,8 @@ impl Chat {
             Slash::Queue => self.note("排队面板由界面打开（/queue）"),
             Slash::Retry => self.note("/retry 由界面直接处理（没收到可重发的消息）"),
             Slash::Edit => self.note("/edit 由界面直接处理（Ctrl+E）"),
+            // `/bell`：提示音开关在状态机里改（不需要异步侧）
+            Slash::Bell(_) => self.note("提示音开关由界面直接处理（/bell on|off）"),
             // `/copy` 全在 UI 侧完成（状态机已处理）；走到这里只可能是将来多了一个生产者
             Slash::Copy(_) => self.note("/copy 由界面直接处理（没收到可复制的文本）"),
             // `/theme <名称>`：真换主题（不带参数的面板由状态机开）
@@ -103,6 +105,12 @@ impl Chat {
                 ThemeArg::Set(name) => self.set_theme_to(&name),
                 ThemeArg::List => self.note("主题面板由界面打开（命令里没收到主题名）"),
             },
+            // 会话管理（产品 PK）：改名 / 导出 / 删除
+            Slash::Rename(title) => self.rename_current_session(&title).await,
+            Slash::Export(arg) => self.export_current_session(arg).await,
+            // 正常路径下删除由状态机两段式确认后发 `Action::DeleteSession`；
+            // 走到这里说明有别的生产者，不能静默丢
+            Slash::Delete(_) => self.note("删除确认由界面处理（/delete 两段式）"),
             // 设置：清单 / 面板（不带参数）与直写（`/settings <键> <值>`）
             Slash::Settings(arg) => match arg {
                 SettingsArg::List => self.push_settings(None).await,

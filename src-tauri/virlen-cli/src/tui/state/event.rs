@@ -97,10 +97,18 @@ impl UiState {
                 data,
             } => {
                 let it = Interaction::new(request_id, kind, data);
+                // 注意力提示（PJ）：标题 + 铃声。授权是安全闸门，比普通选择多响一声
+                let confirm = it.is_confirm();
                 match self.overlays.interaction {
                     None => self.overlays.interaction = Some(it),
                     Some(_) => self.overlays.queue.push_back(it),
-                }
+                };
+                self.show_title(if confirm {
+                    "⚠ virlen · 等待授权"
+                } else {
+                    "⚠ virlen · 等待回答"
+                });
+                self.ring(if confirm { 2 } else { 1 });
             }
             UiEvent::Notice(t) => self.push(OutLine::new(LineKind::Notice, t)),
             UiEvent::Error(t) => self.push(OutLine::new(LineKind::Error, t)),
@@ -125,6 +133,14 @@ impl UiState {
                         elapsed_ms as f64 / 1000.0
                     ),
                 ));
+                // 注意力提示（PJ）：标题写结果 + 响一声（“切到别的窗口也知道跑完了”）
+                self.ring(1);
+                self.show_title(format!(
+                    "{} virlen · {} ({:.1}s)",
+                    if ok { "✔" } else { "✗" },
+                    if ok { "完成" } else { "失败" },
+                    elapsed_ms as f64 / 1000.0
+                ));
             }
             UiEvent::SessionChanged {
                 session_id,
@@ -138,6 +154,11 @@ impl UiState {
                 self.status.model = model;
                 self.status.workspace = workspace;
                 self.status.messages = messages;
+                // 标题底座（PJ）：没有更具体的状态标题时才覆盖 —— 否则会把刚写的「✓ 完成」顶掉
+                if self.pending_title.is_none() {
+                    let base = self.base_title();
+                    self.show_title(base);
+                }
             }
             UiEvent::SessionChoices(choices) => {
                 if choices.is_empty() {

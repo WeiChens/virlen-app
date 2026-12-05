@@ -6,12 +6,13 @@
 use crate::run::{self, CliEventSink};
 use crate::session_rt::{
     apply_setting, compress_session, context_line, current_context_tokens, default_compress_mode,
-    effort_text, message_text, models_text, report_line, set_effort, settings_text, switch_model,
-    CompressError, SessionRuntime, UNTITLED,
+    delete_session, effort_text, export_session, message_text, models_text, rename_session,
+    report_line, set_effort, settings_text, switch_model, CompressError, ExportFormat,
+    SessionRuntime, UNTITLED,
 };
 use crate::tui::commands::{
-    CompressArg, CopyArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, SlashRoute, ThinkArg,
-    ThemeArg,
+    BellArg, CompressArg, CopyArg, DeleteArg, EffortArg, ExportArg, ModelArg, SessionArg,
+    SettingsArg, Slash, SlashRoute, ThinkArg, ThemeArg,
 };
 use crate::tui::report;
 use crate::tui::theme;
@@ -73,6 +74,9 @@ pub(crate) async fn run_plain(
         rt.db.settings.clone(),
         rt.db.memory.clone(),
     );
+
+    // `/delete` 的待确认时刻（产品 PK）：与 TUI 同一个 5s 手感（两段式在本模式同样成立）
+    let mut delete_armed_ms: Option<i64> = None;
 
     loop {
         let _ = write!(out, "> ");
@@ -269,6 +273,18 @@ pub(crate) async fn run_plain(
                 );
                 continue;
             }
+            // `/bell`（产品 PJ）：标题与铃声都是 TUI 的东西，这里只说明
+            Some(Slash::Bell(arg)) => {
+                let _ = writeln!(
+                    err,
+                    "[chat] 提示音只在 TUI 里生效（{}）",
+                    match arg {
+                        BellArg::Show => "本模式不响铃",
+                        BellArg::On | BellArg::Off => "本模式没有窗口标题与铃声",
+                    }
+                );
+                continue;
+            }
             // 排队面板（产品 PG）：顺序模式不排队（一句一回），只需要说清楚
             Some(Slash::Queue) => {
                 let _ = writeln!(
@@ -304,6 +320,72 @@ pub(crate) async fn run_plain(
                         Err(e) => writeln!(err, "[chat] {}", e),
                     },
                 };
+                let _ = out.flush();
+                continue;
+            }
+            // 会话管理（产品 PK）：改名 / 导出 / 删除 —— 都是纯文本输出，本模式完整可用
+            Some(Slash::Rename(title)) => {
+                if title.trim().is_empty() {
+                    let _ = writeln!(err, "[chat] 用法: /rename <新标题>");
+                } else {
+                    match rename_session(&mut rt, &title).await {
+                        Ok(msg) => {
+                            let _ = writeln!(out, "{}", msg);
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "[chat] {}", e);
+                        }
+                    }
+                }
+                let _ = out.flush();
+                continue;
+            }
+            Some(Slash::Export(arg)) => {
+                let (format, path) = match arg {
+                    ExportArg::Default => (ExportFormat::Markdown, None),
+                    ExportArg::Format(f) => (f, None),
+                    ExportArg::Path { format, path } => (format, Some(path)),
+                };
+                match export_session(&rt, format, path.as_deref()).await {
+                    Ok(msg) => {
+                        let _ = writeln!(out, "{}", msg);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(err, "[chat] {}", e);
+                    }
+                }
+                let _ = out.flush();
+                continue;
+            }
+            Some(Slash::Delete(arg)) => {
+                // 两段式：第一次上膛，5s 内再来一次（或直接 `/delete confirm`）才真删
+                let fresh = delete_armed_ms
+                    .is_some_and(|t| virlen_core::telemetry::now_ms() - t <= 5000);
+                let confirmed = matches!(arg, DeleteArg::Confirm)
+                    || (matches!(arg, DeleteArg::Ask) && fresh);
+                if !confirmed {
+                    delete_armed_ms = Some(virlen_core::telemetry::now_ms());
+                    let _ = writeln!(
+                        err,
+                        "[chat] ⚠ 这会删除当前会话及其全部消息（不可恢复）。5 秒内再输一次 /delete，或输 /delete confirm 确认"
+                    );
+                    continue;
+                }
+                delete_armed_ms = None;
+                match delete_session(&rt, &rt.session.id).await {
+                    Ok(()) => match rt.activate(None).await {
+                        Ok(()) => {
+                            let _ = writeln!(out, "→ 会话已删除（已新建空会话 {}）", rt.session.id);
+                            print_history_preview(&rt, &mut *out);
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "[chat] 会话已删除，但新建会话失败: {}", e);
+                        }
+                    },
+                    Err(e) => {
+                        let _ = writeln!(err, "[chat] {}", e);
+                    }
+                }
                 let _ = out.flush();
                 continue;
             }

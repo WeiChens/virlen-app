@@ -1,4 +1,4 @@
-# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.108）
+# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.109）
 
 > 本册是 [`docs/AGENTS.md`](../AGENTS.md) 的分册：**原 §号保持不变**（源码注释与文档里的 §-引用照旧有效）。总入口 / 铁律 / 安全红线见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -317,4 +317,27 @@
   - 允许的薄分派：`handle` 里的 `self.set_effort(..)` / `self.switch_model_to(..)` 不算违规（`handle` 的职责就是把 `Action` 转给 `ops`），所以禁的是**底层实现符号**而不是方法名。
 - **contract 访问器**：`viewport_mut` / `overlays_mut` 已提供（后者当前无调用点 → `#[allow(dead_code)]` + 一行理由）；`transcript_mut` / `editor_mut` **未提供**（内容写入必须走 `push` / `insert_at` / `touch`，直改 `Vec` 会漏掉行缓存失效；输入框写入都在 `state/key.rs`）—— 方案 §4.2 的表已按现状标注。
 - **`dispatch` 不做二次 `route()` match**：`app/commands.rs::dispatch` 保持「`report::report_text` 先试、再 `match cmd`」的形态 —— `report_text` 内部就是 `route() != Report` 判定；再按 `route()` 分一遍支等于把同一条命令写两遍。
-- **本批未做**：T8 步骤 5（`cli-keybinds.json` 键位覆盖表）、T6/T7/T5/T9；产品侧 PJ/PK。
+- **本批未做**：T8 步骤 5（`cli-keybinds.json` 键位覆盖表）、T5/T9；产品侧 PJ/PK。
+
+**11.109 W5 + 技术侧 T6/T4b/T7（PJ 注意力 · PK 会话管理 · 裁剪模型 · 事件对账 · selftest）** —— 验收：`cargo test -p virlen-cli --lib` **522 passed / 1 ignored**（508 → 522：PJ 3 / PK 3 / T6 5 / T4b 3）；`cargo test --workspace` 绿（core 1329）；`cargo clippy -p virlen-{cli,core} --all-targets -- -D warnings` 零告警。
+
+- **PJ：标题靠 OSC 0，退出只能写回固定串** —— `term::title_sequence` / `restore_title_sequence` / `bell(n)` 全是可单测的纯函数式序列，真正写 stdout 只在 TUI 线程（与 OSC52 同一条「状态机不碰 IO」约定：`pending_title` / `pending_bell` 置位 → `tui_loop` 取出写）。
+  - ⚠️ **Windows 没有可移植的「查询当前控制台标题」** → 退出时统一写回 `virlen-cli`，`/help` 与文档都得说明，否则用户以为标题被永久改了。
+  - ⚠️ BEL 在 VS Code 集成终端 / 旧版 conhost 可能被静音，标题在部分终端被忽略 —— 验收只钉「序列发对了 + 退出恢复」，不把「听到声音」写成硬指标。
+  - 标题的底座只在 `SessionChanged` 里写，且**仅当 `pending_title` 为空**（否则刚写的「✔ 完成」会被紧随的 `SessionChanged` 顶掉）；交互答完后按「还有没有排队交互」决定回底座还是继续「等待」。
+- **PK：改名必须「先读再改」** —— `upsert_session` 是**整行覆盖**，凭空造 `Session` 会把工作目录 / 标签 / 参数一起清空。`rename_session` 因此是 `get_session` → 改 `title` → `upsert_session`，并置 `title_is_placeholder = false`（用户改过名后不许 AI 标题再覆盖）。
+  - **导出读全量 `get_messages`**：`rt.messages` 只是尾部窗口（滚动分页用），拿它导会少一大半。格式：md（角色分段 + 工具输出放代码块）/ json（`{format, schemaVersion, exportedAt, session, messages}`，消息原样含 `uiData`）。
+  - **`/delete` 两段式**：第一次只上膛（`OverlayState.delete_armed_ms`，5s 窗口，与 Esc 双击同一个手感），窗口内再来一次 / 或直接 `/delete confirm` 才发 `Action::DeleteSession`；删完 `activate(None)` 回首页。确认状态放在**状态机**（不落库），顺序模式和 TUI 各一份本地实现。
+  - **忙闸拍板**：`/rename` `/delete` 忙时拒绝；**`/export` 放行**（只读 + 写文件，不改变运行状态）。
+- **T6：`pinned` 是唯一「不裁」的病根解** —— `OutLine.pinned` 只在 `history::history_lines` 一处置位（它产出的每一行都是用户主动要看的），`trim()` 从最老的**未 pinned** 行开始丢。
+  - ⚠️ **绝不丢最新一行**：全是 pinned 时若按「可丢的第一行」算，刚写进来的那行会被立刻裁掉（症状：发了消息却看不见）—— 循环里 `i + 1 == n` 直接 break，剩下的改名「不增长」并记日志。
+  - `trim()` 改成「一次重排」：先算 `drop[]` 掩码，再一次 `drain` 出保留下标，三张下标表按 `shift[i]`（前 i 行里被丢几条）一次平移 —— 反复 `remove(0)` 是 O(n) 且每删一行都要修三张表，越写越容易漏。
+  - 选区失效的唯一落点是 `UiState::touch()`（跨组门面；`TranscriptState::touch` 拿不到视口）。裁剪 / 前插之后还得 `refresh_find()`（命中表存的是 `lines` 下标），否则搜索会指错行。
+  - `clamp_u16` 收到 `viewport.rs`：`i32 as u16` 在上界会绕回 0（表现：往上冲过头突然回到底部）。
+- **T4b：事件分类表把「漏画」变成 CI 报红** —— `tui/sink/map.rs` 的 `HANDLED` / `IGNORED`（每条带理由）/ `FALLBACK` / `classify`；`sink.rs` 开头对 `Unknown` 记一条日志（每进程每种一次）再 return。
+  - ⚠️ **`virlen-core` 没有导出事件类型清单**（`AgentEventType` 只在 TS 侧）→ 这张表是跨 crate 契约的**手抄本**；`tui/tests.rs::every_sink_branch_is_classified` 扫 `sink.rs` 的 `"evt" =>` 分支与表对账，漏登记即红。
+- **T7：退出序列改成纯函数才能跨平台断言** —— Windows 上 `DisableMouseCapture` / `EnableMouseCapture` 走 `execute_winapi`、**不写任何字节**，所以「捕获字节断言顺序」只能看到半条序列。改成 `ModeOp { MouseOff, AltScreenOff, PasteOff, CursorShow }` + `leave_plan()`（纯函数，`MouseOff` 必须第 0 位）+ 执行器，两个平台断言同一份计划。
+  - 渲染入口也收成一份：`view/draw.rs::frame_text(st, w, h)`（非测试代码，失败返回空表、不 panic），`view/testkit.rs::frame_rows` 转调它，`--tui-selftest` 也用它 —— `testkit` 是 `#![cfg(test)]`，runtime 用不了。
+  - `chat --tui-selftest <script.json>`：只驱动**状态机 + 渲染**（不碰引擎 / 库 / 终端），支持 `key` / `paste` / `event` / `expect`，`row:N ` 前缀只在该行里找；帧 dump 落临时目录（失败时按输出里的路径翻）。
+  - `VIRLEN_CLI_TUI_STATS=1` → 每 60 帧记 `frame / rows_builds / scroll / max_scroll / view_rows`（`rows_builds` 的 `#[cfg(test)]` 因此摘掉）；`view` 里不加任何条件分支。
+- **本批未做**：golden 帧（T7 第 2 步）、T5 渲染分块、T9 profiling 数字、`cli-keybinds.json`。

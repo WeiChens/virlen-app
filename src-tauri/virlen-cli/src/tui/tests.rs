@@ -102,6 +102,49 @@ fn no_panic_paths_in_tui() {
     );
 }
 
+/// T4b：`sink.rs` 里每一个事件分支都必须在 `sink/map.rs` 的表里登记
+///
+/// 只抓一个方向：**加了分支却不登记**。那个方向的后果最险 —— 事件会被 `note_unknown` 提前 return，
+/// 界面上只留一条临时目录里的日志（表里登记了而 `sink` 没分支则只是落到 `_ => {}`，无害）。
+#[test]
+fn every_sink_branch_is_classified() {
+    use crate::tui::sink::map::{classify, Class};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("tui")
+        .join("sink.rs");
+    let src = std::fs::read_to_string(&path).expect("读不到 sink.rs");
+    // 只看 `emit_agent_event` 的函数体（`emit_raw` 里是桥协议名，不属于事件类型表）
+    let body = src
+        .split("fn emit_agent_event")
+        .nth(1)
+        .expect("sink.rs 里找不到 emit_agent_event（改名了就同步改这个测试）");
+    let body = body.split("fn emit_raw").next().expect("函数体分离失败");
+    let mut names = Vec::new();
+    for line in body.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = rest.find('"') else { continue };
+        // `"evt" => ...`：只认分支形态，别把 payload 里的键名（`"patch"`）当事件名
+        if rest[end + 1..].trim_start().starts_with("=>") {
+            names.push(rest[..end].to_string());
+        }
+    }
+    assert!(
+        names.len() >= 5,
+        "没扫到事件分支（写法变了就同步改这个测试）: {names:?}"
+    );
+    for n in names {
+        assert_ne!(
+            classify(&n),
+            Class::Unknown,
+            "sink.rs 有 `{n}` 分支但 tui/sink/map.rs 没登记（新增事件请补表）"
+        );
+    }
+}
+
 /// contract-v3：`Report` 类命令的文本**只有一份**（`tui/report.rs`）
 ///
 /// 两种模式各自拼一份是「同一件事两个答案」的根源（`/usage` 的时间窗就曾各写一份）。

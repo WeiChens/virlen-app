@@ -21,7 +21,7 @@
 
 **一句话**：W1 修「看得见」（工具结果），W2 修「看得懂」（diff / 思考 / 搜索），W3 修「能纠偏」（队列 / 重发），W4–W5 修「顺手」（主题 / 提示 / 会话管理）。
 
-### 0.1 实施状态（2026-12-05）
+### 0.1 实施状态（2026-12-05 落地 · 2026-12-06 复核）
 
 > 配套记录：`docs/agents/07-pitfalls-cli.md` §11.104（W0/W1）、§11.105（W2）、§11.107（W4：主题 + 帮助浮层）。
 
@@ -36,9 +36,25 @@
 | PG 排队项面板 | ✅ 已落地 | `/queue` + footer 的「队列 N（点此取消）」都可点；确认 = 取消该条并把文本**放回输入框**；顺手修掉「忙时敲的命令被排队当提问发出去」 |
 | PH 消息级操作 | ✅ 已落地 | `/retry`（与手敲回车同一条 `start_turn`）+ `Ctrl+E` / `/edit`（取回输入框，旧消息标「已编辑」不删） |
 | PI 主题与帮助浮层 | ✅ 已落地（偏差见下） | `/theme`（面板 + `/theme light` 直切）；`VIRLEN_CLI_THEME` / `NO_COLOR` 仍生效；外置 palette（`<数据根>/cli-theme.json`、`cli-themes/*.json`）自动进列表；`F1` 只读帮助浮层（四组 27 行，授权面板优先，窗口太矮则截断） |
-| PJ / PK | ⏳ 未开始 | 按 Wave 顺序排在 W5（PJ 标题 + BEL、PK 会话改名 / 导出 / 删除） |
+| PJ 注意力提示 | ✅ 已落地 | 标题（OSC 0）+ BEL；`/bell on|off`；完成 / 失败 / 等待授权 / 思考中 四种标题；退出写回 `virlen-cli`（Windows 拿不回原标题） |
+| PK 会话管理 | ✅ 已落地 | `/rename`（先读再改）/ `/export [md|json] [路径]`（读全量消息）/ `/delete` 两段式（5s + `confirm`）；`/export` 不走忙闸 |
 
 > 与设计稿的偏差（均已在 §11.104 / §11.105 / §11.106 / §11.107 记录）：① PA 的 `--no-tui` 侧保持现状；② PD 的解析与排版落在 **`virlen-cli/src/diff.rs`**（而不是 `tui/state/diff.rs`）—— `run`（`--no-tui`）与 TUI 必须共用**同一份** parser，而 `run` 不能反向依赖 `tui`；③ PE 的思考正文不跑 markdown（按行原样、暗色）；④ `/think on|off` 与 `/effort` 的别名 `think` 共用命令名（`on|off` 才是显示开关，其余仍是强度）；⑤ PH 的 `/retry` 跳过「看着像命令」的旧行（`/status` 的回显也是 `User` 行）；⑥ PG 的排队项**取消即回填**输入框（而不是直接丢掉）；⑦ PI 的 `/help` **没有**改成浮层（它归 `Report`，文本是两种模式的唯一一份；浮层入口只给 `F1`）；⑧ PI 的键位覆盖表（`cli-keybinds.json`）未做（属于技术侧 T8 步骤 5，单独一步）；⑨ `/theme <名称>` 归 `Act` → 回合进行中会被忙闸拒绕（「稍后再试」）。
+
+**复核订正（2026-12-06，对照代码）**：
+* PA–PI 八个步骤均可在代码里找到对应实现；**PJ / PK 已于 2026-12-06 第二批落地**（细节见 `docs/agents/07-pitfalls-cli.md` §11.109）。
+* **顺序被反过来一次**：产品 PF（会话内搜索）**早于**技术侧 T6（选区 / 裁剪模型）合入 —— 技术文档原本要求「T6 改完滚动再合 PF」。结论：PF 只**读**滚动模型（`scroll` 语义未改），不构成阻塞；T6 已在第二批补上「裁剪后重算命中」。
+* §0.1 表里 PD 的落点是 `src/diff.rs`（不是 `tui/state/diff.rs`），§5 正文与 §11.105 已按此口径写；读旧稿时以这条为准。
+
+### 0.2 建议顺序（复核）
+
+| 顺序 | 步骤 | 一句话理由 |
+|---|---|---|
+| 1 | **PJ** 注意力提示 | ✅ 已落地（2026-12-06）
+| 2 | **PK** 会话管理 | ✅ 已落地（2026-12-06）
+| 3 | 技术侧 **T6 → T4b → T5 → T7** | T6 / T4b ✅；T7 的 selftest + stats ✅，golden 帧与 T5 仍待做
+
+> PJ 与 PK 之间无依赖，可交换；但两者都宜在技术侧 T5/T7 **之前**完成 —— 它们新增的文案与状态位越早进入，golden 帧只需冻结一次。
 
 **不做（本方案范围外，见 §8）**：多会话并行（tabs/后台会话）、附件与图片预览、插件化、i18n。
 
@@ -53,14 +69,16 @@
 | 首页 / 会话页两态、备用屏全屏 | `tui/view/{home,mod}.rs`、`tui/term.rs` |
 | 输入块（品牌竖条 + 元信息行 + 模型名/强度可点） | `tui/view/prompt.rs` |
 | 回合中排队输入（footer「队列 N」） | `tui/state/key.rs::submit_input` |
-| 授权 fail-closed（显式二选一、默认拒绝、不接受字符与点击） | `tui/state/{mod,key}.rs` |
-| 滚动 + 上滑回补历史 + 铺不满自动回补 | `tui/state/mod.rs::{clamp_scroll,need_history}`、`tui/app.rs::load_older_history` |
-| 拖选即复制（OSC52 + tmux 包装） | `tui/state/mod.rs::selected_text`、`tui/term.rs` |
+| 授权 fail-closed（显式二选一、默认拒绝、不接受字符与点击） | `tui/state/{key,overlays}.rs` |
+| 滚动 + 上滑回补历史 + 铺不满自动回补 | `tui/state/viewport.rs::{clamp_scroll,need_history}`、`tui/app/ops.rs::load_older_history` |
+| 拖选即复制（OSC52 + tmux 包装） | `tui/state/viewport.rs::selected_text`、`tui/term.rs` |
 | 「跳转到底部」按钮（面板外那一行右侧） | `tui/view/prompt.rs` |
 | 侧边栏会话清单（滚轮分流 + `起点-终点/总数`） | `tui/view/sidebar.rs` |
 | `/` 命令 + `@` 文件双补全 | `tui/{commands,files}.rs`、`tui/view/completion.rs` |
-| `/settings` 与桌面端共享 `app_settings` | `tui/app.rs::push_settings`、`session_rt/settings.rs` |
-| 降级到顺序输出模式（不崩） | `tui/app.rs::run_tui`、`tui/plain.rs` |
+| `/settings` 与桌面端共享 `app_settings` | `tui/app/ops.rs::push_settings`、`session_rt/settings.rs` |
+| 降级到顺序输出模式（不崩） | `tui/app/mod.rs::run_tui`、`tui/plain.rs` |
+
+> 表里的路径已在 2026-12-06 按拆分后的结构订正（`state/` 已拆 `transcript|editor|viewport|overlays|thinking|find|tool_block`，`app/` 已拆 `mod|ops|commands`）。W1–W2 新增的能力（工具块展开 / diff / thinking / 搜索 / 队列面板 / 主题 / 帮助浮层）见 §0.1，其中 diff 的解析在 `virlen-cli/src/diff.rs`。
 
 ### 1.2 与 oc 的差距（只列与本方案相关的）
 
@@ -245,7 +263,7 @@
 - 历史会话里同样呈现（走同一份 `uiData` 投影）。
 
 **执行步骤**：
-1. `state/event.rs`：`ToolDone` 时从事件的 `message.uiData` 解析 `edits[]`，生成 `Vec<DiffBlock>` 存到该 `OutLine`；解析器写成**纯函数**（`tui/state/diff.rs::parse_edit_ui_data(ui) -> Vec<DiffBlock>`），输入 `Value`、输出结构体，单测直接喂 JSON。
+1. `state/event.rs`：`ToolDone` 时从事件的 `message.uiData` 解析 `edits[]`，生成 `Vec<DiffBlock>` 存到该 `OutLine`；解析器写成**纯函数**（`virlen-cli/src/diff.rs::parse_edit_ui_data(ui) -> Vec<DiffBlock>`），输入 `Value`、输出结构体，单测直接喂 JSON。
 2. 定义 `DiffBlock { path: String, old_start: usize, old_string: String, new_string: String, replaced: usize }`（字段名与 `uiData.edits[]` 对齐，便于回归）。
 3. `view/diff.rs`（新）：`DiffBlock` → `Vec<Line>` 的 unified 渲染：
    - 头部 `── path:Lstart ──`（ASCII `-`，不用 `─` 之外的花哨字符）；
@@ -440,6 +458,14 @@
 
 **依赖/并行**：无。与 PK 并行。
 
+**落地口径（复核，2026-12-06）**：
+* **`term.rs` 三个新 API**：`set_title(&str)`（写 `\x1b]0;…\x07`，`TMUX` 下用已有的 `wrap_tmux` 包一层，与 OSC52 同一套判断）；`bell(n: u8)`；纯函数 `title_sequence(text) -> String` / `restore_title_sequence() -> String`（只断言字符串，不碰终端）。
+* **进入前标题必须存**：`Tui::enter()` 把「进入前标题」放进一个进程级 `OnceLock<String>` —— `install_panic_hook` 拿不到 `self`，却同样要恢复。Windows 无法查询当前标题 → 退化为写回 `virlen-cli`；这条退化要写进 `/help` 与文档，否则用户会以为「标题永久变成 virlen 了」。
+* 状态机只加两个位：`overlays.notice_bell: bool`（`/bell` 改它，**不落库**，跨进程默认开）与 `pending_bell: u8`；`UiState::take_bell()` 取走 → `term::bell(n)`。与 `take_clipboard()` 同一形态（状态机不碰 IO）。
+* 「是否在前台」：crossterm 的 focus 事件在 conhost / 部分终端**根本不来**，取不到就当不在前台（宁可多响一声，不要漏掉「等你授权」）。
+* `plain` 模式：没有标题与铃声 → `/bell` 走 `SlashRoute::Ui`，打印 `本模式不支持 /bell（需要 TUI）`。
+* **验收降级说明**：OSC 标题与 BEL 都有终端不理它（VS Code 集成终端忽略标题、旧版 conhost 静音 BEL），所以验收只钉「序列发对了 + 退出恢复」（纯函数单测 + 真机手验各一次），**不**把「听到声音 / 看到标题」写成硬指标。
+
 ---
 
 ### W5-PK：会话管理命令
@@ -467,6 +493,15 @@
 **落点**：`tui/commands.rs`、`tui/app/ops.rs`（T2 已落地：业务在 `ops.rs`、分派在 `app/commands.rs`、线程编排在 `app/mod.rs`）、`session_rt/*`（薄函数）、`tui/plain.rs`。
 
 **依赖/并行**：依赖技术侧 T2（`app` 拆分：业务落 `app/ops.rs`，减少冲突）。
+
+**落地口径（复核，2026-12-06）**：
+* **能力核对（先查后写）**：`SessionRepo::delete_session` **已有**（`virlen-core/src/session_db/repo.rs`）；**没有** rename / export。`rename` = `get_session` → 改 `title` → `upsert_session`（`upsert` 是整行覆盖，**必须先读再改**，否则会用空 Session 把标题之外的东西写没）；`export` 在 CLI 侧（`get_messages` → 渲染），**不进 core**。
+* `/export` 的正文口径复用 `transcript.text()`（`/copy all` 那一份：用户 / 助手正文原样、工具压一行摘要）；`json` 档导出 `messages` 原样（含 `uiData`），便于二次处理。
+* `/delete` 二次确认：`overlays.delete_armed: Option<i64>`（时间戳，5s 过期，与 Esc 双击同一个手感），确认串固定 `/delete confirm`；删除成功后走与新会话同一条 `activate(None)` + 清空 transcript，状态行的会话名跟着回「新会话」。
+* **忙闸（拍板）**：`/rename` `/delete` 在 `busy()` 时拒绝；**`/export` 放行**（只读，不改会话状态，也不必等回合结束）。
+* `/rename` 后三处刷新：header（重发 `SessionChanged`）、侧边栏（重拉 `SessionList`）；桌面端不用通知（同一个库，切过去自然读到）。
+* 默认文件名 `virlen-<id 前 8>-<yyyyMMdd-HHmm>.md`；父目录不存在就报错（不替用户建树，与 `memory export` 同口径）。
+* `plain` 模式：三条都可用（纯文本输出），`/delete` 同样两段式。
 
 ---
 
@@ -545,6 +580,8 @@
 
 \* `tui/commands.rs` 两侧都要加命令 → **约定：产品侧只在「命令表 + 解析」两处追加**（`Slash` 变体 + `Completion` 条目 + `parse_slash` 分支），技术侧只改「输出模型」（`SlashRoute`）。同一个 Wave 内不交叉。
 
+> 现状（2026-12-06）：上表里「拆分出的文件」已经落地（`state/{transcript,editor,viewport,overlays}.rs`、`app/{mod,ops,commands}.rs`），产品侧新增模块 `state/{thinking,find,tool_block}.rs`、`view/{diff,help}.rs`、`src/diff.rs` 也已存在。剩下的一律按职责列判断归属，不再按旧文件名。
+
 **枚举面例外（重要）**：`Key` / `ClickTarget` / `LineKind` / `PickerPurpose` 在 `state/mod.rs` 顶部，属于技术侧文件；本方案需要的全部新变体由**技术侧在 W0 一次冻完**（清单见技术文档 §4.1b contract-v1 附）。W0 之后产品侧**只在自己的文件里补 `match` 分支**，不再动枚举定义——这是两队能真正并行而不天天解冲突的关键。
 
 **写权转移**：`tui/state/mod.rs` 在 W1 合入后转为「谁加功能谁改，但先在本表登记」；W0–W1 期间它只归技术侧。
@@ -555,7 +592,7 @@
 |---|---|
 | W0 | 技术侧交付 `contract-v1`（`OutLine.body/collapsed`、`UiEvent::ReasoningDelta`、`ToolDone.body/diff`）并合入主干；本文档 §4/§6 定稿 |
 | W1 | 步骤内验收全过；`state/mod.rs`（或拆分后文件）**只有技术侧**在改；产品侧新增逻辑全在新文件里 |
-| W2 | `rows.rs` 同一时刻只有一人改（建议 PD→PE 串行）；T6 改完滚动再合 PF |
+| W2 | `rows.rs` 同一时刻只有一人改（建议 PD→PE 串行）；**T6 与 PF 的顺序本轮被反过来**（PF 先合）—— T6 合入时补「裁剪后重算命中」即可，不需要回退 PF |
 | W3 | T3（`SlashOutcome`）已合；产品侧新命令必须两侧都有行为 |
 | W4 | palette / keymap 格式先冻结（技术侧 T8 第一步产出 schema 文档段落），产品侧再动 UI |
 | W5 | 无共享文件；完全并行 |

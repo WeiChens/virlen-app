@@ -19,7 +19,7 @@
 
 **一句话**：W0 先把「契约 + 护栏」钉死（这是并行的前提），W1 搬骨架，W2 修模型并建测试基建，W3–W4 把渲染与配置数据化，W5 收口。
 
-### 0.1 实施状态（2026-12-05）
+### 0.1 实施状态（2026-12-05 落地 · 2026-12-06 复核）
 
 > 落地细节与偏差：`docs/agents/07-pitfalls-cli.md` §11.104（W0/W1）、§11.105（W2 产品侧）、§11.106（艺术字标 + T3 + W3 产品侧）、§11.107（T8 主题数据化 + PI）、§11.108（T1 `UiState` 拆包 + T2 `app.rs` 三拆）。
 
@@ -27,14 +27,36 @@
 |---|---|---|
 | T0 护栏骨架 | ✅ 已落地 | `view/testkit.rs` + 两条源码扫描 + `#[ignore]` perf 骨架；顺带修掉两处既有 panic 路径 |
 | T4a 事件管道（contract-v1） | ✅ 已落地 | `OutLine.body/truncated/collapsed`、`ToolDone.body`、`ReasoningDelta` / `ReasoningContent`（按 id 记账） |
-| T4b `uiData` 透传 / `DiffBlock` | ✅ 已落地（随产品 PD） | `ToolDone.ui` + `OutLine.blocks`；解析与排版在 `src/diff.rs`（`run` 与 TUI 共用一份） |
+| T4b `uiData` 透传 / `DiffBlock` / 事件对账 | ✅ 已落地（2026-12-06 补齐 map） | `ToolDone.ui` + `OutLine.blocks`；解析与排版在 `src/diff.rs`（`run` 与 TUI 共用一份）；事件分类表在 **`tui/sink/map.rs`**（`HANDLED` / `IGNORED`（每条带理由）/ `FALLBACK` / `classify`），未登记事件每进程记一条日志，`tui/tests.rs::every_sink_branch_is_classified` 扫源码对账 |
 | T3 `SlashOutcome` / `SlashRoute` | ✅ 已落地（偏差两处） | `SlashRoute { Report, Ui, Act }` + `Slash::route()`（无通配分支）+ `name()`；Report 类文本收到**新文件 `tui/report.rs`**，plain / app 按 `route()` 分派；偏差：① 叫 `SlashRoute` 而不另造 `SlashOutcome`（一分类一函数就够用，不额外包一层）② 不带参数的 `/model` `/sessions` `/settings` 归 `Act`（候选要读库，状态机单靠按键流拿不到），plain 对 `Ui` 里有文本等价物的仍打清单（降级成「不支持」等于退化） |
 | T8 主题数据化 | ✅ 步骤 1–4 已落地（偏差三处） | `theme.rs`：`THEMES` 注册表 + `AtomicUsize` 当前项，`theme_names()` / `current_theme_name()` / `set_theme()`；外置 palette = `<数据根>/cli-theme.json` + `cli-themes/*.json`（`app.rs::run_tui` 开头 `load_palettes`，必须早于第一帧）；`/theme` 面板由 `UiEvent::Themes` 驱动。偏差：① `theme()` **仍返回 `&'static Theme`**（表活在进程里，借用与按值在调用点一样，按值会让全仓 `fn foo(t: &Theme)` 补 `&`）② 落点是 `<数据根>`（与 `virlen.db` 同目录）而不是 `~/.virlen/`；键名多一个 `accentDim` ③ **键位覆盖表（`cli-keybinds.json`）未做**（`key.rs` 的 `match` 是唯一语义实现，覆盖表要另做冲突检测；PI 不依赖它） |
 | T1 `UiState` 拆分 | ✅ 已落地（偏差三处） | `state/mod.rs` **1949 → 450 行**，四个状态组各自成文件：`transcript.rs`（内容 + 三张下标表 + 行缓存 + 搜索命中）/ `editor.rs`（输入框 / 历史 / 撤销栈 / 补全）/ `viewport.rs`（滚动 / 回补 / 点击 / 选区 / 剪贴板）/ `overlays.rs`（交互 / 面板 / 队列 / 设置快照 / 主题 / 帮助）。组方法写成各文件里的 `impl UiState`（跨文件 `impl` 合法），调用点零改动。偏差：① 唯一一处「用例直接写字段」（`st.scroll = 7`）改成 contract-v2 承诺的 `st.viewport_mut().scroll`，断言一字未改 ② `mod.rs` 450 行仍含 5 个类型定义（`Key` / `UiEvent` / `Action` / `Status` / `UiState`；原 45 字段里含 PE/PF/PI 新增的一批），不做二次搬 ③ `sessions_scroll()` / `sidebar_zone()` 两个访问器最后落在 `viewport.rs`（归属视口，与 `sessions` 清单分开） |
 | T2 `app.rs` 拆分 | ✅ 已落地（偏差两处） | `app.rs` → `app/mod.rs`（492 行：`run_tui` / `tui_loop` / `Chat` / `submit` / `handle` / `finish_turn`）+ `app/ops.rs`（310 行业务）+ `app/commands.rs`（165 行斜杠分派，`slash` 更名 `dispatch`）。层禁写成了可执行断言：`tui/tests.rs::app_layers_do_not_leak`。偏差：① `dispatch` 保持「`report::report_text` 先试、再 match」的形态（`report_text` 内部就是 `route() != Report` 判定），不再做第二次 `route()` match —— 那等于把同一条命令的分支写两遍 ② `T10` 忙闸仍在 `mod.rs` 的 `Chat::{running, compressing}` 上（拆包不动语义，评估项仍在） |
-| T6 / T7 / T5 / T9 | ⏳ 未开始 | 排在 W2–W5 |
+| T6 选区 / 裁剪模型 | ✅ 已落地（contract-v5） | `OutLine.pinned`（只在 `history::history_lines` 置位）；`trim()` 一次重排 + 三张下标表一次平移；**绝不丢最新一行**；全 pinned 时停止增长并记日志；选区失效放在 `UiState::touch()`；裁剪 / 前插后 `refresh_find()`；`clamp_u16` 收到 `viewport.rs` |
+| T7 测试基建 | ◐ 部分落地（2026-12-06） | ✅ `ModeOp` + `leave_plan()` 纯函数（跨平台断言退出顺序）、`view/draw.rs::frame_text`（selftest 与 testkit 共用）、`--tui-selftest`（contract-v6）、`VIRLEN_CLI_TUI_STATS=1` 每 60 帧一行；⏳ golden 帧（4 帧）与 `VIRLEN_CLI_TUI_GOLDEN=update` |
+| T5 / T9 | ⏳ 未开始 | 渲染分块收口、profiling 数字与文档回写；口径见 §0.2 与各步「复核补充」 |
 
-> 现状基线（W4 产品侧 PI + 技术 T8/T1/T2 后）：`cargo test -p virlen-cli --lib` **497 passed / 1 ignored**；`cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警。
+> 现状基线（W4 产品侧 PI + 技术 T8/T1/T2 后）：`cargo test -p virlen-cli --lib` **522 passed / 1 ignored**（2026-12-06 第二批：PJ/PK/T6/T4b/T7 selftest 落地后实测）；`cargo clippy -p virlen-{cli,core} --all-targets -- -D warnings` 零告警；`cargo test --workspace` 绿（core 1329）。
+
+**复核订正（2026-12-06，实跑 + 全文核对）**：
+* **T4b 只完成了前两条的「透传」那一半**：`ToolDone.ui` + `OutLine.blocks` 有了，但 `sink/map.rs` 与事件对账**没做**（上表把 T4b 记成「已落地」偏乐观，此处订正）。
+* `dropped_reasoning` 已随产品 PE 消费真实思考正文而删除（思考正文进 `TranscriptState::thinking_blocks`），T4b 第 3 条因此只剩「删掉临时字段」的历史意义。
+* `virlen-core` **没有**事件类型清单常量（`AgentEventType` 只在 TS 侧有类型，Rust 侧是裸字符串 emit），所以 T4b 第 2 条只能走「CLI 侧维护 `KNOWN_EVENT_TYPES`」那一支。
+* 文中凡是写「解析在 `state/diff.rs`」的地方，按产品 PD 的实际落点订正为 **`virlen-cli/src/diff.rs`**（`run` 与 TUI 共用一份 parser，而 `run` 不能反向依赖 `tui`）。
+* 行数与上表略有出入（后续提交又动过）：`state/mod.rs` ≈ 452、`app/{mod,ops,commands}.rs` ≈ 549 / 375 / 135、`view/rows.rs` ≈ 572（含测试）。上表数字是拆分当次的，口径不变、不必回改。
+* **第二批（2026-12-06）已落地**：产品 PJ/PK + 技术 T6/T4b/T7（selftest + stats）；细节见 `docs/agents/07-pitfalls-cli.md` §11.109。仍缺：T5、T9、T7 的 golden 帧。
+
+### 0.2 剩余工作与建议顺序（复核）
+
+| 顺序 | 步骤 | 为什么排这个位置 | 前置 |
+|---|---|---|---|
+| 1 | **T6** 选区 / 裁剪模型（contract-v5） | 唯一还在**静默出错**的模型缺陷：上滑加载的历史会被下一次 `push` 从头部裁掉；内容变化后选区仍指着旧文字 ✅ 2026-12-06 | 无（PF 只读滚动模型，已落地） |
+| 2 | **T4b** `sink/map.rs` + 事件对账 | 引擎新增事件靠「记得加分支」，漏了不报错；本步把「漏事件」变成 CI 报红 ✅ 2026-12-06 | 无 |
+| 3 | **T5** 渲染分块收口 | PA/PD/PE 之后 `rows.rs` 已是一个 8 种 kind 的大 `match` + 三种展开块，新块没地方落 | T6（两者都要碰行缓存相关口径） |
+| 4 | **T7** selftest + golden + stats | 护栏与性能尺子；golden 帧必须在 T5 **之后**冻结，否则每次搬迁都要重做快照（selftest + stats ✅，golden ⏳） | T5 |
+| 5 | **T9** 收尾 | 依赖结论 + profiling 数字 + 文档回写 | 以上全部 |
+
+> 产品侧同期（W5）是 **PJ**（`term.rs` 标题 / 铃声）与 **PK**（`app/ops.rs` + `session_rt` 薄函数），与本表互不抢文件，可并行。Wave 编号的对应关系不变：T6↔PF 的滚动口径、T5↔PA/PD/PE、T7↔全 Wave 验收、T9↔PJ/PK 的文档回写。
 
 **核心判断（写在最前）**：**不引入第三方 TUI 框架、不引入 PTY 依赖、不动引擎。** 现有 ratatui + 手算列宽虽然笨，但它在 Windows conhost 上是**已被验证**的；本文所有步骤都在这个约束内完成。
 
@@ -46,9 +68,9 @@
 |---|---|---|
 | `virlen-cli` 源码（非测试） | 18,813 行 | 逐文件统计 |
 | `virlen-cli` 测试 | 7,638 行 | 同上 |
-| `tui/` 源码 | ≈ 9,850 行（最大：`state/mod.rs` 1688、`app.rs` 820、`commands.rs` 827） | 同上 |
+| `tui/` 源码 | 最大：`commands.rs` 1231、`state/key.rs` 1039、`view/rows.rs` 572（含测试）；拆分后 `state/` 已无单文件超 700 行 | 同上（2026-12-06 复核） |
 | `tui/` 测试 | ≈ 4,005 行（`state/tests.rs` 2077、`view/tests.rs` 1053、`tui/tests.rs` 875） | 同上 |
-| 测试用例 | 412（`cargo test -p virlen-cli --lib`，0.48s 全绿） | 实跑 |
+| 测试用例 | 497（`cargo test -p virlen-cli --lib`，0.43s 全绿，1 ignored） | 实跑（2026-12-06 复核） |
 | 静态门禁 | `cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警 | 实跑 |
 | 非测试 `unwrap()` / `expect()` | 0 / 2（均为不变量） | 全文扫描 |
 | 渲染缓存 | `RowsCache`（宽度/内容版本/spinner 帧三键失效），有「滚动不重建」回归用例 | `state/mod.rs`、`view/tests.rs` |
@@ -62,14 +84,14 @@
 
 | ID | 债 | 现状证据 | 利息 | 归属 Wave |
 |---|---|---|---|---|
-| T1 | `UiState` 是 45 字段上帝对象 | `state/mod.rs` 1688 行；输入/滚动/面板/选区/缓存/配置全在一个结构 | 每加一个能力要改 4–6 处访问器 + 与所有人抢同一个文件 | W1 |
-| T2 | `tui/app.rs` 混线程编排与业务执行 | 905 行，`Chat::slash` 内塞了 6 套业务 | 产品每次加命令都要动这个「大家都在动」的文件 | W1 |
-| T3 | slash 命令双实现 | `app.rs::slash` 与 `plain.rs` 各一套语义 | 静默漂移：改了 TUI 不改顺序模式，CI 不会红 | W1 |
-| T4 | 事件映射无契约、无对账 | `sink.rs` 一个大 match；新增事件类型靠「记得加分支」 | 引擎新增事件在 TUI 静默丢失（`reasoningDelta` 就是活例） | W0 / W2 |
+| T1 | `UiState` 是 45 字段上帝对象 | `state/mod.rs` 1688 行；输入/滚动/面板/选区/缓存/配置全在一个结构 | 每加一个能力要改 4–6 处访问器 + 与所有人抢同一个文件 | W1 ✅ 已还（1949 → 451 行 + 四组） |
+| T2 | `tui/app.rs` 混线程编排与业务执行 | 905 行，`Chat::slash` 内塞了 6 套业务 | 产品每次加命令都要动这个「大家都在动」的文件 | W1 ✅ 已还（`app/{mod,ops,commands}.rs`） |
+| T3 | slash 命令双实现 | `app.rs::slash` 与 `plain.rs` 各一套语义 | 静默漂移：改了 TUI 不改顺序模式，CI 不会红 | W1 ✅ 已还（`SlashRoute`） |
+| T4 | 事件映射无契约、无对账 | `sink.rs` 一个大 match；新增事件类型靠「记得加分支」 | 引擎新增事件在 TUI 静默丢失（`reasoningDelta` 就是活例） | W0 / W2（**T4a 已还，T4b 未做**） |
 | T6 | 选区在内容变化时不清；裁剪与历史前插互相踩 | `apply()` 只置 dirty；`trim()` 丢头部、`prepend` 不 trim | 高亮指着别的文字；刚加载的历史被下一次 push 裁掉 | W2 |
 | T5 | 渲染规则散在 `rows.rs` | 一个 `match` 覆盖 8 种 kind + 工具 tail + 历史提示 | 加 diff/thinking/展开后 `rows.rs` 会失控 | W3 |
 | T7 | 测试类型单一 | 只有单元 + TestBackend 逐行断言 | 无法证明「终端被正确恢复」「改了渲染没画歪」 | W2 |
-| T8 | 主题/键位硬编码 | 3 套 palette 常量；`input.rs` 里 `match` 写死 | 用户无法适配自己的终端配色；新键位只能改代码 | W4 |
+| T8 | 主题/键位硬编码 | 3 套 palette 常量；`input.rs` 里 `match` 写死 | 用户无法适配自己的终端配色；新键位只能改代码 | W4（**主题已还；键位覆盖表未做**） |
 | T9 | 缺性能档案与小工具决策记录 | 只有 `rows_builds` 一个计数器 | 下次卡顿要重新查一遍 | W5 |
 | **T10** | **单会话 + 忙闸**（多会话并行的前提缺失） | `app.rs` 的 `running \| compressing` 闸；`SessionRuntime` 单实例 | 跑回合时切不了会话/模型（产品侧已写进「不做」，**仅登记评估，不排期**） | 待评 |
 
@@ -132,7 +154,7 @@ pub(crate) enum UiEvent {
 **契约-1 的三条硬约束**：
 1. `OutLine::new` / `with_detail` **签名不变**，新增字段给默认值 → 既有 200+ 处构造点零改动。
 2. `body` 上限 **64 KiB**（字符数按 `chars().count()` 计），超出截断并置 `truncated = true`。理由：`transcript` 已有 3000 逻辑行上限，但**行内长度无上限**；`execute_command` 一次可以吐几 MB。
-3. `ui_data` **原样传递**（`Option<Value>`），解析在 `state`（`state/diff.rs`）。sink 不解析 → 保证「解释一次」。
+3. `ui_data` **原样传递**（`Option<Value>`），解析在 `state` 一侧但**文件在 `virlen-cli/src/diff.rs`**（不是 `state/diff.rs`：`run` 与 TUI 共用同一份 parser，而 `run` 不能反向依赖 `tui`）。sink 不解析 → 保证「解释一次」。
 
 ### 4.1b contract-v1 附：**W1–W3 需要的枚举面一次冻结**（W0 一并交付）
 
@@ -259,6 +281,40 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 
 ---
 
+### 4.5 contract-v5（W2 冻结，技术侧交付；T6 的唯一契约面）
+
+```rust
+// tui/state/line.rs —— 只加一个字段，`OutLine::new` / `with_detail` 签名不变
+pub(crate) struct OutLine {
+    // ... 既有字段不变 ...
+    /// 用户主动加载的历史（上滑回补 / 切会话时的历史窗口）：`trim()` 不裁它
+    pub pinned: bool,
+}
+```
+
+**四条口径**（缺一条这个字段就会变成「加了但没人守」）：
+1. **置位点唯一**：只有 `state/event.rs` 的 `SessionOpened` / `HistoryPrepended` 两个分支（即 `history.rs` 产出的行）置 `true`；本进程新增的行一律 `false`。`history.rs` 侧提供 `OutLine::pinned(mut self) -> Self` 供它链式标记。
+2. **裁剪从最老的未 pinned 行开始**：没有可丢的就**不增长**（不 panic），由 `app` 记一条 `term::log`。
+3. **pinned 自身有上限**：pinned 行数 > `TRANSCRIPT_MAX_LINES`（3000）时按 FIFO 取消最老的 pinned，再走第 2 条 —— 防 OOM，同时不误删用户要看的东西。
+4. **裁剪之后必须重算搜索命中**：PF 的 `find.hits` 存的是 `lines` 下标，裁剪会让它整体错位（PF 的「按内容重算」只发生在新事件到达时，裁剪不走那条路）。
+
+### 4.6 contract-v6（W2 冻结，技术侧交付；T7 的 selftest 脚本格式）
+
+```jsonc
+// virlen-cli chat --tui-selftest script.json
+{
+  "size": [100, 30],                        // 可选，默认 [100, 30]
+  "steps": [
+    { "key": "ctrl+o" },                   // 键位（与 input.rs::map_key 同一套名字）
+    { "paste": "改一下 …" },                // 等价于 Event::Paste
+    { "event": { "type": "notice", "text": "…" } },  // 直接喂一条 UiEvent
+    { "expect": ["Ctrl+O 展开", "row:0 …"] }           // 断言本帧文本里包含这些子串
+  ]
+}
+```
+
+**约束**：脚本只驱动**状态机 + 渲染**（不碰引擎 / 库 / 终端）；`expect` 用「包含」而不是「逐行相等」（逐行相等那份资产是 golden 帧，见 T7 第 2 步）；`row:N ` 前缀表示「只在这一行里找」，用来钉「某块出现在第几行」。
+
 ## 5. 分步方案
 
 ### W0-T0：护栏骨架（先建尺子）
@@ -305,6 +361,12 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 
 **风险**：`reasoningDelta` 与 `contentDelta` 交错时若共用「当前块」会串（与既有 `assistant_blocks` 教训同源）→ 必须按 `messageId` 分别记账，并在测试里构造交错序列。
 
+**复核补充（2026-12-06）**：
+1. 现状：`sink.rs` 是**一个** 300 行的 `match`，没有 `sink/map.rs`；三张表要从零建。
+2. `KNOWN_EVENT_TYPES`（`tui/sink/map.rs` 顶部常量）是**唯一源**：`HANDLED ∪ IGNORED == KNOWN` 用一条 `#[test]` 断言；`FALLBACK` 只 `term::log`，且**每种类型每进程一次**（否则流式事件会把日志刷满）。
+3. 为什么三张表而不是一个 `match`：`IGNORED` 的每一条都要写「为什么忽略」—— 否则下一个人分不清「故意不画」与「忘了画」，这正是 T4 债的成因。
+4. 对账口径：core 没有清单常量，这张表是**跨 crate 契约的手抄本**。落地时 `grep '"type": "' virlen-core/src/agent` 全量比对一次；之后靠评审，并把「引擎侧应导出事件清单」记进 `docs/agents/09-pitfalls-engine.md`。
+
 ---
 
 ### W1-T1：`UiState` 拆分（**只搬，不改语义**）
@@ -321,7 +383,7 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 7. 复用既有 `state/tests.rs`（2077 行）作为语义护栏：**一行测试都不许改**。出现编译错误说明访问器没补齐，回去补访问器而不是改测试。
 8. 收尾：把「一个状态机 + 4 个状态组」的职责写进 `state/mod.rs` 文件头（替换现有大段说明），并给每个子模块写 3–5 行头注释。
 
-**验收**：412 个测试一个不改、全绿；`state/mod.rs` ≤ 500 行；`cargo clippy` 零告警；`rows_builds` 相关用例仍通过（证明缓存逻辑没被搬坏）。
+**验收**：既有测试一个不改、全绿（落地时为 497 个）；`state/mod.rs` ≤ 500 行；`cargo clippy` 零告警；`rows_builds` 相关用例仍通过（证明缓存逻辑没被搬坏）。
 
 > **落地状态（2026-12-05）**：✅ 已完成。`state/mod.rs` **1949 → 450 行**（≤ 500 达成），新文件 `transcript.rs` / `editor.rs` / `viewport.rs` / `overlays.rs`。
 > 测试**一行未改**（`state/tests.rs` 2873 行原样全过）—— 唯一例外是 `find_close_keeps_the_scroll_position` 里那句
@@ -391,6 +453,13 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 
 **风险**：`pinned` 会改变「transcript 上限」的严格性（最坏情况下 pinned 行数 = 用户手工加载量）。缓解：pinned 总量上限 3000 行（与 `TRANSCRIPT_MAX_LINES` 同值），超过后按 FIFO 取消 pinned（记日志）。
 
+**复核补充（2026-12-06，可执行口径）**：
+* **选区失效的唯一落点是 `impl UiState::touch()`**（`state/transcript.rs` 末尾那个跨组门面）→ `self.viewport.sel = None`。不能放 `TranscriptState::touch()`（那一层拿不到 viewport），也**不额外置 dirty**（真正的写入点本来就伴随 dirty）。
+* `trim()` 要**一次重排**而不是反复 `remove(0)`：先算「保留集合」再整体替换，`maps_mut()` 的下标平移只做一次（`remove(0)` 是 O(n)，且每删一行都要修正三张表，越写越容易漏）。补一条 `trim_rebuilds_index_maps_once` 用例：三张表 + 前插一次 + 中间插入一次之后仍指向正确的行。
+* `clamp_u16` 落 `state/viewport.rs`（`scroll` / `sessions_scroll` 两处夹取共用），单测三个边界：`-1` → 0 / `0` → 0 / `70_000` → `u16::MAX`。
+* 与 PF 的关系：裁剪后调 PF 的命中重算（若没有公开入口，本步补 `find_recompute()`），并加「裁剪后命中数只减不越界」的用例。
+* 与 T7 的关系：golden 帧里**不许**出现上滑回补场景（`pinned` 让行数随会话历史变化）。
+
 ---
 
 ### W2/W3-T7：测试基建升级（不引 PTY 依赖）
@@ -399,10 +468,10 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 
 **执行步骤**：
 1. **selftest 模式**（替代真 PTY，零新依赖）：`virlen-cli chat --tui-selftest <script.json>`：
-   - `term::Tui::enter()` 换成 `TestBackend`（新增 `Tui::selftest(width, height)` 构造器，`draw` 走同一份 `view::render`）；
-   - script 是「按键序列 + 期望帧文本」的 JSON（复用 `Key` 的 Debug 名或简短 DSL，如 `["char:h","char:i","enter"]`）；
+   - **不经过 `term::Tui`**（它是 `DefaultTerminal`，为它抽泛型 backend 会连带改 `draw` / `restore`）：直接调 `view::draw::frame_text(st, w, h)`（复核补充第 2 条）；原计划的 `Tui::selftest(width, height)` 构造器**作废**；
+   - script 格式见 §4.6 contract-v6（`steps[]` 里 `key` / `paste` / `event` / `expect`）；
    - 跑完把每帧写到临时文件并断言脚本里的期望文本。
-   - **必须覆盖**：进/退时 `leave_terminal_modes` 的序列（纯函数断言字符串顺序：`DisableMouseCapture` 在 `LeaveAlternateScreen` 之前、`disable_raw_mode` 之前），以及 panic 钩子的恢复序列。
+   - **必须覆盖**：进/退时 `leave_terminal_modes` 的序列（纯函数断言：`MouseOff` 第 0 位，且排在 `AltScreenOff` / `PasteOff` / `CursorShow` 之前、`disable_raw_mode` 之前），以及 panic 钩子的恢复序列。
 2. **golden 帧**（少量、稳定）：给 4 个关键帧存文本快照（首页 / 常规 + 工具行 / 授权浮层 / 模型面板）：`tui/view/golden/*.txt`，断言「整帧逐行相等」。⚠️ 只选**不含时间戳/spinner/路径**的帧（`RunFinished` 的用时、工具行的 `⠋` 都要在快照前固定帧号）。
 3. **perf gate**（宽松、只抓数量级退化）：T0 那条 `#[ignore]` 用例 + 新增「一帧渲染 3000 行 transcript 的耗时 < 300ms（debug）」。本地与 release 手动跑，CI 只跑非 ignored 的部分。
 4. **调试开关**：`VIRLEN_CLI_TUI_STATS=1` 时，每 60 帧往 `term::log` 写一行 `frame=N rows_builds=M max_scroll=X scroll=Y`（低频，不刷屏）。这是 W5 profiling 的抓手。
@@ -410,6 +479,13 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 **验收**：`--tui-selftest` 能在无 TTY 的 CI 上跑通并断言 4 个关键帧；golden 帧改动必须显式更新（评审可见）。
 
 **风险**：golden 帧易碎（任何排版微调都红）。缓解：只锁 4 帧 + 每帧只锁「结构行」（不含逐格背景色）；样式类回归交给 `assert_fits` / `assert_no_double_ambiguous`。
+
+**复核补充（2026-12-06，顺序与落点）**：
+1. **先做步 0「模式序列纯函数化」**：`term.rs::leave_terminal_modes` 现在把 crossterm 命令直接写进 `impl Write`；而 Windows 上 `DisableMouseCapture` / `EnableMouseCapture` 走 `execute_winapi`、**不写任何字节**（见 `term.rs` 文件头），所以「捕获字节断言顺序」在 Windows 上只能看到半条序列。改成 `enum ModeOp { MouseOff, AltScreenOff, PasteOff, CursorShow }` + `fn leave_plan() -> [ModeOp; 4]`（纯函数）+ 执行器，才能**跨平台**断言「`MouseOff` 是第 0 位、且排在其它三条之前」。
+2. **渲染入口要可复用**：`view/testkit.rs::frame_rows` 是 `#![cfg(test)]`，runtime selftest 用不了 → 把「`Terminal<TestBackend>` → `Vec<String>`」抽成 `view/draw.rs::frame_text(st, w, h)`（非测试、`#[allow(dead_code)]`，由 selftest 消费），`testkit::frame_rows` 改为转调它（一份实现，两处使用）。
+3. **帧稳定化**：`st.frame` 固定 0；`RunFinished.elapsed_ms` 用脚本字面值；路径用 `src/foo.rs` 这类相对路径；不锁 spinner 帧。
+4. **golden 更新入口**：`VIRLEN_CLI_TUI_GOLDEN=update` + `#[ignore]` 用例重写快照，否则每次调排版都要手改 4 个文件。
+5. **stats**：`VIRLEN_CLI_TUI_STATS=1` 的分支放 `app::tui_loop`（每 60 帧一行 `term::log`），`view` 里**不加任何条件分支**。
 
 ---
 
@@ -425,6 +501,12 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 5. 明确**不做**：不引入 `Block` trait / 不动 `RowsCache` / 不改 `Paragraph` 折行口径。理由：`RowsCache` 与 `rows::measure` 的一致性是最贵的资产（有专门用例钉住），任何「块自己算高度」的改动都会破坏它。
 
 **验收**：`rows.rs` ≤ 150 行；`padded_rows_avoid_ambiguous_width_chars` 等既有排版用例全绿；golden 帧不变（纯搬迁）。
+
+**复核补充（2026-12-06，拆分边界）**：
+* 现状 `view/rows.rs` 572 行（非测试 ≈ 450），归属已清：编排层 `build` / `build_marked` / `body` / `measure` / `line_height` / `history_hint`；工具块 `tool_row` / `result_row` / `expanded_section` / `expanded_body` / `thinking_block`；消息块 `user_block` / `pane_filler`；单行块 `plain_row` + `Notice` / `Error` 分支。
+* **不搬**：`measure` / `line_height` / `paint_hits`。前两个是 `RowsCache` 的折行口径（`view/tests.rs` 与 T7 的 golden 都钉着它），最后一个与 PF 的命中底色是同一份实现。
+* 空行规则落成纯函数 `fn gap_between(prev: Option<LineKind>, next: LineKind) -> bool`，矩阵用例覆盖 `User→Assistant / Assistant→Tool / Tool→Tool / Tool→Notice / ·→User`（现在这套规则散在 `body()` 顶部与三个分支里，是「莫名多一行」的唯一来源）。
+* 目标行数：`rows.rs` ≤ 150、`tool_block.rs` ≤ 220、`message_block.rs` ≤ 90（超了说明搬错了，不要把编排逻辑带进去）。
 
 ---
 
@@ -464,6 +546,10 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 
 **验收**：`docs` 里能查到「为什么不用 PTY / 不用 tree-sitter / 不用 base64 crate」；能用一条命令复现性能结论。
 
+**复核补充（2026-12-06，结论已落进 §8，本步只做复核与数字）**：依赖决策见 §8 的表格（不再是「待 W5」）；本步剩下的只有两件事——① 按下面的协议跑一次 release profiling 并记数字；② 把结果写进 `docs/agents/07-pitfalls-cli.md`。
+
+> profiling 协议固定为：`cargo build --release -p virlen-cli` → 3000 行 transcript → 连续滚轮 100 次 → 记录 `rows_builds` 增量（应为 **0**：纯滚动不重排）与每帧耗时（写进 §11 条目）。
+
 ---
 
 ## 6. 并行执行矩阵（与产品文档 §9 同源）
@@ -471,8 +557,8 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 | Wave | 技术侧（本文档） | 产品侧（产品文档） | 共享只读 | 门禁 |
 |---|---|---|---|---|
 | **W0** | T0 护栏 · T4a 管道 | 仅文档（§4 键位表 / §6 文案 / §7 验收） | —— | `contract-v1` 合入，产品 W1 才能开工 |
-| **W1** | T1 → T2 → T3（同一 owner 串行） | PA / PB / PC（全在新文件 + `rows.rs` + `key.rs` + `input.rs`） | `line.rs`（W0 冻结） | 412 测试不改仍全绿 |
-| **W2** | T6 → T7 | PD / PE / PF | —— | `rows.rs` 单写者；PF 必须在 T6 之后合 |
+| **W1** | T1 → T2 → T3（同一 owner 串行） | PA / PB / PC（全在新文件 + `rows.rs` + `key.rs` + `input.rs`） | `line.rs`（W0 冻结） | 497 测试不改仍全绿 |
+| **W2** | T6 → T7 | PD / PE / PF（已全部合入） | —— | `rows.rs` 单写者；**PF 实际早于 T6 合入**（PF 只读滚动模型），T6 只需补「裁剪后重算命中」 |
 | **W3** | T5 最小版 | PG / PH | —— | 前置：PA/PD/PE 已合 |
 | **W4** | T8（先 schema，再签名，再外置文件） | PI | —— | 主题签名变更与 `/theme` UI 分两次合 |
 | **W5** | T9 | PJ / PK | —— | 文档回写完成 |
@@ -485,7 +571,9 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 | **产品侧** | `tui/view/{mod,rows,diff,thinking,find,help,tool_block,plain_block,message_block,prompt,dialog,completion,draw,text,markdown,home,sidebar}.rs`、`tui/state/{event,key,line,find,tool_block}.rs`、`tui/input.rs`、`tui/commands.rs`（只加变体 / 补全条目 / `parse_slash` 分支） |
 | **共享只读** | `session_rt/*`、`run/*`、`virlen-core/*`、`tui/{history,files,prompt_history}.rs` |
 
-> 冲突纪律：同一 Wave 内**只允许一人写一个文件**；跨 Wave 的耦合全部收敛到 §4 的四份契约。契约之外的接口调整必须先改本文档 §4 再改代码。
+> 冲突纪律：同一 Wave 内**只允许一人写一个文件**；跨 Wave 的耦合全部收敛到 §4 的契约（v1–v6），契约之外的接口调整必须先改本文档 §4 再改代码。
+>
+> 现状（2026-12-06）：W1–W4 的拆分与主题数据化已落地，产品侧新增的 `state/{thinking,find,tool_block}.rs` / `view/{diff,help}.rs` / `src/diff.rs` 实际存在；上表按**职责**列名，新增文件按同一口径归类即可。
 >
 > **`tui/state/mod.rs` 的写权随时间转移**：W0–W1 只归技术侧（既加契约又搬迁）；**W1 合入后**转为「谁加功能谁改，但先在本表登记」——产品侧从 W3 起可在其中追加**枚举变体以外**的少量访问器，枚举变体一律走 contract-v1 附（§4.1b）在 W0 一次冻完。
 
@@ -503,7 +591,7 @@ impl Slash { pub(crate) fn route(&self) -> SlashRoute }
 cd src-tauri
 cargo test --workspace                                   # ⚠️ 必须 --workspace（否则只跑 virlen-app）
 cargo clippy --workspace --all-targets -- -D warnings     # 必须零告警
-cargo test -p virlen-cli --lib                            # TUI 的快速反馈环（412 例，<1s）
+cargo test -p virlen-cli --lib                            # TUI 的快速反馈环（497 例，<1s）
 cargo test -p virlen-cli --lib -- --ignored               # perf 骨架（本地/release）
 pnpm cli chat                                             # 手验（真终端）
 pnpm cli chat --tui-selftest tui-script.json              # T7 之后：无 TTY 的自动化验收
@@ -514,14 +602,15 @@ VIRLEN_CLI_TUI_STATS=1 pnpm cli chat                      # T7 之后：性能�
 
 ---
 
-## 8. 依赖决策表（W5 填结论，此处先立框）
+## 8. 依赖决策表（2026-12-06 已定结论；W5 只复核）
 
-| 依赖/自建 | 现状 | 候选 | 倾向 | 结论 |
+| 依赖/自建 | 现状 | 候选 | 倾向 | 结论（依据） |
 |---|---|---|---|---|
-| base64（OSC52） | 手写 30 行 + 单测 | `base64` crate | **保持手写** | 待 W5 |
-| markdown 渲染 | `view/markdown.rs` 538 行手写 | `pulldown-cmark` + tree-sitter | **保持手写** | 待 W5 |
-| fuzzy 匹配 | 子串匹配（`commands::match_files`） | `fuzzy-matcher` | 暂不引入 | 待 W5 |
-| PTY 测试 | 无 | `portable-pty` / Windows `CreatePseudoConsole` | **不引入**，用 selftest | 待 W5 |
+| base64（OSC52） | 手写 30 行 + 单测 | `base64` crate | **保持手写** | ✅ 保持手写：只服务 OSC52，引入 crate 换不来可维护性 |
+| markdown 渲染 | `view/markdown.rs` 518 行手写 | `pulldown-cmark` + tree-sitter | **保持手写** | ✅ 保持手写：既有排版断言与 golden 都钉在现在的输出上，换解析器等于重写全部断言，收益是「更多语法」而非「更正确」 |
+| fuzzy 匹配 | 子串匹配（`commands::match_files`） | `fuzzy-matcher` | 暂不引入 | ✅ 暂不引入：`@` 补全与 PF 搜索都是子串语义；引入后补全排序断言要重写 |
+| PTY 测试 | 无 | `portable-pty` / Windows `CreatePseudoConsole` | **不引入**，用 selftest | ✅ 不引入：会把 CI 变成「平台矩阵 + 真终端」；T7 的 selftest 已覆盖布局与退出序列，真终端只留手验清单 |
+| crossterm / ratatui | 当前版本 | 升级 | 维持 | ✅ 维持：升级要重跑 `EnableMouseCapture` 两平台差异那一段（`docs/agents/07-pitfalls-cli.md` §11.95），与收尾无关 |
 | 裁剪/选中 | `unicode-width`（已依赖） | —— | 保持 | —— |
 
 ---
@@ -546,7 +635,7 @@ VIRLEN_CLI_TUI_STATS=1 pnpm cli chat                      # T7 之后：性能�
 | PA 工具块展开 | T4a（W0） | 产品只消费 `OutLine.body/collapsed` |
 | PB 输入编辑 | T1（`editor` 组预留 `undo/redo`） | 产品写方法，技术搬字段 |
 | PC Esc 双击 | 无 | 纯状态机 |
-| PD diff | T4a（`ui_data` 透传） | 解析在 `state/diff.rs`（产品侧新文件） |
+| PD diff | T4a（`ui_data` 透传） | 解析在 `virlen-cli/src/diff.rs`（`run` 与 TUI 共用一份） |
 | PE thinking | T4a（reasoning 双事件） | 产品只画 |
 | PF 搜索 | T6（滚动口径稳定后） | 产品不改滚动模型 |
 | PG 队列面板 | T3（`SlashRoute`） | `/queue` 在两种模式下各有行为 |

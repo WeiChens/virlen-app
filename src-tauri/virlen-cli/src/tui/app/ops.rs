@@ -8,6 +8,8 @@
 //! `tui/tests.rs::app_layers_do_not_leak` 的源码扫描钉死（出现渲染库路径或状态机类型名即失败）。
 
 use super::*;
+use crate::session_rt::{delete_session, export_session, rename_session, ExportFormat};
+use crate::tui::commands::ExportArg;
 
 impl Chat {
     /// 切换配色主题（`/theme <名称>` 与主题面板里的选中同一条）
@@ -305,6 +307,68 @@ impl Chat {
                 });
                 self.error(e);
             }
+        }
+    }
+
+    // ==================== 会话管理（产品 PK） ====================
+
+    /// 会话改名（`/rename <新标题>`）：写库 → header / 侧边栏跟上
+    ///
+    /// 忙闸：标题会在新会话首回合时由 `/status` / AI 标题链读到，中途改容易让人以为改的不是当前会话。
+    pub(super) async fn rename_current_session(&mut self, title: &str) {
+        if self.running || self.compressing {
+            self.error("忙时不能改会话标题（等当前回合结束）");
+            return;
+        }
+        match rename_session(&mut self.rt, title).await {
+            Ok(msg) => {
+                self.push_session(self.rt.messages_total);
+                self.refresh_sessions().await;
+                self.note(msg);
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// 导出当前会话（`/export [md|json] [路径]`）
+    ///
+    /// **不走忙闸**：只读库与写文件，不改变任何运行状态（回合中导出一份当前进度是正当需求）。
+    pub(super) async fn export_current_session(&mut self, arg: ExportArg) {
+        let (format, path) = match arg {
+            ExportArg::Default => (ExportFormat::Markdown, None),
+            ExportArg::Format(f) => (f, None),
+            ExportArg::Path { format, path } => (format, Some(path)),
+        };
+        match export_session(&self.rt, format, path.as_deref()).await {
+            Ok(msg) => self.note(msg),
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// 删除当前会话（`/delete` 确认后）→ 回首页
+    ///
+    /// 删除成功但新建失败时不回滚（消息已经删了），只把错误说清楚——让用户自己 `/new`。
+    pub(super) async fn delete_current_session(&mut self) {
+        if self.running || self.compressing {
+            self.error("忙时不能删除会话（等当前回合结束）");
+            return;
+        }
+        if let Err(e) = delete_session(&self.rt, &self.rt.session.id).await {
+            self.error(e);
+            return;
+        }
+        match self.rt.activate(None).await {
+            Ok(()) => {
+                let _ = self.evt.send(UiEvent::SessionOpened {
+                    history: Vec::new(),
+                    has_more: false,
+                });
+                self.announce("会话已删除");
+                self.refresh_context().await;
+                self.push_effort();
+                self.refresh_sessions().await;
+            }
+            Err(e) => self.error(format!("会话已删除，但新建会话失败: {}", e)),
         }
     }
 }

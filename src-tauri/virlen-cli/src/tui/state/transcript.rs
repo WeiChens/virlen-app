@@ -81,10 +81,18 @@ impl TranscriptState {
         self.rev = self.rev.wrapping_add(1);
     }
 
-    /// 追加一行（并做超限裁剪）
+    /// 命中表按当前内容重算（内容写完就调；搜索没开也安全）
+    pub(crate) fn refresh_find(&mut self) {
+        self.find.refresh(&self.lines);
+    }
+
+    /// 追加一行（并做超限裁剪；搜索开着时命中表跟着重算）
     pub(crate) fn push(&mut self, line: OutLine) {
         self.lines.push(line);
         self.trim();
+        if self.find.active() {
+            self.refresh_find();
+        }
     }
 
     /// 在 `index` 处插入一行（并把按 id 记的**绝对下标**整体右移）
@@ -96,22 +104,80 @@ impl TranscriptState {
         self.shift_from(index, 1);
         self.lines.insert(index, line);
         self.trim();
+        if self.find.active() {
+            self.refresh_find();
+        }
     }
 
     /// 尾部裁剪：超出行数上限时从头部丢，并把按 id 记的下标整体左移
     ///
     /// 下标是**绝对位置**（`lines` 的索引），丢头部会让它们全部错位 —— 不修正的话
     /// 后续的「原地更新工具行 / 追加正文块」会写错行（症状：正文长到别的消息里、工具图标不翻）。
+    ///
+    /// ⚠️ 被钉住的（`pinned`，用户主动加载的历史）不裁：刚上滑读出来的内容不该在下一次
+    /// `push` 时就消失。全是 pinned 时**停止增长**（记日志），不 panic、也不误删。
     pub(crate) fn trim(&mut self) {
         if self.lines.len() <= TRANSCRIPT_MAX_LINES {
             return;
         }
-        let drop = self.lines.len() - TRANSCRIPT_MAX_LINES;
-        self.lines.drain(..drop);
+        // ① pinned 自身也有上限：超了按 FIFO 取消最老的（防 OOM；最新加载的那批优先保留）
+        let pinned = self.lines.iter().filter(|l| l.pinned).count();
+        if pinned > TRANSCRIPT_MAX_LINES {
+            let mut left = pinned - TRANSCRIPT_MAX_LINES;
+            for line in self.lines.iter_mut() {
+                if left == 0 {
+                    break;
+                }
+                if line.pinned {
+                    line.pinned = false;
+                    left -= 1;
+                }
+            }
+            crate::tui::term::log(&format!(
+                "transcript 钉住的行超过上限（{pinned}），已按 FIFO 取消 {} 行",
+                pinned - TRANSCRIPT_MAX_LINES
+            ));
+        }
+        // ② 从最老的**未钉住**行开始丢，直到回到上限
+        let lines = std::mem::take(&mut self.lines);
+        let n = lines.len();
+        let mut drop = vec![false; n];
+        let mut left = n - TRANSCRIPT_MAX_LINES;
+        for (i, line) in lines.iter().enumerate() {
+            if left == 0 {
+                break;
+            }
+            // 绝不动**最新那一行**：它就是刚写进来的内容，丢了等于「发了消息却看不见」
+            if i + 1 == n {
+                break;
+            }
+            if !line.pinned {
+                drop[i] = true;
+                left -= 1;
+            }
+        }
+        if left > 0 {
+            // 全是 pinned：不丢（宁可不增长，也不删用户要看的东西）
+            self.lines = lines;
+            crate::tui::term::log(&format!(
+                "transcript 已达 {n} 行且全部被钉住，暂停裁剪（下次 push 再试）"
+            ));
+            return;
+        }
+        let mut shift = vec![0usize; n + 1];
+        let mut keep = Vec::with_capacity(TRANSCRIPT_MAX_LINES);
+        for (i, line) in lines.into_iter().enumerate() {
+            shift[i + 1] = shift[i] + usize::from(drop[i]);
+            if !drop[i] {
+                keep.push(line);
+            }
+        }
+        self.lines = keep;
+        // 下标表一次平移：被删的条目丢掉，其余减去「它前面被删了几行」
         for map in self.maps_mut() {
-            map.retain(|_, i| *i >= drop);
+            map.retain(|_, i| *i < n && !drop[*i]);
             for i in map.values_mut() {
-                *i -= drop;
+                *i -= shift[*i];
             }
         }
     }
@@ -302,8 +368,12 @@ impl UiState {
     }
 
     /// 内容变了：推进版本号（见 [`TranscriptState::touch`]）
+    ///
+    /// 顺手清掉选区（T6）：选区存的是**屏幕坐标**，内容一变它就指向别的文字了。
+    /// 唯一落点在这里 —— `TranscriptState::touch` 拿不到视口，散在各写入点必漏。
     pub(crate) fn touch(&mut self) {
         self.transcript.touch();
+        self.viewport.sel = None;
     }
 
     /// 追加一行（唯一内容写入入口之一；另一个是 [`Self::insert_at`]）
@@ -328,6 +398,10 @@ impl UiState {
     /// 一页更早的历史插到顶部（上滑回补）
     pub(crate) fn prepend_transcript(&mut self, lines: Vec<OutLine>) {
         self.transcript.prepend(lines);
+        // 命中表存的是 `lines` 下标：前插会让它们整体错位
+        if self.transcript.find.active() {
+            self.find_refresh();
+        }
         self.dirty = true;
     }
 
@@ -385,8 +459,7 @@ impl UiState {
         self.transcript.rows.as_ref()
     }
 
-    /// 真正重排过多少次（仅测试；见字段上的说明）
-    #[cfg(test)]
+    /// 真正重排过多少次（用例断言「纯滚动不重排」；`VIRLEN_CLI_TUI_STATS` 也读它）
     pub(crate) fn rows_builds(&self) -> u64 {
         self.transcript.rows_builds
     }

@@ -85,8 +85,29 @@ pub(crate) fn log(msg: &str) {
     }
 }
 
-/// 措施 #3：自装 panic 钩子。
+/// 退出时要关掉的终端模式（顺序见 [`leave_plan`]）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModeOp {
+    MouseOff,
+    AltScreenOff,
+    PasteOff,
+    CursorShow,
+}
+
+/// 退出序列 —— **纯函数**，所以能跨平台断言顺序
 ///
+/// ⚠️ `MouseOff` 必须第 0 位：Windows 上它恢复的是「`EnableMouseCapture` 那一刻」的 console mode
+/// （那时已经是 raw），所以必须赶在 `disable_raw_mode()` **之前**跑；而 `disable_raw_mode()` 在
+/// 调用方（[`Tui::restore`] / panic 钩子）里，两个平台都一样。
+pub(crate) fn leave_plan() -> [ModeOp; 4] {
+    [
+        ModeOp::MouseOff,
+        ModeOp::AltScreenOff,
+        ModeOp::PasteOff,
+        ModeOp::CursorShow,
+    ]
+}
+
 /// 关掉与备用屏同进的那几样外设模式（退出 / 回滚 / panic 共用同一份）。
 ///
 /// 两处顺序都是有原因的，别按好看改：
@@ -97,8 +118,24 @@ pub(crate) fn log(msg: &str) {
 ///   `original_console_mode` 未初始化）。
 /// * 其余几条保持原顺序：离开备用屏 → 关粘贴 → 显示光标。
 fn leave_terminal_modes(out: &mut impl Write) {
-    let _ = execute!(out, DisableMouseCapture);
-    let _ = execute!(out, LeaveAlternateScreen, DisableBracketedPaste, cursor::Show);
+    for op in leave_plan() {
+        match op {
+            ModeOp::MouseOff => {
+                let _ = execute!(out, DisableMouseCapture);
+            }
+            ModeOp::AltScreenOff => {
+                let _ = execute!(out, LeaveAlternateScreen);
+            }
+            ModeOp::PasteOff => {
+                let _ = execute!(out, DisableBracketedPaste);
+            }
+            ModeOp::CursorShow => {
+                let _ = execute!(out, cursor::Show);
+            }
+        }
+    }
+    // 窗口标题也在这一份里写回：退出 / 降级 / panic 三条路径共用它（PJ）
+    let _ = write!(out, "{}", restore_title_sequence());
 }
 
 /// `enter()` 失败时的回滚：与 [`leave_terminal_modes`] 同口径，但没有「显示光标」那一步（还没画过任何东西）。
@@ -261,10 +298,60 @@ pub(crate) fn osc52_sequence(text: &str) -> String {
 ///
 /// ⚠️ 只该由 TUI 线程调用：它与画帧共用 stdout（画帧是整帧重绘、OSC52 不移动光标，不会画乱）。
 pub(crate) fn osc52_copy(text: &str) {
-    let seq = osc52_sequence(text);
+    write_seq(&osc52_sequence(text), "剪贴板");
+}
+
+// ==================== 窗口标题 / 提示音（PJ） ====================
+
+/// 退出时写回的标题
+///
+/// Windows 上没有可移植的「查询当前控制台标题」接口，Linux 侧也不能保证终端会回应 ——
+/// 所以统一退化为这个固定串（文档与 `/help` 都要说明，否则用户会以为标题被永久改掉了）。
+pub(crate) const FALLBACK_TITLE: &str = "virlen-cli";
+
+/// 裸 OSC 0（设置窗口标题）
+fn title_raw(text: &str) -> String {
+    format!("\x1b]0;{}\x07", text)
+}
+
+/// 设置标题的完整序列（tmux 会拦未知序列，与 OSC52 同一套包装）
+pub(crate) fn title_sequence(text: &str) -> String {
+    let seq = title_raw(text);
+    if std::env::var_os("TMUX").is_some() {
+        wrap_tmux(&seq)
+    } else {
+        seq
+    }
+}
+
+/// 退出时写回的标题序列
+pub(crate) fn restore_title_sequence() -> String {
+    title_sequence(FALLBACK_TITLE)
+}
+
+/// 设置窗口标题（失败只记日志：标题写不进去不该打断会话）
+///
+/// ⚠️ 只该由 TUI 线程调用（与画帧共用 stdout）。
+pub(crate) fn set_title(text: &str) {
+    write_seq(&title_sequence(text), "标题");
+}
+
+/// 响 `n` 声（BEL）
+///
+/// 很多终端会静音或直接忽略它（VS Code 集成终端 / 部分 conhost）—— 所以它只是「尽力而为」
+/// 的注意力提示，`/bell off` 可以关掉。
+pub(crate) fn bell(n: u8) {
+    if n == 0 {
+        return;
+    }
+    write_seq(&"\x07".repeat(usize::from(n)), "提示音");
+}
+
+/// 写一段转义序列（与画帧共用 stdout）
+fn write_seq(seq: &str, what: &str) {
     let mut out = io::stdout();
     if let Err(e) = out.write_all(seq.as_bytes()).and_then(|()| out.flush()) {
-        log(&format!("剪贴板写入失败（OSC52）: {e}"));
+        log(&format!("{what}写入失败: {e}"));
     }
 }
 
@@ -326,5 +413,33 @@ mod tests {
         assert!(wrapped.starts_with("\x1bPtmux;"));
         assert!(wrapped.ends_with("\x1b\\"));
         assert!(wrapped.contains("\x1b\x1b]52;c;aGk="));
+    }
+
+    /// 标题序列：OSC 0 + BEL；恢复用的是固定串（Windows 拿不回原标题）
+    #[test]
+    fn title_sequences_are_oshaped() {
+        assert_eq!(title_raw("virlen · 完成"), "\x1b]0;virlen · 完成\x07");
+        assert_eq!(
+            restore_title_sequence(),
+            title_sequence(FALLBACK_TITLE),
+            "退出写回的必须与进入时同一个底座"
+        );
+        assert!(restore_title_sequence().contains(FALLBACK_TITLE));
+    }
+
+    /// 退出序列的顺序：鼠标捕获必须排在最前（Windows 上它恢复的是 raw 模式下的 console mode）
+    #[test]
+    fn leave_plan_puts_mouse_capture_first() {
+        let plan = leave_plan();
+        assert_eq!(plan[0], ModeOp::MouseOff, "DisableMouseCapture 必须第一个跑");
+        assert_eq!(
+            plan,
+            [
+                ModeOp::MouseOff,
+                ModeOp::AltScreenOff,
+                ModeOp::PasteOff,
+                ModeOp::CursorShow
+            ]
+        );
     }
 }

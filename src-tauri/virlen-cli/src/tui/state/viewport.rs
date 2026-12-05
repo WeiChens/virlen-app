@@ -147,6 +147,16 @@ impl UiState {
         self.viewport.scroll
     }
 
+    /// 上一帧算出的可滚动上界（`VIRLEN_CLI_TUI_STATS` 诊断用）
+    pub(crate) fn max_scroll(&self) -> u16 {
+        self.viewport.max_scroll
+    }
+
+    /// transcript 区域的可见行数（诊断用）
+    pub(crate) fn view_rows(&self) -> u16 {
+        self.viewport.view_rows
+    }
+
     /// 是否仍跟随底部（新内容到来时视图会自动可见）
     pub(crate) fn following(&self) -> bool {
         self.viewport.scroll == 0
@@ -177,8 +187,7 @@ impl UiState {
     pub(crate) fn scroll_by(&mut self, delta: i32) {
         // 内容跟着走了，屏幕坐标上的选区就失效了
         self.clear_selection();
-        let next = i32::from(self.viewport.scroll).saturating_add(delta);
-        self.viewport.scroll = next.clamp(0, i32::from(u16::MAX)) as u16;
+        self.viewport.scroll = clamp_u16(i32::from(self.viewport.scroll).saturating_add(delta));
         self.dirty = true;
         // 已经滑到最顶上还要继续往上 → 该回补更早的历史了（`max_scroll` 由渲染期下发）
         if delta > 0 && self.viewport.scroll >= self.viewport.max_scroll {
@@ -221,8 +230,8 @@ impl UiState {
     /// 一格 **2 条**（消息区是 3 行）：清单条目短、但一条就是一个会话，一格 1 条在大列表里太磨人，
     /// 3 条又容易错过想找的那条。
     pub(crate) fn scroll_sessions(&mut self, delta: i32) {
-        let next = i32::from(self.viewport.sessions_scroll).saturating_add(delta);
-        self.viewport.sessions_scroll = next.clamp(0, i32::from(u16::MAX)) as u16;
+        self.viewport.sessions_scroll =
+            clamp_u16(i32::from(self.viewport.sessions_scroll).saturating_add(delta));
         self.dirty = true;
     }
 
@@ -478,6 +487,14 @@ impl UiState {
     }
 }
 
+/// `i32` 滚动量 → `u16` 的**饱和**夹取（滚动 / 侧边栏清单共用）
+///
+/// 直接 `as u16` 在超出上界时会绕回 0（表现：往上冲过头后突然回到底部）——
+/// 这里把两处换算收成一份，将来提高上限也不会静默饱和成别的值。
+fn clamp_u16(v: i32) -> u16 {
+    u16::try_from(v.clamp(0, i32::from(u16::MAX))).unwrap_or(u16::MAX)
+}
+
 /// 按**显示列**（从 0 起，两端都含）裁一段文本：中文占 2 列，宽字符不会被劈开
 ///
 /// 选区是格子坐标，字符串是字符序列 —— 两者之间必须有一次「按宽度走」的换算。
@@ -502,5 +519,20 @@ fn strip_block_bar(line: &str) -> &str {
     match line.strip_prefix('▌') {
         Some(rest) => rest.trim_start_matches(' '),
         None => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_u16;
+
+    /// 滚动量换算的边界：负值不能绕成 65535，超上界不能绕回 0
+    #[test]
+    fn clamp_u16_saturates_on_both_ends() {
+        assert_eq!(clamp_u16(-1), 0);
+        assert_eq!(clamp_u16(0), 0);
+        assert_eq!(clamp_u16(7), 7);
+        assert_eq!(clamp_u16(70_000), u16::MAX);
+        assert_eq!(clamp_u16(i32::MAX), u16::MAX);
     }
 }

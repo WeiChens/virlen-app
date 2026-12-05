@@ -271,6 +271,8 @@ pub(crate) enum Action {
     SetSetting { key: String, value: Value },
     /// 切换配色主题（`theme::set_theme`：进程级开关，不落库；成功由 `app` 回显并重推主题表）
     SetTheme(String),
+    /// 删除当前会话（`/delete` 两段式确认后的那一步；落库在 `app`，删完回首页）
+    DeleteSession,
     /// 取消当前回合（`AgentEngine::cancel`）
     Cancel,
     /// 退出
@@ -356,6 +358,8 @@ pub(crate) struct UiState {
     turn_started_ms: Option<i64>,
     frame: u64,
     dirty: bool,
+    /// 待写进终端标题的文本（PJ：状态机不碰终端，TUI 线程取走写 OSC 0）
+    pending_title: Option<String>,
     pub should_quit: bool,
     pub status: Status,
 }
@@ -382,6 +386,7 @@ impl UiState {
             turn_started_ms: None,
             frame: 0,
             dirty: true,
+            pending_title: None,
             should_quit: false,
             status: Status::default(),
         }
@@ -417,6 +422,25 @@ impl UiState {
     }
     pub(crate) fn frame(&self) -> u64 {
         self.frame
+    }
+
+    // ==================== 窗口标题（PJ） ====================
+
+    /// 取走「要写进窗口标题」的文本（TUI 线程用 `term::set_title` 写出）
+    pub(crate) fn take_title(&mut self) -> Option<String> {
+        self.pending_title.take()
+    }
+
+    /// 标题底座：`virlen · <会话标题>`（启动 / 切会话时用）
+    pub(crate) fn base_title(&self) -> String {
+        let t = self.status.title.trim();
+        let name = if t.is_empty() { "新会话" } else { t };
+        format!("virlen · {}", preview(name, 40))
+    }
+
+    /// 置「要改窗口标题」（下一次 TUI 线程取走即写）
+    pub(crate) fn show_title(&mut self, title: impl Into<String>) {
+        self.pending_title = Some(title.into());
     }
     pub(crate) fn tool_tail(&self) -> &str {
         &self.transcript.tool_tail

@@ -265,6 +265,8 @@ impl UiState {
         self.push(OutLine::new(LineKind::User, text.clone()));
         self.running = true;
         self.turn_started_ms = Some(virlen_core::telemetry::now_ms());
+        // 注意力提示（PJ）：切到别的窗口时也能看出“正在跑”
+        self.show_title("virlen · 思考中");
         self.transcript.tool_tail.clear();
         self.scroll_to_bottom();
         Action::Submit(text)

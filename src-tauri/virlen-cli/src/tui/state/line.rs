@@ -71,6 +71,11 @@ pub(crate) struct OutLine {
     pub truncated: bool,
     /// 默认 `true`：折叠。展开态只活在内存里（切会话即恢复默认）
     pub collapsed: bool,
+    /// 用户主动加载的历史（上滑回补 / 切会话的历史窗口）：`trim()` 不裁它
+    ///
+    /// 由 `history::history_lines` 一处置位（它产出的每一行都是「用户要看的历史」），
+    /// 本进程新增的行一律 `false`。contract-v5，见 `docs/cli-tui-tech-plan.md` §4.5。
+    pub pinned: bool,
 }
 
 /// `body` 的字符数上限（64 KiB）
@@ -89,6 +94,7 @@ impl OutLine {
             blocks: Vec::new(),
             truncated: false,
             collapsed: true,
+            pinned: false,
         }
     }
 
@@ -106,6 +112,7 @@ impl OutLine {
             blocks: Vec::new(),
             truncated: false,
             collapsed: true,
+            pinned: false,
         }
     }
 

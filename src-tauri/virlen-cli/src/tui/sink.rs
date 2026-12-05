@@ -15,6 +15,9 @@ use virlen_core::agent::types::AgentEvent;
 
 use super::term;
 
+/// 事件名的分类表（T4b）：`HANDLED` / `IGNORED` / `FALLBACK` —— 未登记的事件会记日志
+pub(crate) mod map;
+
 // ==================== 事件出口（结构化，不做文本渲染） ====================
 
 /// TUI 的事件出口：把引擎事件结构化送进 UI 线程（渲染交给 `view`）。
@@ -43,6 +46,11 @@ impl UiEventSink {
 impl EventSink for UiEventSink {
     fn emit_agent_event(&self, _session_id: &str, event: &AgentEvent) {
         let data = event.data.as_ref();
+        // T4b：没登记的事件类型先留痕再丢（“新事件静默消失”是这条债的原始症状）
+        if map::classify(&event.type_) == map::Class::Unknown {
+            map::note_unknown(&event.type_);
+            return;
+        }
         match event.type_.as_str() {
             // 正文增量：**只认** `assistant_message_updated.patch.contentDelta`（下面那个分支）。
             // `stream_event` 里带着同一份 delta —— 两者都取会出现双份正文；而

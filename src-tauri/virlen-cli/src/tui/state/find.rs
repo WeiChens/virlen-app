@@ -10,7 +10,7 @@
 //! 3. **只读滚动模型**：跳转只改 `scroll`（距底部行数），不改 `scroll`/`max_scroll` 的语义
 //!    （技术侧 T6 会改滚动，本模块刻意不碰那套口径）。
 
-use super::line::LineKind;
+use super::line::{LineKind, OutLine};
 use super::UiState;
 
 /// 搜索态（`active` = 搜索行为打开，键盘归它；`query` 为空时也给 `(0/0)` 提示，不弹错误）
@@ -25,6 +25,29 @@ pub(crate) struct FindState {
 }
 
 impl FindState {
+    /// 按内容重算命中表（查询词变了 / 内容变了都走这里）
+    ///
+    /// 放在 `FindState` 而不是 `UiState`：内容组（`transcript.rs`）写行之后要立即重算，
+    /// 而那一层拿不到整个状态机 —— 这里只依赖 `lines` 一段，两侧共用同一份实现。
+    pub(crate) fn refresh(&mut self, lines: &[OutLine]) {
+        self.hits.clear();
+        let q = self.query.to_lowercase();
+        if q.is_empty() {
+            self.index = 0;
+            return;
+        }
+        for (idx, line) in lines.iter().enumerate() {
+            if line_matches(line, &q) {
+                self.hits.push(idx);
+            }
+        }
+        if self.hits.is_empty() {
+            self.index = 0;
+        } else if self.index >= self.hits.len() {
+            self.index = self.hits.len() - 1;
+        }
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.active
     }
@@ -118,22 +141,7 @@ impl UiState {
 
     /// 按内容重算命中表（查询词变了 / 内容变了都走这里）
     pub(crate) fn find_refresh(&mut self) {
-        self.transcript.find.hits.clear();
-        let q = self.transcript.find.query.to_lowercase();
-        if q.is_empty() {
-            self.transcript.find.index = 0;
-            return;
-        }
-        for (idx, line) in self.transcript.lines.iter().enumerate() {
-            if line_matches(line, &q) {
-                self.transcript.find.hits.push(idx);
-            }
-        }
-        if self.transcript.find.hits.is_empty() {
-            self.transcript.find.index = 0;
-        } else if self.transcript.find.index >= self.transcript.find.hits.len() {
-            self.transcript.find.index = self.transcript.find.hits.len() - 1;
-        }
+        self.transcript.refresh_find();
     }
 
     // ==================== 跳转 ====================

@@ -11,6 +11,36 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use unicode_width::UnicodeWidthStr;
 
+/// 把一帧渲染成「逐行文本」（`--tui-selftest` 与 `view::testkit` 共用一份实现）
+///
+/// 为什么放在非测试代码里：testkit 是 `#![cfg(test)]`，而 runtime 的 selftest 用不了它。
+/// 无终端环境只靠 `TestBackend` —— 失败时返回空表（调用方据空表报错），不 panic。
+pub(crate) fn frame_text(st: &mut crate::tui::state::UiState, w: u16, h: u16) -> Vec<String> {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let mut t = match Terminal::new(TestBackend::new(w, h)) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    if t.draw(|f| super::render(f, st)).is_err() {
+        return Vec::new();
+    }
+    let buf = t.backend().buffer();
+    let mut rows = Vec::with_capacity(usize::from(buf.area.height));
+    for y in 0..buf.area.height {
+        let mut line = String::new();
+        let mut x = 0u16;
+        while x < buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            line.push_str(sym);
+            // 宽字符后面的填充格要跳过：逐格取 `symbol()` 会得到「你 好」
+            x += UnicodeWidthStr::width(sym).max(1) as u16;
+        }
+        rows.push(line);
+    }
+    rows
+}
+
 /// 用空格 + 样式填满一行
 pub(crate) fn fill_row(buf: &mut Buffer, x: u16, y: u16, w: u16, style: Style) {
     if y >= buf.area.bottom() {

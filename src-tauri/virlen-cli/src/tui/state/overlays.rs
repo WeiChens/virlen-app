@@ -9,6 +9,9 @@
 use super::*;
 use std::collections::VecDeque;
 
+/// `/delete` 的待确认窗口（毫秒）—— 与 Esc 双击同一个手感：5s 内不确认就当没说过
+const DELETE_ARM_MS: i64 = 5000;
+
 /// 会话的推理强度（口语里的「模型强度」）—— 输入块元信息行显示 + 点击切换
 ///
 /// 三层值，优先级从高到低：会话覆盖（`session.params.reasoningEffort`，用户选的）
@@ -358,6 +361,12 @@ pub(crate) struct OverlayState {
     pub(crate) theme_current: String,
     /// `F1` 帮助浮层是否打开（只读模态：Esc / F1 / Enter 关，其余键吞掉）
     pub(crate) help: bool,
+    /// `/bell on|off`：回合结束 / 需要授权时是否响铃（进程级开关，**不落库**；跨进程默认开）
+    pub(crate) notice_bell: bool,
+    /// 待响的声数（状态机置位 → TUI 线程 `term::bell`；与 `pending_clip` 同一形态）
+    pub(crate) pending_bell: u8,
+    /// `/delete` 的「已上膛」时刻（产品 PK）：5s 内再输一次 `/delete` 才真删
+    pub(crate) delete_armed_ms: Option<i64>,
 }
 
 impl OverlayState {
@@ -374,6 +383,9 @@ impl OverlayState {
             theme_names: Vec::new(),
             theme_current: String::new(),
             help: false,
+            notice_bell: true,
+            pending_bell: 0,
+            delete_armed_ms: None,
         }
     }
 }
@@ -384,6 +396,51 @@ impl UiState {
     /// `F1` 帮助浮层是否打开（`view/help.rs` 只读它）
     pub(crate) fn help_open(&self) -> bool {
         self.overlays.help
+    }
+
+    // ==================== 注意力提示（PJ） ====================
+
+    /// 提示音是否开着（`/bell` 读它回显）
+    pub(crate) fn bell_enabled(&self) -> bool {
+        self.overlays.notice_bell
+    }
+
+    /// 开 / 关提示音（`/bell on|off`；不落库，跨进程默认开）
+    pub(crate) fn set_bell(&mut self, on: bool) {
+        self.overlays.notice_bell = on;
+    }
+
+    /// 取走待响的声数（TUI 线程写 `\x07`；状态机不碰 IO）
+    pub(crate) fn take_bell(&mut self) -> Option<u8> {
+        let n = self.overlays.pending_bell;
+        self.overlays.pending_bell = 0;
+        (n > 0).then_some(n)
+    }
+
+    /// 置「要响铃」：`notice_bell` 关着时什么也不做；取**较大**的那次（授权优先于收尾）
+    pub(crate) fn ring(&mut self, n: u8) {
+        if self.overlays.notice_bell {
+            self.overlays.pending_bell = self.overlays.pending_bell.max(n);
+        }
+    }
+
+    // ==================== 删除确认（PK） ====================
+
+    /// `/delete` 是否已在待确认窗口内（5s，与 Esc 双击同一个手感）
+    pub(crate) fn delete_armed(&self) -> bool {
+        self.overlays
+            .delete_armed_ms
+            .is_some_and(|t| virlen_core::telemetry::now_ms() - t <= DELETE_ARM_MS)
+    }
+
+    /// 上膛（第一次 `/delete`）：只置位，不写库
+    pub(crate) fn arm_delete(&mut self) {
+        self.overlays.delete_armed_ms = Some(virlen_core::telemetry::now_ms());
+    }
+
+    /// 解除上膛（确认 / 取消 / 过期）
+    pub(crate) fn clear_delete_arm(&mut self) {
+        self.overlays.delete_armed_ms = None;
     }
 
     /// 当前本地选择面板（无则 `None`）

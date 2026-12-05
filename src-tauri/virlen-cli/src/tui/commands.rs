@@ -6,6 +6,9 @@
 
 use virlen_core::agent::compress::CompressMode;
 
+/// `/export` 的格式（定义在 `session_rt::manage`，这里转出：`Slash` 的参数类型要用它）
+pub(crate) use crate::session_rt::ExportFormat;
+
 /// 已识别的斜杠命令
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Slash {
@@ -42,6 +45,14 @@ pub(crate) enum Slash {
     Retry,
     /// 把上一条用户消息取回输入框（`/edit`，产品 PH；`Ctrl+E` 同义）
     Edit,
+    /// 提示音开关（`/bell on|off`，产品 PJ；不落库，跨进程默认开）
+    Bell(BellArg),
+    /// 会话改名（`/rename <新标题>`，产品 PK；写库，桌面端同步可见）
+    Rename(String),
+    /// 导出当前会话（`/export [md|json] [路径]`，产品 PK）
+    Export(ExportArg),
+    /// 删除当前会话（`/delete`；两段式确认，真正的删除在 `app` 侧）
+    Delete(DeleteArg),
     /// 未识别的命令：**不能**当普通消息发给模型（用户以为自己敲的是命令）
     Unknown(String),
 }
@@ -69,9 +80,8 @@ impl Slash {
             // 纯文本：两种模式的内容必须一致
             Self::Help | Self::Status | Self::Usage(_) | Self::Unknown(_) => SlashRoute::Report,
             // 界面自己的事（不需要异步侧配合）
-            Self::Thinking(_) | Self::Find(_) | Self::Copy(_) | Self::Queue | Self::Retry | Self::Edit => {
-                SlashRoute::Ui
-            }
+            Self::Thinking(_) | Self::Find(_) | Self::Copy(_) | Self::Queue | Self::Retry | Self::Edit
+            | Self::Bell(_) | Self::Delete(_) => SlashRoute::Ui,
             // 子变体先于「通体」分枝：`/compress` 不带参数 = 开面板，`/effort` 不带参数 = 同
             Self::Compress(CompressArg::Ask) => SlashRoute::Ui,
             Self::Effort(EffortArg::List) => SlashRoute::Ui,
@@ -79,7 +89,8 @@ impl Slash {
             Self::Theme(ThemeArg::List) => SlashRoute::Ui,
             // 其余：跑引擎 / 改会话 / 读库拿候选
             Self::Compress(_) | Self::Effort(_) | Self::Model(_) | Self::Sessions(_)
-            | Self::Settings(_) | Self::New | Self::Exit | Self::Theme(_) => SlashRoute::Act,
+            | Self::Settings(_) | Self::New | Self::Exit | Self::Theme(_) | Self::Rename(_)
+            | Self::Export(_) => SlashRoute::Act,
         }
     }
 
@@ -103,6 +114,10 @@ impl Slash {
             Self::Queue => "queue",
             Self::Retry => "retry",
             Self::Edit => "edit",
+            Self::Bell(_) => "bell",
+            Self::Rename(_) => "rename",
+            Self::Export(_) => "export",
+            Self::Delete(_) => "delete",
             Self::Unknown(_) => "?",
         }
     }
@@ -135,6 +150,35 @@ pub(crate) enum ThinkArg {
     Show,
     /// `off`：整屏不画思考行（内容仍留着，切回即显）
     Hide,
+}
+
+/// `/bell` 的参数（产品 PJ）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BellArg {
+    /// 不带参数：只回显当前状态（不猜用户想开还是想关）
+    Show,
+    On,
+    Off,
+}
+
+/// `/export` 的参数（产品 PK）
+///
+/// 格式与路径都可省：`/export` = markdown + 默认文件名，`/export json` = 换格式，
+/// `/export md out/记录.md` = 指定路径；只给一个不是格式名的词就把它当路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExportArg {
+    Default,
+    Format(ExportFormat),
+    Path { format: ExportFormat, path: String },
+}
+
+/// `/delete` 的参数（产品 PK）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeleteArg {
+    /// 不带参数：先提示风险并「上膛」（5s 内再输一次即真删）
+    Ask,
+    /// `confirm`：直接删（用户把确认串完整输了一遍）
+    Confirm,
 }
 
 /// `/sessions` 的参数
@@ -231,6 +275,11 @@ pub(crate) struct Completion {
 /// 歧义宽度字符会让整行右移 1 列）。
 pub(crate) const COMPLETIONS: &[Completion] = &[
     Completion {
+        name: "bell",
+        aliases: &[],
+        desc: "提示音开关（回合结束 / 需要授权时）",
+    },
+    Completion {
         name: "compress",
         aliases: &["compact"],
         desc: "压缩上下文（ai 摘要 / raw 正文压缩）",
@@ -241,6 +290,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         desc: "复制：最后回复 / 会话id / 全文",
     },
     Completion {
+        name: "delete",
+        aliases: &["rm"],
+        desc: "删除当前会话（两段式确认）",
+    },
+    Completion {
         name: "edit",
         aliases: &[],
         desc: "把上一条消息取回输入框（Ctrl+E）",
@@ -249,6 +303,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         name: "exit",
         aliases: &["quit", "q"],
         desc: "退出会话",
+    },
+    Completion {
+        name: "export",
+        aliases: &["save"],
+        desc: "导出当前会话（md / json）",
     },
     Completion {
         name: "help",
@@ -279,6 +338,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         name: "queue",
         aliases: &["queued"],
         desc: "查看 / 取消排队中的输入",
+    },
+    Completion {
+        name: "rename",
+        aliases: &["title"],
+        desc: "重命名当前会话",
     },
     Completion {
         name: "retry",
@@ -513,6 +577,17 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
         // 消息级操作（产品 PH）：重发上一条 / 取回上一条改完再发
         "retry" | "again" => Slash::Retry,
         "edit" => Slash::Edit,
+        // 提示音开关（产品 PJ）：回合结束 / 需要授权时要不要响
+        "bell" => Slash::Bell(parse_bell_arg(arg)),
+        // 会话管理（产品 PK）：改名 / 导出 / 删除（标题与路径允许带空格）
+        "rename" | "title" => Slash::Rename(
+            rest.split_whitespace().skip(1).collect::<Vec<_>>().join(" "),
+        ),
+        "export" | "save" => {
+            let words: Vec<&str> = rest.split_whitespace().skip(1).collect();
+            Slash::Export(parse_export_arg(&words))
+        }
+        "delete" | "rm" => Slash::Delete(parse_delete_arg(arg)),
         other => Slash::Unknown(other.to_string()),
     })
 }
@@ -557,6 +632,50 @@ fn parse_think_arg(arg: &str) -> Option<ThinkArg> {
         "on" | "true" | "1" | "show" => Some(ThinkArg::Show),
         "off" | "false" | "0" | "hide" => Some(ThinkArg::Hide),
         _ => None,
+    }
+}
+
+/// 解析 `/bell` 的第二个词：空 = 只回显；`on|off` = 开 / 关
+///
+/// 认不出的词**不猜**：带错参数就当「只回显」会把「我想关掉」变成「没关掉」，
+/// 用户下次还得再试一次（回显里会写清当前状态）。
+fn parse_bell_arg(arg: &str) -> BellArg {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => BellArg::On,
+        "off" | "false" | "0" => BellArg::Off,
+        _ => BellArg::Show,
+    }
+}
+
+/// 解析 `/export` 的参数（词表：命令名已由调用方剥掉）
+///
+/// 第一个词是已知格式名才算格式；否则整串当**路径**（用户可能直接 `/export 我的对话.md`）。
+fn parse_export_arg(words: &[&str]) -> ExportArg {
+    let Some(first) = words.first().copied() else {
+        return ExportArg::Default;
+    };
+    match ExportFormat::parse(first) {
+        Some(format) => {
+            let path = words[1..].join(" ");
+            if path.trim().is_empty() {
+                ExportArg::Format(format)
+            } else {
+                ExportArg::Path { format, path }
+            }
+        }
+        None => ExportArg::Path {
+            format: ExportFormat::Markdown,
+            path: words.join(" "),
+        },
+    }
+}
+
+/// 解析 `/delete` 的第二个词：只有 `confirm` 算确认（其余一律当「上膛」请求）
+fn parse_delete_arg(arg: &str) -> DeleteArg {
+    if arg.trim().eq_ignore_ascii_case("confirm") {
+        DeleteArg::Confirm
+    } else {
+        DeleteArg::Ask
     }
 }
 
@@ -795,6 +914,10 @@ pub(crate) fn help_text() -> String {
   /retry           重发上一条用户消息（不清空现有对话）
   /edit            把上一条用户消息取回输入框（同 Ctrl+E；旧消息保留并标「已编辑」）
   /queue           查看 / 取消回合中排队的那几句（也可点 footer 的「队列 N」）
+  /bell on|off     提示音开关（回合结束 / 需要授权时）；不带参数只回显当前状态
+  /rename <标题>   重命名当前会话（写库；桌面端同步可见）
+  /export [md|json] [路径]  导出当前会话（默认 markdown，文件名带会话 id 与时间）
+  /delete          删除当前会话（两段式：先提示，再输 /delete confirm 才真删）
   /settings [键 值]  查看 / 修改与桌面端共享的配置（不带参数在 TUI 里弹出设置面板）
   /theme [名称]    配色主题：不带参数（或 `/theme list`）弹出主题面板（内置 dark / light / mono + 外置 palette）
   /exit            退出（同 Ctrl+C / Ctrl+D）
@@ -1168,16 +1291,20 @@ mod tests {
         assert_eq!(
             names(&complete("")),
             vec![
+                "bell",
                 "compress",
                 "copy",
+                "delete",
                 "edit",
                 "exit",
+                "export",
                 "help",
                 "effort",
                 "find",
                 "model",
                 "new",
                 "queue",
+                "rename",
                 "retry",
                 "sessions",
                 "settings",
@@ -1337,6 +1464,10 @@ mod tests {
             Slash::Queue,
             Slash::Retry,
             Slash::Edit,
+            Slash::Bell(BellArg::Show),
+            Slash::Rename("新标题".into()),
+            Slash::Export(ExportArg::Default),
+            Slash::Delete(DeleteArg::Ask),
             Slash::Theme(ThemeArg::List),
             Slash::Theme(ThemeArg::Set("light".into())),
             Slash::Unknown("nope".into()),
@@ -1360,6 +1491,8 @@ mod tests {
             Slash::Retry,
             Slash::Edit,
             Slash::Theme(ThemeArg::List),
+            Slash::Bell(BellArg::On),
+            Slash::Delete(DeleteArg::Confirm),
         ] {
             assert_eq!(r(&c), SlashRoute::Ui, "{c:?} 应该由界面自己处理");
         }
@@ -1374,9 +1507,50 @@ mod tests {
             Slash::New,
             Slash::Exit,
             Slash::Theme(ThemeArg::Set("light".into())),
+            Slash::Rename("新标题".into()),
+            Slash::Export(ExportArg::Format(ExportFormat::Json)),
         ] {
             assert_eq!(r(&c), SlashRoute::Act, "{c:?} 要交给异步侧");
         }
+    }
+
+    /// 会话管理（产品 PK）与提示音（产品 PJ）的命令行形态
+    #[test]
+    fn parses_session_management_and_bell() {
+        assert_eq!(parse_slash("/bell"), Some(Slash::Bell(BellArg::Show)));
+        assert_eq!(parse_slash("/bell off"), Some(Slash::Bell(BellArg::Off)));
+        assert_eq!(parse_slash("/bell ON"), Some(Slash::Bell(BellArg::On)));
+        // 标题允许带空格（整串都是标题）
+        assert_eq!(
+            parse_slash("/rename 重构 TUI 布局"),
+            Some(Slash::Rename("重构 TUI 布局".into()))
+        );
+        assert_eq!(parse_slash("/rename"), Some(Slash::Rename(String::new())));
+        assert_eq!(parse_slash("/export"), Some(Slash::Export(ExportArg::Default)));
+        assert_eq!(
+            parse_slash("/export json"),
+            Some(Slash::Export(ExportArg::Format(ExportFormat::Json)))
+        );
+        assert_eq!(
+            parse_slash("/export md out/a.md"),
+            Some(Slash::Export(ExportArg::Path {
+                format: ExportFormat::Markdown,
+                path: "out/a.md".into()
+            }))
+        );
+        // 不是格式名 → 整串当路径（用户直接写文件名是常见写法）
+        assert_eq!(
+            parse_slash("/export 我的对话.md"),
+            Some(Slash::Export(ExportArg::Path {
+                format: ExportFormat::Markdown,
+                path: "我的对话.md".into()
+            }))
+        );
+        assert_eq!(parse_slash("/delete"), Some(Slash::Delete(DeleteArg::Ask)));
+        assert_eq!(
+            parse_slash("/delete confirm"),
+            Some(Slash::Delete(DeleteArg::Confirm))
+        );
     }
 
     /// `/theme`：不带参数 = 面板；带参数 = 主题名（合法性由 `theme.rs` 判，这里不猜）

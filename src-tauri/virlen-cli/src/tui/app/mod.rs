@@ -259,6 +259,8 @@ fn tui_loop(
     // resize 后必须**强制重绘一次**：`Terminal::resize` 会清空视口区域（`clear_viewport`），
     // 不在去抖结束时重绘就会在底部留下一块空白。
     let mut need_redraw = true;
+    // 性能诊断（T7）：每 60 帧记一行到临时目录的日志（`VIRLEN_CLI_TUI_STATS=1`）
+    let stats = std::env::var_os("VIRLEN_CLI_TUI_STATS").is_some();
 
     let exit = loop {
         // ① 引擎 / 宿主事件（非阻塞全取）
@@ -294,6 +296,13 @@ fn tui_loop(
         if let Some(text) = st.take_clipboard() {
             term::osc52_copy(&text);
         }
+        // 注意力提示（PJ）：状态机只置位，真正写终端在这里（与剪贴板同一条约定）
+        if let Some(title) = st.take_title() {
+            term::set_title(&title);
+        }
+        if let Some(n) = st.take_bell() {
+            term::bell(n);
+        }
         if let Some(a) = st.take_next_queued() {
             let _ = act_tx.send(a);
         }
@@ -302,6 +311,16 @@ fn tui_loop(
             let _ = act_tx.send(a);
         }
         st.tick();
+        if stats && st.frame() > 0 && st.frame().is_multiple_of(60) {
+            term::log(&format!(
+                "frame={} rows_builds={} scroll={} max_scroll={} view_rows={}",
+                st.frame(),
+                st.rows_builds(),
+                st.scroll(),
+                st.max_scroll(),
+                st.view_rows()
+            ));
+        }
         if st.should_quit {
             break TuiExit::Quit;
         }
@@ -490,6 +509,11 @@ impl Chat {
             }
             Action::SetSetting { key, value } => {
                 self.set_setting_from_panel(&key, value).await;
+                Flow::Continue
+            }
+            // `/delete` 两段式确认后的真删（产品 PK）
+            Action::DeleteSession => {
+                self.delete_current_session().await;
                 Flow::Continue
             }
         }

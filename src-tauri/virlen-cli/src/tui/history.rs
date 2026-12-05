@@ -38,6 +38,10 @@ pub(crate) fn history_lines(messages: &[Message]) -> Vec<OutLine> {
     for m in messages {
         push_message_lines(&mut out, m);
     }
+    // 用户主动加载的历史一律钉住（contract-v5）：下一次 `push` 的裁剪不能把刚读出来的内容丢掉
+    for l in &mut out {
+        l.pinned = true;
+    }
     out
 }
 

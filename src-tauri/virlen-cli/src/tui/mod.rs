@@ -40,6 +40,8 @@ pub(crate) mod plain;
 pub(crate) mod prompt_history;
 /// `Report` 类命令的文本（两种模式共用一份，见技术方案 contract-v3）
 pub(crate) mod report;
+/// `--tui-selftest`：无 TTY 的帧断言（技术方案 contract-v6）
+pub(crate) mod selftest;
 pub(crate) mod sink;
 pub(crate) mod state;
 pub(crate) mod term;
@@ -83,6 +85,8 @@ pub(crate) struct ChatOptions {
     pub no_mcp: bool,
     /// 强制顺序输出模式（不打终端界面的主意）
     pub no_tui: bool,
+    /// `--tui-selftest <script.json>`：无 TTY 跑一份帧断言脚本（不进 TUI、不装配运行时）
+    pub selftest: Option<String>,
 }
 
 /// 解析结果
@@ -111,10 +115,12 @@ virlen-cli chat —— 交互式会话（与桌面端共用同一份配置与会
   --no-tools            不启用工具（纯问答；与 `run --no-tools` 同义）
   --no-mcp              不启用 MCP 工具（与 `run --no-mcp` 同义）
   --no-tui              强制「顺序输出模式」（纯文本 + 行输入；管道 / CI / 排障时用）
+  --tui-selftest <脚本>  无 TTY 跑帧断言脚本（格式见 docs/cli-tui-tech-plan.md §4.6；
+                        每一帧会 dump 到临时目录，失败时按输出里的路径去翻）
   -h, --help            显示本帮助
 
 界面内的命令:
-  /help  /status  /new  /sessions  /model  /effort  /compress  /usage  /copy  /settings  /theme  /queue  /retry  /edit  /exit（见 `chat` 内的 /help）
+  /help  /status  /new  /sessions  /model  /effort  /compress  /usage  /copy  /settings  /theme  /queue  /retry  /edit  /rename  /export  /delete  /bell  /exit（见 `chat` 内的 /help）
   /sessions 不带参数会弹出「最近使用的会话」面板（↑↓ 选 · Enter 切换 · Esc 取消）；
             /sessions <会话id> 直接切（id 可从清单或 `list-session` 复制）。切会话会把消息区
             整块换成新会话的历史预览，工作目录 / 安全策略 / 工具也跟着重算。
@@ -172,7 +178,7 @@ pub(crate) fn parse(args: Vec<&str>) -> Result<ChatCmd, String> {
             "--no-tui" => opts.no_tui = true,
             "--no-tools" => opts.no_tools = true,
             "--no-mcp" => opts.no_mcp = true,
-            "--session" | "--workspace" | "--provider" | "--model" => {
+            "--session" | "--workspace" | "--provider" | "--model" | "--tui-selftest" => {
                 let value = it
                     .next()
                     .ok_or_else(|| format!("选项 {} 缺少取值", arg))?
@@ -185,6 +191,7 @@ pub(crate) fn parse(args: Vec<&str>) -> Result<ChatCmd, String> {
                     "--workspace" => opts.workspace = Some(value),
                     "--provider" => opts.provider_id = Some(value),
                     "--model" => opts.model_id = Some(value),
+                    "--tui-selftest" => opts.selftest = Some(value),
                     _ => unreachable!("选项已在 match 中穷举"),
                 }
             }
@@ -256,6 +263,11 @@ pub(crate) async fn run_with(
         }
         ChatCmd::Chat(o) => o,
     };
+
+    // 无 TTY 的自动化验收（contract-v6）：不装配运行时（不需要库 / Provider / 引擎）
+    if let Some(path) = opts.selftest.clone() {
+        return selftest::run(std::path::Path::new(&path), out, err);
+    }
 
     // 装配：与 `run` 同一条链（顺序敏感：先读会话记录的工作目录、再装配资源）
     let run_opts = RunOptions {

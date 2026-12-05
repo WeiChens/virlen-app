@@ -3,7 +3,9 @@
 //! 按键归一化成 `Key`。
 
 use super::*;
-use crate::tui::commands::{CompressArg, EffortArg, ModelArg, Slash, SlashRoute, ThinkArg};
+use crate::tui::commands::{
+    BellArg, CompressArg, DeleteArg, EffortArg, ModelArg, Slash, SlashRoute, ThinkArg,
+};
 use serde_json::json;
 
 /// 滚轮一格滚几行。
@@ -612,6 +614,7 @@ impl UiState {
         };
         self.push(OutLine::new(LineKind::Notice, line));
         self.close_interaction();
+        self.restore_attention_title();
         Some(Action::Reply {
             request_id,
             payload,
@@ -623,6 +626,7 @@ impl UiState {
         let request_id = self.overlays.interaction.as_ref()?.request_id.clone();
         self.push(OutLine::new(LineKind::Notice, "→ 已取消"));
         self.close_interaction();
+        self.restore_attention_title();
         Some(Action::Reply {
             request_id,
             payload: json!({ "__kind": "cancelled" }),
@@ -631,6 +635,23 @@ impl UiState {
 
     fn close_interaction(&mut self) {
         self.overlays.interaction = self.overlays.queue.pop_front();
+    }
+
+    /// 交互答完 / 取消后把窗口标题收回底座（PJ）
+    ///
+    /// 还有排队的交互就继续「等待」——否则标题会先报「已结束」再把下一个授权弹出来，
+    /// 用户会以为那声提示是上一件事的。
+    fn restore_attention_title(&mut self) {
+        if let Some(next) = self.overlays.interaction.as_ref() {
+            self.show_title(if next.is_confirm() {
+                "⚠ virlen · 等待授权"
+            } else {
+                "⚠ virlen · 等待回答"
+            });
+            return;
+        }
+        let base = self.base_title();
+        self.show_title(base);
     }
 
     /// 提交输入框：斜杠命令 / 普通提问（忙时排队）/ 退出
@@ -791,11 +812,53 @@ impl UiState {
                 self.edit_last();
                 None
             }
+            // `/bell on|off`（产品 PJ）：提示音开关（回显当前状态，不静默吞参数）
+            Slash::Bell(arg) => {
+                match arg {
+                    BellArg::On => {
+                        self.set_bell(true);
+                        self.push(OutLine::new(LineKind::Notice, "→ 提示音: 开"));
+                    }
+                    BellArg::Off => {
+                        self.set_bell(false);
+                        self.push(OutLine::new(LineKind::Notice, "→ 提示音: 关"));
+                    }
+                    BellArg::Show => {
+                        let state = if self.bell_enabled() { "开" } else { "关" };
+                        self.push(OutLine::new(
+                            LineKind::Notice,
+                            format!("提示音: {}（/bell on|off）", state),
+                        ));
+                    }
+                }
+                None
+            }
             // `/theme` 不带参数：主题面板（带参数的已在 `app` 侧真正换主题）
             Slash::Theme(_) => {
                 self.open_theme_picker();
                 None
             }
+            // `/delete`（产品 PK）：两段式确认 —— 第一次只提示，窗口期内再来一次才发动作
+            Slash::Delete(arg) => match arg {
+                DeleteArg::Confirm => {
+                    self.clear_delete_arm();
+                    Some(Action::DeleteSession)
+                }
+                DeleteArg::Ask => {
+                    if self.delete_armed() {
+                        self.clear_delete_arm();
+                        Some(Action::DeleteSession)
+                    } else {
+                        self.arm_delete();
+                        self.push(OutLine::new(
+                            LineKind::Notice,
+                            "⚠ 这会删除当前会话及其全部消息（不可恢复）。\
+                             5 秒内再输一次 /delete（或 /delete confirm）确认",
+                        ));
+                        None
+                    }
+                }
+            },
             // 防御：`route()` 说是 Ui、这里没列到的，交给异步侧（不静默吞）
             other => Some(Action::Slash(other)),
         }

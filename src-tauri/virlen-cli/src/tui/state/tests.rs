@@ -1,4 +1,6 @@
-use crate::tui::commands::{CompressArg, ModelArg, SessionArg, SettingsArg, Slash, UsageArg};
+use crate::tui::commands::{
+    CompressArg, ExportArg, ExportFormat, ModelArg, SessionArg, SettingsArg, Slash, UsageArg,
+};
 use serde_json::json;
 use virlen_core::agent::compress::CompressMode;
 
@@ -1356,6 +1358,112 @@ fn trimming_the_transcript_keeps_indices_consistent() {
     });
     let kinds: Vec<LineKind> = st.transcript().iter().map(|l| l.kind).collect();
     assert!(kinds.contains(&LineKind::ToolOk), "工具行应被翻成成功");
+}
+
+/// 上滑加载的历史被钉住（T6）：它不会被下一次 `push` 的裁剪从头部丢掉
+#[test]
+fn pinned_history_survives_trim() {
+    let mut st = UiState::new();
+    for i in 0..TRANSCRIPT_MAX_LINES {
+        st.push(OutLine::new(LineKind::Notice, format!("old {i}")));
+    }
+    // 模拟上滑回补：一页历史（`history_lines` 会把这些行置 pinned）
+    let mut hist: Vec<OutLine> = (0..5)
+        .map(|i| OutLine::new(LineKind::User, format!("hist {i}")))
+        .collect();
+    for l in &mut hist {
+        l.pinned = true;
+    }
+    st.prepend_transcript(hist);
+
+    // 再来一段新内容 → 触发多次裁剪
+    for i in 0..10 {
+        st.push(OutLine::new(LineKind::Notice, format!("new {i}")));
+    }
+    assert_eq!(
+        st.transcript().len(),
+        TRANSCRIPT_MAX_LINES,
+        "裁剪后应回到上限（钉住的行也算在里面）"
+    );
+    assert!(
+        st.transcript().iter().any(|l| l.text == "hist 0"),
+        "刚加载的历史不能被裁掉"
+    );
+    assert!(st.transcript().iter().any(|l| l.text == "new 9"));
+}
+
+/// 全是钉住的行时不裁剪、不 panic（宁可不增长，也不能删用户要看的东西）
+#[test]
+fn all_pinned_transcript_stops_growing_without_panic() {
+    let mut st = UiState::new();
+    let mut hist: Vec<OutLine> = (0..TRANSCRIPT_MAX_LINES)
+        .map(|i| OutLine::new(LineKind::User, format!("h{i}")))
+        .collect();
+    for l in &mut hist {
+        l.pinned = true;
+    }
+    st.prepend_transcript(hist);
+    st.push(OutLine::new(LineKind::Notice, "多出来的一行".to_string()));
+    assert_eq!(st.transcript().len(), TRANSCRIPT_MAX_LINES + 1);
+    assert!(st.transcript().iter().any(|l| l.text == "h0"));
+}
+
+/// 钉住行存在时下标表跟着正确平移（不能因为跳过某些行就算错）
+#[test]
+fn index_maps_stay_correct_with_pinned_rows() {
+    let mut st = UiState::new();
+    // 先把一条助手消息放进去（它在裁剪中会被丢，之后重建）
+    st.apply(UiEvent::TextDelta {
+        message_id: "old".into(),
+        delta: "旧".into(),
+    });
+    for i in 0..(TRANSCRIPT_MAX_LINES - 1) {
+        st.push(OutLine::new(LineKind::Notice, format!("n{i}")));
+    }
+    // 钉住 3 行插到顶部（不能被裁）
+    let mut hist: Vec<OutLine> = (0..3)
+        .map(|i| OutLine::new(LineKind::User, format!("hist {i}")))
+        .collect();
+    for l in &mut hist {
+        l.pinned = true;
+    }
+    st.prepend_transcript(hist);
+    // 一条新的助手消息在裁剪后仍可原地追加
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "开头".into(),
+    });
+    for i in 0..10 {
+        st.apply(UiEvent::Notice(format!("tail{i}")));
+    }
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "结尾".into(),
+    });
+    assert!(
+        st.transcript()
+            .iter()
+            .any(|l| l.kind == LineKind::Assistant && l.text == "开头结尾"),
+        "按 id 记的位置应指向同一行（不能写到别的行）"
+    );
+    assert!(st.transcript().iter().any(|l| l.text == "hist 0"));
+}
+
+/// 内容一变，选区就失效（T6）：高亮不能指着旧文字
+#[test]
+fn content_change_invalidates_selection() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Notice("hello world".into()));
+    st.set_transcript_view(
+        ratatui::layout::Rect::new(0, 2, 40, 1),
+        vec!["hello world".to_string()],
+    );
+    st.begin_selection(1, 2);
+    st.extend_selection(5, 2);
+    assert!(st.selection().is_some(), "拖出非空选区");
+
+    st.apply(UiEvent::Notice("又一行".into()));
+    assert!(st.selection().is_none(), "内容变了，选区必须失效");
 }
 
 /// 裁剪后正文块的下标仍然指向自己（不能写到别人的行里）
@@ -2993,5 +3101,139 @@ fn plain_tools_have_no_diff_blocks() {
     });
     assert!(st.transcript()[1].blocks.is_empty());
     assert_eq!(st.transcript()[0].detail, "a.rs");
+}
+
+// ==================== 注意力提示（产品 PJ） ====================
+
+/// 回合结束 / 需要授权时置位铃声，`take_bell` 取走即清
+#[test]
+fn bell_fires_on_finish_and_interaction() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 1200,
+    });
+    assert_eq!(st.take_bell(), Some(1), "回合结束响一声");
+    assert_eq!(st.take_bell(), None, "取走一次就没了");
+
+    push_confirm(&mut st, "r1");
+    assert_eq!(st.take_bell(), Some(2), "授权比普通完成多一声");
+}
+
+/// `/bell off` 之后不再置位；`/bell` 不带参数只回显
+#[test]
+fn bell_can_be_turned_off() {
+    let mut st = UiState::new();
+    keys(&mut st, "/bell off");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(!st.bell_enabled());
+    st.apply(UiEvent::RunFinished {
+        ok: false,
+        error: None,
+        elapsed_ms: 10,
+    });
+    assert_eq!(st.take_bell(), None, "关掉之后不能再响");
+
+    keys(&mut st, "/bell");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(
+        st.transcript()
+            .iter()
+            .any(|l| l.text.contains("提示音: 关")),
+        "不带参数要回显当前状态"
+    );
+
+    keys(&mut st, "/bell on");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(st.bell_enabled());
+}
+
+/// 标题跟着状态走：会话底座 → 思考中 → 等待授权 → 底座 → 完成
+#[test]
+fn window_title_tracks_turn_and_interaction() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionChanged {
+        session_id: "s1".into(),
+        title: "重构".into(),
+        model: "m".into(),
+        workspace: "/w".into(),
+        messages: 0,
+    });
+    assert_eq!(st.take_title().as_deref(), Some("virlen · 重构"));
+
+    keys(&mut st, "hi");
+    assert_eq!(st.apply_key(Key::Enter), Some(Action::Submit("hi".into())));
+    assert_eq!(st.take_title().as_deref(), Some("virlen · 思考中"));
+
+    push_confirm(&mut st, "r1");
+    assert_eq!(st.take_title().as_deref(), Some("⚠ virlen · 等待授权"));
+    // 不动就回车 = 拒绝（fail-closed），答完标题回底座
+    assert!(st.apply_key(Key::Enter).is_some());
+    assert_eq!(st.take_title().as_deref(), Some("virlen · 重构"));
+
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 2500,
+    });
+    assert_eq!(st.take_title().as_deref(), Some("✔ virlen · 完成 (2.5s)"));
+}
+
+// ==================== 会话管理（产品 PK） ====================
+
+/// `/delete` 两段式：第一次只上膛（不产生动作），窗口内再来一次才发 `DeleteSession`
+#[test]
+fn delete_needs_two_steps() {
+    let mut st = UiState::new();
+    keys(&mut st, "/delete");
+    assert_eq!(st.apply_key(Key::Enter), None, "第一次只提示风险");
+    assert!(st.delete_armed());
+    assert!(
+        st.transcript()
+            .iter()
+            .any(|l| l.text.contains("不可恢复")),
+        "要说清楚后果"
+    );
+
+    keys(&mut st, "/delete");
+    assert_eq!(st.apply_key(Key::Enter), Some(Action::DeleteSession));
+    assert!(!st.delete_armed(), "确认后要清位（下一回合从零开始）");
+}
+
+/// `/delete confirm` 是一次性的确认串（不需要先上膛）
+#[test]
+fn delete_confirm_is_one_shot() {
+    let mut st = UiState::new();
+    keys(&mut st, "/delete confirm");
+    assert_eq!(st.apply_key(Key::Enter), Some(Action::DeleteSession));
+}
+
+/// 改名 / 导出交给异步侧（状态机不碰库与文件）
+#[test]
+fn rename_and_export_go_to_the_async_side() {
+    let mut st = UiState::new();
+    keys(&mut st, "/rename 新标题");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Slash(Slash::Rename("新标题".into())))
+    );
+    keys(&mut st, "/export json");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Slash(Slash::Export(ExportArg::Format(
+            ExportFormat::Json
+        ))))
+    );
+    keys(&mut st, "/bell off");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        None,
+        "提示音是本地开关，不走异步侧"
+    );
+    assert!(matches!(
+        st.transcript().last().map(|l| l.kind),
+        Some(LineKind::Notice)
+    ));
 }
 
