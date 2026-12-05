@@ -22,8 +22,12 @@ pub(crate) enum Slash {
     Compress(CompressArg),
     /// 查看 / 切换当前会话的模型（`/model [<id>]`）
     Model(ModelArg),
+    /// 推理强度（`/effort [<档位>]`）—— 与输入块元信息行里点「强度」同一份数据
+    Effort(EffortArg),
     /// 用量账本（`/usage [all]`）—— 只读 `usage_ledger`，与桌面端「用量统计」同一份
     Usage(UsageArg),
+    /// 设置（`/settings` 面板 / `/settings <键> <值>` 直写）—— 与桌面端同一份 `app_settings`
+    Settings(SettingsArg),
     /// 复制到剪贴板（`/copy [last|id|all]`，走 OSC52，不依赖任何剪贴板库）
     Copy(CopyArg),
     /// 未识别的命令：**不能**当普通消息发给模型（用户以为自己敲的是命令）
@@ -37,6 +41,17 @@ pub(crate) enum ModelArg {
     List,
     /// 指定模型 id → 切换（校验与落库在 `session_rt::switch_model`，这里只解析）
     Set(String),
+}
+
+/// `/effort` 的参数
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EffortArg {
+    /// 不带参数：TUI 弹强度面板；顺序输出模式打印当前值与可选档位
+    List,
+    /// 指定档位（必须是 Provider 声明的档位；校验在 `session_rt::set_effort`）
+    Set(String),
+    /// `default` / `auto`：清掉会话覆盖，跟随 Provider 默认
+    Default,
 }
 
 /// `/sessions` 的参数
@@ -57,6 +72,17 @@ pub(crate) enum UsageArg {
     All,
     /// 认不出的参数：不静默退回默认范围（用户以为自己看的是全部，实际只有一条会话）
     Invalid(String),
+}
+
+/// `/settings` 的参数
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingsArg {
+    /// 不带参数：TUI 弹设置面板；顺序输出模式打印清单
+    List,
+    /// `/settings <键> <值>`：直接写入（键与值都由 `session_rt::settings` 统一校验）
+    Set { key: String, value: String },
+    /// 只给了键：不能静默当成「列清单」（用户以为自己改了）
+    MissingValue(String),
 }
 
 /// `/copy` 复制的对象
@@ -131,6 +157,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         desc: "显示命令帮助",
     },
     Completion {
+        name: "effort",
+        aliases: &["reasoning", "think"],
+        desc: "查看 / 切换推理强度（模型思考档位）",
+    },
+    Completion {
         name: "model",
         aliases: &[],
         desc: "查看 / 切换当前会话的模型",
@@ -144,6 +175,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         name: "sessions",
         aliases: &["session", "resume"],
         desc: "切换到其他会话（最近使用）",
+    },
+    Completion {
+        name: "settings",
+        aliases: &["setting"],
+        desc: "查看 / 修改与桌面端共享的配置",
     },
     Completion {
         name: "status",
@@ -329,8 +365,12 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
         "compress" | "compact" => Slash::Compress(parse_compress_arg(arg)),
         // `/model`（TUI 弹面板 / 顺序模式列清单）/ `/model <id>`（切换）
         "model" => Slash::Model(parse_model_arg(arg)),
+        // 推理强度：`/effort`（面板）/ `/effort high`（直接设）/ `/effort default`（跟随 Provider）
+        "effort" | "reasoning" | "think" => Slash::Effort(parse_effort_arg(arg)),
         // 用量账本：`/usage`（本会话）/ `/usage all`（全部会话）
         "usage" | "cost" => Slash::Usage(parse_usage_arg(arg)),
+        // 设置：`/settings`（面板 / 清单）/ `/settings <键> <值>`（直写）
+        "settings" | "setting" => Slash::Settings(parse_settings_arg(arg, &words.collect::<Vec<_>>())),
         // 复制到剪贴板：`/copy`（最后回复）/ `/copy id` / `/copy all`
         "copy" | "cp" => Slash::Copy(parse_copy_arg(arg)),
         other => Slash::Unknown(other.to_string()),
@@ -371,6 +411,17 @@ fn parse_model_arg(arg: &str) -> ModelArg {
     }
 }
 
+/// 解析 `/effort` 的第二个词：空 = 面板；`default` / `auto` = 清掉覆盖；其余当成档位名
+///
+/// 档位名**不在这里校验**：合法档位是「当前 Provider 声明了哪些」，只有拿着运行时才知道。
+fn parse_effort_arg(arg: &str) -> EffortArg {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "" => EffortArg::List,
+        "default" | "auto" | "跟随" => EffortArg::Default,
+        other => EffortArg::Set(other.to_string()),
+    }
+}
+
 /// 解析 `/usage` 的第二个词：空 = 本会话；`all` = 全部会话
 ///
 /// 认不出的词**不静默退回默认范围**：「按本会话」与「全部会话」差得远，猜错会让用户拿错数。
@@ -393,6 +444,24 @@ fn parse_copy_arg(arg: &str) -> CopyArg {
     }
 }
 
+/// 解析 `/settings`：空 = 清单 / 面板；只给键 = 用法错误；键 + 值 = 直接写
+///
+/// 值允许带空格（合并回去）：`/settings sandboxMode on 写隔离` 里的 `on 写隔离` 是**面板上的显示名**，
+/// `session_rt::settings::SettingDef::parse` 也认它 —— 否则用户从面板里抄过来的字反而写不进去。
+fn parse_settings_arg(key: &str, rest: &[&str]) -> SettingsArg {
+    let key = key.trim();
+    if key.is_empty() {
+        return SettingsArg::List;
+    }
+    if rest.is_empty() {
+        return SettingsArg::MissingValue(key.to_string());
+    }
+    SettingsArg::Set {
+        key: key.to_string(),
+        value: rest.join(" "),
+    }
+}
+
 /// `/help` 的文本（也在 `chat --help` 里给出提示用）
 pub(crate) fn help_text() -> String {
     "\
@@ -401,11 +470,23 @@ pub(crate) fn help_text() -> String {
   /status          显示会话 / 模型 / 工作目录 / 上下文占用 / 用量，以及与桌面端的已知能力差异
   /new             新建会话（当前会话留在库里，可在桌面端继续）
   /sessions [会话id]  列出最近的会话并切换（不带参数则弹出选择面板）
-  /model [模型id]  查看 / 切换当前会话的模型（TUI 里不带参数弹出模型面板）
+  /model [模型id]  查看 / 切换当前会话的模型（TUI 里不带参数弹出模型面板：全部 Provider 分组）
+                   面板顶部可直接输入筛选；点分组头（或 ←/→）折叠 / 展开；跨供应商切换会连连接一起换
+  /effort [档位]   查看 / 切换推理强度（TUI 里也可直接点输入块元信息行的「强度」）
   /compress [ai|raw]  压缩上下文（不带参数则弹出模式选择面板）
   /usage [all]     用量账本（默认只看本会话；带 all = 全部会话最近 14 天按天）
   /copy [last|id|all]  复制到系统剪贴板（最后回复 / 会话id / 本次对话全文）
+  /settings [键 值]  查看 / 修改与桌面端共享的配置（不带参数在 TUI 里弹出设置面板）
   /exit            退出（同 Ctrl+C / Ctrl+D）
+
+设置（`/settings`；键名 = 桌面端 `SettingsStore` 的同名字段，写的是同一份 app_settings）:
+  不带参数            TUI 弹出设置面板（↑↓ 选 · Enter 改 · Esc 关闭），每项都显示当前值与默认值
+  /settings <键> <值>  直接写入（值不合法会报错并列出取值域，绝不静默写歪）
+  可改项: contextWindowTokens（上下文窗口）· contextCompressMode（默认压缩方式）·
+          sandboxMode（沙盒模式）· maxToolRounds · maxIterations · maxTokens ·
+          modelRequestRetryCount · memoryNormalTopK · allowEnvPrompt
+  生效时机: 除 allowEnvPrompt（系统提示词在会话创建时拍下 → 新建会话生效）外都是**立即生效**
+  ⚠️ 改完写的是桌面端那份配置：桌面端下次读设置时也会看到这些值（反之亦然）
 
 上下文与压缩:
   状态行里的百分比 = 当前上下文占用 / 上下文窗口（100% 对应多少，在桌面端设置里修改；口径与桌面端 token 环一致）
@@ -418,19 +499,39 @@ pub(crate) fn help_text() -> String {
                    上一个回合还没结束时 = **排队**（回合结束后自动发下一条）
   Shift+Enter      换行（输入框是多行的；粘贴多行文本也走同一条路）
   Tab              采纳补全浮层里高亮的项（命令或文件）
-  Esc              关闭补全浮层 / 取消当前回合；有交互提示时 = 拒绝 / 取消
+  Esc              关闭补全浮层 / 取消当前回合；有交互提示时 = 拒绝 / 取消；有选区时 = 取消选区
   ↑ / ↓            浏览输入历史（跨进程保留；补全浮层开着时 = 在候选里移动）
-                   PgUp / PgDn  = 翻消息区
-  Ctrl+C           回合进行中 = 取消；输入框有字 = **清空输入**；都没了 = 退出
+                   滚轮  = 翻消息区（一格 3 行；指针在侧边栏上则翻会话清单，一格 2 条）
+                   PgUp / PgDn  = 翻消息区（一整页）
+                   滑到最顶上继续往上 = 加载更早的历史（顶部会有一行提示）
+                   翻上去之后 = 回到底部靠鼠标点输入块**上方**那一行右边的「跳转到底部」（Esc 不管这个）
+  Ctrl+C           回合进行中 = 取消；有选区 = **复制选区**；输入框有字 = 清空输入；都没了 = 退出
   Ctrl+D           退出
+
+鼠标:
+  在消息区拖动       选中一段并高亮；**松开即复制到系统剪贴板**（与 /copy 同一条 OSC52 通道）
+                     复制的是屏幕上看到的样子（markdown 已精简、已折行），不是你输的原文
+                     Esc 取消选区；有选区时 Ctrl+C 也是复制；下一次按键 / 滚轮都会让选区失效
+  ⚠️ 鼠标被程序占着（滚轮 / 点击 / 选区都要它），终端自己的拖选不生效；
+     真要用终端原生选区请按住 Shift 拖（Windows Terminal / conhost 都支持）
 
 输入框里的两种补全（浮层都在输入框上方）:
   `/`  命令补全（下文）；`@`  文件补全（插相对路径，模型会自己去读）
 
-选择面板（`/compress` / `/sessions` / `/model` 弹出）:
-  ↑ / ↓（或 ← / →）  在选项之间移动
-  Enter            确认当前高亮项（压缩 / 切换会话 / 切换模型）
-  Esc / Ctrl+C     取消（什么也不做）
+选择面板（`/compress` / `/sessions` / `/model` / `/effort` / `/settings` 弹出）:
+  ↑ / ↓            在选项之间移动（分组面板里跳过折叠的组）
+  ← / →            分组面板（模型）：收起 / 展开当前分组；其余面板里等同 ↑ / ↓
+  直接敲字符        仅模型面板：顶部搜索框（可删；搜索时忽略折叠）
+  Enter            确认当前高亮项（压缩 / 切换会话 / 切换模型 / 强度 / 修改设置）
+  Esc / Ctrl+C     取消（什么也不做）；设置面板里 = 关闭，第二级里 = 退回清单
+  也可直接用鼠标：点候选行 = 选中并确认；点分组头 = 折叠 / 展开
+
+侧边栏（终端宽度 ≥ 89 列时左侧常驻）:
+  直接点会话标题     切换到那条会话（与 `/sessions <id>` 同一条链）
+  滚轮               会话比可见行多时翻清单（一格 2 条；指针在侧边栏上才滚它）
+  标题行右侧         显示 `起点-终点/总数`，例如 `3-12/24`
+  + 新建会话         等同 `/new`
+  窄终端自动隐藏（主区优先）
 
 授权面板（命令需要授权时弹出）:
   ← / →（或 ↑ / ↓）  在「拒绝」与「允许」之间移动，**默认「拒绝」**
@@ -538,6 +639,7 @@ mod tests {
             "/model",
             "/usage",
             "/copy",
+            "/settings",
         ] {
             assert!(h.contains(c), "帮助里缺少 {c}");
         }
@@ -547,6 +649,10 @@ mod tests {
         }
         // 本轮新增行为的说明不能漏（否则用户以为 Ctrl+C 只会退出 / 以为忙时输入被丢了）
         for s in ["清空输入", "排队", "@", "剪贴板"] {
+            assert!(h.contains(s), "帮助里缺少 {s}");
+        }
+        // `/settings`：可改项的键名、生效时机、与桌面端同一份 —— 三件事都得写
+        for s in ["contextWindowTokens", "sandboxMode", "立即生效", "新建会话生效", "app_settings"] {
             assert!(h.contains(s), "帮助里缺少 {s}");
         }
     }
@@ -589,6 +695,36 @@ mod tests {
         );
     }
 
+    /// `/effort`：不带参数 = 面板；`default` = 消掉会话覆盖；其余当档位名
+    ///
+    /// 档位**不在这里校验**（合法值是「当前 Provider 声明了哪些」，只有拿着运行时才知），
+    /// 但命令名本身不区分大小写、参数一律小写归一 —— `HIGH` 与 `high` 是同一档。
+    #[test]
+    fn parses_effort_command() {
+        assert_eq!(parse_slash("/effort"), Some(Slash::Effort(EffortArg::List)));
+        assert_eq!(
+            parse_slash("/effort   "),
+            Some(Slash::Effort(EffortArg::List))
+        );
+        assert_eq!(
+            parse_slash("/effort high"),
+            Some(Slash::Effort(EffortArg::Set("high".into())))
+        );
+        assert_eq!(
+            parse_slash("/EFFORT HIGH"),
+            Some(Slash::Effort(EffortArg::Set("high".into())))
+        );
+        assert_eq!(
+            parse_slash("/effort default"),
+            Some(Slash::Effort(EffortArg::Default))
+        );
+        // 别名（`/think` / `/reasoning`）与模型命令不撞
+        assert_eq!(
+            parse_slash("/think low"),
+            Some(Slash::Effort(EffortArg::Set("low".into())))
+        );
+    }
+
     /// `/usage`：不带参数 = 本会话；`all` = 全部；认不出的词不静默退回默认范围
     #[test]
     fn parses_usage_command() {
@@ -602,6 +738,36 @@ mod tests {
         assert_eq!(
             parse_slash("/usage 全部"),
             Some(Slash::Usage(UsageArg::Invalid("全部".into())))
+        );
+    }
+
+    /// `/settings`：空 = 清单 / 面板；只给键 = 用法错误；键 + 值（含带空格的显示名）= 直写
+    #[test]
+    fn parses_settings_command() {
+        assert_eq!(parse_slash("/settings"), Some(Slash::Settings(SettingsArg::List)));
+        assert_eq!(
+            parse_slash("/settings   "),
+            Some(Slash::Settings(SettingsArg::List))
+        );
+        assert_eq!(
+            parse_slash("/settings sandboxMode off"),
+            Some(Slash::Settings(SettingsArg::Set {
+                key: "sandboxMode".into(),
+                value: "off".into()
+            }))
+        );
+        // 值里的空格要保留（面板上显示的是 `on 写隔离`，用户可能原样抄过来）
+        assert_eq!(
+            parse_slash("/settings  sandboxMode  on 写隔离 "),
+            Some(Slash::Settings(SettingsArg::Set {
+                key: "sandboxMode".into(),
+                value: "on 写隔离".into()
+            }))
+        );
+        // 只给键：不能静默当成「列清单」（用户以为自己改了）
+        assert_eq!(
+            parse_slash("/settings sandboxMode"),
+            Some(Slash::Settings(SettingsArg::MissingValue("sandboxMode".into())))
         );
     }
 
@@ -658,9 +824,11 @@ mod tests {
                 "copy",
                 "exit",
                 "help",
+                "effort",
                 "model",
                 "new",
                 "sessions",
+                "settings",
                 "status",
                 "usage"
             ]
@@ -678,12 +846,16 @@ mod tests {
         assert_eq!(names(&complete("HELP")), vec!["help"]);
     }
 
-    /// 前缀命中排在子序列命中前面（`/s` 先 `sessions` / `status` 再 `compress`）
+    /// 前缀命中排在子序列命中前面（`/s` 先 `sessions` / `settings` / `status` 再 `compress`）
     #[test]
     fn prefix_matches_come_first() {
         let got = names(&complete("s"));
-        // `sessions` 与 `status` 都是前缀命中（按声明顺序排在前面）；`compress` 只是子序列兜底
-        assert_eq!(&got[..2], &["sessions", "status"], "{got:?}");
+        // 三条都是前缀命中（按声明顺序排在前面）；`compress` / `usage` 只是子序列兜底
+        assert_eq!(
+            &got[..3],
+            &["sessions", "settings", "status"],
+            "{got:?}"
+        );
         assert!(got.contains(&"compress".to_string()), "{got:?}");
     }
 

@@ -6,18 +6,21 @@
 //! * **常规全屏**：
 //!
 //! ```text
-//!  ▌ virlen  重构 tui 布局                  virlen-app · deepseek-chat · ctx 36%   ← header
-//!                                                                                ← 空行
-//!  ▌ 用户消息（左侧品牌竖条 + 略亮面板）                                          ← transcript
-//!    助手正文（缩进 3 列，markdown-lite）
-//!    ⠋ execute_command  cargo test               （工具行，图标列 2 列宽）
-//!      ⎿ 88 passed · ok · 1.2k 字符              （工具结果）
-//!                                                                                ← 空行
-//!  ▌  输入内容…                                                                  ← 输入块
-//!  ▌  virlen · deepseek-chat                       36% · 12.3k
-//!  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-//!  ⠋ 思考中 3.2s            Enter 发送 · / 命令 · PgUp/PgDn 翻页 · Ctrl+C 退出    ← footer
+//!  会话          |  ▌ virlen  重构 tui 布局             virlen-app | deepseek-chat   ← header
+//!                |                                                             ← 空行
+//!  ▌ 重构 tui 布局  |  ▌ 用户消息（左侧品牌竖条 + 略亮面板）                      ← transcript
+//!    上一个会话    |    助手正文（缩进 3 列，markdown-lite）
+//!                |    ⠋ execute_command  cargo test            （工具行）
+//!                |                                                             ← 空行
+//!                |                                          跳转到底部 ↓  ← 面板**外**的外边距行（非底部才出现，可点）
+//!  + 新建会话     |   ▌  输入内容…                                              ← 输入块（左右各留 1 列外边距）
+//!                |   ▌  virlen | deepseek-chat | 强度 高            36% · 12.3k
+//!                |  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+//!                |  ⠋ 思考中 3.2s       / 命令 | PgUp/PgDn/滚轮 翻页   ← footer
 //! ```
+//!
+//! 左侧边栏只在整宽 ≥ [`sidebar::MIN_AREA_WIDTH`] 时出现（窄终端优先保主区）；
+//! 会话比可见行多时用**滚轮**翻（指针落在侧边栏上就滚它，否则滚消息区），标题行右侧给出 `起点-终点/总数`。
 //!
 //! 三条 Windows conhost 的硬约定（真机踩过，改动前先看 `docs/agents/07-pitfalls-cli.md` §11.19–11.21）：
 //! 1. **任何一行都不许碰屏幕最后 `RIGHT_MARGIN` 列**：写到最后一格会留下「待换行」，在屏底兑现时
@@ -33,8 +36,10 @@ pub(crate) mod dialog;
 pub(crate) mod draw;
 pub(crate) mod home;
 pub(crate) mod markdown;
+pub(crate) mod panel;
 pub(crate) mod prompt;
 pub(crate) mod rows;
+pub(crate) mod sidebar;
 pub(crate) mod text;
 
 use crate::tui::state::UiState;
@@ -54,6 +59,12 @@ const MIN_HEIGHT: u16 = 4;
 
 /// 画一帧
 pub(crate) fn render(f: &mut Frame, st: &mut UiState) {
+    // 可点区域每帧重算（布局一变旧坐标就作废）—— 必须在任何提前 return 之前清。
+    // 侧边栏矩形同理：滚轮靠它分流（指针在侧边栏上 = 翻会话清单），没画就清成 `None`。
+    // 消息区矩形同理：鼠标拖选只在它里面成立。
+    st.clear_clicks();
+    st.set_sidebar_zone(None);
+    st.clear_transcript_view();
     let outer = f.area();
     let area = Rect {
         width: outer.width.saturating_sub(RIGHT_MARGIN),
@@ -77,12 +88,23 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState) {
     // 无会话首页：整屏只有字标 + 居中输入块 + 提示行（见 `home.rs`）。
     // 交互 / 选择面板理论上不会在首页出现（要有一次回合才会有），但真出现了也不能让它隐形
     // —— 否则按键全被面板吃掉、界面却什么都没有，用户只能 Ctrl+C。
+    // 侧边栏在首页也画：那正是「想换一个会话」的时候。
+    let content_width = area.width;
     if st.landing() {
-        let cursor = home::render(f, st, area);
-        let outcome = dialog::render(f, st, area);
+        let (side, main) = split_sidebar(area);
+        if let Some(side) = side {
+            sidebar::render(f, st, side);
+        }
+        let cursor = home::render(f, st, main);
+        let outcome = dialog::render(f, st, main);
         set_cursor(f, outcome, cursor);
-        mark_full_repaint(f, outer, area.width);
+        mark_full_repaint(f, outer, content_width);
         return;
+    }
+
+    let (side, area) = split_sidebar(area);
+    if let Some(side) = side {
+        sidebar::render(f, st, side);
     }
 
     let prompt_h = prompt::height(st, area.width).min(area.height.saturating_sub(3));
@@ -102,14 +124,17 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState) {
     render_transcript(f, st, chunks[2]);
     let cursor = prompt::render(f, st, chunks[3]);
     render_footer(f, st, chunks[4]);
-    // 补全浮层：贴着输入块上沿往上长（只许落在消息区里）
-    completion::render(f, st, chunks[3], chunks[2]);
+    // 补全浮层：贴着输入块上沿往上长（只许落在消息区里）。传的是**去掉外边距后**的块矩形，
+    // 否则浮层比输入块向左偏一列（看着像没对齐）
+    completion::render(f, st, prompt::block_rect(chunks[3]), chunks[2]);
 
     // 浮层最后画（盖在最上面）。授权 / 选择面板是**显式选择**，不显示文本光标（留光标会暗示
     // 「这里可以打字」—— 那正是旧实现「回车即放行」被误触的根源）；`user_choice` 的行输入要光标。
     let outcome = dialog::render(f, st, area);
     set_cursor(f, outcome, cursor);
-    mark_full_repaint(f, outer, area.width);
+    // ⚠️ 传的是**切分前**的内容宽度：`mark_full_repaint` 拿它当「每行前几列要强制重绘」，
+    // 传主区宽度会把侧边栏右边那一整块排除在外（于是那几列靠 diff，宽字符残影就回来了）。
+    mark_full_repaint(f, outer, content_width);
 }
 
 /// 光标落点：浮层里的行输入 > 输入框；浮层开着且不收字符时**不显示**光标
@@ -123,6 +148,26 @@ fn set_cursor(f: &mut Frame, outcome: dialog::Outcome, prompt_cursor: Option<Pos
         }
         (None, true) => {}
     }
+}
+
+/// 把可用区域切成「侧边栏 + 主区」；窄终端不画侧边栏（只有主区）
+///
+/// 侧边栏与主区分开算而不是用 `Layout`：主区的每一列都要被消息区 / 输入块 / 浮层共用
+/// 同一套坐标，两个 `Rect` 比一个 `Vec<Rect>` 更难算错。
+fn split_sidebar(area: Rect) -> (Option<Rect>, Rect) {
+    if !sidebar::visible(area.width) {
+        return (None, area);
+    }
+    let side = Rect {
+        width: sidebar::WIDTH,
+        ..area
+    };
+    let main = Rect {
+        x: area.x + sidebar::WIDTH,
+        width: area.width - sidebar::WIDTH,
+        ..area
+    };
+    (Some(side), main)
 }
 
 /// header：品牌 + 会话标题（左）／工作目录 · 模型 · 上下文占用（右）
@@ -185,15 +230,66 @@ fn render_header(f: &mut Frame, st: &UiState, area: Rect) {
 }
 
 /// transcript：内容按滚动偏移贴底渲染
-fn render_transcript(f: &mut Frame, st: &UiState, area: Rect) {
-    let lines = rows::build(st, area.width);
-    let mut para = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let total = para.line_count(area.width) as u16;
+///
+/// 顺带把 `scroll` 收敛到真实上界（[`UiState::clamp_scroll`]）：这里是 `max_scroll` 的**唯一**
+/// 知情人。不收敛的话，滚轮一次 spin（十几格连击）冲过顶后 `scroll` 会大于内容高度，而下面
+/// 只是「钳住显示」——于是往回滚好几格屏幕不动，用户会认定滚轮坏了。
+fn render_transcript(f: &mut Frame, st: &mut UiState, area: Rect) {
+    // 行与折行高度都是缓存好的（`RowsCache`）：纯滚动帧一行 markdown 都不会重新解析，
+    // 只把「屏幕上那几十行」的切片交给 `Paragraph`（旧写法每帧重排整段对话，滚动就卡）。
+    let total = st.transcript_rows(area.width).total();
     let max_scroll = total.saturating_sub(area.height);
-    let from_bottom = st.scroll().min(max_scroll);
-    let offset = max_scroll.saturating_sub(from_bottom);
-    para = para.scroll((offset, 0));
+    st.clamp_scroll(max_scroll);
+    // 内容还铺不满一屏（终端很高、窗口刚打开、或消息都很短）→ 主动回补更早的，
+    // 不能让用户对着一半空白去猜「是不是没加载完」。
+    if total < area.height {
+        st.need_history();
+    }
+    let offset = max_scroll.saturating_sub(st.scroll());
+    let Some(cache) = st.rows_cache() else {
+        return;
+    };
+    let (lines, skip) = cache.slice(offset, area.height);
+    let para = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((skip, 0));
     f.render_widget(&para, area);
+
+    // 选区高亮 + 逐行文本快照（鼠标拖动复制，见 `state::UiState::selected_text`）
+    paint_selection(f, st, area);
+    // 快照**每帧都抓**：拖动与抬起可能落在同一个事件批次里（中间不画帧），
+    // 只在「有选区时」才抓就会出现「拉得很快 → 什么都没复制到」。
+    let rows = draw::row_texts(f.buffer_mut(), area);
+    st.set_transcript_view(area, rows);
+}
+
+/// 选中的格子涂高亮（**只改底色，字符一个都不动** —— 复制走的是同一帧的文本快照）
+///
+/// 用底色而不是反显：消息面板本身有底色（`raised`），反显会把面板色与正文色对调，
+/// 看上去像一段乱码；`mono` 主题没有颜色可用，才退回反显。
+fn paint_selection(f: &mut Frame, st: &UiState, area: Rect) {
+    let Some(((x0, y0), (x1, y1))) = st.selection() else {
+        return;
+    };
+    let t = theme();
+    let bottom = area.bottom().saturating_sub(1);
+    let right = area.right().saturating_sub(1);
+    let buf = f.buffer_mut();
+    for y in y0..=y1.min(bottom) {
+        if y < area.y {
+            continue;
+        }
+        let from = if y == y0 { x0.max(area.x) } else { area.x };
+        let to = if y == y1 { x1.min(right) } else { right };
+        for x in from..=to {
+            let cell = &mut buf[(x, y)];
+            if t.fills {
+                cell.set_bg(t.selection);
+            } else {
+                cell.modifier.insert(Modifier::REVERSED);
+            }
+        }
+    }
 }
 
 /// footer：左边状态（spinner + 已用时），右边键位提示
@@ -225,11 +321,20 @@ fn render_footer(f: &mut Frame, st: &UiState, area: Rect) {
             Style::default().fg(t.warning),
         ));
     }
+    // 拖选复制的结果（OSC52 在有的终端上什么都不做，不报一句用户会以为没选中）
+    if let Some(note) = st.copy_notice() {
+        left.push(Span::styled(
+            format!(" | {note}"),
+            Style::default().fg(t.success),
+        ));
+    }
 
     let mut right: Vec<Span<'static>> = Vec::new();
     if !st.following() {
+        // 只剩「离底部多远」这个信息：回到底部不再绑键位，靠输入块面板**外**上方那一行右边的
+        // 可点「跳转到底部」（见 `view/prompt.rs`）—— 屏幕上看得见的东西就不用背键位。
         right.push(Span::styled(
-            format!("↑ {} 行 | Esc 回到底部", st.scroll()),
+            format!("↑ {} 行", st.scroll()),
             Style::default().fg(t.warning),
         ));
     } else if st.running() {
@@ -239,8 +344,10 @@ fn render_footer(f: &mut Frame, st: &UiState, area: Rect) {
     } else if st.busy() {
         right.push(Span::styled("请稍候 | Ctrl+C 退出", t.faint_style()));
     } else {
+        // 「Enter 发送」/「Shift+Enter 换行」这类人人皆知的键位不再占 footer：省下来的位置
+        // 留给真正需要被记住的东西（命令、翻页、退出）。
         right.push(Span::styled(
-            "Enter 发送 | / 命令 | PgUp/PgDn 翻页 | Ctrl+C 退出",
+            "/ 命令 | PgUp/PgDn/滚轮 翻页 | Ctrl+C 退出",
             t.faint_style(),
         ));
     }

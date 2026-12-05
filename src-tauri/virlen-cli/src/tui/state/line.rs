@@ -22,8 +22,6 @@ pub(crate) enum LineKind {
     Notice,
     /// 错误
     Error,
-    /// 续连时的历史预览（暗色 + 角色前缀着色；与真实消息块区分开）
-    History,
 }
 
 impl LineKind {

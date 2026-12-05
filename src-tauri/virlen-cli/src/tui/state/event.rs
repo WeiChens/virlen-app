@@ -9,6 +9,9 @@ impl UiState {
 
     pub(crate) fn apply(&mut self, ev: UiEvent) {
         self.dirty = true;
+        // 内容（或与内容有关的提示行）变了 → 行缓存失效。放在事件入口这一处：
+        // 所有写入路径（正文增量 / 原地改工具行 / 前插历史）都从这里进
+        self.touch();
         match ev {
             UiEvent::TextDelta { message_id, delta } => self.append_assistant(&message_id, &delta),
             UiEvent::AssistantContent {
@@ -78,16 +81,6 @@ impl UiState {
                 }
             }
             UiEvent::Notice(t) => self.push(OutLine::new(LineKind::Notice, t)),
-            // 历史预览：整批进 transcript。它的角色信息在文本前缀里（`[你]` / `[AI]` / `[工具]`），
-            // 这里统一标成 `History` —— 渲染成暗色的「回看」样式，与本次会话的真实消息块分开。
-            UiEvent::History(lines) => {
-                for l in lines {
-                    self.push(OutLine {
-                        kind: LineKind::History,
-                        ..l
-                    });
-                }
-            }
             UiEvent::Error(t) => self.push(OutLine::new(LineKind::Error, t)),
             UiEvent::RunFinished {
                 ok,
@@ -133,32 +126,43 @@ impl UiState {
                     self.open_session_picker(choices);
                 }
             }
-            // 切会话：transcript 整块换新会话的历史预览
-            UiEvent::SessionOpened { history } => {
-                self.reset_transcript(
-                    history
-                        .into_iter()
-                        .map(|l| OutLine {
-                            kind: LineKind::History,
-                            ..l
-                        })
-                        .collect(),
-                );
+            // 切会话：transcript 整块换新会话的历史窗口（行已经是真消息的 kind，不再压暗）
+            UiEvent::SessionOpened { history, has_more } => {
+                self.reset_transcript(history);
+                self.history_more = has_more;
+                self.history_loading = false;
+                self.history_wanted = false;
+            }
+            // 上滑回补的一页更早历史：插到**顶部**（`scroll` 是距底部的行数 → 视口自然不动）
+            UiEvent::HistoryPrepended { lines, more } => {
+                self.history_loading = false;
+                // 空一页（到底了 / 读失败）：把开关关掉，不能变成「一直请求、一直空页」
+                self.history_more = more && !lines.is_empty();
+                self.prepend_transcript(lines);
             }
             // `/model` 的候选：空清单不弹空面板（用户只能 Esc），直接说清楚为什么
-            UiEvent::ModelChoices { models, current } => {
-                if models.is_empty() {
-                    self.push(OutLine::new(
-                        LineKind::Notice,
-                        "这个 Provider 没有配置模型（`virlen-cli provider edit` 补上后重启会话）",
-                    ));
-                } else {
-                    self.open_model_picker(models, &current);
-                }
+            UiEvent::ModelChoices { groups, current } => {
+                self.open_model_picker(groups, &current);
+            }
+            // 推理强度：三个值一起进（输入块显示生效值，面板列出档位）
+            UiEvent::ReasoningEffort {
+                current,
+                default,
+                levels,
+            } => {
+                self.effort = Effort::new(current, default, levels);
+            }
+            // 侧边栏的会话清单（与 `/sessions` 的面板是两条路：那个会弹面板，这个不弹）
+            UiEvent::SessionList(choices) => {
+                self.sessions = choices;
             }
             // 文件索引：`@` 补全的候选集（扫描失败时是空表 → `@` 不弹浮层，不影响其他功能）
             UiEvent::FileIndex(files) => {
                 self.files = files;
+            }
+            // `/settings` 的配置快照：面板由状态机开（读库是 I/O，`app` 负责）
+            UiEvent::Settings { values, focus } => {
+                self.open_settings_picker(values, focus.as_deref());
             }
             UiEvent::Shutdown => {
                 self.should_quit = true;

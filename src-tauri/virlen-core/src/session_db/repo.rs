@@ -88,6 +88,17 @@ pub trait SessionRepo: Send + Sync {
     /// [`crate::agent::compress::context_tokens`] 定义（与桌面端 token 环同一个口径），
     /// 实现只需返回「该会话最后一条有 `usage` 或带 `uiData.contextTokens` 的消息」。
     async fn session_stats(&self) -> Result<Vec<SessionStat>, String>;
+    /// **单个**会话的消息总条数（只数这一条会话，不读正文）
+    ///
+    /// 与 [`Self::session_stats`] 的分工：后者是「所有会话各来一行」的批量统计（两条聚合查询，
+    /// 其中上下文占用那条还要扫全表 + `json_extract`，1.4GB 的库上实测 0.77s，而且全程占着
+    /// 那把单写连接）；而「切会话 / 续连后显示这个会话有多少条消息」只需要一个数字，
+    /// 走 `(session_id)` 覆盖索引是毫秒级甚至 0.000s。别为了一个数字付全表的代价。
+    ///
+    /// 默认实现返回 0：无持久化后端本来就没有消息。
+    async fn message_count(&self, _session_id: &str) -> Result<i64, String> {
+        Ok(0)
+    }
     /// 获取单个会话元数据（不含 messages）
     async fn get_session(&self, session_id: &str) -> Result<Option<Session>, String>;
     /// 获取会话的全部消息（按插入顺序）
@@ -304,6 +315,9 @@ impl SessionRepo for NoopSessionRepo {
     async fn session_stats(&self) -> Result<Vec<SessionStat>, String> {
         // 无持久化后端：没有统计数据（调用方按「0 条 / 无占用」展示）
         Ok(Vec::new())
+    }
+    async fn message_count(&self, _session_id: &str) -> Result<i64, String> {
+        Ok(0)
     }
     async fn get_session(&self, _session_id: &str) -> Result<Option<Session>, String> {
         Ok(None)

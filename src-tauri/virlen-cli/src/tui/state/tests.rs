@@ -1,4 +1,4 @@
-use crate::tui::commands::{CompressArg, SessionArg, Slash, UsageArg};
+use crate::tui::commands::{CompressArg, ModelArg, SessionArg, SettingsArg, Slash, UsageArg};
 use serde_json::json;
 use virlen_core::agent::compress::CompressMode;
 
@@ -21,6 +21,19 @@ fn push_confirm(st: &mut UiState, request_id: &str) {
         kind: "confirm_command_native".into(),
         data: json!({ "title": "删除目录", "desc": "rm -rf", "risk": "dangerous" }),
     });
+}
+
+/// 造模型分组的辅助：`(provider_id, models)` 列表 + 当前 Provider
+fn model_groups(pairs: &[(&str, &[&str])], current: &str) -> Vec<ModelGroup> {
+    pairs
+        .iter()
+        .map(|(id, models)| ModelGroup {
+            provider_id: (*id).to_string(),
+            label: (*id).to_string(),
+            models: models.iter().map(|m| (*m).to_string()).collect(),
+            current: *id == current,
+        })
+        .collect()
 }
 
 /// 浮层里的**命令**名（`/` 触发；文件候选不参与这些断言）
@@ -351,30 +364,27 @@ fn notice_is_appended_to_the_transcript() {
     assert_eq!(st.transcript()[0].kind, LineKind::Notice);
 }
 
-/// 续连的历史预览：整批进 transcript，并统一标成 `History`（渲染成暗色的回看样式）
+/// 续连：历史窗口整批进 transcript，并按**真实角色的 kind** 入列（不再是一行摘要）
 #[test]
-fn history_preview_is_marked_as_history() {
+fn opening_a_session_keeps_the_real_message_kinds() {
     let mut st = UiState::new();
-    st.apply(UiEvent::History(vec![
-        OutLine::new(LineKind::Notice, "—— 历史预览 ——"),
-        OutLine::new(LineKind::User, "[你] 你好"),
-        OutLine::new(LineKind::Assistant, "[AI] 你好，有什么可以帮你？"),
-    ]));
-    assert_eq!(st.transcript().len(), 3);
-    assert!(st.transcript().iter().all(|l| l.kind == LineKind::History));
+    st.apply(UiEvent::SessionOpened {
+        history: vec![
+            OutLine::new(LineKind::User, "你好"),
+            OutLine::new(LineKind::Assistant, "你好，有什么可以帮你？"),
+        ],
+        has_more: true,
+    });
+    assert_eq!(st.transcript().len(), 2);
+    assert_eq!(st.transcript()[0].kind, LineKind::User);
+    assert_eq!(st.transcript()[1].kind, LineKind::Assistant);
     assert_eq!(
-        st.transcript()[2].text,
-        "[AI] 你好，有什么可以帮你？",
+        st.transcript()[1].text,
+        "你好，有什么可以帮你？",
         "文本原样保留"
     );
-}
-
-/// 空的历史（新会话）：连表头都不该出现
-#[test]
-fn empty_history_is_ignored() {
-    let mut st = UiState::new();
-    st.apply(UiEvent::History(Vec::new()));
-    assert!(st.transcript().is_empty());
+    assert!(st.history_more(), "上面还有更早的历史");
+    assert!(!st.history_loading());
 }
 
 #[test]
@@ -724,8 +734,8 @@ fn compress_without_mode_opens_picker_and_produces_no_action() {
     keys(&mut st, "/compress");
     assert_eq!(st.apply_key(Key::Enter), None, "不带参数不得直接开压");
     let p = st.picker().expect("应打开选择面板");
-    assert_eq!(p.options.len(), 2);
-    assert_eq!(p.index, 1, "初始高亮 = 设置里的默认方式");
+    assert_eq!(p.list.items().len(), 2);
+    assert_eq!(p.list.index(), 1, "初始高亮 = 设置里的默认方式");
     // 命令回显进了 transcript
     assert!(st.transcript().iter().any(|l| l.text == "/compress"));
 }
@@ -736,11 +746,11 @@ fn picker_moves_and_confirms_a_mode() {
     let mut st = UiState::new();
     keys(&mut st, "/compress");
     st.apply_key(Key::Enter);
-    assert_eq!(st.picker().unwrap().index, 0, "没配默认时高亮第一项");
+    assert_eq!(st.picker().unwrap().list.index(), 0, "没配默认时高亮第一项");
     assert_eq!(st.apply_key(Key::Down), None);
-    assert_eq!(st.picker().unwrap().index, 1);
+    assert_eq!(st.picker().unwrap().list.index(), 1);
     st.apply_key(Key::Down);
-    assert_eq!(st.picker().unwrap().index, 1, "到了底就停住");
+    assert_eq!(st.picker().unwrap().list.index(), 1, "到了底就停住");
     assert_eq!(
         st.apply_key(Key::Enter),
         Some(Action::Compress(CompressMode::Raw))
@@ -761,7 +771,7 @@ fn picker_ignores_letter_keys_and_esc_cancels() {
         assert_eq!(st.apply_key(Key::Char(c)), None);
     }
     assert!(st.input().is_empty(), "面板开着时字符不得落进输入框");
-    assert_eq!(st.picker().unwrap().index, 0, "字符不得改变高亮");
+    assert_eq!(st.picker().unwrap().list.index(), 0, "字符不得改变高亮");
     assert_eq!(st.apply_key(Key::Esc), None);
     assert!(st.picker().is_none());
     assert!(st.transcript().iter().any(|l| l.text == "→ 已取消压缩"));
@@ -872,6 +882,304 @@ fn scrolling_clamps_and_resets() {
     // 已经在底部时再往下滚不会变成负数
     st.apply_key(Key::PageDown);
     assert_eq!(st.scroll(), 0);
+}
+
+/// 滚轮：一格 3 行（整页留给 PgUp/PgDn）；到底就停住。
+///
+/// 坐标 `(0, 5)` 是为了区分「滚哪一块」：单测里没跑过渲染（`sidebar_zone` 是 `None`），
+/// 所以它总是落在消息区。侧边栏那份另见 `wheel_over_the_sidebar_scrolls_the_session_list`。
+#[test]
+fn wheel_scrolls_three_lines() {
+    let mut st = UiState::new();
+    st.set_view_rows(10);
+    assert!(st.following());
+    st.apply_key(Key::WheelUp(0, 5));
+    assert_eq!(st.scroll(), 3, "滚轮一格 = 3 行（不是整页）");
+    st.apply_key(Key::WheelUp(0, 5));
+    assert_eq!(st.scroll(), 6);
+    st.apply_key(Key::WheelDown(0, 5));
+    assert_eq!(st.scroll(), 3);
+    st.apply_key(Key::WheelDown(0, 5));
+    assert_eq!(st.scroll(), 0);
+    assert!(st.following());
+    // 已经在底部时再往下滚不会变成负数
+    st.apply_key(Key::WheelDown(0, 5));
+    assert_eq!(st.scroll(), 0);
+}
+
+/// 滚轮冲过头后，一旦 `view` 收敛上界，往回滚要**立刻**有反应
+///
+/// 不收敛的症状：一次 spin 推了 60 行，而内容只有 7 行可滚 —— 往回滚的前 17 格屏幕一动不动。
+#[test]
+fn wheel_overscroll_is_clamped_by_the_view() {
+    let mut st = UiState::new();
+    for _ in 0..20 {
+        st.apply_key(Key::WheelUp(0, 5));
+    }
+    assert_eq!(st.scroll(), 60, "状态机不猜内容高度，先攒着");
+    st.clamp_scroll(7);
+    assert_eq!(st.scroll(), 7);
+    st.apply_key(Key::WheelDown(0, 5));
+    assert_eq!(st.scroll(), 4, "收敛后往回滚一格就动 3 行");
+    // 内容比视口短（max_scroll = 0）→ 回到「跟随底部」
+    st.clamp_scroll(0);
+    assert!(st.following());
+}
+
+/// 空闲 Esc **不再**「回到底部」：那个职责搬到了输入块上方的可点按钮（与 opencode 同一处）
+///
+/// 运行中的 Esc 仍是「取消」（另有用例）；这里只钉「空闲时它什么都不做」。
+#[test]
+fn idle_escape_leaves_the_scroll_alone() {
+    let mut st = UiState::new();
+    st.set_view_rows(10);
+    st.clamp_scroll(40);
+    st.apply_key(Key::PageUp);
+    assert!(!st.following());
+    assert_eq!(st.apply_key(Key::Esc), None);
+    assert!(!st.following(), "Esc 不该改变滚动位置");
+
+    // 「跳转到底部」按钮（坐标由渲染期登记，这里直接登记一个）才是回到底部的入口
+    st.add_click(ratatui::layout::Rect::new(4, 10, 12, 1), ClickTarget::JumpToBottom);
+    assert_eq!(st.apply_key(Key::Click(4, 10)), None);
+    assert!(st.following(), "点一下回到底部并恢复跟随");
+}
+
+// ==================== 消息区选区（鼠标拖动复制） ====================
+
+/// 画一帧消息区的假快照（真实排版在 `view` 里，这里只要「屏幕上有这些字」）
+fn with_screen(st: &mut UiState, rows: &[&str]) {
+    st.set_transcript_view(
+        ratatui::layout::Rect::new(0, 2, 40, rows.len() as u16),
+        rows.iter().map(|r| (*r).to_string()).collect(),
+    );
+}
+
+/// 拖选一段 → 松手就复制（copy-on-release，与 opencode 同口径）；单击不复制
+#[test]
+fn dragging_over_messages_copies_the_selected_text() {
+    let mut st = UiState::new();
+    with_screen(&mut st, &["   hello world", "   第二行", ""]);
+
+    // ① 只按下 = 空选区：不该往剪贴板里写任何东西
+    st.apply_key(Key::Click(3, 2));
+    assert_eq!(st.selection(), None, "单击不是选区");
+    st.apply_key(Key::Release(3, 2));
+    assert_eq!(st.take_clipboard(), None, "单击不该复制");
+
+    // ② 按住往下拖 → 高亮的起止点就是按下的格子与拖到的格子
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(12, 3));
+    assert_eq!(st.selection(), Some(((3, 2), (12, 3))));
+    st.apply_key(Key::Release(12, 3));
+    assert_eq!(
+        st.take_clipboard().as_deref(),
+        Some("hello world\n   第二行"),
+        "按屏幕快照裁：行尾空格要去掉，中文按显示列算"
+    );
+    assert_eq!(st.copy_notice(), Some("已复制 18 字符"));
+
+    // ③ 任何按键都让选区（屏幕坐标）作废
+    st.apply_key(Key::Char('x'));
+    assert!(st.selection().is_none());
+    assert_eq!(st.copy_notice(), None, "提示只活到下一次按键");
+}
+
+/// 反着拖（从下往上）是同一个选区；拖出消息区就贴边（不会选到输入框里）
+#[test]
+fn dragging_backwards_or_outside_clamps_to_the_transcript() {
+    let mut st = UiState::new();
+    with_screen(&mut st, &["   第一行", "   第二行"]);
+
+    // 从右下往上左拖：选区依然从「行首」读到「起手那一列」
+    st.apply_key(Key::Click(8, 3));
+    st.apply_key(Key::Drag(3, 2));
+    st.apply_key(Key::Release(3, 2));
+    assert_eq!(
+        st.take_clipboard().as_deref(),
+        Some("第一行\n   第二行"),
+        "反着拖也要按屏幕顺序读"
+    );
+
+    // 拖到消息区外面（输入块所在的行）→ 终点贴到消息区末行末列
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(99, 99));
+    assert_eq!(st.selection(), Some(((3, 2), (39, 3))), "贴到末行末列");
+}
+
+/// 有选区时 Ctrl+C = 复制（不退出、不清输入）；Esc 只取消选区；滚轮也让选区失效
+#[test]
+fn ctrl_c_copies_the_selection_instead_of_quitting() {
+    let mut st = UiState::new();
+    with_screen(&mut st, &["   已经写好的回答"]);
+    keys(&mut st, "草稿");
+
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(15, 2));
+    assert_eq!(st.apply_key(Key::CtrlC), None, "有选区时 CtrlC 不退出");
+    assert!(!st.should_quit);
+    assert_eq!(st.input(), "草稿", "也不清输入框");
+    assert_eq!(st.take_clipboard().as_deref(), Some("已经写好的回答"));
+
+    // Esc：先把选区退掉，且不当成退出
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(9, 2));
+    assert_eq!(st.apply_key(Key::Esc), None);
+    assert!(st.selection().is_none(), "Esc 取消选区");
+    assert!(!st.should_quit);
+
+    // 滚轮：内容动了，屏幕坐标上的选区就失效了
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(9, 2));
+    st.apply_key(Key::WheelUp(3, 5));
+    assert!(st.selection().is_none());
+}
+
+/// 没画消息区（首页 / 面板盖住）时按下不该产生选区；空内容也不写剪贴板
+#[test]
+fn selection_needs_a_drawn_transcript_with_text_in_it() {
+    let mut st = UiState::new();
+    // 从没渲染过：`zone` 是 None
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(9, 2));
+    st.apply_key(Key::Release(9, 2));
+    assert_eq!(st.take_clipboard(), None);
+
+    // 画了但选中的是空白区（只有空格）
+    with_screen(&mut st, &["            ", "            "]);
+    st.apply_key(Key::Click(3, 2));
+    st.apply_key(Key::Drag(11, 2));
+    st.apply_key(Key::Release(11, 2));
+    assert_eq!(st.take_clipboard(), None, "全空白不写剪贴板");
+}
+
+/// 面板开着时滚轮不参与：面板只有几行、不需要滚，而「滚了背后那段」反而让人以为改错了行
+#[test]
+fn wheel_is_ignored_while_a_picker_is_open() {
+    let mut st = UiState::new();
+    st.set_view_rows(10);
+    st.open_compress_picker();
+    st.apply_key(Key::WheelUp(0, 5));
+    st.apply_key(Key::WheelDown(0, 5));
+    assert_eq!(st.scroll(), 0);
+}
+
+/// 侧边栏上的滚轮翻会话清单（一格 2 条）—— 同一时刻消息区一动不动
+///
+/// 之前滚轮不带坐标，只能二选一；侧边栏落地后「指针在哪就滚哪儿」才是唯一可预期的语义。
+#[test]
+fn wheel_over_the_sidebar_scrolls_the_session_list() {
+    let mut st = UiState::new();
+    st.set_view_rows(10);
+    st.apply(UiEvent::SessionList(session_choices()));
+    // 矩形由渲染期登记（这里直接给一份 27×24 的，位置是重点）
+    st.set_sidebar_zone(Some(ratatui::layout::Rect::new(0, 0, 27, 24)));
+
+    st.apply_key(Key::WheelDown(5, 10));
+    assert_eq!(st.sessions_scroll(), 2, "一格 2 条（消息区是 3 行）");
+    st.apply_key(Key::WheelDown(5, 10));
+    assert_eq!(st.sessions_scroll(), 4);
+    assert_eq!(st.scroll(), 0, "消息区没被带着滚");
+
+    // 上界只有渲染期知道：两条会话、放得下 → 起点必须归 0
+    st.clamp_sessions_scroll(0);
+    assert_eq!(st.sessions_scroll(), 0);
+    st.apply_key(Key::WheelUp(5, 10));
+    assert_eq!(st.sessions_scroll(), 0, "已到顶部再上滚不变负");
+
+    // 指针离开侧边栏 → 又回到「滚消息区」
+    st.apply_key(Key::WheelUp(60, 10));
+    assert_eq!(st.scroll(), 3, "侧边栏外面仍是消息区的一格 3 行");
+    assert_eq!(st.sessions_scroll(), 0);
+
+    // 没画侧边栏（窄终端）时 `sidebar_zone` 是 `None` → 一律滚消息区
+    st.set_sidebar_zone(None);
+    st.apply_key(Key::WheelUp(5, 10));
+    assert_eq!(st.scroll(), 6, "没有侧边栏时 (5, 10) 也是消息区");
+}
+
+/// 点击：只有命中登记过的区域才有动作（区域是渲染期由 `view` 登记的真坐标）
+#[test]
+fn click_hits_only_registered_areas() {
+    let mut st = UiState::new();
+    st.clear_clicks();
+    st.add_click(ratatui::layout::Rect::new(4, 10, 12, 1), ClickTarget::Model);
+    let model_list = Some(Action::Slash(Slash::Model(ModelArg::List)));
+    // 区域内（含首列）
+    assert_eq!(st.apply_key(Key::Click(4, 10)), model_list);
+    // 右边界是开区间：x + width - 1 仍在内
+    assert_eq!(st.apply_key(Key::Click(15, 10)), model_list);
+    assert_eq!(st.apply_key(Key::Click(16, 10)), None, "右边界外");
+    assert_eq!(st.apply_key(Key::Click(4, 11)), None, "下一行");
+    // 清掉后同一坐标就不再命中（每帧重登记）
+    st.clear_clicks();
+    assert_eq!(st.apply_key(Key::Click(4, 10)), None);
+}
+
+/// 点面板的某一行 = 高亮到那一行再确认（点哪儿就是选哪儿，不是「确认当前高亮」）
+#[test]
+fn clicking_a_picker_row_selects_that_row() {
+    let mut st = UiState::new();
+    st.open_model_picker(model_groups(&[("p", &["model-one", "model-two"])], "p"), "model-one");
+    st.clear_clicks();
+    st.add_click(
+        ratatui::layout::Rect::new(2, 5, 20, 1),
+        ClickTarget::PickerRow(0),
+    );
+    st.add_click(
+        ratatui::layout::Rect::new(2, 6, 20, 1),
+        ClickTarget::PickerRow(1),
+    );
+    assert_eq!(
+        st.apply_key(Key::Click(5, 6)),
+        Some(Action::SwitchModel {
+            provider_id: "p".into(),
+            model: "model-two".into()
+        }),
+        "点第二行 = 选第二个"
+    );
+    assert!(st.picker().is_none(), "确认后面板关闭");
+}
+
+/// 设置清单点一行只会展开第二级（不写库）；点越界的行号什么也不做
+#[test]
+fn clicking_a_settings_row_expands_the_value_picker() {
+    let mut st = UiState::new();
+    st.open_settings_picker(serde_json::Map::new(), None);
+    st.clear_clicks();
+    st.add_click(
+        ratatui::layout::Rect::new(1, 2, 30, 1),
+        ClickTarget::PickerRow(2),
+    );
+    assert_eq!(st.apply_key(Key::Click(2, 2)), None, "第一级只展开");
+    assert!(
+        matches!(
+            st.picker().map(|p| p.purpose),
+            Some(PickerPurpose::SettingValue(_))
+        ),
+        "应当换成了该行的取值面板"
+    );
+    // 面板已换成第二级，但旧坐标还在（还没重绘）—— 越界行号不能把面板搞坏
+    st.picker_select(99);
+    assert!(st.picker().is_some());
+}
+
+/// 面板 / 交互开着时点模型名不另开面板（模态，与键盘同一条口径）；
+/// 授权面板干脆不接点击（安全闸门）
+#[test]
+fn clicks_respect_the_modal_panels() {
+    let model = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let mut st = UiState::new();
+    st.open_compress_picker();
+    st.clear_clicks();
+    st.add_click(model, ClickTarget::Model);
+    assert_eq!(st.apply_key(Key::Click(3, 3)), None);
+
+    let mut st = UiState::new();
+    push_confirm(&mut st, "r1");
+    st.clear_clicks();
+    st.add_click(model, ClickTarget::Model);
+    assert_eq!(st.apply_key(Key::Click(3, 3)), None);
 }
 
 /// transcript 超过上限时从头部丢，且按 id 记的下标不会错位
@@ -1038,11 +1346,13 @@ fn session_choices() -> Vec<SessionChoice> {
         SessionChoice {
             id: "s-old".into(),
             label: "旧的对话 | 3 分钟前 | m1".into(),
+            title: "旧的对话".into(),
             current: false,
         },
         SessionChoice {
             id: "s-cur".into(),
             label: "当前的 | 刚刚 | m1 | 当前".into(),
+            title: "当前的".into(),
             current: true,
         },
     ]
@@ -1062,9 +1372,9 @@ fn sessions_command_asks_for_the_list_then_opens_the_picker() {
     st.apply(UiEvent::SessionChoices(session_choices()));
     let p = st.picker().expect("清单到了就打开面板");
     assert_eq!(p.purpose, PickerPurpose::Sessions);
-    assert_eq!(p.options.len(), 2);
-    assert_eq!(p.index, 1, "初始高亮当前会话");
-    assert!(p.options[0].label.contains("旧的对话"));
+    assert_eq!(p.list.items().len(), 2);
+    assert_eq!(p.list.index(), 1, "初始高亮当前会话");
+    assert!(p.list.items()[0].label.contains("旧的对话"));
 
     // Enter → 切换动作（**不**回显「→ …」：成功后 transcript 会被整块换掉）
     assert_eq!(
@@ -1083,7 +1393,7 @@ fn sessions_picker_moves_and_esc_cancels_the_switch() {
     st.apply_key(Key::Enter);
     st.apply(UiEvent::SessionChoices(session_choices()));
     assert_eq!(st.apply_key(Key::Up), None);
-    assert_eq!(st.picker().unwrap().index, 0);
+    assert_eq!(st.picker().unwrap().list.index(), 0);
     assert_eq!(st.apply_key(Key::Esc), None);
     assert!(st.picker().is_none());
     assert!(
@@ -1140,14 +1450,16 @@ fn opening_another_session_replaces_the_transcript() {
 
     st.apply(UiEvent::SessionOpened {
         history: vec![
-            OutLine::new(LineKind::Notice, "—— 历史预览：最近 1 条 / 共 1 条 ——"),
-            OutLine::new(LineKind::User, "[你] 上次的问题"),
+            OutLine::new(LineKind::User, "上次的问题"),
+            OutLine::new(LineKind::Assistant, "上次的回答"),
         ],
+        has_more: false,
     });
     assert_eq!(st.transcript().len(), 2, "旧内容一条不留");
-    assert!(
-        st.transcript().iter().all(|l| l.kind == LineKind::History),
-        "历史预览统一标成 History（暗色回看样式）"
+    assert_eq!(
+        st.transcript()[0].kind,
+        LineKind::User,
+        "历史消息保留真实角色（不再统一压成 History）"
     );
     assert!(st.following(), "滚动位置回到底部");
 
@@ -1175,6 +1487,7 @@ fn opening_an_empty_session_returns_to_the_landing_screen() {
     assert!(!st.landing());
     st.apply(UiEvent::SessionOpened {
         history: Vec::new(),
+        has_more: false,
     });
     assert!(st.landing(), "新会话没有内容 → 首页");
 }
@@ -1291,19 +1604,26 @@ fn model_command_opens_a_picker_and_switching_emits_an_action() {
     assert!(st.picker().is_none(), "清单还没到，先不开面板");
 
     st.apply(UiEvent::ModelChoices {
-        models: vec!["a-model".into(), "b-model".into()],
+        groups: model_groups(&[("p", &["a-model", "b-model"])], "p"),
         current: "a-model".into(),
     });
     let p = st.picker().expect("清单到了就打开面板");
     assert_eq!(p.purpose, PickerPurpose::Model);
-    assert_eq!(p.index, 0, "初始高亮当前模型");
-    assert!(p.options[0].label.contains("当前"), "{:?}", p.options[0].label);
+    assert_eq!(p.list.index(), 0, "初始高亮当前模型");
+    assert!(
+        p.list.items()[0].label.contains("当前"),
+        "{:?}",
+        p.list.items()[0].label
+    );
 
     // 移到下一项再回车 → 切换动作（回显交给 app，它才知道校验结果）
     st.apply_key(Key::Down);
     assert_eq!(
         st.apply_key(Key::Enter),
-        Some(Action::SwitchModel("b-model".into()))
+        Some(Action::SwitchModel {
+            provider_id: "p".into(),
+            model: "b-model".into()
+        })
     );
     assert!(st.picker().is_none());
 }
@@ -1313,14 +1633,14 @@ fn model_command_opens_a_picker_and_switching_emits_an_action() {
 fn empty_model_list_says_so_instead_of_opening_an_empty_panel() {
     let mut st = UiState::new();
     st.apply(UiEvent::ModelChoices {
-        models: Vec::new(),
+        groups: Vec::new(),
         current: "a".into(),
     });
     assert!(st.picker().is_none());
     assert!(st
         .transcript()
         .iter()
-        .any(|l| l.text.contains("没有配置模型")));
+        .any(|l| l.text.contains("没有可选模型")));
 }
 
 // ==================== `/usage` ====================
@@ -1377,4 +1697,471 @@ fn seeded_history_is_reachable_with_the_up_arrow() {
     });
     st.apply_key(Key::Up);
     assert_eq!(st.input(), "新的问题");
+}
+
+// ==================== `/settings` 面板 ====================
+
+/// 快照的构造（库里的键 → JSON；空对象 = 什么也没写过）
+fn snapshot(v: serde_json::Value) -> Map<String, Value> {
+    v.as_object().cloned().unwrap_or_default()
+}
+
+/// `/settings` 自己不开面板（要读库）：回车只发出动作，等快照回来才弹
+#[test]
+fn settings_command_asks_for_the_snapshot_then_opens_the_panel() {
+    let mut st = UiState::new();
+    keys(&mut st, "/settings");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Slash(Slash::Settings(SettingsArg::List)))
+    );
+    assert!(st.picker().is_none(), "快照还没到，先不开面板");
+
+    st.apply(UiEvent::Settings {
+        values: snapshot(json!({ "sandboxMode": "off" })),
+        focus: None,
+    });
+    let p = st.picker().expect("快照到了就打开面板");
+    assert_eq!(p.purpose, PickerPurpose::Settings);
+    assert_eq!(
+        p.list.items().len(),
+        crate::session_rt::SETTINGS.len(),
+        "每一项都要有一行（少一行就等于那一项改不了）"
+    );
+    // 每行自带当前值；库里没写过的标「默认」，写过的不标
+    let rows: Vec<&str> = p.list.items().iter().map(|o| o.label.as_str()).collect();
+    assert!(rows[0].contains("上下文窗口"), "{rows:?}");
+    assert!(rows[0].contains("（默认）"), "{rows:?}");
+    let sandbox = rows.iter().find(|r| r.contains("沙盒模式")).unwrap();
+    assert!(sandbox.contains("off 裸跑"), "{sandbox}");
+    assert!(!sandbox.contains("默认"), "写过的不该标默认: {sandbox}");
+}
+
+/// 两级面板：回车展开取值 → 回车发出写库动作（不在这里回显，等 `app` 写完再说）
+#[test]
+fn settings_panel_edits_one_key_and_returns_the_value() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Settings {
+        values: Map::new(),
+        focus: None,
+    });
+    // 移到「沙盒模式」（0 上下文窗口 / 1 默认压缩方式 / 2 沙盒模式）
+    st.apply_key(Key::Down);
+    st.apply_key(Key::Down);
+    assert_eq!(st.apply_key(Key::Enter), None, "第一级只展开第二级");
+
+    let p = st.picker().expect("第二级面板");
+    assert_eq!(p.purpose, PickerPurpose::SettingValue("sandboxMode"));
+    assert_eq!(p.list.index(), 0, "初始高亮当前生效值（默认 on）");
+    assert!(
+        p.list.items()[0].label.contains("当前"),
+        "{:?}",
+        p.list.items()[0].label
+    );
+
+    // 移到「off 裸跑」：on / readonly / off
+    st.apply_key(Key::Down);
+    st.apply_key(Key::Down);
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::SetSetting {
+            key: "sandboxMode".into(),
+            value: json!("off")
+        })
+    );
+    assert!(st.picker().is_none(), "选中后关面板（写库结果由 app 回显并重开）");
+}
+
+/// 库里已经写过的值要在候选里高亮（而不是总停在第一项）
+#[test]
+fn value_panel_highlights_the_value_from_the_database() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Settings {
+        values: snapshot(json!({ "contextWindowTokens": 128000 })),
+        focus: None,
+    });
+    st.apply_key(Key::Enter); // 第一行 = 上下文窗口
+    let p = st.picker().expect("取值面板");
+    assert_eq!(p.purpose, PickerPurpose::SettingValue("contextWindowTokens"));
+    // 32k / 64k / 128k → 下标 2
+    assert_eq!(p.list.index(), 2);
+    assert!(
+        p.list.items()[2].label.contains("128k"),
+        "{:?}",
+        p.list.items()[2]
+    );
+}
+
+/// 第二级按 Esc 退回清单（且**不**往消息区写东西：来回按 Esc 不该把屏幕刷满）
+#[test]
+fn escaping_the_value_panel_goes_back_to_the_list_quietly() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Settings {
+        values: Map::new(),
+        focus: Some("contextCompressMode".into()),
+    });
+    assert_eq!(st.picker().unwrap().list.index(), 1, "focus 把高亮停在刚改的那项");
+    st.apply_key(Key::Enter);
+    assert_eq!(
+        st.picker().unwrap().purpose,
+        PickerPurpose::SettingValue("contextCompressMode")
+    );
+
+    let before = st.transcript().len();
+    assert_eq!(st.apply_key(Key::Esc), None);
+    assert_eq!(st.picker().unwrap().purpose, PickerPurpose::Settings);
+    assert_eq!(st.transcript().len(), before, "退回清单不该写回显");
+
+    // 清单再按 Esc 才真的关掉（并回一句「已关闭设置」）
+    st.apply_key(Key::Esc);
+    assert!(st.picker().is_none());
+    assert!(
+        st.transcript().iter().any(|l| l.text == "→ 已关闭设置"),
+        "{:?}",
+        st.transcript()
+    );
+}
+
+/// 直写形式：回车把「键 + 值」原样交给 `app`（校验 / 落库都在它那一侧）
+#[test]
+fn settings_with_a_key_and_value_goes_through_the_slash_channel() {
+    let mut st = UiState::new();
+    keys(&mut st, "/settings sandboxMode off");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Slash(Slash::Settings(SettingsArg::Set {
+            key: "sandboxMode".into(),
+            value: "off".into()
+        })))
+    );
+    assert!(st.picker().is_none(), "直写不弹面板");
+
+    // 只给键：也不能当成「列清单」（用户以为自己改了）
+    let mut st = UiState::new();
+    keys(&mut st, "/settings sandboxMode");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Slash(Slash::Settings(SettingsArg::MissingValue(
+            "sandboxMode".into()
+        ))))
+    );
+    assert!(st.picker().is_none());
+}
+
+// ==================== 模型面板：分组 / 折叠 / 搜索 ====================
+
+/// 两个 Provider 时：只展开当前那一组，高亮当前模型；搜到的（即使组折叠）也能选中
+#[test]
+fn model_picker_groups_by_provider_and_collapses_the_others() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ModelChoices {
+        groups: model_groups(&[("p1", &["a1", "a2"]), ("p2", &["b1", "b2"])], "p1"),
+        current: "a2".into(),
+    });
+    let p = st.picker().expect("应开面板");
+    assert!(p.list.has_groups());
+    assert_eq!(p.list.groups().len(), 2);
+    assert_eq!(p.list.index(), 1, "高亮当前模型（a2）");
+    // p2 整组默认折叠 → 它的候选不可达
+    assert!(!p.list.is_collapsed(0));
+    assert!(p.list.is_collapsed(1));
+    assert_eq!(p.list.moved(9), 1, "折叠组里的模型走不到");
+
+    // 搜索忽略折叠：输 p2 的组名 → 它的两个模型出现且可选
+    for c in "p2".chars() {
+        st.apply_key(Key::Char(c));
+    }
+    let p = st.picker().expect("搜索不关面板");
+    assert_eq!(p.list.rows().len(), 3, "分组头 + 两个模型");
+    assert_eq!(p.list.index(), 2, "高亮自愈到第一条命中项（b1）");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::SwitchModel {
+            provider_id: "p2".into(),
+            model: "b1".into()
+        }),
+        "跳 Provider 的切换必须带上 provider_id"
+    );
+}
+
+/// 点分组头 = 折叠 / 展开（不关面板、不选东西）
+#[test]
+fn clicking_a_group_header_toggles_the_group() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ModelChoices {
+        groups: model_groups(&[("p1", &["a1"]), ("p2", &["b1"])], "p1"),
+        current: "a1".into(),
+    });
+    st.clear_clicks();
+    st.add_click(
+        ratatui::layout::Rect::new(2, 7, 20, 1),
+        ClickTarget::PickerGroup(1),
+    );
+    assert_eq!(st.apply_key(Key::Click(5, 7)), None, "折叠不是选择");
+    let p = st.picker().expect("面板不关");
+    assert!(!p.list.is_collapsed(1), "再点一下展开");
+    // 折起来再点一次
+    st.apply_key(Key::Click(5, 7));
+    assert!(st.picker().unwrap().list.is_collapsed(1));
+}
+
+/// 非可过滤面板里普通字符仍然不参与（fail-closed 没被搜索功能放宽）
+#[test]
+fn only_filterable_panels_take_letter_keys() {
+    let mut st = UiState::new();
+    st.open_compress_picker();
+    st.apply_key(Key::Char('r'));
+    assert!(st.input().is_empty(), "压缩面板里的字符不能落进输入框");
+    assert_eq!(st.picker().unwrap().list.query(), "");
+}
+
+// ==================== 推理强度面板 ====================
+
+/// `/effort` 不带参数 → 弹面板；带档位 / `default` → 直接发 `Action::SetEffort`
+#[test]
+fn effort_command_opens_the_panel_or_emits_the_action() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningEffort {
+        current: Some("high".into()),
+        default: "medium".into(),
+        levels: vec!["low".into(), "medium".into(), "high".into()],
+    });
+    // 不带参数：只开面板，不产生动作
+    keys(&mut st, "/effort");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    let p = st.picker().expect("应开强度面板");
+    assert_eq!(p.list.index(), 3, "高亮当前覆盖（high 在第三档）");
+    st.apply_key(Key::Esc);
+
+    // 带档位：直写（不弹面板）
+    keys(&mut st, "/effort low");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::SetEffort(Some("low".into())))
+    );
+    assert!(st.picker().is_none());
+
+    // default：清掉覆盖
+    keys(&mut st, "/effort default");
+    assert_eq!(st.apply_key(Key::Enter), Some(Action::SetEffort(None)));
+}
+
+/// 点输入块的「强度」→ 面板列出「默认 + 各档位」，选中发出 `Action::SetEffort`
+#[test]
+fn effort_picker_lists_levels_and_emits_an_action() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningEffort {
+        current: None,
+        default: "medium".into(),
+        levels: vec!["low".into(), "medium".into(), "high".into()],
+    });
+    st.clear_clicks();
+    st.add_click(ratatui::layout::Rect::new(4, 12, 10, 1), ClickTarget::Effort);
+    assert_eq!(st.apply_key(Key::Click(5, 12)), None, "点强度只开面板");
+    let p = st.picker().expect("应开强度面板");
+    assert_eq!(p.purpose, PickerPurpose::Effort);
+    assert_eq!(p.list.items().len(), 4, "默认 + 三个档位");
+    assert_eq!(p.list.index(), 0, "没设覆盖 → 高亮「默认」");
+    assert!(
+        p.list.items()[0].label.contains("medium"),
+        "默认要标出生效值"
+    );
+
+    // 默认 / 低 / 中 / 高 → 选「高」
+    st.apply_key(Key::Down);
+    st.apply_key(Key::Down);
+    st.apply_key(Key::Down);
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::SetEffort(Some("high".into())))
+    );
+}
+
+/// Provider 没声明档位：不开空面板，说清楚去哪里配
+#[test]
+fn effort_without_levels_explains_instead_of_opening_a_panel() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningEffort {
+        current: None,
+        default: String::new(),
+        levels: Vec::new(),
+    });
+    st.clear_clicks();
+    st.add_click(ratatui::layout::Rect::new(4, 12, 10, 1), ClickTarget::Effort);
+    assert_eq!(st.apply_key(Key::Click(5, 12)), None);
+    assert!(st.picker().is_none(), "不许弹一个只能 Esc 的空面板");
+    assert!(
+        st.transcript()
+            .iter()
+            .any(|l| l.text.contains("reasoningEffortList")),
+        "{:?}",
+        st.transcript()
+    );
+}
+
+// ==================== 历史分页（上滑回补） ====================
+
+/// 行缓存按**视觉行**切片：偏移落在哪一行、切片里还要跳过几行，都得对
+///
+/// 它是「只画屏幕那几十行」的全部机制：算错一行 → 滚动位置整体偏一行（或底部差一行空白）。
+#[test]
+fn the_row_cache_slices_by_visual_rows() {
+    fn flat(line: &ratatui::text::Line<'_>) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+    let mut st = UiState::new();
+    for i in 1..=5 {
+        st.apply(UiEvent::Notice(format!("第 {i} 行")));
+    }
+    let cache = st.transcript_rows(40);
+    assert_eq!(cache.total(), 5, "5 行短提示 = 5 个视觉行");
+
+    let (lines, skip) = cache.slice(0, 2);
+    assert_eq!(skip, 0);
+    assert!(flat(&lines[0]).ends_with("第 1 行"), "{}", flat(&lines[0]));
+
+    // 从第 3 个视觉行开始（正好落在行边界上）→ 从「第 4 行」开始、不需要行内偏移
+    let (lines, skip) = cache.slice(3, 2);
+    assert_eq!(skip, 0);
+    assert!(flat(&lines[0]).ends_with("第 4 行"), "{}", flat(&lines[0]));
+
+    // 折行超过一行时：偏移落在第一行的第二视觉行 → 同一逻辑行 + 行内跳过 1
+    let mut long = UiState::new();
+    long.apply(UiEvent::Notice(
+        "这一行足够长，会在窄宽度下折成好几行，用来验证行内偏移".repeat(4),
+    ));
+    let cache = long.transcript_rows(30);
+    assert!(cache.total() > 3, "窄宽度下应该折成多行");
+    let (lines, skip) = cache.slice(1, 2);
+    assert_eq!(skip, 1, "行内偏移要算回来");
+    assert_eq!(lines.len(), 1, "还在同一逻行里");
+}
+
+/// 滑到最顶上还要继续往上 → 只要**一页**更早的（加载中不重复要）
+#[test]
+fn reaching_the_top_asks_for_older_history_once() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionOpened {
+        history: vec![OutLine::new(LineKind::User, "最新的一问")],
+        has_more: true,
+    });
+    st.set_view_rows(10);
+    // 上界由渲染期下发（这里直接给：内容比视口高 20 行）
+    st.clamp_scroll(20);
+    assert_eq!(st.take_history_request(), None, "还没滑过就不该要");
+
+    st.apply_key(Key::WheelUp(0, 5));
+    assert_eq!(st.scroll(), 3);
+    assert_eq!(st.take_history_request(), None, "中间位置不要");
+
+    // 继续往上滑到顶（及过一点：状态机不猜高度，收敛在 view 侧）
+    for _ in 0..7 {
+        st.apply_key(Key::WheelUp(0, 5));
+    }
+    assert_eq!(st.scroll(), 24);
+    assert_eq!(st.take_history_request(), Some(Action::LoadOlderHistory));
+    assert!(st.history_loading(), "发出后进入加载中");
+    assert_eq!(st.take_history_request(), None, "一页在路上时不重复要");
+
+    // 回来一页：解除加载中，且上面还有 → 可以继续要
+    st.apply(UiEvent::HistoryPrepended {
+        lines: vec![OutLine::new(LineKind::User, "更早的一问")],
+        more: true,
+    });
+    assert!(!st.history_loading());
+    assert!(st.history_more());
+    assert_eq!(st.transcript()[0].text, "更早的一问", "插到顶部");
+
+    // 空一页（到底了 / 读失败）→ 开关关掉，不能变成「一直请求、一直空页」
+    st.apply(UiEvent::HistoryPrepended {
+        lines: Vec::new(),
+        more: true,
+    });
+    assert!(!st.history_more());
+    assert_eq!(st.take_history_request(), None);
+}
+
+/// 前插历史不能把「按 id 记的绝对下标」挤错：正文增量/工具行必须仍写到原来那一行
+#[test]
+fn prepending_history_keeps_the_streaming_indices() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionOpened {
+        history: vec![OutLine::new(LineKind::User, "上半场")],
+        has_more: true,
+    });
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "回答".into(),
+    });
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "read_file".into(),
+        detail: "a.rs".into(),
+    });
+    let before = st.transcript().len();
+
+    st.apply(UiEvent::HistoryPrepended {
+        lines: vec![
+            OutLine::new(LineKind::User, "更早的一问"),
+            OutLine::new(LineKind::Assistant, "更早的一答"),
+        ],
+        more: false,
+    });
+    assert_eq!(st.transcript().len(), before + 2);
+    assert_eq!(st.transcript()[0].text, "更早的一问", "插到顶部");
+
+    // 正文块仍指向原来那一条（下标整体右移了 2）
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "，继续".into(),
+    });
+    assert!(
+        st.transcript().iter().any(|l| l.text == "回答，继续"),
+        "增量不能写进历史里: {:?}",
+        st.transcript()
+    );
+}
+
+// ==================== 侧边栏 ====================
+/// 点侧边栏的一条会话 → 切过去；点底部「新建会话」→ `/new`
+#[test]
+fn clicking_the_sidebar_switches_sessions_and_creates_one() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionList(session_choices()));
+    st.clear_clicks();
+    st.add_click(
+        ratatui::layout::Rect::new(0, 3, 24, 1),
+        ClickTarget::SessionRow(0),
+    );
+    st.add_click(
+        ratatui::layout::Rect::new(0, 20, 24, 1),
+        ClickTarget::NewSession,
+    );
+    assert_eq!(
+        st.apply_key(Key::Click(2, 3)),
+        Some(Action::SwitchSession("s-old".into()))
+    );
+    assert_eq!(
+        st.apply_key(Key::Click(2, 20)),
+        Some(Action::Slash(Slash::New))
+    );
+}
+
+/// 面板开着时侧边栏不接点击（模态：键盘也落不进去，鼠标不能例外）
+#[test]
+fn the_sidebar_does_not_hijack_clicks_while_a_panel_is_open() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionList(session_choices()));
+    st.open_compress_picker();
+    st.clear_clicks();
+    st.add_click(
+        ratatui::layout::Rect::new(0, 3, 24, 1),
+        ClickTarget::SessionRow(0),
+    );
+    st.add_click(
+        ratatui::layout::Rect::new(0, 20, 24, 1),
+        ClickTarget::NewSession,
+    );
+    assert_eq!(st.apply_key(Key::Click(2, 3)), None);
+    assert_eq!(st.apply_key(Key::Click(2, 20)), None);
 }

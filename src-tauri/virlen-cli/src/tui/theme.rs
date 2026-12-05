@@ -26,6 +26,8 @@ pub(crate) struct Theme {
     pub accent_dim: Color,
     /// 面板底色（用户消息块 / 输入块）
     pub raised: Color,
+    /// 选中底景（鼠标拖选的高亮；`mono` 下是 `Reset`，那边改用反显）
+    pub selection: Color,
     /// 代码块底色
     pub code_bg: Color,
     /// 正文
@@ -58,6 +60,8 @@ impl Theme {
             accent: Color::Rgb(0x6f, 0x67, 0xea),
             accent_dim: Color::Rgb(0x51, 0x4b, 0xa8),
             raised: Color::Rgb(0x21, 0x21, 0x2d),
+            // 比面板亮一点、保留黄紫调：高亮落在用户块（`raised`）与普通底上都能看出来
+            selection: Color::Rgb(0x3f, 0x3a, 0x86),
             code_bg: Color::Rgb(0x1a, 0x1a, 0x24),
             text: Color::Rgb(0xd9, 0xd9, 0xe3),
             muted: Color::Rgb(0x9a, 0x9a, 0xac),
@@ -84,6 +88,7 @@ impl Theme {
             accent: Color::Rgb(0x4f, 0x46, 0xe5),
             accent_dim: Color::Rgb(0x6f, 0x69, 0xd8),
             raised: Color::Rgb(0xf1, 0xf1, 0xf7),
+            selection: Color::Rgb(0xcc, 0xc9, 0xf6),
             code_bg: Color::Rgb(0xe8, 0xe8, 0xf0),
             text: Color::Rgb(0x1f, 0x1f, 0x2a),
             muted: Color::Rgb(0x5f, 0x5f, 0x70),
@@ -111,6 +116,7 @@ impl Theme {
             accent: Color::Reset,
             accent_dim: Color::Reset,
             raised: Color::Reset,
+            selection: Color::Reset,
             code_bg: Color::Reset,
             text: Color::Reset,
             muted: Color::Reset,

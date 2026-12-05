@@ -22,6 +22,7 @@
 pub(crate) mod compress;
 pub(crate) mod resources;
 pub(crate) mod session;
+pub(crate) mod settings;
 
 #[cfg(test)]
 mod tests;
@@ -31,12 +32,13 @@ mod tests;
 pub(crate) use self::compress::*;
 pub(crate) use self::resources::*;
 pub(crate) use self::session::*;
+pub(crate) use self::settings::*;
 
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use virlen_core::agent::host::HostEnv;
-use virlen_core::session_db::{open_session_db, SessionDb};
+use virlen_core::session_db::{get_message_page_filled, open_session_db, SessionDb};
 use virlen_core::agent::types::{
     Message, SendMessageOptions, Session,
 };
@@ -93,8 +95,17 @@ pub(crate) struct SessionRuntime {
     pub(crate) cwd: PathBuf,
     pub(crate) resources: Resources,
     pub(crate) session: Session,
-    /// 本次交给引擎的消息（续用会话时 = 历史 + 本次用户消息）
+    /// 本次交给引擎的消息（续用会话时 = 历史 + 本次用户消息）。
+    ///
+    /// ⚠️ `chat` 路径上它只是**尾部窗口**（见 [`Self::load_older_history`]），不可拿 `.len()` 当
+    /// 会话的消息总数（那是 [`Self::messages_total`]）；`turn_messages` 发请求前会把它换成全量。
     pub(crate) messages: Vec<Message>,
+    /// 尾部窗口最旧一条的 rowid（向上回补更早历史用；`None` = 没有更早的了）
+    pub(crate) history_cursor: Option<i64>,
+    /// `messages` 之前还有更早的历史没加载
+    pub(crate) history_more: bool,
+    /// 会话在库里的消息总条数（展示用；`messages` 只是窗口）
+    pub(crate) messages_total: usize,
     /// 会话记录里**没有**工作目录（本次用了推出的值、且**未写回会话**）→ 调用方据此提示用户
     pub(crate) workspace_inferred: bool,
     /// 标题是否还是「首行截取」（[`title_from_prompt`]）的兵底值 —— 新会话首回合结束后
@@ -116,9 +127,21 @@ impl SessionRuntime {
     ///
     /// 返回的 `Err(String)` 已是**可直接展示给用户**的中文句子（含库路径等上下文），
     /// 调用方只需加自己的前缀（CLI 侧统一是 `错误: `）。
+    ///
+    /// 它读**全量**历史（`run` 一次请求要发全部上下文）；`chat` 请用
+    /// [`Self::bootstrap_chat`]（只读尾部窗口）。
     pub(crate) async fn bootstrap(
         host: &Arc<dyn HostEnv>,
         opts: RunOptions,
+    ) -> Result<Self, String> {
+        Self::bootstrap_with(host, opts, false).await
+    }
+
+    /// 装配的实体（`tail = true` 时只读尾部窗口，见 [`load_tail_page`]）
+    async fn bootstrap_with(
+        host: &Arc<dyn HostEnv>,
+        opts: RunOptions,
+        tail: bool,
     ) -> Result<Self, String> {
         let cwd = std::env::current_dir().map_err(|e| format!("无法获取当前目录: {}", e))?;
 
@@ -173,7 +196,17 @@ impl SessionRuntime {
                 .unwrap_or("")
                 .is_empty();
 
-        let (session, messages) = load_or_create_session(&db, &resources, &opts).await?;
+        let (session, messages, history) =
+            load_or_create_session(&db, &resources, &opts, tail).await?;
+        // 续用已有会话：会话记录的 Provider / 模型 才是权威 —— 不对齐的话引擎会拿
+        // 「默认 Provider 的连接」发「会话里那个模型名」（静默发错，界面上也显示错）。
+        // 失败（Provider 被删 / 模型被移除）只告警并沿用默认：这是一次性运行，
+        // 不把用户拦在门口，但必须叫出来（写 stderr，比静默好）。
+        if opts.session_id.is_some() {
+            if let Err(e) = align_resources(&settings, &mut resources, &session) {
+                eprintln!("[session] 会话记录的模型不可用，本次沿用默认: {}", e);
+            }
+        }
         // 新建会话（未给 `--session`）的标题是「首行截取」的兵底值 → 首回合后可尝试 AI 覆盖
         let title_is_placeholder = opts.session_id.is_none();
 
@@ -186,36 +219,52 @@ impl SessionRuntime {
             resources,
             session,
             messages,
+            history_cursor: history.cursor,
+            history_more: history.more,
+            messages_total: history.total,
             workspace_inferred,
             title_is_placeholder,
         })
     }
 
-    /// `chat` 的装配：与 [`Self::bootstrap`] **同一条链**，但只留「历史」。
+    /// `chat` 的装配：与 [`Self::bootstrap`] **同一条链**，但**只读尾部窗口**。
     ///
-    /// 为什么需要它：`bootstrap` 的语义是「一次性运行」—— 它会把 `opts.prompt` 当成
-    /// **本次用户消息**塞进 `messages`。`chat` 是长驻的，用户消息在**每回合**由
-    /// [`Self::turn_messages`] 现算（且每回合重读库），所以这里把 `bootstrap` 留下的
-    /// 「本次用户消息」（此时 prompt 是空串）归一化掉 —— 否则库里会多出一条空用户消息、
-    /// 消息计数也会多 1。
-    ///
-    /// 归一化用**重读库**而不是「清空」：续用 `--session` 时必须拿到真实历史。
+    /// 两件事：
+    /// 1. 不把 `opts.prompt` 当成用户消息塞进 `messages`（`chat` 的 prompt 恒为空，用户消息由
+    ///    [`Self::turn_messages`] 每回合现算）；
+    /// 2. 续用 `--session` 时只读「能铺满一屏」的尾部窗口（[`load_tail_page`]）——
+    ///    全量 `get_messages` 在大会话上就是「切会话/续连卡几秒」的根因，零它。
     pub(crate) async fn bootstrap_chat(
         host: &Arc<dyn HostEnv>,
         opts: RunOptions,
     ) -> Result<Self, String> {
-        let mut rt = Self::bootstrap(host, opts).await?;
-        rt.messages = match rt.opts.session_id.as_deref() {
-            Some(id) => rt
-                .db
-                .repo
-                .get_messages(id)
-                .await
-                .map_err(|e| format!("读取会话消息失败: {}", e))?,
-            // 新会话：还没有任何已落库的消息
-            None => Vec::new(),
+        Self::bootstrap_with(host, opts, true).await
+    }
+
+    /// 向上回补一页更早的历史（`Action::LoadOlderHistory` → 这里）。
+    ///
+    /// 返回**更早的一页**（时序旧→新，已对齐到轮次起点）；没有更早的消息时返回空表并
+    /// 把 [`Self::history_more`] 关掉。游标推进失败（空页）也关掉 —— 不能让上层陷入
+    /// 「一直请求、一直空页」的死循环。
+    pub(crate) async fn load_older_history(&mut self) -> Result<Vec<Message>, String> {
+        let Some(cursor) = self.history_cursor else {
+            self.history_more = false;
+            return Ok(Vec::new());
         };
-        Ok(rt)
+        let id = self.session.id.clone();
+        let page = get_message_page_filled(
+            self.db.repo.as_ref(),
+            &id,
+            HISTORY_PAGE,
+            Some(cursor),
+            HISTORY_MIN_ROWS,
+            false,
+        )
+        .await
+        .map_err(|e| format!("读取更早的消息失败: {}", e))?;
+        self.history_cursor = page.oldest_rowid;
+        self.history_more = page.has_more && !page.messages.is_empty();
+        Ok(page.messages)
     }
 
     /// 切会话（`None` = 新建一条空会话）——**切会话的唯一入口**。
@@ -248,7 +297,6 @@ impl SessionRuntime {
             recorded.as_deref(),
         )?;
         resources.security.skills_dir = existing_skills_dir(&self.host);
-        self.resources = resources;
 
         self.workspace_inferred = session_id.is_some()
             && recorded.as_deref().map(str::trim).unwrap_or("").is_empty();
@@ -268,18 +316,25 @@ impl SessionRuntime {
                             id
                         )
                     })?;
-                let history = self
-                    .db
-                    .repo
-                    .get_messages(id)
-                    .await
-                    .map_err(|e| format!("读取会话消息失败: {}", e))?;
+                // **只读尾部窗口**：切会话是 UI 阻塞路径，全量反序列化大会话就是卡顿的来源
+                let (messages, history) = load_tail_page(&self.db, id).await?;
+                // 先对齐再赋值：对齐失败就不切（否则切过去了却还是上一个 Provider 的连接）
+                align_resources(&self.settings, &mut resources, &session)
+                    .map_err(|e| format!("该会话的模型不可用，未切换: {}", e))?;
+                self.resources = resources;
+                self.messages = messages;
+                self.history_cursor = history.cursor;
+                self.history_more = history.more;
+                self.messages_total = history.total;
                 self.session = session;
-                self.messages = history;
             }
             None => {
+                self.resources = resources;
                 self.session = new_session(&self.resources, "");
                 self.messages = Vec::new();
+                self.history_cursor = None;
+                self.history_more = false;
+                self.messages_total = 0;
             }
         }
         // 新建（`None`）的标题仍待 AI 生成；续用已有会话不动它的标题
@@ -318,7 +373,9 @@ impl SessionRuntime {
             ..Default::default()
         });
         // 顺手把快照同步到「历史 + 本次用户消息」，与 `bootstrap` 的语义保持一致
-        // （`chat` 不直接用它发请求，但 `/status` 的消息计数、以及将来可能的消费方都看它）
+        // 注：这一步之后 `messages` 变成**全量**（发请求需要全部上下文），
+        // 所以总数也跟着更新；`history_cursor` / `history_more` 不变（回补用的是库里的位置）。
+        self.messages_total = messages.len();
         self.messages = messages.clone();
         Ok(messages)
     }
@@ -389,6 +446,15 @@ impl SessionRuntime {
     /// 字段映射**只有这一份**（含 `security: Some(..)` 这条硬要求：缺了它引擎会去等
     /// 一个不存在的 JS 宿主而永久挂起，见 `run.rs` 文件头）。
     pub(crate) fn send_options(&self, messages: Vec<Message>) -> SendMessageOptions {
+        // 推理强度：会话覆盖优先，否则用 Provider 默认（与桌面端
+        // `session.params?.reasoningEffort || providerCfg?.reasoningEffort` 同口径）。
+        // 两个都空就不发这个字段（默认档位不传，端点自己决定）。
+        let reasoning_effort = self
+            .session
+            .params
+            .reasoning_effort
+            .clone()
+            .or_else(|| Some(self.resources.reasoning_effort.clone()).filter(|s| !s.is_empty()));
         SendMessageOptions {
             session: self.session.clone(),
             messages,
@@ -397,7 +463,7 @@ impl SessionRuntime {
             enable_tools: self.resources.enable_tools,
             max_tokens: Some(self.resources.max_tokens),
             resume_from_snapshot: None,
-            reasoning_effort: None,
+            reasoning_effort,
             max_tool_rounds: self.resources.max_tool_rounds,
             iteration_goal: None,
             max_iterations: self.resources.max_iterations,

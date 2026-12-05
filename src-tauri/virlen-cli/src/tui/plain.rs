@@ -5,10 +5,13 @@
 
 use crate::run::{self, CliEventSink};
 use crate::session_rt::{
-    compress_session, context_line, current_context_tokens, default_compress_mode, models_text,
-    report_line, switch_model, CompressError, SessionRuntime, UNTITLED,
+    apply_setting, compress_session, context_line, current_context_tokens, default_compress_mode,
+    effort_text, models_text, report_line, set_effort, settings_text, switch_model, CompressError,
+    SessionRuntime, UNTITLED,
 };
-use crate::tui::commands::{CompressArg, CopyArg, ModelArg, SessionArg, Slash, UsageArg};
+use crate::tui::commands::{
+    CompressArg, CopyArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, UsageArg,
+};
 use crate::usage;
 use crate::EXIT_OK;
 use std::io::{IsTerminal, Write};
@@ -147,7 +150,40 @@ pub(crate) async fn run_plain(
                         let _ = writeln!(out, "{}", models_text(&rt));
                         let _ = out.flush();
                     }
-                    ModelArg::Set(id) => match switch_model(&mut rt, &id).await {
+                    ModelArg::Set(id) => {
+                        // 命令行只给模型名 → 按当前 Provider 解释（跨供应商请用 TUI 面板）
+                        let provider_id = rt.resources.provider.provider_id.clone();
+                        let outcome = switch_model(&mut rt, &provider_id, &id).await;
+                        match outcome {
+                            Ok(msg) => {
+                                let _ = writeln!(out, "{}", msg);
+                                let _ = out.flush();
+                            }
+                            Err(e) => {
+                                let _ = writeln!(err, "[chat] {}", e);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            // 推理强度：清单 / 直接设（校验在 `session_rt::set_effort`，与面板同一条）
+            Some(Slash::Effort(arg)) => {
+                match arg {
+                    EffortArg::List => {
+                        let _ = writeln!(out, "{}", effort_text(&rt));
+                        let _ = out.flush();
+                    }
+                    EffortArg::Default => match set_effort(&mut rt, None).await {
+                        Ok(msg) => {
+                            let _ = writeln!(out, "{}", msg);
+                            let _ = out.flush();
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "[chat] {}", e);
+                        }
+                    },
+                    EffortArg::Set(v) => match set_effort(&mut rt, Some(v)).await {
                         Ok(msg) => {
                             let _ = writeln!(out, "{}", msg);
                             let _ = out.flush();
@@ -207,6 +243,27 @@ pub(crate) async fn run_plain(
                 let _ = out.flush();
                 continue;
             }
+            // 设置：没有面板 → 打清单；直写与 TUI 走**同一条** `apply_setting`（校验 / 生效时机一份）
+            Some(Slash::Settings(arg)) => {
+                let _ = match arg {
+                    SettingsArg::List => {
+                        writeln!(out, "{}", settings_text(&rt.settings))
+                    }
+                    SettingsArg::Set { key, value } => {
+                        match apply_setting(&mut rt, &key, &value).await {
+                            Ok(msg) => writeln!(out, "{}", msg),
+                            Err(e) => writeln!(err, "[chat] {}", e),
+                        }
+                    }
+                    SettingsArg::MissingValue(key) => writeln!(
+                        err,
+                        "[chat] 用法: /settings {} <值>（不带参数则打印清单）",
+                        key
+                    ),
+                };
+                let _ = out.flush();
+                continue;
+            }
             Some(Slash::Unknown(c)) => {
                 let _ = writeln!(err, "[chat] 未知命令 /{}（/help 查看）", c);
                 continue;
@@ -223,9 +280,9 @@ pub(crate) async fn run_plain(
                                 Ok(()) => {
                                     let _ = writeln!(
                                         err,
-                                        "[chat] 已切换到会话 {}（{} 条消息）",
+                                        "[chat] 已切换到会话 {}（共 {} 条消息）",
                                         rt.session.id,
-                                        rt.messages.len()
+                                        rt.messages_total
                                     );
                                     // 新会话的历史重新打一遍：屏幕上不能留着上一个会话的正文
                                     print_history_preview(&rt, &mut *out);
@@ -301,7 +358,7 @@ pub(crate) async fn run_plain(
 /// 为什么走 stdout 而不是 stderr：顺序输出模式的 stdout 就是「对话记录」
 /// （`> ` 提示符、`/status`、`/help` 都在它上面），历史预览是同一类东西。
 fn print_history_preview(rt: &SessionRuntime, out: &mut dyn Write) {
-    for l in history_preview(&rt.messages, HISTORY_PREVIEW) {
+    for l in history_preview(&rt.messages, rt.messages_total, HISTORY_PREVIEW) {
         let _ = writeln!(out, "{}", l.text);
     }
     let _ = out.flush();
@@ -359,7 +416,7 @@ pub(crate) fn status_text(rt: &SessionRuntime, context_tokens: Option<i64>) -> S
         "会话    : {}（{}）\n\
          模型    : {} · Provider {}（{}）\n\
          工作目录: {}\n\
-         消息数  : {}（本进程累计）\n\
+         消息数  : {}（会话内总条数）\n\
          上下文  : {}（100% = {}）\n\
          沙盒    : {} · 权限项 {} 条 · 工具 {}\n\
          已知与桌面端的差异:\n\
@@ -378,7 +435,7 @@ pub(crate) fn status_text(rt: &SessionRuntime, context_tokens: Option<i64>) -> S
         r.provider.provider_id,
         r.provider.provider_type,
         r.workspace,
-        rt.messages.len(),
+        rt.messages_total,
         context_line(context_tokens, window),
         agent_compress::format_tokens(window),
         r.security.sandbox_mode,

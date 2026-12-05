@@ -7,7 +7,9 @@
 //! 事件（含 resize 通知）。
 
 use crate::tui::state::Key;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use std::time::Duration;
 
 /// crossterm 按键 → 归一化按键；不关心的键返回 `None`
@@ -72,6 +74,30 @@ pub(crate) fn map_paste(s: &str) -> Vec<Key> {
     keys
 }
 
+/// 鼠标事件 → 归一化按键；不关心的鼠标事件（无按键的移动 / 右中键 / 横向滚轮）返回 `None`。
+///
+/// * **滚轮** → `WheelUp/WheelDown(列, 行)`（消息区一次 3 行，见 `state/key.rs::WHEEL_STEP`；
+///   侧边栏一次一条）。**必须带坐标**：同一个滚轮在侧边栏上是「翻会话清单」、在主区上是
+///   「翻消息」，不带坐标就只能二选一（这就是侧边栏加进来后才暴露的缺口）；
+/// * **左键按下** → `Click(列, 行)`（终端格坐标）—— 真正的「点到什么」由状态机按上一帧登记的
+///   可点区域反查（`state::mod.rs::ClickArea`）；没点到东西而落在消息区里 = **选区起点**；
+/// * **左键拖动** → `Drag(列, 行)`（选区的终点跟着走）；
+/// * **左键抬起** → `Release(列, 行)`（有非空选区就复制，对齐 opencode 的 copy-on-release）；
+/// * 右中键 / 横向滚轮 / **无按键的移动** 一律丢掉。最后一条必须说清楚：为了选文字我们
+///   已经收下了拖动，而 Windows 控制台在快速编辑被关掉（`EnableMouseCapture` 正是那个模式）后
+///   会**把每一次鼠标移动都报上来**（`Moved`，crossterm 在 `MOUSE_MOVED` 且无按键时给的就是它）；
+///   把它也当拖动就会出现「没按鼠标也在选区」。
+pub(crate) fn map_mouse(ev: &MouseEvent) -> Option<Key> {
+    match ev.kind {
+        MouseEventKind::ScrollUp => Some(Key::WheelUp(ev.column, ev.row)),
+        MouseEventKind::ScrollDown => Some(Key::WheelDown(ev.column, ev.row)),
+        MouseEventKind::Down(MouseButton::Left) => Some(Key::Click(ev.column, ev.row)),
+        MouseEventKind::Drag(MouseButton::Left) => Some(Key::Drag(ev.column, ev.row)),
+        MouseEventKind::Up(MouseButton::Left) => Some(Key::Release(ev.column, ev.row)),
+        _ => None,
+    }
+}
+
 /// 读一批待处理事件，最多阻塞 `timeout`；返回收到的 resize 尺寸（`None` = 没收到）。调用方据此进入
 /// 去抖窗口（见 `term.rs` 措施 #1）并记日志 —— 「resize 有没有送到底」是排查那类问题的第一个问号。
 pub(crate) fn drain(timeout: Duration, keys: &mut Vec<Key>) -> Result<Option<(u16, u16)>, String> {
@@ -91,6 +117,13 @@ pub(crate) fn drain(timeout: Duration, keys: &mut Vec<Key>) -> Result<Option<(u1
             // 粘贴：**换行要保留**（多行输入就是把多行 paste 进来）—— 所以必须开 bracketed paste
             // （`term.rs::enter`），不开时粘贴会逐字符到 Key 事件、换行直接变成 Enter = 提前提交。
             Event::Paste(s) => keys.extend(map_paste(&s)),
+            // 鼠标：滚轮（滚动）+ 左键按下（点击 / 选区起点）+ 拖动（选区终点）+ 抬起（复制）；
+            // 其余（右中键 / 横向滚轮 / 无按键的移动）在 `map_mouse` 里丢掉
+            Event::Mouse(m) => {
+                if let Some(key) = map_mouse(&m) {
+                    keys.push(key);
+                }
+            }
             _ => {}
         }
         if !event::poll(Duration::ZERO).map_err(|e| format!("读取终端事件失败: {}", e))? {
@@ -103,7 +136,7 @@ pub(crate) fn drain(timeout: Duration, keys: &mut Vec<Key>) -> Result<Option<(u1
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::crossterm::event::KeyEventState;
+    use ratatui::crossterm::event::{KeyEventState, MouseButton};
 
     fn k(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -150,6 +183,44 @@ mod tests {
             map_key(&k(KeyCode::PageDown, KeyModifiers::NONE)),
             Some(Key::PageDown)
         );
+    }
+
+    /// 滚轮 → WheelUp / WheelDown（带坐标：侧边栏与消息区要分开滚）；左键的
+    /// 按下 / 拖动 / 抬起 → Click / Drag / Release；其余一律丢
+    ///
+    /// 开了鼠标捕获后终端会把**无按键的移动**也报过来（Unix 的 `?1003` 全量移动、
+    /// Windows 关掉快速编辑后同样如此），它们全在 `map_mouse` 里被丢掉 —— 否则鼠标一划
+    /// 就被当成按键，甚至被当成拖选。
+    #[test]
+    fn maps_the_wheel_the_click_and_the_drag() {
+        let mut ev = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 10,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(map_mouse(&ev), Some(Key::WheelUp(10, 4)));
+        ev.kind = MouseEventKind::ScrollDown;
+        assert_eq!(map_mouse(&ev), Some(Key::WheelDown(10, 4)));
+        // 左键按下带上终端格坐标（点哪儿由状态机反查；没点到东西就是选区起点）
+        ev.kind = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!(map_mouse(&ev), Some(Key::Click(10, 4)));
+        // 按住拖动 / 抬起：拖选的三个环节，一个都不能少
+        ev.kind = MouseEventKind::Drag(MouseButton::Left);
+        assert_eq!(map_mouse(&ev), Some(Key::Drag(10, 4)));
+        ev.kind = MouseEventKind::Up(MouseButton::Left);
+        assert_eq!(map_mouse(&ev), Some(Key::Release(10, 4)));
+        for kind in [
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::Up(MouseButton::Right),
+            MouseEventKind::Drag(MouseButton::Right),
+            MouseEventKind::Moved,
+            MouseEventKind::ScrollLeft,
+            MouseEventKind::ScrollRight,
+        ] {
+            ev.kind = kind;
+            assert_eq!(map_mouse(&ev), None, "{kind:?}");
+        }
     }
 
     /// 多行输入：Enter 提交、Shift+Enter / Alt+Enter 换行

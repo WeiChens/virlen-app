@@ -19,7 +19,9 @@
 //! 走的是与 `/new` 同一条 `SessionRuntime::activate`（工作目录 / 安全策略 / 工具跟着重算）。
 //! 输入框两种补全：`/` 命令、`@` 工程文件（索引由 `files.rs` 启动时扫好，`app` 经 `UiEvent::FileIndex` 下发）；
 //! 回合进行中按回车 = **排队**（`take_next_queued` 在回合结束后续发）；输入历史落盘到 `prompt_history.rs`
-//! （跳进程 ↑↓）；`/copy` 走 OSC52（`term::osc52_copy`，状态机只存文本不写终端）。
+//! （跳进程 ↑↓）；`/copy` 走 OSC52（`term::osc52_copy`，状态机只存文本不写终端）；
+//! `/settings` 改的是**与桌面端同一份** `app_settings`（设置项表在 `session_rt/settings.rs`：
+//! 取值域 / 默认值 / 写库后的内存同步都在那里，TUI 面板与顺序模式共用）。
 //! 配色与命令在 `theme.rs` / `commands.rs`，排版在 `view/`，终端接管在 `term.rs`。
 //!
 //! 主任务（tokio 当前线程）只 `select!` 两条无条件分支：用户动作 ← TUI 线程、回合结果 ← spawned
@@ -110,24 +112,35 @@ virlen-cli chat —— 交互式会话（与桌面端共用同一份配置与会
   -h, --help            显示本帮助
 
 界面内的命令:
-  /help  /status  /new  /sessions  /model  /compress  /usage  /copy  /exit  （见 `chat` 内的 /help）
+  /help  /status  /new  /sessions  /model  /effort  /compress  /usage  /copy  /settings  /exit（见 `chat` 内的 /help）
   /sessions 不带参数会弹出「最近使用的会话」面板（↑↓ 选 · Enter 切换 · Esc 取消）；
             /sessions <会话id> 直接切（id 可从清单或 `list-session` 复制）。切会话会把消息区
             整块换成新会话的历史预览，工作目录 / 安全策略 / 工具也跟着重算。
-  /model  不带参数弹出模型面板（候选 = 该 Provider 在设置里配的模型）；/model <id> 直接切。
+  /model  不带参数弹出模型面板（按 **Provider 分组**，顶部可直接输入筛选，点分组头或 ←/→ 折叠）；
+          跨供应商也能切（连接跟着换）。/model <id> 只按当前 Provider 解释。
+  /effort 查看 / 切换推理强度（模型思考档位）：不带参数弹面板，/effort high 直接设，
+          /effort default 恢复跟随 Provider。TUI 里也可直接点输入块元信息行的「强度」。
   /usage  用量账本：默认只看本会话（按类型分桶），/usage all = 全部会话最近 14 天（按天）。
   /copy   复制到系统剪贴板（OSC52）：/copy = 最后一条回复，/copy id = 会话 id，/copy all = 全文。
           ⚠️ 需要终端支持 OSC52（Windows Terminal / iTerm2 / kitty / WezTerm 等）；
              不支持的终端不会报错，但剪贴板里不会有东西。
+  /settings  查看 / 修改与桌面端**共享**的配置（同写 app_settings）：不带参数弹出设置面板
+             （↑↓ 选 · Enter 改 · Esc 关闭），/settings <键> <值> 直接写（值不合法会报错）。
+             可改项: contextWindowTokens / contextCompressMode / sandboxMode / maxToolRounds /
+                     maxIterations / maxTokens / modelRequestRetryCount / memoryNormalTopK /
+                     allowEnvPrompt —— 除最后一项（新建会话生效）外都立即生效。
   按键: Enter 提交（回合进行中 = 排队，结束后自动发）· Shift+Enter 换行 · Esc 取消当前回合
-        ↑↓ 历史（跨进程保留）· PgUp/PgDn 翻页 · Ctrl+C 清空输入 / 取消 / 退出 · Ctrl+D 退出
+        ↑↓ 历史（跨进程保留）· PgUp/PgDn/滚轮 翻页 · Ctrl+C 清空输入 / 取消 / 退出 · Ctrl+D 退出
         敲 `/` 弹命令补全，敲 `@` 弹工程文件补全（↑↓ 选 · Tab 采纳 · Esc 关掉）
+  鼠标: 在消息区拖动 = 选中一段（高亮），**松开即复制**（OSC52，与 /copy 同一条通道）；
+        Esc 取消选区（有选区时 Ctrl+C 也是复制）；滑上去之后点输入块上方右边的「跳转到底部」回到底部
   授权面板（命令需授权时弹出）: ←/→（或 ↑/↓）选择「拒绝 / 允许」· Enter 确认
                                默认选中「拒绝」—— 不动就回车 = 拒绝
 
 运行模式:
   默认是全屏（alt-screen）TUI：无会话时是首页（字标 + 居中输入块 + 按键提示 + 版本号），
   发出第一句话后换成常规布局（顶部 header、可滚动消息区、底部输入块与状态栏）。
+  终端宽度 ≥ 89 列时左侧常驻会话侧边栏（点标题切会话、滚轮翻清单、点 + 新建会话），窄了自动隐藏。
   以下情况自动改用**顺序输出模式**：stdout / stdin 不是终端（重定向 / 管道 / CI）、
   指定了 --no-tui、或终端连续绘制失败超过 5 秒（降级，并在 stderr 说明原因）。
   ⚠️ 全屏模式退出后终端里不留正文（终端回到进入前的屏幕）；需要留下记录请用 --no-tui

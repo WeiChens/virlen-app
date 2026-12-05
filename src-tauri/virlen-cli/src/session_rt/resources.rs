@@ -30,20 +30,26 @@ const MAX_PROJECT_RULES_BYTES: u64 = 64 * 1024;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProviderLite {
-    id: String,
+    pub(crate) id: String,
     /// Provider 协议类型（openai / anthropic / gemini …）
     #[serde(rename = "type")]
-    type_: String,
+    pub(crate) type_: String,
     #[serde(default)]
-    name: String,
+    pub(crate) name: String,
     #[serde(default)]
-    api_key: String,
+    pub(crate) api_key: String,
     #[serde(default)]
-    base_url: String,
+    pub(crate) base_url: String,
     #[serde(default)]
-    models: Vec<String>,
+    pub(crate) models: Vec<String>,
     #[serde(default = "default_enabled")]
-    enabled: bool,
+    pub(crate) enabled: bool,
+    /// 该 Provider 声明的推理强度档位（`reasoningEffortList`；空 = 不支持这个概念）
+    #[serde(default)]
+    pub(crate) reasoning_effort_list: Vec<String>,
+    /// 该 Provider 的默认推理强度（`reasoningEffort`；空 = 不发送该字段）
+    #[serde(default)]
+    pub(crate) reasoning_effort: String,
 }
 
 pub(crate) fn default_enabled() -> bool {
@@ -66,10 +72,16 @@ pub(crate) struct Resources {
     pub(crate) model_id: String,
     /// 当前 Provider 配置里声明的可用模型（`app_settings.providers[].models`）。
     ///
-    /// 留给 `chat` 的 `/model`：切换时的候选清单与校验依据。它与 `resolve_connection`
+    /// 留给 `chat` 的 `/model <id>`：切换时的校验依据。它与 `resolve_connection`
     /// 校验 `--model` 用的是**同一份数据**，因此「命令行能指定的模型」与「界面里能切到的模型」
     /// 不会分叉。
     pub(crate) models: Vec<String>,
+    /// **全部** Provider 的模型分组（`/model` 面板按供应商分组展示、跨供应商切换）
+    pub(crate) model_groups: Vec<ModelGroup>,
+    /// 当前 Provider 的默认推理强度（空 = 不发）
+    pub(crate) reasoning_effort: String,
+    /// 当前 Provider 声明的推理强度档位（空 = 不支持，输入块不显示该段）
+    pub(crate) reasoning_effort_levels: Vec<String>,
     pub(crate) tool_defs: Vec<ToolDefinition>,
     pub(crate) enable_tools: bool,
     pub(crate) security: NativeToolSecurity,
@@ -78,6 +90,37 @@ pub(crate) struct Resources {
     pub(crate) max_tool_rounds: i64,
     pub(crate) max_iterations: i64,
     pub(crate) max_tokens: i64,
+}
+
+/// 一个 Provider 及其模型（`/model` 面板的一级）
+///
+/// 与桌面端的「切换模型」面板同口径：先按供应商分组，再列该家的模型 ——
+/// 模型 id 在各家之间会重名，只有 `(provider_id, model)` 才能确定到底是哪一个。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModelGroup {
+    pub(crate) provider_id: String,
+    /// 展示名（`name`，空则用 id）
+    pub(crate) label: String,
+    pub(crate) models: Vec<String>,
+    /// 是不是当前 Provider
+    pub(crate) current: bool,
+}
+
+/// 推理强度档位的中文短标签（输入块元信息行 / 强度面板共用）
+///
+/// 未知档位原样返回：`provider_catalog.json` 以后加了新档位也不会变成空白。
+pub(crate) fn effort_label(v: &str) -> &str {
+    match v {
+        "none" => "无",
+        "off" => "关",
+        "minimal" => "极简",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" => "极高",
+        "max" => "最大",
+        other => other,
+    }
 }
 
 /// 解析本次运行的工作目录 —— **会话记录优先**。
@@ -185,10 +228,7 @@ pub(crate) fn build_resources(
     // 续用会话（`--session`）时该会话记录的**工作目录**；`None` = 新建会话 / 记录为空
     session_workspace: Option<&str>,
 ) -> Result<Resources, String> {
-    let providers: Vec<ProviderLite> = settings
-        .get("providers")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let providers: Vec<ProviderLite> = providers_from_settings(settings);
 
     let default_model: DefaultModel = settings
         .get("defaultSelectModel")
@@ -220,6 +260,9 @@ pub(crate) fn build_resources(
         .find(|p| p.id == provider.provider_id)
         .map(|p| p.models.clone())
         .unwrap_or_default();
+    let model_groups = build_model_groups(&providers, &provider.provider_id);
+    let (reasoning_effort, reasoning_effort_levels) =
+        effort_of(&providers, &provider.provider_id);
 
     // 工作目录：**续用会话时以会话记录为准**，否则 `--workspace` / 默认工作目录 / cwd
     // （见 `resolve_workspace`）
@@ -299,6 +342,9 @@ pub(crate) fn build_resources(
         provider,
         model_id,
         models,
+        model_groups,
+        reasoning_effort,
+        reasoning_effort_levels,
         tool_defs,
         enable_tools,
         security,
@@ -317,6 +363,52 @@ pub(crate) fn build_resources(
             .and_then(Value::as_i64)
             .unwrap_or(32768),
     })
+}
+
+/// 把 `app_settings.providers` 解析成 ProviderLite 列表（解析失败 = 空表：与旧行为同口径）
+///
+/// 单独抽出来的理由：`build_resources`、切模型（跳 Provider）、续用时的「对齐会话」
+/// 都需要这一份解析 —— 抄三份就会在一处忘掉 `enabled` / `reasoningEffortList` 这类字段。
+pub(crate) fn providers_from_settings(settings: &Map<String, Value>) -> Vec<ProviderLite> {
+    settings
+        .get("providers")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// 把 Provider 列表按「可切换的模型分组」整理（`/model` 面板的数据）
+///
+/// 只收**启用且有模型**的 Provider：面板里出现一个没有模型的组，用户点进去只会看到空白；
+/// 而禁用的 Provider 切过去也发不出请求（`resolve_connection` 也会拒）。
+pub(crate) fn build_model_groups(providers: &[ProviderLite], current: &str) -> Vec<ModelGroup> {
+    providers
+        .iter()
+        .filter(|p| p.enabled && !p.models.is_empty())
+        .map(|p| ModelGroup {
+            provider_id: p.id.clone(),
+            label: if p.name.trim().is_empty() {
+                p.id.clone()
+            } else {
+                p.name.clone()
+            },
+            models: p.models.clone(),
+            current: p.id == current,
+        })
+        .collect()
+}
+
+/// 某个 Provider 的（默认强度, 可选档位）
+pub(crate) fn effort_of(providers: &[ProviderLite], provider_id: &str) -> (String, Vec<String>) {
+    providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .map(|p| {
+            (
+                p.reasoning_effort.trim().to_string(),
+                p.reasoning_effort_list.clone(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// 解析 Provider 连接与模型。

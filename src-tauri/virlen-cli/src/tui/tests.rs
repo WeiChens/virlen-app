@@ -8,7 +8,7 @@ use virlen_core::agent::event_sink::EventSink;
 use virlen_core::agent::host::HostEnv;
 use virlen_core::agent::types::{AgentEvent, Message, ToolUseContent};
 
-use super::history::{history_preview, resume_hint, HISTORY_PREVIEW};
+use super::history::{history_lines, history_preview, resume_hint, HISTORY_PREVIEW};
 use super::sink::{first_line, input_preview, text_of, UiEventSink};
 use super::*;
 use crate::config::{self, ConfigCmd};
@@ -489,7 +489,7 @@ fn history_preview_keeps_only_the_last_five() {
             )
         })
         .collect();
-    let lines = history_preview(&msgs, HISTORY_PREVIEW);
+    let lines = history_preview(&msgs, 8, HISTORY_PREVIEW);
     assert_eq!(lines.len(), 6, "1 行表头 + 5 条消息");
     assert_eq!(lines[0].kind, LineKind::Notice);
     assert!(
@@ -517,8 +517,78 @@ fn history_preview_keeps_only_the_last_five() {
 /// 新会话（没有历史）不该打出空表头
 #[test]
 fn history_preview_is_empty_without_messages() {
-    assert!(history_preview(&[], HISTORY_PREVIEW).is_empty());
-    assert!(history_preview(&[msg("user", "hi")], 0).is_empty());
+    assert!(history_preview(&[], 0, HISTORY_PREVIEW).is_empty());
+    assert!(history_preview(&[msg("user", "hi")], 1, 0).is_empty());
+}
+
+/// 会话总条数来自 `messages_total`（窗口可能只有其中一段）——表头不能拿窗口长度充数
+#[test]
+fn history_preview_reports_the_session_total() {
+    let msgs = vec![msg("user", "hi")];
+    let lines = history_preview(&msgs, 300, HISTORY_PREVIEW);
+    assert!(
+        lines[0].text.contains("最近 1 条 / 共 300 条"),
+        "{}",
+        lines[0].text
+    );
+}
+
+/// TUI 用的那份：完整消息（不是一行摘要），按角色映射成实时消息的 kind
+#[test]
+fn history_lines_keep_the_whole_message() {
+    let msgs = vec![
+        msg("user", "第一行\n第二行"),
+        msg("assistant", "回答正文"),
+    ];
+    let lines = history_lines(&msgs);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0].kind, LineKind::User);
+    assert_eq!(lines[0].text, "第一行\n第二行", "多行正文原样保留");
+    assert_eq!(lines[1].kind, LineKind::Assistant);
+    assert_eq!(lines[1].text, "回答正文");
+}
+
+/// 工具调用与工具结果：历史里也要看得出来（且历史里的工具行用「已完成」图标）
+#[test]
+fn history_lines_render_tool_calls_and_results() {
+    let host = Message {
+        id: "m1".into(),
+        role: "assistant".into(),
+        content: json!(""),
+        tool_calls: Some(vec![ToolUseContent {
+            type_: "tool_use".into(),
+            id: "t1".into(),
+            name: "execute_command".into(),
+            input: json!({ "command": "cargo test" }),
+        }]),
+        timestamp: 0,
+        ..Default::default()
+    };
+    let result = Message {
+        id: "m2".into(),
+        role: "tool".into(),
+        content: json!("88 passed\n耗时 3s"),
+        tool_call_id: Some("t1".into()),
+        timestamp: 1,
+        ..Default::default()
+    };
+    let lines = history_lines(&[host, result]);
+    assert_eq!(lines.len(), 2, "空正文不占行: {lines:?}");
+    assert_eq!(lines[0].kind, LineKind::ToolOk);
+    assert_eq!(lines[0].text, "execute_command");
+    assert_eq!(lines[0].detail, "cargo test", "与实时工具行同一个入参预览");
+    assert_eq!(lines[1].kind, LineKind::ToolOutput);
+    assert_eq!(lines[1].text, "88 passed 耗时 3s", "结果只留一行");
+    assert_eq!(lines[1].detail, "ok");
+}
+
+/// 压缩摘要是个特殊消息：要标明「这是摘要」而不是当成用户说的话
+#[test]
+fn history_lines_mark_the_summary() {
+    let lines = history_lines(&[msg("summary", "前面聊了 tui 布局")]);
+    assert_eq!(lines[0].kind, LineKind::Notice);
+    assert!(lines[0].text.contains("上下文摘要"), "{}", lines[0].text);
+    assert!(lines[0].text.contains("前面聊了 tui 布局"));
 }
 
 /// 正文为空但带工具调用的助手消息（引擎真会落这种）不能渲染成光秃秃的 `[AI]`
@@ -537,7 +607,7 @@ fn history_preview_falls_back_to_tool_calls() {
         timestamp: 0,
         ..Default::default()
     };
-    let lines = history_preview(&[m], HISTORY_PREVIEW);
+    let lines = history_preview(&[m], 1, HISTORY_PREVIEW);
     assert!(
         lines[1].text.contains("调用工具 user_choice"),
         "{}",
@@ -768,4 +838,62 @@ async fn plain_mode_usage_and_copy_stay_readonly() {
     assert!(err.contains("不写剪贴板"), "{err}");
     // 认不出的范围必须有可读错误，而不是静默按默认跑
     assert!(err.contains("未知统计范围"), "{err}");
+}
+
+/// `/settings`：清单带键名与当前值；直写要落库（并立刻反映在清单里）；非法键 / 非法值给出可读错误
+#[tokio::test]
+async fn plain_mode_settings_lists_and_writes() {
+    let dir = tmpdir("settings");
+    let h = host(&dir);
+    seed_provider(&h).await;
+
+    let mut out: Vec<u8> = Vec::new();
+    let mut err: Vec<u8> = Vec::new();
+    let script = "/settings\n/settings sandboxMode off\n/settings\n/settings nope 1\n/settings sandboxMode 乱写\n/exit\n";
+    let mut cursor = std::io::Cursor::new(script.as_bytes().to_vec());
+    let mut input = Input::Buf(&mut cursor);
+    assert_eq!(
+        run_with(
+            &h,
+            ChatCmd::Chat(ChatOptions {
+                no_tui: true,
+                ..Default::default()
+            }),
+            &mut out,
+            &mut err,
+            &mut input
+        )
+        .await,
+        EXIT_OK
+    );
+    let out = String::from_utf8_lossy(&out).to_string();
+    let err = String::from_utf8_lossy(&err).to_string();
+
+    // 清单：键名 + 当前值（没写过的标默认）+ 怎么写
+    for key in [
+        "contextWindowTokens",
+        "sandboxMode",
+        "maxToolRounds",
+        "memoryNormalTopK",
+        "allowEnvPrompt",
+    ] {
+        assert!(out.contains(key), "清单缺少 {key}: {out}");
+    }
+    assert!(out.contains("200k（默认）"), "{out}");
+    // 写入回显（含生效时机）+ 第二次清单里已是新值
+    assert!(out.contains("已写入 沙盒模式 = off 裸跑"), "{out}");
+    assert!(out.contains("沙盒模式 = off 裸跑"), "{out}");
+    // 非法键 / 非法值：都给可读错误且**不写入**
+    assert!(err.contains("未知设置项") && err.contains("sandboxMode"), "{err}");
+    assert!(err.contains("on / readonly / off"), "要列出取值域: {err}");
+
+    // 真正落库（下次启动 / 桌面端读到的是新值）
+    let db = virlen_core::session_db::open_session_db(h.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })
+    .unwrap();
+    let all = db.settings.get_all().await.unwrap();
+    assert_eq!(all["sandboxMode"], json!("off"), "必须写进 app_settings");
+
+    std::fs::remove_dir_all(&dir).ok();
 }

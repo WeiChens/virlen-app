@@ -8,7 +8,7 @@
 //!
 //!               ▌  问点什么...
 //!               ▌  virlen | deepseek-chat
-//!       E:/code/virlen/virlen-app     Enter 发送 | Tab 补全 | Ctrl+C 退出   ← 提示行
+//!       E:/code/virlen/virlen-app        Tab 补全 | / 命令 | Ctrl+C 退出   ← 提示行
 //!                                                              0.1.x    ← 右下角
 //! ```
 //!
@@ -46,7 +46,9 @@ const LOGO_MIN_WIDTH: u16 = LOGO_W + 10;
 const LOGO_MIN_HEIGHT: u16 = 16;
 
 /// 画首页；返回输入框里的光标位置
-pub(crate) fn render(f: &mut Frame, st: &UiState, area: Rect) -> Option<Position> {
+///
+/// 与常规布局共用 `prompt::render`，所以首页的模型名同样可点（→ `/model`）。
+pub(crate) fn render(f: &mut Frame, st: &mut UiState, area: Rect) -> Option<Position> {
     let t = theme();
     let block_w = area.width.clamp(1, BLOCK_MAX_W);
     let block_x = area.x + area.width.saturating_sub(block_w) / 2;
@@ -113,11 +115,12 @@ pub(crate) fn render(f: &mut Frame, st: &UiState, area: Rect) -> Option<Position
     }
 
     // 补全浮层最后画（贴在输入块上沿，只许落在字标 / 空白那一块里）
+    // 用去掉外边距后的块矩形：浮层与输入块的竖条对齐
     let above = Rect {
         height: block.y.saturating_sub(area.y),
         ..area
     };
-    completion::render(f, st, block, above);
+    completion::render(f, st, prompt::block_rect(block), above);
     cursor
 }
 
@@ -143,19 +146,15 @@ fn workspace_span(st: &UiState, width: u16) -> Vec<Span<'static>> {
     )]
 }
 
-/// 键位提示（宽度不够就只留最要紧的两条 —— `justify` 挤不下会整块丢掉右边）
+/// 键位提示（宽度不够就只留最要紧的几条 —— `justify` 挤不下会整块丢掉右边）
+///
+/// 「Enter 发送」不在这里：提交键是人人皆知的常识，占着一条提示位不如留给「Tab 补全 / `/` 命令」
+/// 这种真需要看一眼的东西（footer 同一口径）。
 fn hint_spans(width: u16) -> Vec<Span<'static>> {
     let t = theme();
-    let full = "Enter 发送 | Tab 补全 | / 命令 | Ctrl+C 退出";
-    let mid = "Enter 发送 | Tab 补全 | Ctrl+C 退出";
-    let short = "Enter 发送 | Ctrl+C 退出";
-    let hint = if width >= 60 {
-        full
-    } else if width >= 38 {
-        mid
-    } else {
-        short
-    };
+    let full = "Tab 补全 | / 命令 | Ctrl+C 退出";
+    let short = "Ctrl+C 退出";
+    let hint = if width >= 44 { full } else { short };
     vec![Span::styled(hint, t.faint_style())]
 }
 
@@ -201,7 +200,10 @@ mod tests {
             .map(|s| s.content.to_string())
             .collect();
         assert!(wide.contains("Tab 补全"), "{wide}");
+        assert!(wide.contains("/ 命令"), "{wide}");
         assert!(!narrow.contains("Tab 补全"), "{narrow}");
-        assert!(narrow.contains("Enter 发送"), "{narrow}");
+        assert!(narrow.contains("Ctrl+C 退出"), "{narrow}");
+        // 「Enter 发送」是常识，两档都不再占位置
+        assert!(!wide.contains("Enter 发送"), "{wide}");
     }
 }

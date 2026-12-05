@@ -96,6 +96,36 @@ async fn ui_data_without_context_tokens_falls_back_to_usage() {
     assert_eq!(stats[0].context_tokens, Some(5_000));
 }
 
+/// 单会话计数（`message_count`）：只数**这一条**会话的条数，与全量统计同口径
+///
+/// 它存在的理由就是「别为了一个数字扫全表」：切会话 / 续连时只要这个值，
+/// 而 `session_stats` 在大库上要扫全库加 `json_extract`（实测近秒级）。
+#[tokio::test]
+async fn message_count_counts_one_session_only() {
+    let repo = open_tmp();
+    for (id, title) in [("s1", "一"), ("s2", "二")] {
+        repo.upsert_session(&test_session(id, title, 1)).await.unwrap();
+    }
+    repo.append_messages(
+        "s1",
+        &[
+            test_message("m1", "user"),
+            test_message("m2", "assistant"),
+            test_message("m3", "tool"),
+        ],
+    )
+    .await
+    .unwrap();
+    repo.append_messages("s2", &[test_message("u1", "user")])
+        .await
+        .unwrap();
+
+    assert_eq!(repo.message_count("s1").await.unwrap(), 3);
+    assert_eq!(repo.message_count("s2").await.unwrap(), 1);
+    // 不存在的会话 / 空库：0 而不是错误（调用方当「没有消息」处理）
+    assert_eq!(repo.message_count("nope").await.unwrap(), 0);
+}
+
 /// 空库 / 无消息的会话不产生统计行（调用方按「0 条 / 无占用」展示）
 #[tokio::test]
 async fn empty_repo_and_message_less_session_yield_nothing() {

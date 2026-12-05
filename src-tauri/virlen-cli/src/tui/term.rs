@@ -12,12 +12,43 @@
 //! 代价是退出后终端里不留正文（备用屏恢复后回到进入前的屏幕），滚动完全由 `view` 自己算；
 //! 换来的是能做「整屏一帧」的布局（header / 可滚动消息区 / 输入块 / 浮层），也不会再有
 //! 「固化分块 / 宽字符 continuation / 视口高度写死」那一堆内联视口专属的坑。
+//!
+//! ⚠️ **鼠标捕获**（`EnableMouseCapture`）与备用屏同进同退，四处必须一一对应，漏一处就会把
+//! 终端留在「鼠标被程序占着」的状态（现象：退出后终端里选不了字、滚轮不滚回滚区，只能等下次
+//! 前台进程重设或重置终端）：
+//! 1. `enter()` 里与 `EnterAlternateScreen` 同一条 `execute!`；
+//! 2. `enter()` 失败的回滚（[`rollback_terminal_modes`]）；
+//! 3. `restore()`（正常退出 **和** 降级共用）；
+//! 4. `install_panic_hook()`（panic 时不走 `restore()`）。
+//!
+//! 后三条统一走 [`leave_terminal_modes`]，收敛成一份序列。
+//!
+//! 开了捕获后滚轮不再滚终端自己的回滚区（备用屏本来也没有回滚区），而是变成 `Event::Mouse`
+//! 交给状态机 → `Key::WheelUp/WheelDown(列, 行)`（见 `input.rs::map_mouse`；**带坐标**是为了
+//! 按指针位置分流：侧边栏上翻会话清单 / 主区上翻消息）。
+//!
+//! 左键同理：`Down` → `Key::Click`（点可点区域 / 选区起点）、`Drag` → `Key::Drag`、
+//! `Up` → `Key::Release`（松手即复制选区）。代价是**终端自己的拖选不再生效**（鼠标事件全被程序
+//! 收走）—— 所以界面里自己实现了「拖选 → 高亮 → OSC52 写剪贴板」（与 opencode 同一条路），
+//! 真要用终端原生选区可以按住 `Shift` 拖（Windows Terminal / conhost 都支持这个绕行）。
+//!
+//! ⚠️ `EnableMouseCapture` 在两个平台上是**两种完全不同的东西**（读 crossterm 0.29 源码确认）：
+//! * **Windows**：`is_ansi_code_supported() = false` → 走 `execute_winapi`，即把控制台输入模式
+//!   改成 `ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS`（**不写任何转义序列**），
+//!   关闭时恢复「enable 那一刻」的整字 mode。所以：`DisableMouseCapture` 必须在
+//!   `disable_raw_mode()` **之前**跑（否则刚恢复的 cooked 模式又被改回 raw），且 `ENABLE_WINDOW_INPUT`
+//!   仍开着 → resize 事件不受影响。
+//! * **Unix**：写 `?1000h ?1002h ?1003h ?1015h ?1006h`（含 `?1003` 全量移动），关时逐条反向。
+//!   这意味着**鼠标在窗口上滑动就会持续产生事件**（Windows 的控制台只在按住键时送移动），
+//!   它们全在 `input.rs` 被丢掉：一次 `drain` 批量读完，不产生绘制，也就不拖慢循环。
 
 use crate::tui::state::UiState;
 use crate::tui::view;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor;
-use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use ratatui::crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -56,6 +87,28 @@ pub(crate) fn log(msg: &str) {
 
 /// 措施 #3：自装 panic 钩子。
 ///
+/// 关掉与备用屏同进的那几样外设模式（退出 / 回滚 / panic 共用同一份）。
+///
+/// 两处顺序都是有原因的，别按好看改：
+/// * `DisableMouseCapture` **单独一条** `execute!` 且排在最前：Windows 上它恢复的是
+///   「`EnableMouseCapture` 那一刻」的 console mode（那时已经是 raw 模式了），因此必须赶在
+///   `disable_raw_mode()` **之前**跑 —— 反过来的话，它会把刚刚恢复的 cooked 模式又改回 raw。
+///   单独一条是为了「它失败时不连裂后面几条」（没人 enable 过时它会返回 Err，因
+///   `original_console_mode` 未初始化）。
+/// * 其余几条保持原顺序：离开备用屏 → 关粘贴 → 显示光标。
+fn leave_terminal_modes(out: &mut impl Write) {
+    let _ = execute!(out, DisableMouseCapture);
+    let _ = execute!(out, LeaveAlternateScreen, DisableBracketedPaste, cursor::Show);
+}
+
+/// `enter()` 失败时的回滚：与 [`leave_terminal_modes`] 同口径，但没有「显示光标」那一步（还没画过任何东西）。
+fn rollback_terminal_modes(out: &mut impl Write) {
+    let _ = execute!(out, DisableMouseCapture);
+    let _ = execute!(out, LeaveAlternateScreen, DisableBracketedPaste);
+}
+
+/// 措施 #3：自装 panic 钩子。
+///
 /// 这样无论谁 panic：先恢复终端 → 再把消息 + backtrace 落盘。
 /// 只装一次（进程级）：重复装会把自己的钩子串成一条链，日志重复且难读。
 fn install_panic_hook() {
@@ -64,14 +117,10 @@ fn install_panic_hook() {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             // 绝对不能 println!/eprintln!（stdout 可能正是坏掉的那个）→ 一律 writeln! 并忽略错误
-            let _ = disable_raw_mode();
             let mut out = io::stdout();
-            let _ = execute!(
-                out,
-                LeaveAlternateScreen,
-                DisableBracketedPaste,
-                cursor::Show
-            );
+            // ⚠️ 先关鼠标捕获、再关 raw mode（顺序见 [`leave_terminal_modes`]）
+            leave_terminal_modes(&mut out);
+            let _ = disable_raw_mode();
             log(&format!(
                 "!!! PANIC: {info}\n!!! BACKTRACE:\n{}",
                 std::backtrace::Backtrace::force_capture()
@@ -95,7 +144,15 @@ impl Tui {
         enable_raw_mode()?;
         // **启用 bracketed paste**：不开时粘贴的多行文本会变成一串 Enter 键事件
         // → 在第一行就把消息提交出去（`input.rs` 的 `Event::Paste` 分支也永远收不到）。
-        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste) {
+        // 顺带开鼠标捕获（滚轮）：它与备用屏同进同退，见文件头。
+        if let Err(e) = execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        ) {
+            // 回滚要**对称**：可能已经写下前半段（备用屏 / 粘贴 / 鼠标捕获）
+            rollback_terminal_modes(&mut io::stdout());
             let _ = disable_raw_mode();
             return Err(e);
         }
@@ -103,7 +160,7 @@ impl Tui {
         let terminal = match Terminal::new(backend) {
             Ok(t) => t,
             Err(e) => {
-                let _ = execute!(io::stdout(), LeaveAlternateScreen);
+                rollback_terminal_modes(&mut io::stdout());
                 let _ = disable_raw_mode();
                 return Err(e);
             }
@@ -134,12 +191,8 @@ impl Tui {
     /// （`Terminal::clear` 反而会把退出前那一帧闪一下）。
     pub(crate) fn restore(mut self) {
         let _ = self.terminal.show_cursor();
-        let _ = execute!(
-            io::stdout(),
-            LeaveAlternateScreen,
-            DisableBracketedPaste,
-            cursor::Show
-        );
+        // 顺序见 [`leave_terminal_modes`]：鼠标捕获 → 备用屏/粘贴/光标 → raw mode
+        leave_terminal_modes(&mut io::stdout());
         let _ = disable_raw_mode();
         log("TUI 退出: 已恢复终端（备用屏已退出）");
     }

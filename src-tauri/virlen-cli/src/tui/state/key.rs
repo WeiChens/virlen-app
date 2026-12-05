@@ -3,8 +3,21 @@
 //! 按键归一化成 `Key`。
 
 use super::*;
-use crate::tui::commands::{CompressArg, Slash};
+use crate::tui::commands::{CompressArg, EffortArg, ModelArg, Slash};
 use serde_json::json;
+
+/// 滚轮一格滚几行。
+///
+/// 3 行/格对齐 opencode 的默认值（它把 wheel 交给 `CustomSpeedScroll(3)`）；PgUp/PgDn 才是整页
+/// （`view_rows - 1`）。**滚轮负责细看、翻页负责大跳** —— 两者相等的话，滚轮就失去了存在意义
+/// （一格跳一屏等于没有平滑滚动）。
+const WHEEL_STEP: i32 = 3;
+
+/// 侧边栏一格滚几条会话。
+///
+/// 与消息区的 [`WHEEL_STEP`] 刻意不同：侧边栏一条就是一个会话（条目短、数量少），一格 1 条太磨人，
+/// 3 条又容易错过想找的那条 —— 2 条是手感上的折中。
+const SIDEBAR_WHEEL_STEP: i32 = 2;
 
 impl UiState {
     // ==================== 按键 ====================
@@ -12,6 +25,32 @@ impl UiState {
     /// 处理一个按键；需要异步侧配合时返回动作
     pub(crate) fn apply_key(&mut self, key: Key) -> Option<Action> {
         self.dirty = true;
+        // 「已复制 N 字符」只活到下一次按键（拖动期间不闪也 不清）
+        if !matches!(key, Key::Drag(..) | Key::Release(..)) {
+            self.copy_notice = None;
+        }
+        // 鼠标三件事：按下 = 点击（命中可点区域）或选区起点；拖动 = 挪选区终点；
+        // 抬起 = 复制。它们**不属于任何按键语义**，因此在下面那三个「谁接管键盘」的
+        // 分支**之前**处理 —— 否则面板开着时用户点面板行会什么也不发生。
+        match key {
+            Key::Click(column, row) => return self.click(column, row),
+            Key::Drag(column, row) => {
+                self.extend_selection(column, row);
+                return None;
+            }
+            Key::Release(column, row) => {
+                // 抬起点也收下：Windows 不一定补最后一帧 Drag（拉得快时终点会差几列）
+                self.extend_selection(column, row);
+                self.finish_selection();
+                return None;
+            }
+            _ => {}
+        }
+        // 其余按键：选区属于上一帧的屏幕，一律失效（Ctrl+C / Esc 在自己的分支里处理：
+        // 它们对选区有别的意思 —— 复制 / 取消，所以不能先被抹掉）
+        if !matches!(key, Key::CtrlC | Key::Esc) {
+            self.clear_selection();
+        }
         // 面板优先：本地选择面板（TUI 自己发起）> 引擎交互（授权 / 选择）> 正常输入
         if self.picker.is_some() {
             return self.key_for_picker(key);
@@ -89,18 +128,37 @@ impl UiState {
                 self.scroll_page(false);
                 None
             }
+            // 滚轮：**按指针位置分流** —— 落在侧边栏上 = 翻会话清单（一格一条），
+            // 否则翻消息区（一格 3 行）。（面板开着时走不到这里 —— 上面两个分支接管按键，
+            // 滚轮在面板里什么也不做：面板只有 3~10 行，不需要滚，而「滚了背后那段」反而让人
+            // 以为改错了行。）
+            Key::WheelUp(column, row) => self.wheel(true, column, row),
+            Key::WheelDown(column, row) => self.wheel(false, column, row),
+            // 点击 / 拖动 / 抬起已在函数开头处理 —— 这里只为枚举穷尽
+            Key::Click(..) | Key::Drag(..) | Key::Release(..) => None,
             Key::Esc => {
                 if self.running {
                     Some(Action::Cancel)
+                } else if self.sel.is_some() {
+                    // 有选区时 Esc 先取消选区（与 opencode 同口径）；选区没了再按也什么也不做
+                    self.clear_selection();
+                    None
                 } else {
-                    // 空闲时 Esc 没有可取消的东西（不当成退出，避免误触）；在看历史时回到底部
-                    self.scroll_to_bottom();
+                    // 空闲时 Esc **什么也不做**（不当成退出，避免误触）。
+                    // 以前它还是「回到底部」—— 那个职责已交给输入块面板**外**上方那一行右边的可点
+                    // 「跳转到底部」（与 opencode 同一处形态）：一个键在同一时刻只该有一个意思，
+                    // 而「滑上去之后怎么回去」在屏幕上看得见、就不需要背键位。
                     None
                 }
             }
             Key::CtrlC => {
                 if self.running {
                     Some(Action::Cancel)
+                } else if self.selection().is_some() {
+                    // 有选区时 Ctrl+C = 复制（与 opencode 一致），**不是**清输入 / 退出：
+                    // 用户刚拖完一段正文，此刻按 Ctrl+C 想要的百分之百是把它拷走。
+                    self.finish_selection();
+                    None
                 } else if !self.input.is_empty() {
                     // 有草稿时 Ctrl+C 是「丢掉这段」，不是「退出进程」—— 否则一段长输入会因为
                     // 一次手滑蒸发（与 opencode 的 `prompt.clear` 同口径）。再按一次（输入框空了）才退出。
@@ -118,6 +176,95 @@ impl UiState {
             Key::CtrlD => {
                 self.should_quit = true;
                 Some(Action::Quit)
+            }
+        }
+    }
+
+    /// 滚轮：指针在侧边栏上就翻会话清单，否则翻消息区。
+    ///
+    /// 为什么按**位置**分流而不是按「哪个区域还能滚」猜：同一个滚轮在两块区域上语义本来就不同，
+    /// 指针在哪就滚哪儿是用户唯一的预期。侧边栏区域由渲染期登记（[`UiState::set_sidebar_zone`]），
+    /// 没画侧边栏时它是 `None` → 一律滚消息区（与加侧边栏之前完全一致）。
+    fn wheel(&mut self, up: bool, column: u16, row: u16) -> Option<Action> {
+        if let Some(r) = self.sidebar_zone() {
+            let inside = column >= r.x && column < r.right() && row >= r.y && row < r.bottom();
+            if inside {
+                // 上滚 = 看**更新**的会话（回到列表开头）—— 列表把最新排在最上面。
+                // 与消息区相反（那里“向上”= 更早的内容）：这里没有「更早」的概念，
+                // 只跟“屏幕往上走”对齐。一格 2 条（见 `scroll_sessions`）。
+                self.scroll_sessions(if up { -SIDEBAR_WHEEL_STEP } else { SIDEBAR_WHEEL_STEP });
+                return None;
+            }
+        }
+        self.scroll_by(if up { WHEEL_STEP } else { -WHEEL_STEP });
+        None
+    }
+
+    /// 一次点击：命中哪个目标就做什么（没命中 = 什么也不做）
+    ///
+    /// ⚠️ 授权 / 选择面板**不接受点击**（只认键盘）：那是安全闸门，误点一下就可能放行一条命令，
+    /// 与「不动就回车 = 拒绝」同一条口径（见 `key_for_interaction`）。面板里的鼠标点击没收益。
+    fn click(&mut self, column: u16, row: u16) -> Option<Action> {
+        let Some(target) = self.click_at(column, row) else {
+            // 没点到任何可点区域：落在消息区里就是一次**选区**的开始（鼠标拖选的起点）
+            self.begin_selection(column, row);
+            return None;
+        };
+        // 点到了东西：旧选区作废（它属于上一帧的屏幕）
+        self.clear_selection();
+        match target {
+            // 输入块里的模型名 → 与敲 `/model` 完全同一条链（候选由 `app` 下发）
+            ClickTarget::Model => {
+                if self.picker.is_some() || self.interaction.is_some() {
+                    return None;
+                }
+                Some(Action::Slash(Slash::Model(ModelArg::List)))
+            }
+            // 输入块里的推理强度 → 面板由状态机自己开（档位已随事件下发，不必问 `app`）
+            ClickTarget::Effort => {
+                if self.picker.is_some() || self.interaction.is_some() {
+                    return None;
+                }
+                self.open_effort_picker();
+                None
+            }
+            // 面板行：先高亮到这一行再确认 —— 与「↑↓ 移过去 + Enter」等效
+            ClickTarget::PickerRow(index) => {
+                self.picker.as_ref()?;
+                self.picker_select(index);
+                self.picker_confirm()
+            }
+            // 分组头：折叠 / 展开（不关面板、不选东西）
+            ClickTarget::PickerGroup(group) => {
+                self.picker.as_ref()?;
+                self.picker_toggle_group(group);
+                None
+            }
+            // 侧边栏的一条会话：与 `/sessions <id>` 同一条链（忙闸在 `app` 侧）
+            ClickTarget::SessionRow(index) => {
+                if self.picker.is_some() || self.interaction.is_some() {
+                    return None;
+                }
+                let id = self.sessions.get(index)?.id.clone();
+                Some(Action::SwitchSession(id))
+            }
+            // 侧边栏底部「新建会话」= `/new`
+            ClickTarget::NewSession => {
+                if self.picker.is_some() || self.interaction.is_some() {
+                    return None;
+                }
+                Some(Action::Slash(Slash::New))
+            }
+            // 输入块上方的「跳转到底部」：纯视图动作（不读库、不开面板）
+            //
+            // 面板 / 交互浮层开着时同样不接：那时鼠标归浮层（与「面板开着时滚轮不参与」
+            // 同一条口径），否则会出现「点了按钮、背后那段动了、面板还在」的静默行为。
+            ClickTarget::JumpToBottom => {
+                if self.picker.is_some() || self.interaction.is_some() {
+                    return None;
+                }
+                self.scroll_to_bottom();
+                None
             }
         }
     }
@@ -147,31 +294,74 @@ impl UiState {
 
     /// 本地选择面板期间的按键。
     ///
-    /// 与授权面板同一套安全口径：**只认方向键 + Enter + Esc**，普通字符一律不参与 ——
-    /// 用户此刻很可能在盲打下一句消息，那些字符不该被当成一次「选择」。
+    /// 与授权面板同一套安全口径：**方向键 / Enter / Esc 以外的键默认不参与选择**，
+    /// 普通字符一律不落进输入框（用户此刻很可能在盲打下一句消息）。
+    /// 唯一的例外是**可过滤面板**（模型）：那里字符就是搜索词 —— 面板本身是模态的，
+    /// 不存在「打到输入框里去」的可能。
     fn key_for_picker(&mut self, key: Key) -> Option<Action> {
+        let filterable = self
+            .picker
+            .as_ref()
+            .map(|p| p.list.is_filterable())
+            .unwrap_or(false);
+        let grouped = self
+            .picker
+            .as_ref()
+            .map(|p| p.list.has_groups())
+            .unwrap_or(false);
         match key {
-            Key::Up | Key::Left => {
+            Key::Up => {
                 self.picker_move(-1);
                 None
             }
-            Key::Down | Key::Right => {
+            Key::Down => {
                 self.picker_move(1);
+                None
+            }
+            // 分组面板：←/→ = 收起 / 展开当前分组（不再是「上/下一项」——分组本身就是用方向键管的）
+            Key::Left if grouped => {
+                self.picker_collapse_current(false);
+                None
+            }
+            Key::Right if grouped => {
+                self.picker_collapse_current(true);
+                None
+            }
+            Key::Left => {
+                self.picker_move(-1);
+                None
+            }
+            Key::Right => {
+                self.picker_move(1);
+                None
+            }
+            // 可过滤面板：字符进搜索框（Backspace 删）
+            Key::Char(c) if filterable => {
+                self.picker_type(c);
+                None
+            }
+            Key::Backspace if filterable => {
+                self.picker_backspace();
                 None
             }
             Key::Enter => self.picker_confirm(),
             Key::Esc | Key::CtrlC => {
-                // 取消文案跟着面板走：两种面板取消的东西不一样（写死成「压缩」会让人误解）
-                let line = self
-                    .picker
-                    .as_ref()
-                    .map(|p| p.purpose.cancel_line())
-                    .unwrap_or("→ 已取消");
-                self.close_picker();
-                self.push(OutLine::new(LineKind::Notice, line));
+                match self.picker.as_ref().map(|p| p.purpose) {
+                    // 设置的第二级：退回设置清单（**不写回显** —— 来回按 Esc 不该把消息区刷满）
+                    Some(PickerPurpose::SettingValue(key)) => {
+                        self.close_picker();
+                        self.reopen_settings_picker(Some(key));
+                    }
+                    // 其余面板：直接关掉，并按面板用途回一句「刚才取消的是什么」
+                    Some(p) => {
+                        self.close_picker();
+                        self.push(OutLine::new(LineKind::Notice, p.cancel_line()));
+                    }
+                    None => self.close_picker(),
+                }
                 None
             }
-            // 其余键（含字符 / Backspace）：不参与选择，也不落进输入框
+            // 其余键：不参与选择，也不落进输入框
             _ => None,
         }
     }
@@ -302,6 +492,18 @@ impl UiState {
                 self.echo_command(&text);
                 self.open_compress_picker();
                 None
+            }
+            // `/effort`（不带参数 → 面板；带参数 → 直接改）：与点元信息行的「强度」同一份数据
+            Some(Slash::Effort(arg)) => {
+                self.echo_command(&text);
+                match arg {
+                    EffortArg::List => {
+                        self.open_effort_picker();
+                        None
+                    }
+                    EffortArg::Default => Some(Action::SetEffort(None)),
+                    EffortArg::Set(v) => Some(Action::SetEffort(Some(v))),
+                }
             }
             Some(cmd) => {
                 self.echo_command(&text);

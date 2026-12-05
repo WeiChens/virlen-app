@@ -442,6 +442,25 @@ INSERT INTO messages (
         .map_err(|e| format!("DB task join error: {}", e))?
     }
 
+    /// 单会话消息计数：走 `idx_messages_session` 覆盖索引（只读索引条目，不碰正文页）。
+    ///
+    /// 为什么不用 `session_stats()`：那是全库聚合（含一次全表 `json_extract` 扫描），
+    /// 而这里只要一个数字。实测 1.4GB 库 / 11 万条消息：0.77s vs 0.000s。
+    async fn message_count(&self, session_id: &str) -> Result<i64, String> {
+        let conn = self.conn.clone();
+        let session_id = session_id.to_string();
+        tokio::task::spawn_blocking(move || -> Result<i64, String> {
+            let conn = conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT COUNT(*) FROM messages WHERE session_id=?1")
+                .map_err(|e| format!("准备消息计数查询失败: {}", e))?;
+            stmt.query_row(params![session_id], |row| row.get::<_, i64>(0))
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("DB task join error: {}", e))?
+    }
+
     async fn get_session(&self, session_id: &str) -> Result<Option<Session>, String> {
         let conn = self.conn.clone();
         let session_id = session_id.to_string();

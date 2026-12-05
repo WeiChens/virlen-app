@@ -1,11 +1,11 @@
-//! 续连 / 会话切换的两处共享格式化 —— 「历史预览」、「会话清单行」与「退出时的续连提示」。
+//! 续连 / 会话切换的两处共享格式化 —— 「历史消息 → 行」、「会话清单行」与「退出时的续连提示」。
 //!
 //! TUI（`app.rs`）与顺序输出模式（`plain.rs`）各调一次，放一处才不会「一条路径显示会话 id、另一条
-//! 忘了」这类静默分叉。本模块无 I/O、不碰终端：`history_preview` / `session_summary` 都是纯函数
-//! 可直接单测；呈现方式（TUI 上色 / 顺序打印）由调用方决定，两种模式用同一份文本。
+//! 忘了」这类静默分叉。本模块无 I/O、不碰终端：`history_lines` / `history_preview` /
+//! `session_summary` 都是纯函数可直接单测。
 
 use crate::session_rt::UNTITLED;
-use crate::tui::sink::first_line;
+use crate::tui::sink::{first_line, input_preview};
 use crate::tui::state::{LineKind, OutLine};
 use virlen_core::agent::types::{Message, Session};
 
@@ -15,16 +15,94 @@ use virlen_core::agent::types::{Message, Session};
 /// 可以用 `/sessions <id>` 直接跳，或者去桌面端找。
 pub(crate) const SESSION_LIST_MAX: usize = 10;
 
-/// 续连时预览的历史消息条数：取最近 5 条（会话末尾）—— 续连时最有用的是「上次说到哪」。
-/// `get_messages` 返回从旧到新的时序，故取尾部。
+/// 侧边栏最多列几条。
+///
+/// 比面板宽得多（[`SESSION_LIST_MAX`]）：侧边栏是常驻的「最近用过的那几段」地图，每次启动只读一次库，
+/// 多列几条不会像面板那样逼人一直按 ↓；放不下时靠**滚轮**翻（`view/sidebar.rs`），
+/// 不再像早先那样静默截断（拖到底也看不到第 11 条）。
+pub(crate) const SIDEBAR_LIST_MAX: usize = 60;
+
+/// 顺序输出模式下打几条历史摘要（TUI **不用**这个数：它按分页窗口显示完整消息）
 pub(crate) const HISTORY_PREVIEW: usize = 5;
 
-/// 单条预览行最多显示的字符数（预览是「一眼看清」，不是把整段历史重放一遍）
+/// 单行摘要最多显示的字符数（预览是「一眼看清」，不是把整段历史重放一遍）
 const PREVIEW_CHARS: usize = 120;
 
-/// 续连（`chat --session <id>`）时的历史预览：最近 `max` 条、最旧在前（保持时序）。消息为空时返回
-/// 空 `Vec`（调用方据此决定不打表头）。返回行已带角色前缀，TUI 上色与顺序打印共用同一份文本。
-pub(crate) fn history_preview(messages: &[Message], max: usize) -> Vec<OutLine> {
+/// 一段历史消息 → transcript 行（**完整内容**，不是一行摘要）。
+///
+/// 这是 TUI「打开会话就看到真实对话」的转换点：按角色映射成与实时消息**同一种**行
+/// （`User` / `Assistant` / 工具行），于是历史与本次进程新说的话长得一样 ——
+/// 早先那套 `[你]/[AI]` 单行摘要既看不清正文，也看不出工具调用。
+pub(crate) fn history_lines(messages: &[Message]) -> Vec<OutLine> {
+    let mut out = Vec::new();
+    for m in messages {
+        push_message_lines(&mut out, m);
+    }
+    out
+}
+
+/// 一条消息 → 可能多行（助手消息 = 正文 + 每个工具调用各一行）
+fn push_message_lines(out: &mut Vec<OutLine>, m: &Message) {
+    let text = m.text_content();
+    let text = text.trim_end();
+    match m.role.as_str() {
+        "user" => {
+            if !text.trim().is_empty() {
+                out.push(OutLine::new(LineKind::User, text.to_string()));
+            }
+        }
+        "assistant" => {
+            if !text.trim().is_empty() {
+                out.push(OutLine::new(LineKind::Assistant, text.to_string()));
+            }
+            // 工具调用：用「已完成」图标（历史里没有「运行中」可言），入参与实时工具行同一个预览函数
+            for call in m.tool_calls.as_deref().unwrap_or(&[]) {
+                out.push(OutLine::with_detail(
+                    LineKind::ToolOk,
+                    call.name.clone(),
+                    input_preview(Some(&call.input)),
+                ));
+            }
+        }
+        "tool" => {
+            let preview = first_line(text, PREVIEW_CHARS);
+            if !preview.is_empty() {
+                out.push(OutLine::with_detail(
+                    LineKind::ToolOutput,
+                    preview,
+                    if m.is_error.unwrap_or(false) {
+                        "failed".to_string()
+                    } else {
+                        "ok".to_string()
+                    },
+                ));
+            }
+        }
+        // 压缩产物：它不是「用户说的话」，要让人知道这一条是摘要
+        "summary" => out.push(OutLine::new(
+            LineKind::Notice,
+            format!("—— 上下文摘要 ——\n{}", text),
+        )),
+        // 图片占位不是给人看的消息（与前端列表一致：跳过）
+        "vision_image" => {}
+        other => {
+            let preview = first_line(text, PREVIEW_CHARS);
+            if !preview.is_empty() {
+                out.push(OutLine::new(
+                    LineKind::Notice,
+                    format!("[{}] {}", other, preview),
+                ));
+            }
+        }
+    }
+}
+
+/// 顺序输出模式的「历史摘要」：最近 `max` 条、最旧在前（保持时序），一条一行。
+///
+/// 与 TUI 分开是因为文本模式**不能滚动**：把整段历史打一遍会把终端刷满（真正要看的那轮就滚没了），
+/// 所以这里给的是「带条数说明的摘要」而不是完整消息（完整消息请用 TUI 或 `virlen-cli session show`）。
+/// `total` 是会话在库里的总条数（调用方从 `SessionRuntime::messages_total` 拿）：`messages` 只是尾部窗口。
+pub(crate) fn history_preview(messages: &[Message], total: usize, max: usize) -> Vec<OutLine> {
     if messages.is_empty() || max == 0 {
         return Vec::new();
     }
@@ -37,7 +115,7 @@ pub(crate) fn history_preview(messages: &[Message], max: usize) -> Vec<OutLine> 
         format!(
             "—— 历史预览：最近 {} 条 / 共 {} 条 ——",
             shown.len(),
-            messages.len()
+            total.max(shown.len())
         ),
     ));
     out.extend(shown.iter().map(preview_line));

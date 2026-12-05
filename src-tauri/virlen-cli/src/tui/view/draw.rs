@@ -6,6 +6,7 @@
 //! 直接按单元格写，两件事都变成显式的。
 
 use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use unicode_width::UnicodeWidthStr;
@@ -47,6 +48,30 @@ pub(crate) fn spans_at(buf: &mut Buffer, x: u16, y: u16, max_w: u16, spans: &[Sp
 /// 文本的显示宽度（中文 2 列）
 pub(crate) fn disp_width(s: &str) -> u16 {
     UnicodeWidthStr::width(s).min(usize::from(u16::MAX)) as u16
+}
+
+/// 把一块区域逐行拓成**纯文本**（鼠标选区复制用）
+///
+/// 跳过宽字符的 continuation 格：`Buffer` 里一个汉字占两个快照格（第二格是 `reset` 后的空格），
+/// 逐格拼会变成 `你 好`。复制出去的文本要跟眼前看到的一样，所以这里按**显示宽度**步进。
+pub(crate) fn row_texts(buf: &Buffer, area: Rect) -> Vec<String> {
+    let mut rows = Vec::with_capacity(usize::from(area.height));
+    for y in area.y..area.bottom().min(buf.area.bottom()) {
+        let mut row = String::new();
+        let mut skip = 0u16;
+        for x in area.x..area.right().min(buf.area.right()) {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let sym = buf[(x, y)].symbol();
+            row.push_str(sym);
+            let w = UnicodeWidthStr::width(sym) as u16;
+            skip = w.saturating_sub(1);
+        }
+        rows.push(row);
+    }
+    rows
 }
 
 /// 一行里「左边靠左、右边靠右」：中间用空格撑到 `width`。
@@ -159,5 +184,27 @@ mod tests {
         let spans = justify(vec![Span::raw("abcdefgh")], vec![Span::raw("xy")], 6);
         let flat: String = spans.iter().map(|s| s.content.to_string()).collect();
         assert_eq!(flat, "abcdefgh");
+    }
+
+    /// 逐行文本快照（选区复制的数据源）：宽字符只能出现一次，不能变成「你 好」
+    #[test]
+    fn row_texts_skips_wide_char_continuation_cells() {
+        let mut b = buf(12, 2);
+        text_at(&mut b, 0, 0, 12, "═ 你好abc", Style::default());
+        text_at(&mut b, 0, 1, 12, "ok", Style::default());
+        let rows: Vec<String> = row_texts(&b, Rect::new(0, 0, 12, 2))
+            .iter()
+            .map(|r| r.trim_end().to_string())
+            .collect();
+        assert_eq!(rows, vec!["═ 你好abc".to_string(), "ok".to_string()]);
+    }
+
+    /// 只抓给定区域：左边界与宽度外面的格子不能跟进来
+    #[test]
+    fn row_texts_respects_the_area() {
+        let mut b = buf(10, 1);
+        text_at(&mut b, 0, 0, 10, "0123456789", Style::default());
+        let rows = row_texts(&b, Rect::new(3, 0, 4, 1));
+        assert_eq!(rows, vec!["3456".to_string()]);
     }
 }

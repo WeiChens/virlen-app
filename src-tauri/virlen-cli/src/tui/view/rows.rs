@@ -6,7 +6,9 @@
 //! * **工具行**：缩进 3 列，2 列图标位（`⠋` 运行中 / `✓` 成功 / `✗` 失败），工具名亮、入参暗；
 //! * **工具结果**：缩进 5 列的 `⎿ 预览 · ok · 12 字符`；
 //! * **提示 / 错误**：缩进 3 列的暗色 / 红色单行；
-//! * **历史预览**：暗色，`[你]` / `[AI]` / `[工具]` 前缀单独上色。
+//!
+//! 历史消息没有单独的样式：它走的就是上表那几种 kind（`history.rs::history_lines` 按角色映射），
+//! 于是「打开旧会话」与「刚刚说过的话」长得一样 —— 这正是用户要的。
 //!
 //! ⚠️ 一条 `OutLine` 的正文里可以带 `\n`（工具输出、`/help` 这种多行提示）：必须**自己按 `\n` 切开**
 //! 一 visual 行一行 `Line` —— `Paragraph` 不会替你切 span 里的换行符，整段会被挤成一行。
@@ -17,6 +19,7 @@ use crate::tui::view::markdown;
 use crate::tui::view::text;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
 
 /// 正文 / 工具行的缩进（列）
 pub(crate) const INDENT: usize = 3;
@@ -38,7 +41,66 @@ fn pane(t: &Theme, fg: Color) -> Style {
 }
 
 /// 构建整段 transcript 的行
+///
+/// 返回的是**逻辑行**（未折行）：长段落/工具行交给 `Paragraph` 的 `Wrap` 折。
+/// 调用方不要每帧重建 —— 整段重排（markdown 重新解析 + 折行）是「滚动卡顿」的真因，
+/// 缓存与失效口径见 [`crate::tui::state::RowsCache`]。
+///
+/// 顶部「还有更早的历史」提示也在这里拼（它是 transcript 的第一行）：放在最后 `insert(0, …)`
+/// 就不会多出一个空行（下面「用户消息前插空行」的规则只看正文）。
 pub(crate) fn build(st: &UiState, width: u16) -> Vec<Line<'static>> {
+    let mut out = body(st, width);
+    if st.history_more() {
+        out.insert(0, history_hint(st));
+    }
+    out
+}
+
+/// transcript 顶部那行「还有更早的历史」提示
+///
+/// 省略号用 ASCII（`…` 是歧义宽度字符），缩进与正文/工具行对齐。
+fn history_hint(st: &UiState) -> Line<'static> {
+    let t = theme();
+    let what = if st.history_loading() {
+        "... 正在加载更早的消息"
+    } else {
+        "... 上滚加载更早的消息"
+    };
+    Line::from(vec![
+        Span::raw(" ".repeat(INDENT)),
+        Span::styled(what.to_string(), t.faint_style()),
+    ])
+}
+
+/// 每行折行后占**几个视觉行** —— 前缀和表（渲染只画可见切片，不靠全量 `line_count` 找位置）
+///
+/// 返回 `prefix`：`prefix[i]` = 前 i 个逻辑行折行合计（`len == lines.len() + 1`），
+/// 于是「第 N 个视觉行落在哪个逻辑行」是一次二分（见 [`crate::tui::state::RowsCache::slice`]）。
+///
+/// 口径与 `Paragraph` 自己的 `line_count` **完全一致**（同一个 `WordWrapper`）：自己数一遍很容易
+/// 在宽字符/长单词处差一行，差一行的后果是滚动位置整体偏一行（且只在特定内容下出现）。
+pub(crate) fn measure(lines: &[Line<'static>], width: u16) -> Vec<u32> {
+    let mut prefix = Vec::with_capacity(lines.len() + 1);
+    let mut sum = 0u32;
+    prefix.push(0);
+    for line in lines {
+        sum = sum.saturating_add(u32::from(line_height(line, width)));
+        prefix.push(sum);
+    }
+    prefix
+}
+
+/// 单个逻辑行折行后的视觉行数（`Paragraph` 自己的口径；至少 1）
+fn line_height(line: &Line<'static>, width: u16) -> u16 {
+    if width == 0 {
+        return 1;
+    }
+    let para = Paragraph::new(line.clone()).wrap(Wrap { trim: false });
+    u16::try_from(para.line_count(width)).unwrap_or(u16::MAX).max(1)
+}
+
+/// transcript 的正文行（不含顶部提示）
+fn body(st: &UiState, width: u16) -> Vec<Line<'static>> {
     let t = theme();
     let mut out: Vec<Line<'static>> = Vec::new();
     for line in st.transcript() {
@@ -74,11 +136,6 @@ pub(crate) fn build(st: &UiState, width: u16) -> Vec<Line<'static>> {
             LineKind::Error => {
                 for part in line.text.split('\n') {
                     out.push(plain_row(part, INDENT, t.error_style()));
-                }
-            }
-            LineKind::History => {
-                for part in line.text.split('\n') {
-                    out.push(history_row(part, t));
                 }
             }
         }
@@ -169,31 +226,6 @@ fn result_row(text_body: &str, detail: &str, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-/// 历史预览行：`[你] 内容` —— 前缀按角色上色，正文压暗（一眼看出「这是回看」）
-fn history_row(body: &str, t: &Theme) -> Line<'static> {
-    let mut spans = vec![Span::raw(" ".repeat(INDENT))];
-    if let Some(rest) = body.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            let label = &rest[..end];
-            let rest = rest[end + 1..].trim_start();
-            let color = match label {
-                "你" => t.accent_dim,
-                "AI" => t.muted,
-                _ => t.faint,
-            };
-            spans.push(Span::styled(
-                format!("[{label}]"),
-                Style::default().fg(color),
-            ));
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(rest.to_string(), t.dim()));
-            return Line::from(spans);
-        }
-    }
-    spans.push(Span::styled(body.to_string(), t.dim()));
-    Line::from(spans)
-}
-
 /// 缩进的单行
 fn plain_row(body: &str, indent: usize, style: Style) -> Line<'static> {
     Line::from(vec![
@@ -205,7 +237,7 @@ fn plain_row(body: &str, indent: usize, style: Style) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::state::{OutLine, UiEvent};
+    use crate::tui::state::UiEvent;
     use crate::tui::view::draw::disp_width;
 
     fn rows_of(st: &UiState, width: u16) -> Vec<String> {
@@ -238,6 +270,35 @@ mod tests {
         assert!(rows[2].starts_with("▌  第二行"), "{rows:?}");
         for r in &rows {
             assert_eq!(disp_width(r), 30, "面板每行都要涂满: {r:?}");
+        }
+    }
+
+    /// 高度表必须与 `Paragraph` 自己的折行口径**一模一样**
+    ///
+    /// 差一行的后果不是「少画一行」：`max_scroll` 也跟着差一行，于是滑到顶时第一行被切掉
+    /// （或底部永远差一行空白），而且只在特定宽度/内容下重现。
+    #[test]
+    fn measured_heights_match_paragraph_wrapping() {
+        let mut st = UiState::new();
+        // 三种难缠内容都要进来：长中文段落（按显示宽度折）、超长英文单词（只能硬切）、
+        // 代码块（每行都涂满宽度）
+        st.apply(UiEvent::Notice(
+            "这是一段很长的中文段落，用来把它折成好几行，看看宽度算得对不对。\n\
+             supercalifragilisticexpialidocious-with-a-very-long-tail\n\
+             ```rust\nlet a = 1;\n```"
+                .into(),
+        ));
+        for width in [24u16, 40, 80] {
+            let lines = build(&st, width);
+            let prefix = measure(&lines, width);
+            let expected = Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .line_count(width);
+            assert_eq!(
+                *prefix.last().unwrap() as usize,
+                expected,
+                "宽度 {width} 下的总行数对不上"
+            );
         }
     }
 
@@ -295,17 +356,6 @@ mod tests {
         let rows = rows_of(&st, 40);
         assert_eq!(rows[0], "   提示");
         assert_eq!(rows[1], "   炸了");
-    }
-
-    #[test]
-    fn history_labels_keep_their_role() {
-        let mut st = UiState::new();
-        st.apply(UiEvent::History(vec![OutLine::new(
-            LineKind::User,
-            "[你] 你好",
-        )]));
-        let rows = rows_of(&st, 40);
-        assert_eq!(rows[0], "   [你] 你好");
     }
 
     /// 实时输出只保留尾部若干行，且不会把整屏顶满

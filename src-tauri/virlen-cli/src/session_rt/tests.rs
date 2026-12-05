@@ -20,6 +20,20 @@ use virlen_core::session_db::open_session_db;
 /// 造一个「配置够用」的临时运行时：一个启用的 openai 兼容 Provider + 默认模型，
 /// 然后走**生产那条**装配链（`bootstrap_chat`）。
 async fn runtime() -> (SessionRuntime, PathBuf) {
+    runtime_with(json!([{
+        "id": "p1",
+        "type": "openai",
+        "name": "本地",
+        "apiKey": "k",
+        "baseUrl": "http://127.0.0.1:1",
+        "models": ["m1"],
+        "enabled": true
+    }]))
+    .await
+}
+
+/// 同上，但用指定的 providers（多 Provider / 推理强度档位的用例用它）
+async fn runtime_with(providers: Value) -> (SessionRuntime, PathBuf) {
     let dir = std::env::temp_dir().join(format!("virlen_cli_srt_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let host: Arc<dyn HostEnv> = Arc::new(CliHost::new(vec![], dir.clone()));
@@ -29,21 +43,22 @@ async fn runtime() -> (SessionRuntime, PathBuf) {
         })
         .unwrap();
         let mut entries = Map::new();
-        entries.insert(
-            "providers".into(),
-            json!([{
-                "id": "p1",
-                "type": "openai",
-                "name": "本地",
-                "apiKey": "k",
-                "baseUrl": "http://127.0.0.1:1",
-                "models": ["m1"],
-                "enabled": true
-            }]),
-        );
+        entries.insert("providers".into(), providers.clone());
+        let first = providers
+            .as_array()
+            .and_then(|a| a.first())
+            .cloned()
+            .unwrap_or(Value::Null);
+        let pid = first.get("id").and_then(Value::as_str).unwrap_or("p1");
+        let mid = first
+            .get("models")
+            .and_then(Value::as_array)
+            .and_then(|m| m.first())
+            .and_then(Value::as_str)
+            .unwrap_or("m1");
         entries.insert(
             "defaultSelectModel".into(),
-            json!({ "providerConfigId": "p1", "modelId": "m1" }),
+            json!({ "providerConfigId": pid, "modelId": mid }),
         );
         db.settings.upsert(entries).await.unwrap();
     }
@@ -85,17 +100,22 @@ async fn switch_model_validates_persists_and_is_idempotent() {
     assert!(text.contains("* m1"), "当前项要标星: {text}");
 
     // 校验：不在 Provider 的 models 里 → 报错，且内存里也不变
-    let err = switch_model(&mut rt, "ghost").await.unwrap_err();
+    let err = switch_model(&mut rt, "p1", "ghost").await.unwrap_err();
     assert!(err.contains("未配置模型"), "{err}");
     assert_eq!(rt.resources.model_id, "m1");
     assert_eq!(rt.session.model_id, "m1");
 
     // 空 id 也算用法错误（不能默默不动）
-    assert!(switch_model(&mut rt, "   ").await.unwrap_err().contains("不能为空"));
+    assert!(switch_model(&mut rt, "p1", "   ")
+        .await
+        .unwrap_err()
+        .contains("不能为空"));
 
     // 补上第二个模型（`resources.models` 就是 Provider 那份清单）→ 切换 + 落库
     rt.resources.models.push("m2".to_string());
-    let ok = switch_model(&mut rt, "m2").await.expect("已配的模型应能切");
+    let ok = switch_model(&mut rt, "p1", "m2")
+        .await
+        .expect("已配的模型应能切");
     assert!(ok.contains("m1 → m2"), "{ok}");
     assert_eq!(rt.session.model_id, "m2");
 
@@ -112,7 +132,7 @@ async fn switch_model_validates_persists_and_is_idempotent() {
     assert_eq!(stored.model_id, "m2", "必须是库里那份也变了");
 
     // 幂等：同一个模型再来一次 → 明确说「未变」（不重复写库、也不报错）
-    let same = switch_model(&mut rt, "m2").await.unwrap();
+    let same = switch_model(&mut rt, "p1", "m2").await.unwrap();
     assert!(same.contains("模型未变"), "{same}");
 
     std::fs::remove_dir_all(&dir).ok();
@@ -287,4 +307,152 @@ fn resolve_connection_accepts_native_protocols_and_rejects_bridged() {
     let bridged = vec![lite("gemini")];
     let err = resolve_connection(&bridged, None, None, None).expect_err("gemini 需要 JS 桥");
     assert!(err.contains("JS 桥"), "实际: {err}");
+}
+
+// ==================== 跨 Provider 切模型 / 推理强度 ====================
+
+fn two_providers() -> Value {
+    json!([
+        {
+            "id": "p1",
+            "type": "openai",
+            "name": "本地",
+            "apiKey": "k",
+            "baseUrl": "http://127.0.0.1:1",
+            "models": ["m1", "m2"],
+            "reasoningEffortList": ["low", "high"],
+            "reasoningEffort": "low",
+            "enabled": true
+        },
+        {
+            "id": "p2",
+            "type": "openai",
+            "name": "远端",
+            "apiKey": "k2",
+            "baseUrl": "http://127.0.0.1:2",
+            "models": ["x1"],
+            "enabled": true
+        }
+    ])
+}
+
+/// 跳 Provider 不只是换个模型名：连接（apiKey / baseUrl）、模型清单、强度档位、
+/// 「当前分组」标记、落库的 provider_config_id 全得跟着换 —— 少一步就是「拿甲家的钥匙开乙家的门」。
+#[tokio::test]
+async fn switching_provider_rebuilds_the_connection_and_clears_a_stale_effort() {
+    let (mut rt, dir) = runtime_with(two_providers()).await;
+    assert_eq!(rt.resources.reasoning_effort, "low");
+    assert_eq!(rt.resources.reasoning_effort_levels, vec!["low", "high"]);
+    assert_eq!(rt.resources.model_groups.len(), 2, "两家都要进面板");
+    assert!(rt.resources.model_groups[0].current);
+
+    // 先设一个会话级强度
+    set_effort(&mut rt, Some("high".into())).await.unwrap();
+    assert_eq!(rt.session.params.reasoning_effort.as_deref(), Some("high"));
+    // 发请求时带的就是它
+    assert_eq!(
+        rt.send_options(Vec::new()).reasoning_effort.as_deref(),
+        Some("high")
+    );
+
+    // 切到 p2（它没声明档位）→ 连接重建 + 旧档位被清掉并如实告知
+    let msg = switch_model(&mut rt, "p2", "x1").await.unwrap();
+    assert!(msg.contains("p2"), "{msg}");
+    assert!(msg.contains("推理强度已重置"), "{msg}");
+    assert_eq!(rt.resources.provider.provider_id, "p2");
+    assert_eq!(rt.resources.provider.api_key, "k2", "连接要换成 p2 的");
+    assert_eq!(rt.session.provider_config_id, "p2");
+    assert!(rt.session.params.reasoning_effort.is_none());
+    assert!(rt.resources.reasoning_effort_levels.is_empty());
+    assert!(
+        rt.resources
+            .model_groups
+            .iter()
+            .any(|g| g.current && g.provider_id == "p2"),
+        "面板的「当前」标记要跟着走"
+    );
+
+    // 落库的是新 Provider + 新模型（续跑时才对得上）
+    let db = open_session_db(rt.host.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })
+    .unwrap();
+    let stored = db.repo.get_session(&rt.session.id).await.unwrap().unwrap();
+    assert_eq!(stored.provider_config_id, "p2");
+    assert_eq!(stored.model_id, "x1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 强度只接受该 Provider 声明过的档位（否则端点会拒或默默忽略）；`None` = 跟随默认
+#[tokio::test]
+async fn set_effort_validates_against_the_provider_levels() {
+    let (mut rt, dir) = runtime_with(two_providers()).await;
+    let err = set_effort(&mut rt, Some("max".into())).await.unwrap_err();
+    assert!(err.contains("未声明推理强度"), "{err}");
+
+    assert!(set_effort(&mut rt, Some("high".into()))
+        .await
+        .unwrap()
+        .contains("高"));
+    let db = open_session_db(rt.host.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })
+    .unwrap();
+    let stored = db.repo.get_session(&rt.session.id).await.unwrap().unwrap();
+    assert_eq!(stored.params.reasoning_effort.as_deref(), Some("high"));
+
+    // 恢复默认 → 会话覆盖清掉，发请求时用 Provider 的 low
+    assert!(set_effort(&mut rt, None).await.unwrap().contains("跟随"));
+    assert!(rt.session.params.reasoning_effort.is_none());
+    assert_eq!(
+        rt.send_options(Vec::new()).reasoning_effort.as_deref(),
+        Some("low")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 切会话只读**尾部窗口**（不再一次性把几千条读进内存），向上回补能一路走到头且不重不漏
+///
+/// 这是「打开大会话卡几秒」的正回：`get_messages` 会把每条正文都反序列化，而屏幕只看得到末尾几十行。
+#[tokio::test]
+async fn activate_loads_a_tail_window_then_pages_backwards() {
+    let (mut rt, dir) = runtime().await;
+    let sid = rt.session.id.clone();
+    // 120 条 = 60 轮（user/assistant 交替），远超一页
+    let many: Vec<Message> = (0..120)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            msg(&format!("m{i}"), role, &format!("第 {i} 条"))
+        })
+        .collect();
+    rt.db.repo.append_messages(&sid, &many).await.unwrap();
+    // `chat` 的新会话在首次提交前不入库（这里要能 `activate` 回去，先自己落一条）
+    rt.db.repo.upsert_session(&rt.session).await.unwrap();
+
+    rt.activate(Some(&sid)).await.unwrap();
+    assert_eq!(rt.messages_total, 120, "总数仍要对（展示用）");
+    assert!(
+        rt.messages.len() < 120,
+        "只读尾部窗口，实际读了 {} 条",
+        rt.messages.len()
+    );
+    assert_eq!(rt.messages.last().unwrap().id, "m119", "窗口取的是最新那条");
+    assert!(rt.history_more, "窗口之前还有更早的");
+
+    // 一路回补：拼起来必须正好是 120 条、顺序正确
+    let mut seen = rt.messages.clone();
+    let mut pages = 0;
+    while rt.history_more {
+        let older = rt.load_older_history().await.unwrap();
+        assert!(!older.is_empty(), "说还有 more 就不能给空页");
+        seen.splice(0..0, older);
+        pages += 1;
+        assert!(pages < 20, "回补页数失控");
+    }
+    assert_eq!(seen.len(), 120, "不重不漏");
+    assert_eq!(seen[0].id, "m0", "最早那条也回来了");
+    assert_eq!(seen[119].id, "m119");
+    // 到底之后再要 → 空页（不能倒死循环）
+    assert!(rt.load_older_history().await.unwrap().is_empty());
+    std::fs::remove_dir_all(&dir).ok();
 }

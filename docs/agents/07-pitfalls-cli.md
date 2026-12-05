@@ -1,4 +1,4 @@
-# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.93）
+# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.103）
 
 > 本册是 [`docs/AGENTS.md`](../AGENTS.md) 的分册：**原 §号保持不变**（源码注释与文档里的 §-引用照旧有效）。总入口 / 铁律 / 安全红线见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -89,6 +89,130 @@
 - **候选表放不下就看不见**：命令从 7 条增到 9 条，而浮层 `MAX_ROWS` 原是 7 → `/status` `/usage` 在菜单里**直接消失**（没有「还能滚」的视觉提示）。`MAX_ROWS` 提到 9 并加用例 `view/tests.rs::command_menu_fits_every_command`（`MAX_ROWS ≥ COMPLETIONS.len()`）—— 再加命令就必须同步调大，否则测试红。
 - 用例：`state/tests.rs`（Ctrl+C 三义 / 排队与出队顺序 / 压缩中不排队 / `@` 补全与 Tab / 索引未到时安静 / 邮件 `@` 不触发 / `/copy` 三种对象与空内容 / 模型面板与空清单 / `/usage` 三种参数 / `seed_history` 后 ↑ 可达）、`commands::tests`（新命令解析、补全表、`@` 触发器、文件匹配分档）、`view/tests.rs`（菜单含全部命令、`@` 浮层与命令浮层互斥、菜单行数守卫）、`term::tests`（base64 向量、OSC52 序列形状、tmux 包装）、`input::tests`（粘贴不提交）、`prompt_history::tests`（缺文件 / 多行 / 去重 / 上限 / 坏行 / 截断）、`files::tests`（嵌套扫描 / 跳过噪声目录与二进制 / 空树）。
 - ⚠️ **未实测**：真机上 OSC52 在各终端的接受度（Windows Terminal 需较新版本）、多行粘贴的实际行为、`/copy` 在 tmux 里的包装效果；`@` 索引在超大仓库里的冷启耗时（20k 上限兜底，但没有计时数据）；macOS / Linux 未冒烟。
+
+**11.94 `/settings`：与桌面端共享的配置在 TUI 里直接改** —— 动因：CLI 读了 9 个 `app_settings` 键，但改一个都得退出、记键名、再 `virlen-cli config set`（写错键名静默无效，§11.27）。落地口径：
+- **设置项表只有一份**（`session_rt/settings.rs::SETTINGS`）：键名 = 前端 `SettingsStore` 同名字段（两侧不建映射表，与 `config` 子命令同一条约定），每项带 label / desc / 取值域 / 默认值 / **生效时机**。只收 **CLI 真的会读**的键：`providers` / `agents` / `mcpServers` 这类结构化配置，以及 `memoryEnabled`（桌面端已固定启用）、`aiGenerateTitle` / `contextAutoCompress*`（**CLI 不读**，写了等于没写）**故意不在表里** —— 放进面板会让用户以为改了有用。
+- **两级面板复用既有 `Picker`**：一级 = 清单（每行 `名称 = 当前值（默认）`，底部给高亮项的说明 + **键名** + 生效时机）；二级 = 该项的合法取值（Bool 两档 / 枚举 / **数字的预设档位**），当前生效值带「当前」并初始高亮。Esc 在二级是**退回清单**（不写回显 —— 来回按 Esc 不该把消息区刷满），清单再 Esc 才关。
+- **数字为什么给预设而不是行输入**：布尔 / 枚举 / 数字**全走同一条「选一个候选」通路**，就不需要第三套输入态（行编辑 + 光标 + 校验 + 错误回显）。要写任意值（如 `contextWindowTokens=123456`）用 `/settings <键> <值>`，那里按 `min..=max` 校验。
+- **写库 = 落库 + 就地应用**（`settings::save_setting`）：`app_settings` upsert 之后**必须**同步两处内存 —— `rt.settings`（`/status` / 压缩闸 / 状态行百分比每回合现读它）与 `rt.resources`（`security.sandbox_mode` / `max_tool_rounds` / `max_iterations` / `max_tokens` 是**装配期快照**，每回合 `send_options` 从它取）。只写库的后果是用户看到「已写入」却毫无变化 —— 最坏的情况是以为沙盒关了、实际还开着。`allowEnvPrompt` 是唯一「新建会话生效」的（系统提示词在会话创建时拍下），回显里写明。
+- **读写都用最新事实**：面板打开前 `app.rs` **现读** `get_all()`（桌面端可能刚改过），快照同步回 `rt.settings`；写成功后重开面板并把高亮停在刚改那行（`UiEvent::Settings { values, focus }`）。⚠️ 写的是**桌面端那份配置**，改完桌面端下次读设置也会看到（反之亦然）；两边同时改是按键覆盖，与 §11.27 的「不是乐观锁」同一条取舍。
+- **错误不静默**：未知键 → 列出全部可用键；取值不合法 → 列出取值域（`on / readonly / off`）；只给键不给值 → 用法提示（不能当成「列清单」，用户以为自己改了）。
+- **顺序输出模式没有面板**：`/settings` 打清单（键 / 当前值 / 默认标注 / 说明 / 生效时机 + 怎么写），`/settings <键> <值>` 走同一条 `apply_setting`（校验 / 落库 / 内存同步一份）。
+- **补全表又长一条**：`MAX_ROWS` 9 → 10（§11.93 的老坑：漏调就末尾命令直接看不见）；`/s` 的前缀命中从 2 条变 3 条（`sessions/settings/status`），旧用例跟着改。底部键位提示按面板用途变（设置里 Enter 是「修改」而不是「确认」）。
+- 用例：`session_rt::settings::tests`（表自洽：键唯一 / 默认值合法**且在候选里** / 区间下界被拒 / 候选不重复；大小写不敏感查找；脏值退回默认；取值解析认 `开/关`、枚举的 value 与 label、`128k` 与 `200_000`；清单文本）、`state/tests.rs`（面板时序 / 两级往返 / 当前值高亮 / Esc 退回不写回显 / 直写与缺值）、`view/tests.rs`（清单行含当前值与默认标注、底部键名与生效时机、二级面板标「当前」；设置面板也进 §11.19 右侧保留列与极小终端两条用例）、`commands::tests`（解析 + 补全表 + help 含可改项与生效时机）、`tui/tests.rs`（顺序模式：清单 / 直写落库 / 未知键 / 越界值）。
+- **顺带记下的环境坑**：PowerShell 把带双引号的字符串传给原生 exe 时会**吃掉引号** → `config set providers '[{"id":…}]'` 会写成字符串（`config get` 一看就不是 JSON）。冒烟脚本里 JSON 的引号必须写成 `\"`。
+- ⚠️ **未实测**：真机上面板在 24 行终端里的观感（9 行 + 说明约 17 行）；`allowEnvPrompt` 改完后的新会话提示词（要新会话 + 真模型才看得出差异）；macOS / Linux 未冒烟。
+
+**11.95 鼠标滚轮翻消息区（`EnableMouseCapture`）** —— 动因：对着 opencode 的 TUI 一看就缺的东西（它 `packages/tui/src/routes/session/index.tsx` 的 `<scrollbox onMouseScroll=…>` + `util/scroll.ts` 的 3 行/格），而备用屏全屏后**终端自己的回滚区根本不存在** —— 滚轮在 `chat` 里是彻底无效的。落地口径：
+- **只做滚轮，不做点击**：点击（opencode 里 `group-view.tsx` 的 `onMouseUp={toggle}`）要「第 N 行属于哪条消息」的行索引，而整个消息区是一个 `Paragraph` + 滚动偏移、没有任何行到内容的映射 —— 是另一件事，没混进来。
+- **`EnableMouseCapture` 在两个平台上是两种东西**（读 crossterm 0.29 源码确认）：Windows 上 `is_ansi_code_supported() = false` → 走 `execute_winapi`，把控制台输入模式改成 `ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS`（**一个转义序列都不发**）；Unix 上才写 `?1000h ?1002h ?1003h ?1015h ?1006h`。推论两条：① `ENABLE_WINDOW_INPUT` 仍开着 → resize 事件不受影响；② Unix 的 `?1003` 会让鼠标滑动**持续**产生事件（Windows 只在按住键时送移动），它们全在 `input.rs::map_mouse` 被丢掉、不产生绘制。
+- **四处必须一一对应**（漏一处 = 退出后终端里选不了字、滚轮也不滚回滚区，只能等下次前台进程重设或重置终端）：`enter()` 里与 `EnterAlternateScreen` 同一条 `execute!`；`enter()` 失败的回滚；`restore()`（正常退出与降级共用）；`install_panic_hook()`（panic 不走 `restore()`）。后三条收敛成 `leave_terminal_modes()` / `rollback_terminal_modes()`，不再各写一份（写三份就等着它们分叉）。
+- ⚠️ **顺序有讲究（Windows 专属陷阱）**：`DisableMouseCapture` 恢复的是「enable 那一刻」的**整字** console mode（那时已经是 raw 模式了），所以必须赶在 `disable_raw_mode()` **之前**跑 —— 反过来的话，panic 钩子（原本第一句就是 `disable_raw_mode()`）刚恢复的 cooked 模式会被它改回 raw，终端留在无回显状态。另外它得**单独一条 `execute!`**：没人 enable 过时 `original_console_mode` 未初始化会返回 Err，而 `execute!` 遇错即停，排在前面会连带跳过「离开备用屏」。
+- **事件怎么接进来**：`Event::Mouse` → `input::map_mouse`（只认 `ScrollUp/ScrollDown`，其余一律 `None`）→ `Key::WheelUp/WheelDown` → `scroll_by(±3)`。走按键管线而不是在 `app.rs` 里直接调 `scroll_by`：状态机才能无终端单测，而且自动继承「面板开着时按键被面板接管」。
+- **3 行/格**（`state/key.rs::WHEEL_STEP`，对齐 opencode 的 `CustomSpeedScroll(3)`）：PgUp/PgDn 才是整页（`view_rows - 1`）。两者相等的话滚轮就失去了存在意义（一格一屏 = 没有平滑滚动）。
+- **顺带修掉一个真缺陷**：`scroll` 只是「距底行数」，没人管它是否超过内容高度（`view` 只 `min(max_scroll)` 钳住**显示**）→ 往上冲过头后，要往回滚同样多的格数屏幕才动一下。PgUp 时代最多溢出一页，滚轮一次 spin（十几格连击）能溢几十行，用户会直接认定「滚轮坏了」。修法：`view::render_transcript`（`max_scroll` 的唯一知情人）每帧调 `UiState::clamp_scroll`，且**不置 dirty**（渲染期自愈置 dirty = 每帧申请下一帧，空转 CPU）。
+- 用例：`input::tests::maps_the_wheel_and_ignores_other_mouse_events`（上/下映射；按下 / 抬起 / 移动 / 拖动 / 左右滚一律 `None`）、`state/tests.rs`（3 行/格且底部不越界；溢出被 `clamp_scroll` 收敛后往回滚**立刻**有反应；面板开着时滚轮不参与）。footer / `/help` / `chat --help` 的键位提示同步加「滚轮」。
+- ⚠️ **未实测**：真机上滚轮是否真被送进来（Windows 走的是 console mode 而非转义序列，ConPTY 理论上认 `ENABLE_MOUSE_INPUT`，但没验）；退出后终端选区 / 回滚区是否恢复；macOS / Linux 未冒烟。**若真机无反应**，下一步是在 `enter()` 里额外显式写 `?1000h?1006h`（crossterm 在 Windows 不会写，见上）。
+
+**11.96 鼠标点击（可点区域登记 + 反查）** —— 动因：滚轮落地后最自然的一步是「点输入块里的模型名 → 弹模型列表 → 点一个就切」（opencode 那边是 `InlineToolRow onMouseUp={toggle}` / `prompt/autocomplete.tsx` 的 `onMouseDown→moveTo · onMouseUp→select`）。落地口径：
+- **难点是几何，不是事件**：ratatui 没有 renderable 树、不给 hit-test，坐标是**排版的产物**。所以走「渲染期登记、点击时反查」：`view::render` 开头 `st.clear_clicks()`，各 widget 用 `st.add_click(rect, target)`，`UiState::click_at` **从后往前**找（后登记 = 后画 = 在上面）。另一个写法是「点击时按布局重算坐标」，但那是把同一套排版写两处 —— 对不上时只表现为「点了没反应」，屏幕上毫无异常。
+- **`Key::Click(列, 行)`**：与其它按键走同一条管线（`input::map_mouse` → `apply_key`），但要放在 `apply_key` **开头**、那三个「谁接管键盘」的分支之前 —— 否则面板开着时点面板行什么也不会发生。后面那个大 match 里留了一个空分支（只为枚举穷尽）。用「按下」而不是「抬起」：我们没拖拽语义（选区在捕获开启后归程序）。
+- **落在哪几处**：① `prompt::render` 元信息行的模型名（`virlen | <model>` 里 `<model>` 那一段，右边界收敛到文字区）→ 与敲 `/model` **完全同一条链**（`Action::Slash(Slash::Model(ModelArg::List))`，候选仍由 `app` 下发）；首页复用同一个 `prompt::render`，所以首页也能点。② `dialog::render` 的**面板行**（`ClickTarget::PickerRow(i)`）→ `picker_select(i)` + `picker_confirm()`，与「↑↓ + Enter」等效；`Spec` 新增 `option_rows`，行号 = 候选序号（选项行是 spec 的前几行、且已截宽不折行）。
+- **不做的**：授权 / 选择面板（`Interaction`）**不登记**任何区域 —— 那是安全门，误点一下就放行一条命令，与「不动就回车 = 拒绝」同一条口径；消息区也不做（要「第 N 行属于哪条消息」的行索引，是另一件事）。模态口径：面板开着时点模型名不再另开一个面板（与键盘一致）。
+- 用例：`input::tests::maps_the_wheel_and_the_left_click`（左键按下带坐标；抬起 / 右键 / 移动 / 拖动 / 左右滚一律 `None`）、`state/tests.rs`（命中与边界：`x+width-1` 在内、`x+width` 在外、下一行不命中、`clear_clicks` 后失效；点面板行 = 选那一行；设置一级只展开二级；模态面板拦点击）、`view/tests.rs`（**坐标取自真实渲染**：`col_of` 按显示宽度把屏幕文字反解成列，`find_text_last` 从底部找 —— 模型名在 header 与元信息行各有一份，可点的是下面那份）。
+- ⚠️ **未实测**：真机上 Windows 的点击坐标是否与 ratatui 的格坐标一致（conhost 的 `MOUSE_EVENT_RECORD.dwMousePosition` 是**屏幕缓冲区**坐标，alt-screen 下与视口原点重合才对得上 —— 滚轮不看坐标，所以 §11.95 验不出这一项）；macOS / Linux 未冒烟。
+
+**11.97 TUI 第三轮：侧边栏 / 跨供应商模型面板 / 推理强度，以及把「列表面板」抽成小框架** —— 动因：滚轮与点击落地后，界面还缺三件日常要用的东西（换会话要敲 `/sessions`、切模型只能切当前 Provider、强度只能去桌面端改）。这一轮顺手把前两轮各自抄一遍的「面板」收成一份数据模型 + 一份渲染，后续加面板只需填数据。
+- **小框架（`state/panel.rs` + `view/panel.rs`）**：`PanelList { groups, items, collapsed, query, filterable, index }`，职责只有五件：分组 / 折叠 / 过滤 / 高亮 / 可见窗口。六个本地面板（压缩 / 会话 / 模型 / 设置清单 / 设置取值 / 强度）**全部**改走它（不分组 = `groups` 为空，行为与旧版逐字一致）。渲染侧 `panel::body()` 成对产出 `(lines, clicks)`：每一行“点了算什么”由排版自己说，`dialog` 不再猜「前 N 行是候选」（分组头与候选交错时那一猜必错，而错了只表现为「点了没反应」）。
+  - `index` 永远指向**可见项**（折叠 / 过滤后 `normalize()` 自愈）；`selected()` 在项不可见时返回 `None` —— 否则整组折叠后回车会选中一条屏幕上看不见的候选。
+  - 过滤**忽略折叠**（「搜到了却看不见」比「折叠被绕过」更糟）；分组名命中算整组命中（搜 `deepseek` 会列出该家全部模型）。
+- **侧边栏（`view/sidebar.rs`，宽 26 列）**：整宽 ≥ 88 才出现（80 列终端再切 26 列，主区只剩 52 列，代码块与工具行会折得看不出结构 —— 宁可不画）。清单由 `app` 经 `UiEvent::SessionList` 下发（状态机仍不读库），下标即点击目标（`ClickTarget::SessionRow(i)` / `NewSession`）；刷新时机 = 启动 / `/new` / 切会话 / 回合结束（首次提交后会话才真入库，AI 标题也在这时生成）。分隔线用 ASCII `|`：`│` 是歧义宽度字符，**每一行都出现一次**时会把主区整体推右（§11.19 约定 #3）。
+- **跨供应商模型面板**：`Resources` 新增 `model_groups`（全部启用且有模型的 Provider）+ `reasoning_effort` / `reasoning_effort_levels`。面板默认**只展开当前 Provider**、顶部带搜索、分组头可点 / ←→ 折叠；`Action::SwitchModel` 从 `String` 改成 `{ provider_id, model }` —— 模型名在各家之间会重名，只给名字无法表达「切到另一家的同名模型」。`switch_model()` 跳家时**重建连接**（apiKey / baseUrl / 协议）、该家的模型清单与档位表，并把不在新档位表里的会话级强度**清掉并告知**（不静默留一个发不出去的值）。
+- **推理强度（「模型强度」）**：三层值 —— 会话覆盖（`session.params.reasoningEffort`，落库）× Provider 默认（`providers[].reasoningEffort`）× 该家档位（`reasoningEffortList`）。`send_options` 现算生效值（会话覆盖 > Provider 默认 > 不发该字段），与桌面端 `session.params?.reasoningEffort || providerCfg?.reasoningEffort` 同口径。展示在输入块元信息行（`virlen | <model> | 强度 高 (默认)`），**点它开面板**；键盘等价物是 `/effort`（不带参数 = 面板，`/effort high` 直写，`/effort default` 恢复跟随）。档位为空时这一行**不显示**（占宽度又不解决问题）—— `/effort` 会给一句「去 provider 补 reasoningEffortList」。
+- **顺手修掉的真缺陷**：切会话 / 续用（`activate`、`bootstrap --session`）原先按「命令行 > app_settings 默认」装配，而会话记录里的 `provider_config_id` / `model_id` 才是权威 —— 不对齐时引擎拿 A 家的连接发 B 家的模型名（请求直接失败），界面也显示错的模型。现由 `align_resources()` 在切会话时**先对齐再切**（失败就拒绝切，不切过去用错的连接），续用时告警并沿用默认。
+- **输入块左右各留 1 列外边距**（`prompt::MARGIN_X`）：`height()` 与 `render()` 必须用**同一个**宽度算折行（两边各算一次迟早错开，症状是输入框比预留高度多一行、底部被顶上去），所以内缩只在 `prompt` 里做一次。副作用：三处按绝对列断言的渲染用例改成「侧边栏宽 + 外边距」起算。
+- 用例（+20 → 388）：`state/panel.rs` 四条（扁平 / 折叠 / 过滤忽略折叠 / 全折叠时不可选）；`state/tests.rs`（分组默认只展开当前组、搜索跳到别家组、点分组头折叠、非可过滤面板仍不吃字母键、强度面板与 `/effort` 三条路径、侧边栏点击与模态）；`view/tests.rs`（侧边栏标题 / 当前标记 / 分隔列全高 / 窄终端隐藏 / 点会话行与「新建会话」、模型面板分组头与搜索行、强度显示与点击、无档位时不显示）；`session_rt/tests.rs`（跳 Provider 重建连接 + 清掉过期强度 + 落库字段、`set_effort` 校验与 `send_options` 的生效值）。
+- 门禁：`cargo test -p virlen-cli` 388 passed · `clippy --all-targets` 0 告警 · `cargo build` OK · 顺序模式真机冒烟（`$VIRLEN_DATA_DIR` 指临时目录）：`/effort` 清单与直写、`/model` 清单与 `x1` 跨家校验报错、`/status` 显示新模型。
+- ⚠️ **未实测**：真机上侧边栏观感（26 列在 88 列终端里是否挤）、分组面板的搜索手感、点击分组头的坐标、TUI 里跨供应商切换后的真实请求（要真模型）；macOS / Linux 未冒烟。⚠️ 命令行只能给模型名（`/model <id>` 按当前 Provider 解释）：跨家在 TUI 里用面板，脚本里请用 `--provider`。
+
+**11.98 侧边栏滚轮 / 侧边栏加宽 1 列 / `/new` 清空消息区** —— 动因：§11.97 落地后用户真机试用的三条反馈：新建会话后旧对话还留在上面、侧边栏「没展示全」且翻不动、侧边栏窄了一点。
+- **滚轮带坐标**（`Key::WheelUp/Down(u16, u16)`，`input.rs::map_mouse` 原样带上 `ev.column/row`）：侧边栏加进来后，同一个滚轮必须**按指针位置分流**——落在侧边栏上 = 翻会话清单，否则 = 翻消息区（与 §11.95 的单语义不冲突：那时只有一块能滚，所以坐标是多余信息）。
+  - 区域由**渲染期登记**（`UiState::set_sidebar_zone`，`view::render` 每帧先清 `None`、`sidebar::render` 填）：与 `ClickArea` 同一条铁律——坐标是排版的产物，别在按键处理里重算布局。没画侧边栏（窄终端）时是 `None` → 一律滚消息区，行为与加侧边栏之前逐字一致。
+  - 步长刻意与消息区**不同**：侧边栏一格 = **2 条**（初版是 1 条，真机嫌碎；消息区仍是一格 3 行，见 `state/key.rs::SIDEBAR_WHEEL_STEP`）。上界由 `clamp_sessions_scroll(len - 可见条数)` 每帧收敛（与 `clamp_scroll` 同口径：不收敛就会「往回滚前几次屏幕不动」）。
+  - 清单上限从「面板的 10 条」拆成 `SIDEBAR_LIST_MAX = 60`（`history.rs`）：侧边栏能滚、且只在启动 / 切会话 / 回合结束时读一次库，多列几条没有代价；面板仍是 10 条（它只能 ↑↓ 与搜索）。
+- **「... 还有 N 条」是死路，已删**：看见了也翻不到。现在标题行右侧给出 `起点-终点/总数`（如 `3-12/24`），放不下就整块不画（宁可少一项，也不能挤掉标题）。
+- **侧边栏宽 26 → 27 列**（`MIN_AREA_WIDTH` 88 → **89**，保住「主区至少 62 列」这条线；80 列终端本来就整块不画）。
+- **`/new` 清空消息区**（真缺陷）：`switch_session` 一直发 `UiEvent::SessionOpened`（transcript 整块换掉），而 `/new` 那条分支漏了这一步 —— 新建后上一段对话仍在屏幕上，两句不同会话的话读起来完全连得上。现在 `/new` 也发 `SessionOpened { history: vec![] }`（新建会话没有历史），「已新建会话」这句提示落在空消息区里。
+- 用例（+2 → 390）：`state/tests.rs::wheel_over_the_sidebar_scrolls_the_session_list`（一格 2 条 / 消息区不动 / `clamp_sessions_scroll` 收敛 / 指针离开侧边栏后照旧滚消息区 / 没画侧边栏时坐标不生效）；`view/tests.rs::the_sidebar_scrolls_with_the_wheel_and_rows_keep_their_identity`（30 条会话 + 100×24：首屏从最新开始、`/30` 总数可见、滚一格只走两条、**滚动后点击仍落到清单里的真实下标**）。既有滚轮用例的 `Key::WheelUp` 补上坐标 `(0, 5)`（单测不渲染 → `sidebar_zone` 是 `None`，坐标不影响语义）。
+- ⚠️ **未实测**：27 列的排版（当前会话的 `▌` 与标题左缘对齐 / 标题行 `起点-终点/总数` 与分隔列的间距）、`/new` 清空后的观感（只留下那一句「已新建会话」）；macOS / Linux 未冒烟。
+
+**11.99 历史预览 → 真消息 + 分页回补（切会话不再全量读库）/ 侧边栏滚轮改 2 条** —— 动因：用户真机反馈「历史预览会卡顿」 + 「把预览换成真正的消息，但别一次全取；先把屏幕铺满，往上滚再动态加载」。
+- **卡顿的真因不是渲染，是读库**：`bootstrap_chat` 与 `activate` 都走 `get_messages`（**全量**），几千条消息的正文全部反序列化 —— 而屏幂只看得到末几十行。现在只读**尾部窗口**，分页实现**直接用桌面端那份** `virlen_core::session_db::get_message_page_filled`（不是 CLI 自己写的第二套）：它会 ① 按「可见行」反复向更早取数直到 ≥ `HISTORY_MIN_ROWS`（工具调用密集的会话不会只回几条看不见的东西）；② 把页边界对齐到 `role='user'`（轮次起点），否则前插的接缝就落在轮次中间。
+- **`SessionRuntime` 新增三项分页状态**：`history_cursor`（窗口最旧一条的 rowid）/ `history_more` / `messages_total`。
+  - `messages` 从此**只是窗口**：`turn_messages` 发请求前会把它换成全量，**别拿 `.len()` 当总数**（用 `messages_total`；`/status`、侧边栏切换提示、`plain` 的预览表头都已改）。
+- **历史行 = 真消息**（`history.rs::history_lines`）：按角色映射成与实时消息**同一种** `LineKind`（`User` / `Assistant` / 工具行 `ToolOk` + `ToolOutput` / 摘要 `Notice`）—— 早先那套 `[你]/[AI]` 单行摘要（`LineKind::History` + `rows.rs::history_row`）已**删除**：既看不完整正文，也看不出工具调用。
+- **上滑动态回补**（`Action::LoadOlderHistory`）靠一个「待发请求」旗子串起两处触发点：
+  - **滑到顶**：`scroll >= max_scroll`（`clamp_scroll` 现在顺手把上界记进状态机 —— 只有 `view` 知道内容多高）时 `need_history()`；
+  - **铺不满一屏**：`render_transcript` 里 `total < area.height` 也 `need_history()`（终端很高 / 消息很短时不至于对着一半空白）；
+  - 旗子由 TUI 线程 `take_history_request()` 取走（与 `/copy` 的 `take_clipboard` 同一种模式：渲染期只能置位、不能发动作），主循环读库后回 `UiEvent::HistoryPrepended`；**`history_loading` 防连击**（一次只有一页在路上）。
+  - `HistoryPrepended` 插到 transcript **顶部**并把 `assistant_blocks` / `tool_rows` 里记的绝对下标**整体右移** —— 不移位的话流式正文会写进历史、工具图标翻错行。视图**不需要额外锚定**：`scroll` 是「距底部的行数」，前插只让内容变高，可见区域自然停在原处。
+  - 空一页（到底了 / 读失败）→ `history_more` 关掉（否则「一直请求、一直空页」死循环）；读失败也回一条空 `HistoryPrepended`，不然状态机永远卡在「加载中」。
+  - 顶部一行 `... 上滚加载更早的消息`（加载中换成「正在加载」）既是提示也是「已到顶」的标记（ASCII 省略号，见约定 #3）。
+- **侧边栏滚轮改成一格 2 条**（`SIDEBAR_WHEEL_STEP`）：一格 1 条真机上嫌碎，3 条又容易错过。
+- **顺带的口径变化**：`UiEvent::History`（整批预览事件）删除 —— 启动续连与切会话走**同一条** `UiEvent::SessionOpened { history, has_more }`，不再有两套入口。
+- 用例（+8 → 398）：`session_rt/tests.rs::activate_loads_a_tail_window_then_pages_backwards`（120 条真实库：窗口 < 全部 / `messages_total` 仍是 120 / 一路回补不重不漏且顺序正确 / 到底后再要得空页）；`state/tests.rs`（到顶只要一页 / 加载中不重复要 / `HistoryPrepended` 插顶部且不弄乱流式下标 / 空页关开关）；`view/tests.rs`（顶部提示只在还有更早时出现 / 铺不满一屏会主动要 / 够满就不主动要）；`tui/tests.rs::history_lines_*`（多行正文原样、工具调用与结果、摘要标记、`history_preview` 的总数来自 `messages_total`）。
+- ⚠️ **未实测**：真机上的上滑手感（一次回补 40+ 可见行会不会太多）、大会话真实耗时；macOS / Linux 未冒烟。⚠️ `turn_messages` 仍是**每回合全量读**（发请求需要全部上下文）—— 这轮优化的是「切会话/续连」那条路径。
+
+**11.100 真机「切会话卡好久 + 滚消息区卡」——两个真因：全表统计 + 每帧重排整段对话** —— 动因：用户真机反馈「非常卡顿，切会话点击后卡好久，滚动消息列表也卡」。实测环境：`virlen.db` **1.4GB / 11.3 万条消息 / 295 个会话**。
+- **卡顿 #1（切会话）= 为了一个数字扫全表**：`load_tail_page` 的 `message_count` 走的是 `session_stats()` —— 它要给**每个**会话出一行统计，其中「上下文占用」那条是 `WHERE rowid IN (SELECT MAX(rowid) … WHERE usage IS NOT NULL OR json_extract(ui_data,'$.contextTokens') > 0 GROUP BY session_id)`，**全表 `json_extract` 扫描**。只读方式实测（同一条库）：`group by` 0.01s、**这条 0.77s**、单会话 `COUNT(*)` **0.000s**（走 `idx_messages_session` 覆盖索引）。更糟的是它**全程占着那把单写连接**（`conn.lock()`），期间切会话要跑的每一条查询、以及引擎的落库全在排队。
+  - 修法：`SessionRepo` 新增 `message_count(session_id)`（SQLite 实现 = `SELECT COUNT(*) FROM messages WHERE session_id=?1`，覆盖索引），CLI 的 `message_count` 改用它。默认实现返回 0（无持久化后端本来就没有消息），所以 `Noop` 实现一行没动。
+  - ⚠️ **别把「批量统计」用于「单个数字」**：`session_stats` 留给 `list-session` 的两列（它天然需要全量）；切会话 / 续连只要一个数。
+- **卡顿 #2（滚动）= 每个纯滚动帧都重排整段 transcript**：旧 `render_transcript` 每帧 `rows::build`（**每条助手消息重新跑一遍 markdown 解析**、每个用户块重新折行）+ `Paragraph::line_count`（全量折行找总高）+ `Paragraph::render`（从顶部再折一遍数到滚动位置）—— 三份开销都是 **O(整段 transcript)**，与「屏幕上看得见几行」无关。transcript 上限 `TRANSCRIPT_MAX_LINES = 3000`，真机上滚轮每格都重绘一次，手感就是卡。
+  - 修法：`state::RowsCache`（+ `UiState::transcript_rows(width)`）+ `rows::measure` + `RowsCache::slice`。
+    - 缓存键 = **宽度 / 内容版本 `rev` / spinner 帧**：`rev` 只在**事件入口**（`UiState::apply` 里的 `touch()`）推进 —— `tick` / 滚动 / 打输入框都**不能**推进，否则缓存永不命中。spinner 帧只在**存在运行中的工具行**（`LineKind::Tool`）时才参与（工具行图标按 `frame` 转），否则空闲时每 100ms 白重排一次。
+    - `measure` 给每行算折行后的视觉行数并做前缀和；`slice(offset, height)` 二分定位「第 N 个视觉行落在哪个逻辑行」，只把「可见那几十行」交给 `Paragraph`（切片内再 `scroll(skip)` 补齐行内偏移）。渲染层从此**不再调 `line_count`**。
+    - ⚠️ **高度口径必须与 `Paragraph` 一致**：`measure` 内部就是 `Paragraph::new(单行).line_count(width)`（同一个 `WordWrapper`）。自己数宽度很容易在宽字符 / 超长英文单词处差一行 —— 差一行的后果不是「少画一行」，而是 `max_scroll` 也差一行（滑到顶时第一行被切掉 / 底部永远差一行空白），且只在特定宽度下重现。用例 `rows.rs::measured_heights_match_paragraph_wrapping` 锁住三种宽度。
+    - 顶部「还有更早的历史」提示行从 `view/mod.rs` 搬进 `rows::build`（它本来就是 transcript 的第一行）：放进缓存才不会被每帧插一次，且必须**最后 `insert(0, …)`**，否则「用户消息前插空行」那条规则会多出一个空行。
+  - 效果（debug 构建、3000 条 transcript、120×40 屏）：首帧重排 260ms → **滚动帧 2.47ms/帧**（release 更快；`rows_builds` 计数确认 100 帧里重排 0 次）。
+  - ⚠️ **代价**：内容一变（流式增量、工具输出）就得整段重排一次 —— 缓存粒度是「整段」，没有做「按消息增量」。真机上大 transcript 流式期间的单帧重排仍在，若日后成为瓶颈再按 `OutLine` 做行级 memo。
+- 用例（+4 → **402 passed**）：`view/tests.rs::scrolling_and_redrawing_never_rebuilds_the_transcript`（连续上翻 + 重绘**重排次数不变**；消息变了 +1；宽度变了 +1 —— 看计数不看像素）、`the_top_of_a_long_transcript_is_reachable`（一路滚到顶，第一行必须在屏上 = `max_scroll` 与真实折行高度一致）、`rows.rs::measured_heights_match_paragraph_wrapping`；`state/tests.rs::the_row_cache_slices_by_visual_rows`（边界偏移 / 行内偏移 / 切片长度）；core `session_db/tests/stats.rs::message_count_counts_one_session_only`（只数本会话 / 不存在的会话得 0 而非报错）。
+- ⚠️ **未实测**：真机上的滚轮手感与切会话延迟（只用合成 transcript 与只读 SQL 计时验证过量级）；`--release` 下的绝对数字；macOS / Linux 未冒烟。
+
+**11.101 「跳转到底部」可点按钮（替掉 Esc 回底）+ 去掉两条「众所周知」的键位提示** —— 动因：用户真机反馈三条：① 输入框上方多出一行字符宽度的留白，右边可以放个可点的「跳转到底部」；② 把 Esc 回到底部**去掉**；③ 「Enter 发送」这种人人皆知的提示不用写。
+- **按钮长在哪**：输入块顶部那一行（`view/prompt.rs::PAD_TOP`，本来就是面板的第一行留白）的**右端**，形态对齐 opencode 的 `Jump to latest ↓`（`packages/tui/src/routes/session/index.tsx`：输入框上方固定 1 行、`justifyContent="flex-end"`、只在 `awayFromBottom()` 时出现、`onMouseUp` 回底）。
+  - ⚠️ **后来改了位置**：用户明确「要的是面板**外**那行外边距，不是面板里的内边距」→ 见 §11.102（搬到 `MARGIN_TOP` 那一行，不再带面板底色）。
+  - 右对齐到**文字区内侧**（`x_text + w_text`，已扣掉竖条 1 列 + 左右内边距）：最右侧还有面板右内边距与屏幕保留列兼做缓冲，所以 `↓` 这个歧义宽度字符不会撞上 `view/mod.rs` 约定 #3。
+  - 只在 `!st.following()`（确实不在底部）时画；在底部时这一行仍然只是一行留白（布局高度一点没变）。窄终端（`w_text <= 标签宽`）**不画**——宁可没按钮，也不能盖住输入区。
+  - 点击目标 `ClickTarget::JumpToBottom`（`state/mod.rs`）+ 分发 `state/key.rs::click` → `scroll_to_bottom`。面板 / 交互浮层开着时**不接**（与「面板开着时滚轮不参与」同一口径），否则会出现「点了按钮、背后那段动了、面板还在」。
+- **Esc 不再回底**：`state/key.rs` 的空闲 Esc 分支从 `scroll_to_bottom()` 改成**什么都不做**（分层不变：运行中 = 取消、面板里 = 关闭 / 退回 / 取消、浮层里 = 关浮层）。一个键在同一时刻只该有一个意思；而「滑上去之后怎么回去」现在**在屏幕上看得见**，就不需要背键位。
+- **footer 去掉两条**：非底部时只留 `↑ N 行`（不再有 `| Esc 回到底部`）；空闲时从 `Enter 发送 | / 命令 | PgUp/PgDn/滚轮 翻页 | Ctrl+C 退出` 改成 `/ 命令 | PgUp/PgDn/滚轮 翻页 | Ctrl+C 退出`。
+- **首页提示行同步**（`view/home.rs::hint_spans`）：`Enter 发送 | Tab 补全 | / 命令 | Ctrl+C 退出` → `Tab 补全 | / 命令 | Ctrl+C 退出`；宽度分档从三档收成两档（`≥ 44` 全量 / 否则只留 `Ctrl+C 退出`）。
+- `/help` 的按键表（`tui/commands.rs`）补一句「翻上去之后 = 回到底部靠鼠标点输入块上方右边的『跳转到底部』（Esc 不管这个）」。
+- 用例（+1 → **403 passed**）：`view/tests.rs::paging_shows_older_content_and_reports_it` 改写（上翻后按钮出现且 footer 不再提 Esc / 按 Esc 滚动位置不变 / 用**真实渲染坐标**点按钮回底且按钮消失）；`state/tests.rs::idle_escape_leaves_the_scroll_alone`（空闲 Esc 不动滚动 + `ClickTarget::JumpToBottom` 回底）；`home.rs::hints_shrink_with_the_width` 与 `view/tests.rs::header_shows_brand_title_model_and_workspace` 改成**断言「Enter 发送」不出现**。
+- ⚠️ **未实测**：真机上鼠标点按钮的手感（按钮只在非底部时存在，坐标因此每帧重登 —— 与其它可点区域同一条口径）；窄终端下标签被隐藏的观感；macOS / Linux 未冒烟。
+
+**11.102 「跳转到底部」搬到输入块面板「外」那一行外边距（不是面板里的内边距）** —— 动因：用户指正 §11.101 放错了位置：「我是说输入块面板内上方的外边距不是内边距」。
+- opencode 的真实形态（`routes/session/index.tsx`）：`<box height={1} flexShrink={0} flexDirection="row" justifyContent="flex-end">` 夹在 `scrollbox` 与 `Composer` **之间** —— 独立一行、**不带**输入块底色；而输入块自己的 `paddingTop={1}` 是另一样东西（在面板里、带底色）。两者别搞混。
+- 改法：`view/prompt.rs::MARGIN_TOP = 1`；`height()` = 面板高度 + `MARGIN_TOP`（布局只认这一个数）；`render(area)` 里先吃掉 `MARGIN_TOP` 得到面板矩形（`block_rect` 只作用在面板上），按钮画在外边距行的右端（右端 = `block_rect(x).x + width - PAD_RIGHT`，与面板文字右缘同列）。
+  - ⚠️ 两个「上方」：`MARGIN_TOP` 行**不带**面板底色与竖条（它在面板外）；`PAD_TOP` 行**带**。真机上一眼能分：外层那行左边没有 `▌`。
+  - ⚠️ 给面板加行却忘了给 `height()` 加 → 症状是「输入框最后一行被吞」/「底部整体被顶上去一屏」（`view/mod.rs` 的 `Constraint::Length(prompt_h)` 与首页居中都用它）。
+- 用例（+1 → 411）：`prompt.rs::block_height_includes_the_margin_row_outside_the_panel`、`view/tests.rs::jump_to_bottom_sits_outside_the_prompt_panel`（按钮那行**没有**面板底色 / 下一行才是面板第一行且只有 `▌` / 右对齐不越面板右缘）；`prompt_block_has_one_row_of_top_padding` 依旧绿（它看的 `y-2` 已在外边距行上）。
+- ⚠️ **副作用**：补全浮层与面板上沿之间多了一行（浮层只许长在消息区里）。要让它贴死，就得让浮层盖住外边距行 —— 那会压住「跳转到底部」（用户正在打命令时虽然极罕见，但没必要），故保持现状。
+
+**11.103 消息正文可选中复制：自己实现拖选（终端原生拖选被鼠标捕获吃掉）** —— 动因：用户「消息的文本是可以选中复制的，现在不行」。参考 opencode：`@opentui/core` 的 renderer 选区 + `util/selection.ts::copyOnSelectRelease`（松手即写剪贴板 → toast “Copied to clipboard”）。
+- **为什么必须自己做**：`term.rs` 进了备用屏就开 `EnableMouseCapture`（滚轮 / 点击都要它），终端自己的拖选从此**不生效**（Windows 上 crossterm 关掉快速编辑后，鼠标事件全归程序）。
+- **事件**：`input.rs::map_mouse` 新增 `Down(Left)` → `Key::Click`、`Drag(Left)` → `Key::Drag`、`Up(Left)` → `Key::Release`。`Moved` **必须继续丢**：Windows 关掉快速编辑后会为**每一次**移动送 `MOUSE_MOVED`，crossterm 在无按键时把它映成 `Moved` —— 当成拖动就是「没按鼠标也在选区」，当成抬起就是「鼠标一划就重复复制」。
+- **状态**：`UiState` 新增 `sel: Option<Selection>`（**屏幕格坐标**，两端都含）+ `zone: Option<Rect>`（上一帧消息区）+ `screen: Vec<String>`（上一帧消息区的逐行文本）。
+  - 按下：落点在 `zone` 里且**没命中任何可点区域** → 选区起点（命中可点区域走旧语义并清掉旧选区）；
+  - `Drag`：终点夹到 `zone` 里（拖出屏幕就贴边，不会选到输入框）；
+  - `Release`：`finish_selection()` → `pending_clip`（TUI 线程用 OSC52 写出，与 `/copy` 同一条通道）+ footer 一句「已复制 N 字符」；
+  - 其它任何按键 / 滚轮 / `scroll_to_bottom` 都 `clear_selection()`（屏幕坐标只对那一帧成立）；有选区时 `Ctrl+C` = 复制（opencode 同口径，不退出也不清输入），`Esc` 先取消选区。
+- ⚠⚠️ **复制的是「屏幕快照」，不是 `transcript`**：`view/mod.rs::render_transcript` 每帧用 `draw::row_texts(f.buffer_mut(), area)` 把消息区逐行拓成文本（**跳过宽字符 continuation 格**，否则中文变「你 好」）。从内容模型拼会与眼前不一致（`**粗体**` 在屏幕上是粗体、在模型里带星号），且折行位置只有 `Paragraph` 知道。
+- ⚠️ **快照必须每帧都拓**：拖动与抬起可能落在**同一个**事件批次里（`input::drain` 一次读完、中间一帧都没画）—— 「有选区才拓」会让快速拖拽复制到空。
+- **高亮**：`view/mod.rs::paint_selection` **只改底色**（`theme::selection`，`mono` 退回 `Modifier::REVERSED`）；字符一个不动，所以「选中什么」与「复制到什么」不可能分叉。
+- **裁剪三条口径**：中间行从**行首**读起（只按起始列裁会把每行都切掉开头）；首尾空白行丢掉、行尾空格 `trim_end`、行首 `▌ ` 剥掉（用户消息块每行都带竖条；助手正文的 3 列缩进与代码块缩进是内容，不能动）；列 → 字符按 `UnicodeWidthChar` 走（宽字符不会被劈开）。
+- 用例（+7 → **412 passed**）：`state/tests.rs` 四个（拖选复制 / 反着拖与拖出边界 / `CtrlC` 复制且不退出不清输入 + `Esc` 取消选区 + 滚轮失效 / 没画消息区与全空白不写剪贴板）；`view/tests.rs::dragging_over_the_transcript_highlights_and_copies`（真渲染坐标拖选 → 格子底色 = `theme::selection`、选区外不涂、松手复制到「已就绪」）；`input.rs::maps_the_wheel_the_click_and_the_drag`；`draw.rs::row_texts_*` 两个。
+- ⚠️ **未实测**：真机上 conhost / Windows Terminal 的拖动事件密度与手感；**Shift+拖**能否绕过捕获走终端原生选区（Windows Terminal / conhost 都支持，我们不拦 Shift，理论可行 —— 未逐终端验证）；跨软折行复制的行尾用 `\n` 而不是空格；OSC52 不支持的终端上只能看到 footer 的「已复制」，剪贴板里不会有东西（与 `/copy` 同一条已知限制）；macOS / Linux 未冒烟。
 
 **11.25 `assemble.rs` 注释纠错 + 明确写下「CLI 与 GUI 的提示词差异」** —— 原模块头写着「没有生产调用方」，而 CLI 早就是它的生产调用方（会误导读代码的人）；golden 守的是**组装规则**，**守不住「喂进去的片段」**。定论差异：环境信息 GUI 有**每个工具版本**、CLI 只有 `OS` + 架构；**角色 / 身份 / 性格 / 技能 CLI 不注入**（是「没有数据」而非「另一份实现」）。
 - ⚠️ **顺带发现的真缺陷（未修，等拍板）**：`resources.rs::read_project_rules` 返回文件原文、直接当 `PromptParts::project_rules` 传入，而该字段契约是「`build_project_rules_prompt` 的产物」→ CLI 会话的模型**看不到**「项目级要求、与通用说明冲突时以它为准」那段说明。修法是**一行**（改调 `build_project_rules_prompt`），因影响模型行为故**未擅自改**。
