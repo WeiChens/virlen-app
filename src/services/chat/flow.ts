@@ -37,7 +37,7 @@ import {
   getSessionMessages,
   replaceSessionMessages,
 } from './messages'
-import { prepareMessagesForSend } from './repair'
+import { checkAndRepairMessageList, prepareMessagesForSend } from './repair'
 import { createEventHandler, isNormalRoundEnd, finishWorking } from './event-handler'
 import type { RoundOutcome } from './event-handler'
 import { maybeAutoCompress } from './auto-compress'
@@ -812,6 +812,13 @@ export async function compressContext(
     if (!session) throw new Error('会话不存在')
     // 压缩需基于完整历史，先补齐分页未加载的部分
     await sessionStore.ensureAllMessagesLoaded(sessionId)
+    // 工具协议自愈：悬空 tool_calls（工具被中断、占位还没落库就点了压缩）会让摘要请求直接
+    // 400 `insufficient tool messages following tool_calls message`。规则与发送前同一套，
+    // 顺手把内存与库改成一致（否则界面那张工具卡会一直停在「运行中」）。
+    // 暂停态例外：悬空调用是待执行的，补占位会让恢复时丢掉它。
+    if (!sessionRuntimeState.value.sessions[sessionId]?.paused) {
+      checkAndRepairMessageList(sessionId, false, 'send')
+    }
     const allMessages = getSessionMessages(sessionId)
     const beforeCount = allMessages.length
     const beforeTokens = allMessages.reduce(

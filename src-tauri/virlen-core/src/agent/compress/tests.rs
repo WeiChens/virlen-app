@@ -688,6 +688,61 @@ async fn ai_mode_falls_back_to_raw_when_model_calls_a_tool() {
 }
 
 #[tokio::test]
+async fn ai_mode_fills_dangling_tool_calls_before_sending() {
+    // 线上现场（会话「完善CLI TUI产品与技术方案」）：工具被中断后，assistant(tool_calls) 落了库、
+    // 「程序中断」占位还没补上，用户此时点压缩 → 摘要请求原样带出悬空调用，上游 400：
+    // `An assistant message with 'tool_calls' must be followed by tool messages ...`。
+    // 聊天请求有 `repair_tool_protocol` 兜底，压缩是另一条链路，必须同样自愈。
+    let s = session();
+    let provider = RecordingProvider::new("摘要");
+    let dangling = Message {
+        id: "a1".into(),
+        role: "assistant".into(),
+        content: Value::String(String::new()),
+        tool_calls: Some(vec![ToolUseContent {
+            type_: "tool_use".into(),
+            id: "call_x".into(),
+            name: "execute_command".into(),
+            input: json!({ "command": "echo hi" }),
+        }]),
+        timestamp: 1,
+        ..Default::default()
+    };
+    let msgs = vec![msg("user", "跑个命令"), dangling];
+
+    compress(
+        CompressInput {
+            mode: CompressMode::Ai,
+            session: &s,
+            messages: &msgs,
+            tool_defs: &[],
+            hook_provider: Default::default(),
+            provider: Some(&provider),
+        },
+        &ctx_and_cancel(),
+    )
+    .await
+    .unwrap();
+
+    let req = provider.request();
+    let pos = req
+        .messages
+        .iter()
+        .position(|m| m.role == "assistant" && m.tool_calls.is_some())
+        .expect("assistant(tool_calls) 必须在请求里");
+    let answer = &req.messages[pos + 1];
+    assert_eq!(answer.role, "tool", "悬空调用后面必须紧跟 tool 应答");
+    assert_eq!(answer.tool_call_id.as_deref(), Some("call_x"));
+    assert_eq!(
+        answer.text_content(),
+        crate::agent::message_protocol::INTERRUPTED_TOOL_RESULT
+    );
+    // 只修请求副本：调用方传进来的历史不受影响
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[1].role, "assistant");
+}
+
+#[tokio::test]
 async fn ai_mode_falls_back_to_raw_when_summary_is_empty() {
     // 空正文比「乱答」更危险：把它当摘要 = **历史被清空**。
     let s = session();

@@ -24,7 +24,7 @@ use crate::agent::prompts;
 use crate::agent::provider::Provider;
 use crate::agent::types::{ChatRequest, Message, Session, TokenUsage, ToolDefinition};
 use crate::agent::compress::DEFAULT_SUMMARY_MAX_TOKENS;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// 摘要调用结果
 #[derive(Debug, Clone)]
@@ -151,8 +151,26 @@ pub async fn summarize(
         return Err("会话没有配置模型或 Provider".to_string());
     }
 
+    // 工具协议清洗：压缩不走 `llm_round`，得自己来。历史里若有「assistant 声明了 tool_calls
+    // 却没有 tool 应答」的悬空项（工具被中断 / 占位未落库就点了压缩），原样发出上游直接 400：
+    // `... must be followed by tool messages responding to each 'tool_call_id'`。
+    // 只修请求副本；历史本就合法时列表逐字不变 → 不影响前缀缓存。
+    let (mut req_messages, repair) =
+        crate::agent::message_protocol::repair_tool_protocol(messages.to_vec());
+    if repair.changed() {
+        crate::telemetry::track(
+            "engine.protocol.repair",
+            json!({
+                "kind": "compress",
+                "removed_duplicate": repair.removed_duplicate,
+                "removed_orphan": repair.removed_orphan,
+                "moved": repair.moved,
+                "filled": repair.filled,
+            }),
+        );
+    }
+
     // 摘要指令作为**最后一条 user 消息**追加（与 TS 一致）
-    let mut req_messages = messages.to_vec();
     req_messages.push(Message {
         id: uuid::Uuid::new_v4().to_string(),
         role: "user".to_string(),
