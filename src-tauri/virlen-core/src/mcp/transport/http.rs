@@ -52,8 +52,14 @@ pub struct HttpTransport {
 
 impl HttpTransport {
     pub fn new(spec: &HttpSpec) -> Result<Arc<Self>, TransportError> {
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("virlen/", env!("CARGO_PKG_VERSION")))
+        let mut builder = reqwest::Client::builder()
+            .user_agent(concat!("virlen/", env!("CARGO_PKG_VERSION")));
+        // ⚠️ 本地 MCP server（bridge / 本地网关）一律直连：`reqwest` 默认读系统代理，
+        //    而代理会把 `127.0.0.1` 也接走（实测回 502）。判定与 hooks 的 fetch 共用一份。
+        if crate::http_url::is_loopback_url(&spec.url) {
+            builder = builder.no_proxy();
+        }
+        let client = builder
             .build()
             .map_err(|e| TransportError::Io(format!("创建 HTTP 客户端失败：{e}")))?;
         let (core, events) = Core::new();

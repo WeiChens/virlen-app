@@ -28,7 +28,7 @@ import {
   providerTypeOf,
   resolveReasoningEffort,
 } from './common'
-import { activeTraces, markErrored } from './trace'
+import { activeTraces, markCancelled, markErrored } from './trace'
 import { reportChatError, publishChatError, rejectSessionBusy } from './report-error'
 import { isCompressCancelled } from './compress-cancel'
 import { isCompressSkipped } from './compress-skip'
@@ -38,7 +38,8 @@ import {
   replaceSessionMessages,
 } from './messages'
 import { prepareMessagesForSend } from './repair'
-import { createEventHandler, finishWorking } from './event-handler'
+import { createEventHandler, isNormalRoundEnd, finishWorking } from './event-handler'
+import type { RoundOutcome } from './event-handler'
 import { maybeAutoCompress } from './auto-compress'
 import type { ChatServiceEvents } from './types'
 import {
@@ -272,6 +273,7 @@ export async function sendMessage(
     startTime: Date.now(),
     firstTokenSeen: false,
     errored: false,
+    cancelled: false,
     rounds: 0,
     toolCallIds: new Set(),
   })
@@ -365,19 +367,24 @@ export async function sendMessage(
 /**
  * 一轮回复循环的收尾：先显式收尾（`finishWorking`），再判是否要自动压缩。
  *
- * ⚠️ 两点都不能省：
+ * ⚠️ 三点都不能省：
  * - **必须 await `finishWorking`**：它是 async，且 `working = false` 写在它**第一个 await 之后** ——
  *   不等它回来就判自动压缩，`isSessionIdle()` 会读到本轮还活着的 `working = true`，永远不触发。
  *   （真实踩过的 bug：开关开了、占用早就超 100%，就是不见压缩。）
- * - **收尾失败不得跳过压缩**：包 try/catch，`finishWorking` 报错时仍然继续判压缩。
+ * - **只认「正常跑完」的一轮**：报错收场与用户手动停止同样满足「上下文超阈值」，但模型看到的
+ *   是一条被打断的对话 —— 此时压一次，用户下一步的请求就建在半截历史上。结论由
+ *   `finishWorking` 返回（它必须在删掉链路上下文之前把它取出来）。
+ * - **拿不到结论就不压**：`finishWorking` 抛错时（`getRunSnapshot` 失败）本轮到底怎么结束的未知，
+ *   按「不正常」处理 —— 与本模块「宁可漏压一次，不能误压」同一取舍，下一轮结束会补上。
  * 三处调用点（发送 / 恢复 / 迭代）共用这一份，避免各写一遍走叉。
  */
 async function autoCompressAfterRound(
   sessionId: string,
   events?: ChatServiceEvents,
+  roundEnd?: RoundOutcome,
 ): Promise<void> {
   try {
-    await maybeAutoCompress(sessionId, events)
+    await maybeAutoCompress(sessionId, events, roundEnd)
   } catch (err) {
     // 自动压缩是旁路能力：失败不能反过来影响本轮已完成的回复 ——
     // 但**不能静默**：用户已经看到「上下文已满，正在自动压缩...」，没有下文等于卡死在半路。
@@ -392,8 +399,9 @@ async function autoCompressAfterRound(
 /**
  * 收尾 + 自动压缩（三处调用点共用）。
  *
- * `finishWorking` 报错时仍然要到自动压缩：它已经把 `working` 置回 false 之后才可能抛
- *（标题生成那段），本轮回复对用户已经完成了，压缩不该被一个旁路错误牵连。
+ * `finishWorking` 报错时**不压也不要抛**：它已经把 `working` 置回 false 之后才可能抛
+ *（标题生成那段内部已自捕，实际只在 `getRunSnapshot` 失败时发生），此时本轮到底
+ * 是跑完还是被打断无从得知 —— 按「不正常结束」处理（见 `autoCompressAfterRound`）。
  */
 async function finishRound(
   sessionId: string,
@@ -402,12 +410,15 @@ async function finishRound(
   content: MessageContent | undefined,
   traceId: string | undefined,
 ): Promise<void> {
+  let outcome: RoundOutcome
   try {
-    await finishWorking(sessionId, sessionRt, events, content, traceId)
+    outcome = await finishWorking(sessionId, sessionRt, events, content, traceId)
   } catch (err) {
-    console.warn('[chat] 收尾失败（不影响本轮回复）:', err)
+    console.warn('[chat] 收尾失败（本轮不判自动压缩）:', err)
+    return
   }
-  await autoCompressAfterRound(sessionId, events)
+  if (!isNormalRoundEnd(outcome)) return
+  await autoCompressAfterRound(sessionId, events, outcome)
 }
 
 /**
@@ -489,6 +500,7 @@ async function resumePausedRunImpl(
     startTime: Date.now(),
     firstTokenSeen: false,
     errored: false,
+    cancelled: false,
     rounds: 0,
     toolCallIds: new Set(),
   })
@@ -605,6 +617,7 @@ export async function sendMessageWithGoal(
     startTime: Date.now(),
     firstTokenSeen: false,
     errored: false,
+    cancelled: false,
     rounds: 0,
     toolCallIds: new Set(),
   })
@@ -707,6 +720,15 @@ export async function cancelMessage(sessionId: string): Promise<void> {
       trace_id: activeTraces.get(sessionId)?.traceId,
       phase: 'streaming',
     })
+    /*
+     * 先置标记再下发取消。
+     *
+     * ⚠️ 顺序不能反：引擎那边「流式中取消」是**正常返回**（保留已收的部分正文，
+     * `llm_round.rs` 的取消分支），循环 `completed = true` → 照样 emit `stream_end`。
+     * 所以前端光看事件流分不出「跑完了」与「被用户停了」，只能靠这个标记 ——
+     * 而它必须在 `await` 之前落下，否则收尾可能先读到未标记的状态。
+     */
+    markCancelled(sessionId)
     await getEngine().cancel(sessionId)
     // 用户点「停止」= 本轮结束：落地清单草稿
     flushTodoDraft(sessionId, 'cancel')

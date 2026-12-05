@@ -1,11 +1,11 @@
 //! Hook 插件清单（manifest）—— 存进 `app_settings` 的 `hooks` 键（一 key 一行 JSON）。
 //!
-//! 脚本正文**不进配置表**：它在数据目录的 `hooks/<id>.js`，用户可以手改、可以纳管到 git、
+//! 脚本正文**不进配置表**：它在数据目录的 `hooks/<id>.ts`，用户可以手改、可以纳管到 git、
 //! 也可以被设置页的编辑器直接保存。配置表里只留「启用哪些、挂在哪些点、超时多久」这类结构事实。
 //!
 //! **插件 : 挂载点 = 1 : N**：`hooks` 是数组，同一份脚本可同时挂在多个点上，每个点调用它自己的
 //! 入口函数（见 [`entry_function`]）。这样「请求前加头 + 工具前审计」不必拆成两个插件、两份脚本。
-//! 脚本文件名**只由 `id` 推导**（`<id>.js`）：早期版本的 `entry` 字段已移除 —— 允许自定义文件名
+//! 脚本文件名**只由 `id` 推导**（`<id>.ts`）：早期版本的 `entry` 字段已移除 —— 允许自定义文件名
 //! 只会让「清单指向一个用户自己改了名的文件」变成一类无谓的失效面。
 //!
 //! ⚠️ 键名与前端 `settingStore` 字段同名（`hooks`），Rust 侧不建映射表 —— 与
@@ -125,7 +125,7 @@ pub enum HookErrorPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookManifest {
-    /// 稳定标识，同时是脚本文件名（`<id>.js`）。只允许 `[A-Za-z0-9_-]`：它是路径的一段。
+    /// 稳定标识，同时是脚本文件名（`<id>.ts`）。只允许 `[A-Za-z0-9_-]`：它是路径的一段。
     pub id: String,
     #[serde(default)]
     pub name: String,

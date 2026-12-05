@@ -14,6 +14,7 @@ import {
   extractJsonData,
 } from './http-utils'
 import { processVisionContent } from './visionInject'
+import { isReservedHeader } from './reserved-headers'
 
 interface GeminiContent {
   role: string
@@ -59,21 +60,12 @@ export class GeminiProvider implements IProvider {
    *
    * ⚠️ 保留头一律剔除，与 Rust 侧 `provider::apply_extra_headers` **同口径**：两边规则一旦分叉，
    * 插件就能在桥接协议（gemini）上绕过保留头拦截把 API key 发到第三方端点。
+   * 名单与判定只在 `./reserved-headers`（单一镜像，有契约测试对账）。
    */
   private headersFor(request: ChatRequest): Record<string, string> {
-    const reserved = new Set([
-      'authorization',
-      'x-api-key',
-      'cookie',
-      'host',
-      'content-type',
-      'content-length',
-      'content-encoding',
-      'transfer-encoding',
-    ])
     const extra: Record<string, string> = {}
     for (const [name, value] of Object.entries(request.extraHeaders || {})) {
-      if (reserved.has(name.trim().toLowerCase())) continue
+      if (isReservedHeader(name)) continue
       extra[name.trim()] = value
     }
     return { ...this.headers, ...extra }

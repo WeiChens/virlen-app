@@ -124,8 +124,14 @@ impl Batch {
         drop(queue);
         for chunk in items.chunks(BATCH_MAX) {
             let events = merge(chunk);
-            if !events.is_empty() {
-                let _ = self.app.emit(EVENT_NAME, json!({ "events": events }));
+            let count = events.len();
+            if count == 0 {
+                continue;
+            }
+            if let Err(e) = self.app.emit(EVENT_NAME, json!({ "events": events })) {
+                // 合批后一次失败最多丢 64 条（合批前是 1 条）：必须留一行日志，
+                // 否则用户只看到「回复突然缺一段」而没有任何线索。
+                eprintln!("[agent_events] 投递 {count} 条事件失败: {e}");
             }
         }
     }

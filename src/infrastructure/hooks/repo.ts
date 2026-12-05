@@ -1,7 +1,7 @@
 /**
  * Hook 插件的 Tauri 命令封装（infrastructure）。
  *
- * ⚠️ **配置的唯一持久化在 Rust**（`app_settings.hooks` + `<data_dir>/hooks/*.js`）：
+ * ⚠️ **配置的唯一持久化在 Rust**（`app_settings.hooks` + `<data_dir>/hooks/*.ts`）：
  * 前端不缓存清单、不写 localStorage，也不用 `SettingsStore` —— 否则同一个键有两个写者。
  * 与 MCP 的差别：改完**不需要 reload 也不需要事件**，引擎每次请求都从库里读清单、脚本按 mtime 失效。
  *

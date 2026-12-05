@@ -2,10 +2,11 @@
  * hooks-settings — Hook 插件设置页：清单列表 + 编辑器。
  *
  * 数据流（与 MCP 页同构）：**清单与脚本正文都由 Rust 持有**（`app_settings.hooks` +
- * `<data_dir>/hooks/*.js`），本页不写 `SettingsStore`；所有写操作走 `hooksRepo`，成功后重新拉一次列表。
+ * `<data_dir>/hooks/*.ts`），本页不写 `SettingsStore`；所有写操作走 `hooksRepo`，成功后重新拉一次列表。
  *
- * 与 MCP 的一处关键差别：**没有 reload，也没有状态事件**。引擎每一次 LLM 请求都会重新读清单、
- * 脚本按 mtime 失效，所以「保存完下一次请求就生效」是天然的 —— 别照着 MCP 的 reload 思路补一个空接口。
+ * 与 MCP 的一处关键差别：**没有 reload，也没有状态事件**。引擎侧的清单缓存以「保存时 bump 的
+ * epoch + TTL」失效，脚本按 mtime 失效，所以「保存完下一次请求就生效」是天然的 ——
+ * 别照着 MCP 的 reload 思路补一个空接口。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { observer } from 'mobx-react-lite'

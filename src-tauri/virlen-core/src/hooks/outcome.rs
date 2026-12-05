@@ -71,8 +71,10 @@ impl RequestPatch {
             // 插件写 `return req` 这类无心之失不该打断对话。
             return Ok(Self::default());
         };
-        let mut patch = Self::default();
-        patch.blocked = parse_block(obj);
+        let mut patch = Self {
+            blocked: parse_block(obj),
+            ..Self::default()
+        };
         if let Some(headers) = obj.get("headers").and_then(Value::as_object) {
             for (name, value) in headers {
                 // 只接受字符串值：数字 / 布尔多半是笔误，静默丢掉比猜它的意图安全
@@ -138,8 +140,10 @@ impl MessagePatch {
         let Some(obj) = value.as_object() else {
             return Ok(Self::default());
         };
-        let mut patch = Self::default();
-        patch.blocked = parse_block(obj);
+        let mut patch = Self {
+            blocked: parse_block(obj),
+            ..Self::default()
+        };
         if let Some(text) = obj.get("text").and_then(Value::as_str) {
             patch.text = Some(text.to_string());
         }
@@ -184,8 +188,10 @@ impl ToolPatch {
         let Some(obj) = value.as_object() else {
             return Ok(Self::default());
         };
-        let mut patch = Self::default();
-        patch.blocked = parse_block(obj);
+        let mut patch = Self {
+            blocked: parse_block(obj),
+            ..Self::default()
+        };
         if let Some(args) = obj.get("args") {
             // 只收对象：工具 schema 的 `parameters` 恒为 object，别的形状只会让工具收到一堆
             // 自己也没见过的东西，报一个与真实原因无关的错。
@@ -272,8 +278,10 @@ impl SessionPatch {
         let Some(obj) = value.as_object() else {
             return Ok(Self::default());
         };
-        let mut patch = Self::default();
-        patch.blocked = parse_block(obj);
+        let mut patch = Self {
+            blocked: parse_block(obj),
+            ..Self::default()
+        };
         if let Some(append) = obj.get("systemPromptAppend").and_then(Value::as_str) {
             patch.system_prompt_append = Some(append.to_string());
         }
@@ -362,7 +370,7 @@ mod tests {
             "headers": { "X-A": "1" },
         }))
         .expect("返回 messages 不应报错");
-        assert!(p.is_empty() == false, "其余字段仍要生效");
+        assert!(!p.is_empty(), "其余字段仍要生效");
         assert_eq!(p.headers.len(), 1);
         // 结构不合法也不再是致命的：这个字段根本不被读取
         assert!(RequestPatch::from_value(&json!({ "messages": "not-an-array" })).is_ok());

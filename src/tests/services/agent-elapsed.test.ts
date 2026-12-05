@@ -72,6 +72,7 @@ beforeEach(() => {
     startTime: TRACE_START,
     firstTokenSeen: true,
     errored: false,
+    cancelled: false,
     rounds: 1,
     toolCallIds: new Set(),
   })

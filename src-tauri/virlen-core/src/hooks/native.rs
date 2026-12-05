@@ -28,6 +28,7 @@
 //!    `canonicalize` 再判前缀，指向目录外的链接会被拒。
 
 use base64::Engine as _;
+use crate::http_url::is_loopback_url;
 use rquickjs::{Ctx, Function};
 use sha2::{Digest, Sha256, Sha512};
 use std::io::Read;
@@ -43,6 +44,12 @@ pub const MAX_LOG_CHARS: usize = 2000;
 pub const MAX_READ_BYTES: usize = 512 * 1024;
 /// `fetch` 响应体上限（插件不需要整份网页）
 pub const MAX_FETCH_BYTES: usize = 256 * 1024;
+
+/// 同时在飞的 `fetch` 上限。
+///
+/// 脚本里一个 `for` 循环能瞬间起几十个线程（每个都跑到 `timeoutMs` 才收），
+/// 而插件链本身是串行的 —— 这个闸只是防「一个写坏的脚本把进程线程数打穿」。
+const MAX_CONCURRENT_FETCH: usize = 8;
 
 /// 注入原生接口时需要的宿主事实
 #[derive(Debug, Clone)]
@@ -365,6 +372,12 @@ fn http_request(url: &str, init_json: &str, timeout: Duration) -> String {
             "只支持 http / https（收到 {url:?}）；插件脚本不能读 file:// 这类本地资源"
         ));
     }
+    // 并发闸：拿不到槽位就如实报错（比让线程数无声涨到几十条好排查）
+    let Some(_slot) = FetchSlot::acquire() else {
+        return fetch_error(format!(
+            "同时在飞的请求太多（最多 {MAX_CONCURRENT_FETCH} 个）：不要在循环里发请求"
+        ));
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let owned_url = url.to_string();
     std::thread::spawn(move || {
@@ -383,13 +396,42 @@ fn is_http_url(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// 一个并发名额（`Drop` 时归还；提前 return 的路径也不会漏）
+struct FetchSlot;
+
+/// 当前在飞的 `fetch` 数
+static FETCH_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+impl FetchSlot {
+    fn acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        let previous = FETCH_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        if previous >= MAX_CONCURRENT_FETCH {
+            FETCH_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for FetchSlot {
+    fn drop(&mut self) {
+        FETCH_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn fetch_inner(url: &str, init: &FetchInit, timeout: Duration) -> String {
-    let client = match reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .timeout(timeout)
         // 不跟随跨协议跳转太多：3 次足够，绕圈只会浪费预算
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .build()
-    {
+        .redirect(reqwest::redirect::Policy::limited(3));
+    // ⚠️ 本机地址一律直连：不这么做时系统代理会把 `127.0.0.1` 的请求也接走
+    //（实测：开了系统代理的机器上回 502），而插件 `fetch` 的典型用途就是访问本地服务。
+    if is_loopback_url(url) {
+        builder = builder.no_proxy();
+    }
+    let client = match builder.build() {
         Ok(client) => client,
         Err(e) => return fetch_error(format!("HTTP 客户端创建失败: {e}")),
     };
@@ -565,6 +607,19 @@ mod tests {
         let elapsed = began.elapsed();
         assert!(raw.contains("请求超时") || raw.contains("请求失败"), "实际: {raw}");
         assert!(elapsed < Duration::from_secs(3), "必须在预算内返回，实际 {elapsed:?}");
+    }
+
+    /// 🔒 **回归**：本机地址必须直连。
+    ///
+    /// 曾经的写法不带 `no_proxy()`，而 `reqwest` 默认读系统代理（Windows 注册表）——
+    /// 在开了代理的机器上，连 `http://127.0.0.1:<port>` 的请求都会被代理接走（实测回 502），
+    /// 而本地网关 / 调试服务正是插件 `fetch` 的主要用途。
+    ///
+    /// 判定口径本身在 `crate::http_url` 的单测里钉住；这里只确认本文件用的是它。
+    #[test]
+    fn loopback_urls_are_treated_as_local() {
+        assert!(is_loopback_url("http://127.0.0.1:8080/x"));
+        assert!(!is_loopback_url("https://api.example.com/"));
     }
 
     /// 起一个只服务一次的 HTTP 服务器，返回 URL 与线程句柄
