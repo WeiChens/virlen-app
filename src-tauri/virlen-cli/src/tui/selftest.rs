@@ -127,7 +127,11 @@ fn apply_step(st: &mut UiState, i: usize, step: &Value, failures: &mut Vec<Strin
     }
     if let Some(text) = step.get("paste").and_then(Value::as_str) {
         for ch in text.chars() {
-            st.apply_key(if ch == '\n' { Key::Newline } else { Key::Char(ch) });
+            st.apply_key(if ch == '\n' {
+                Key::Newline
+            } else {
+                Key::Char(ch)
+            });
         }
     }
     if let Some(ev) = step.get("event") {
@@ -152,55 +156,50 @@ fn row_scoped_ok(rows: &[String], want: &str) -> bool {
     rows.get(idx).is_some_and(|r| r.contains(needle))
 }
 
-/// 键位名 → `Key`（与 `input.rs::map_key` 同一套名字；脚本里写的就是用户在帮助浮层里看到的）
+/// 键位名 → `Key`（与 `<数据根>/cli-keybinds.json`、`F1` 浮层同一张名字表；
+/// 实现在 `keybinds::parse_key_name`，这里只是给脚本用的 `Option` 壳）
 pub(crate) fn parse_key(name: &str) -> Option<Key> {
-    let n = name.trim().to_ascii_lowercase();
-    if let Some(rest) = n.strip_prefix("char:") {
-        return rest.chars().next().map(Key::Char);
-    }
-    Some(match n.as_str() {
-        "enter" => Key::Enter,
-        "newline" | "shift+enter" | "alt+enter" => Key::Newline,
-        "esc" | "escape" => Key::Esc,
-        "tab" => Key::Tab,
-        "up" => Key::Up,
-        "down" => Key::Down,
-        "left" => Key::Left,
-        "right" => Key::Right,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "pageup" | "pgup" => Key::PageUp,
-        "pagedown" | "pgdn" => Key::PageDown,
-        "backspace" => Key::Backspace,
-        "delete" | "del" => Key::Delete,
-        "space" => Key::Char(' '),
-        "ctrl+c" => Key::CtrlC,
-        "ctrl+d" => Key::CtrlD,
-        "ctrl+o" => Key::ToggleToolBlock,
-        "ctrl+t" => Key::ToggleThinking,
-        "ctrl+f" => Key::Find,
-        "ctrl+e" => Key::EditLast,
-        "ctrl+z" => Key::Undo,
-        "ctrl+y" => Key::Redo,
-        "ctrl+left" => Key::WordLeft,
-        "ctrl+right" => Key::WordRight,
-        "ctrl+backspace" => Key::WordDeleteBackward,
-        "ctrl+delete" => Key::WordDeleteForward,
-        "ctrl+k" => Key::KillToEnd,
-        "ctrl+u" => Key::KillToStart,
-        "ctrl+home" => Key::DocStart,
-        "ctrl+end" => Key::DocEnd,
-        "f1" => Key::Help,
-        _ => return None,
-    })
+    crate::tui::keybinds::parse_key_name(name).ok()
 }
 
-/// 事件对象 → `UiEvent`（只支持「不需要引擎」的几条：提示 / 错误 / 收尾 / 会话元信息）
+/// 事件对象 → `UiEvent`（只支持「不需要引擎」的几条：提示 / 错误 / 收尾 / 会话元信息 / 工具三帧）
 pub(crate) fn parse_event(v: &Value) -> Option<UiEvent> {
     let kind = v.get("type").and_then(Value::as_str)?;
     Some(match kind {
         "notice" => UiEvent::Notice(v.get("text").and_then(Value::as_str)?.to_string()),
         "error" => UiEvent::Error(v.get("text").and_then(Value::as_str)?.to_string()),
+        // 工具三帧：断言「工具块长相」必须能造出真行（否则只能靠单测，验不了整帧）
+        "tool_start" => UiEvent::ToolStart {
+            id: v
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("t")
+                .to_string(),
+            name: v.get("name").and_then(Value::as_str)?.to_string(),
+            detail: v
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        },
+        "tool_output" => UiEvent::ToolOutput {
+            chunk: v.get("chunk").and_then(Value::as_str)?.to_string(),
+        },
+        "tool_done" => UiEvent::ToolDone {
+            ok: v.get("ok").and_then(Value::as_bool).unwrap_or(true),
+            chars: v.get("chars").and_then(Value::as_u64).unwrap_or(0) as usize,
+            preview: v
+                .get("preview")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            body: v
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            ui: None,
+        },
         "run_finished" => UiEvent::RunFinished {
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(true),
             error: v.get("text").and_then(Value::as_str).map(str::to_string),
@@ -217,7 +216,11 @@ pub(crate) fn parse_event(v: &Value) -> Option<UiEvent> {
                 .and_then(Value::as_str)
                 .unwrap_or("会话")
                 .to_string(),
-            model: v.get("model").and_then(Value::as_str).unwrap_or("m").to_string(),
+            model: v
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("m")
+                .to_string(),
             workspace: v
                 .get("workspace")
                 .and_then(Value::as_str)
@@ -247,7 +250,10 @@ mod tests {
         assert!(row_scoped_ok(&rows, "row:1 第二行"));
         assert!(!row_scoped_ok(&rows, "row:1 第一行"));
         assert!(!row_scoped_ok(&rows, "row:9 第二行"));
-        assert!(!row_scoped_ok(&rows, "第二行"), "没有 row: 前缀不算行内断言");
+        assert!(
+            !row_scoped_ok(&rows, "第二行"),
+            "没有 row: 前缀不算行内断言"
+        );
     }
 
     #[test]
@@ -259,7 +265,27 @@ mod tests {
         }));
         assert!(matches!(
             e,
-            Some(UiEvent::RunFinished { ok: false, elapsed_ms: 1200, .. })
+            Some(UiEvent::RunFinished {
+                ok: false,
+                elapsed_ms: 1200,
+                ..
+            })
+        ));
+        // 工具三帧：缺省字段要能兜住（脚本里只写关心的那几个）
+        let e = parse_event(&serde_json::json!({
+            "type": "tool_start", "name": "read_file"
+        }));
+        assert!(matches!(e, Some(UiEvent::ToolStart { detail, .. }) if detail.is_empty()));
+        let e = parse_event(&serde_json::json!({
+            "type": "tool_done", "preview": "ok"
+        }));
+        assert!(matches!(
+            e,
+            Some(UiEvent::ToolDone {
+                ok: true,
+                chars: 0,
+                ..
+            })
         ));
         assert!(parse_event(&serde_json::json!({ "type": "nope" })).is_none());
     }

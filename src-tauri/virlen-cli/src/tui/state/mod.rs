@@ -57,7 +57,7 @@ use serde_json::{json, Map, Value};
 use virlen_core::agent::compress::{CompressMode, CONTEXT_WINDOW_TOKENS};
 
 /// 归一化按键（`input.rs` 把 crossterm 的 `KeyEvent` 映射到这里 → 本模块可在无终端下单测）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
     Char(char),
     /// 提交（Enter）

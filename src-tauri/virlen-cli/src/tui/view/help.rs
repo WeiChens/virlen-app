@@ -10,6 +10,7 @@
 //!   「完整清单见 /help」（`/help` 的文本里每个键都有）。
 
 use crate::tui::commands::KEY_HINTS;
+use crate::tui::keybinds;
 use crate::tui::state::UiState;
 use crate::tui::theme::theme;
 use crate::tui::view::draw::disp_width;
@@ -81,7 +82,7 @@ fn body_lines() -> Vec<Line<'static>> {
         }
         out.push(Line::from(vec![
             Span::styled(
-                format!("  {}", pad(hint.keys, KEY_COL)),
+                format!("  {}", pad(&keybinds::rewrite_keys(hint.keys), KEY_COL)),
                 Style::default().fg(t.text),
             ),
             Span::styled(hint.desc, t.dim()),

@@ -16,6 +16,7 @@ use crate::session_rt::{
     save_setting, set_effort, setting_by_key, switch_model, CompressError, SessionRuntime,
 };
 use crate::tui::commands::{CompressArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, ThemeArg};
+use crate::tui::keybinds;
 use crate::tui::report;
 use crate::tui::state::{Action, Key, SessionChoice, UiEvent, UiState};
 use crate::tui::theme;
@@ -88,6 +89,9 @@ pub(crate) async fn run_tui(
     // 外置 palette（`<数据根>/cli-theme.json` / `cli-themes/*.json`）必须在**第一帧渲染之前**读入：
     // `theme()` 首次调用就把主题表固定下来（之后再加载也不会进表）。
     theme::load_palettes(&host.data_dir());
+    // 键位覆盖（`<数据根>/cli-keybinds.json`）同样必须在第一帧之前装好：
+    // 晚一步，第一屏的按键已按默认键位分派了
+    let keymap_notes = keybinds::load(&host.data_dir());
     // 输入历史（跨进程 ↑↓）的落盘位置 —— 读写在两端：TUI 线程启动读一次，主循环提交时追加
     let hist_path = prompt_history::path(&host.data_dir());
     // 主循环也要用它（提交时追加）—— 交给 TUI 线程的那份是 clone
@@ -162,6 +166,12 @@ pub(crate) async fn run_tui(
         context_tokens: None,
         hist: hist_for_chat,
     };
+    // 键位覆盖的冲突 / 配置错误直接进消息区：这类问题不明说，用户只会以为「配了没用」
+    if let Some(notes) = keymap_notes {
+        for note in notes {
+            let _ = evt_tx.send(UiEvent::Notice(note));
+        }
+    }
     // 续连（`chat --session <id>`）时先把历史窗口显示出来：窗口只含「能铺满一屏」的尾部消息，
     // 更早的在库里，上滑时再分页回补（`Action::LoadOlderHistory`）。
     // 顺序在「已就绪」**之前**：先看见历史，再看见就绪；新会话没有历史 → 什么也不显示。

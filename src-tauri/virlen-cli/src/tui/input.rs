@@ -7,13 +7,21 @@
 //! 事件（含 resize 通知）。
 
 use crate::tui::state::Key;
+use crate::tui::keybinds;
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use std::time::Duration;
 
-/// crossterm 按键 → 归一化按键；不关心的键返回 `None`
+/// crossterm 按键 → 归一化按键，再过一遍键位覆盖表（`<数据根>/cli-keybinds.json`）。
+///
+/// `normalize` 是唯一的语义实现；覆盖表只在它之后做 `Key → Key` 的替换（`None` = 该键被禁用）。
 pub(crate) fn map_key(k: &KeyEvent) -> Option<Key> {
+    keybinds::apply(normalize(k))
+}
+
+/// crossterm 按键 → 归一化按键；不关心的键返回 `None`
+fn normalize(k: &KeyEvent) -> Option<Key> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     let alt = k.modifiers.contains(KeyModifiers::ALT);

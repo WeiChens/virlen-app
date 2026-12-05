@@ -36,6 +36,8 @@ pub(crate) mod commands;
 pub(crate) mod files;
 pub(crate) mod history;
 pub(crate) mod input;
+/// 键位覆盖表（`<数据根>/cli-keybinds.json`，技术方案 contract-v4 第 5 步）
+pub(crate) mod keybinds;
 pub(crate) mod plain;
 pub(crate) mod prompt_history;
 /// `Report` 类命令的文本（两种模式共用一份，见技术方案 contract-v3）
