@@ -1,4 +1,4 @@
-# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.109）
+# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.113）
 
 > 本册是 [`docs/AGENTS.md`](../AGENTS.md) 的分册：**原 §号保持不变**（源码注释与文档里的 §-引用照旧有效）。总入口 / 铁律 / 安全红线见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -340,4 +340,61 @@
   - 渲染入口也收成一份：`view/draw.rs::frame_text(st, w, h)`（非测试代码，失败返回空表、不 panic），`view/testkit.rs::frame_rows` 转调它，`--tui-selftest` 也用它 —— `testkit` 是 `#![cfg(test)]`，runtime 用不了。
   - `chat --tui-selftest <script.json>`：只驱动**状态机 + 渲染**（不碰引擎 / 库 / 终端），支持 `key` / `paste` / `event` / `expect`，`row:N ` 前缀只在该行里找；帧 dump 落临时目录（失败时按输出里的路径翻）。
   - `VIRLEN_CLI_TUI_STATS=1` → 每 60 帧记 `frame / rows_builds / scroll / max_scroll / view_rows`（`rows_builds` 的 `#[cfg(test)]` 因此摘掉）；`view` 里不加任何条件分支。
-- **本批未做**：golden 帧（T7 第 2 步）、T5 渲染分块、T9 profiling 数字、`cli-keybinds.json`。
+- **本批未做**：golden 帧（T7 第 2 步）、T9 profiling 数字、`cli-keybinds.json`。
+
+**11.110 技术侧 T5：渲染分块收口（`rows.rs` → 编排层 + 三个块）** —— 验收：`cargo test -p virlen-cli --lib` **528 passed / 1 ignored**（522 → 528：T5 新增 6 例）；`cargo test --workspace` 绿；`cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警（新文件过 rustfmt）。
+
+- **落点**：`view/rows.rs`（编排：`build` / `build_marked` / `Built` / `measure` / `line_height` / `gap_between` / `body` / `paint_hits`）+ `tool_block.rs`（摘要 / 结果 / 展开正文与 diff / 实时输出尾部）+ `message_block.rs`（用户块 / 助手正文 / 思考区）+ `plain_block.rs`（提示 / 错误 / 顶部历史提示）。非测试行数：157 / 143 / 115 / 31。
+- **`INDENT` / `INDENT_BODY` 搬到 `view/mod.rs`**：`diff` 与三个块都要用它们，块不能反向依赖编排层（`diff.rs` 的 `use` 也跟着改）。
+- **新增 `LineKind::is_tool()`**：四种工具行一次分派。不是为了好看 —— 那个四选一的 `match` 分支被 rustfmt 拆成四行后，编排层又爬回 160+ 行；写成 `if line.kind.is_tool() { … } else { match … }` 多出 4 行但挣回 8 行。
+- ⚠️ **空行规则唯一变更：`User → User` 从两行空行变一行**。旧实现是「用户块后无条件补一行」+「用户块前非空再补一行」双写，`/retry` 与命令回显（`echo_command` 也是 `User` 行）会撞出双空行。现在一切留白只由 `gap_between(prev, next)` 一条 bool 决定：`prev` 是用户行 → 补；`next` 是用户行 / 助手正文 → 补；其余不补。`User→Assistant` 的一行**没变**（原本由块尾那一行提供，现在由 `gap_between` 提供）。
+- **空行矩阵用例是这一步真正的产出**：`gap_matrix_is_pinned` 把 12 种组合钉死（`Tool→Tool` 不留、`Tool→Assistant` 留、`None→*` 不留），以后加一种 kind 编译器会提醒补矩阵。
+- **块自己的用例跟着文件走**（`expanded_body_is_indented_and_capped` / `thinking_body_stays_raw` / `edited_mark_sits_on_the_last_row_and_fits`）：留在 `rows.rs` 就会因为 `pub` 可见性把内部函数（`summary_row` / `expanded_body`）无谓放开。
+- **`measure` / `line_height` / `paint_hits` 坚决不搬**：前两个与 `Paragraph::line_count` 逐字一致（`RowsCache` 的命门，差一行 = 滚动整体偏一行），最后一个与 PF 的命中底色是同一份实现。
+- 顺手：`--tui-selftest` 的 `parse_event` 新增 **工具三帧**（`tool_start` / `tool_output` / `tool_done`，缺省字段兜底）—— 否则「工具块长相」只能靠单测，selftest 里造不出真行。
+
+**11.111 技术侧 T7 收尾：golden 四帧 + perf gate** —— 验收：`cargo test -p virlen-cli --lib` **529 passed / 2 ignored**（528 → 529：golden 用例；ignored 从 1 变 2：多了 perf gate）；`cargo test -p virlen-cli --lib -- --ignored` 两条 perf 用例合计 0.03s；`cargo test --workspace` 绿；`clippy` 零告警。
+
+- **四帧**：`src/tui/view/golden/{home,chat,permission,models}.txt`（100×26，LF），对应 `view/tests.rs::golden_frames_match_snapshots`。重写：`VIRLEN_CLI_TUI_GOLDEN=update cargo test -p virlen-cli --lib golden`（**同一个用例两种模式**，不另设 `#[ignore]` —— 两条路写一份代码，必有一边忘更新）。
+- ⚠️ **golden 用例必须放 `view/tests.rs`，不能放 `view/golden.rs`**：`tui/tests.rs` 的两条纪律扫描（`view_does_not_parse_json` / `no_panic_paths_in_tui`）按「`view/` 下所有 `.rs`」扫源码，只按**文件名** `tests.rs` 跳过；golden 用例要造 `json!` 事件载荷，放进新文件会直接把两条扫描打红（实测过一次）。给扫描器开白名单不是选项 —— 白名单一开，以后把生产代码搬进去也没人发现。
+- **帧稳定四条**：① workspace 用字面值 `src/virlen-cli`（否则快照里是开发机的真 cwd，`view/tests.rs::state()` 就是真 cwd，不能复用）② `RunFinished.elapsed_ms = 4200` → 快照里是 `用时 4.2s` ③ `st.frame` 恒 0（`⠋` 取第 0 帧，不锁 spinner）④ 不锁上滑回补场景（`pinned` 行数随会话历史变，contract-v5）。
+- **已知噪声**：`home.txt` 带 `CARGO_PKG_VERSION`（首页右下角版本号），**版本号一变就重写一次**；这是刻意保留的 —— 把版本号从帧里挖掉，就得在渲染层加一条「只有测试环境才…」的分支，比为换版本跑一次 update 更差。
+- **跨机换行**：快照按 LF 写；别的机器 `core.autocrlf=true` 会 checkout 成 CRLF，所以只在**比对时**做 `replace("\r\n", "\n")`，不动落盘格式。
+- **perf gate**：`one_frame_of_3000_lines_is_under_300ms`（`#[ignore]`，与 T0 的 `scrolling_a_long_transcript_is_cheap` 同一口径：只抓「退化一个数量级」，不做微基准）。
+
+**11.112 技术侧 T9 收尾：profiling 数字（release 实测）+ 依赖决策复核** —— 验收：`cargo test --manifest-path src-tauri/Cargo.toml -p virlen-cli --lib` **529 passed / 2 ignored**（数字不变：本步只在两条 perf 用例里加打印与一条断言，不新增用例）；`clippy -p virlen-cli -p virlen-core --all-targets -- -D warnings` 零告警；依赖结论复核见 `docs/cli-tui-tech-plan.md` §8（无变化）。
+
+- **复现命令**（仓库根 `E:/code/virlen/virlen-app` 下没有 `Cargo.toml`，必须带 `--manifest-path`）：
+  `cargo test --manifest-path src-tauri/Cargo.toml --release -p virlen-cli --lib -- --ignored --nocapture`
+- **实测（2026-12-06 · release，Windows 10 / 本机）**：
+
+  | 口径 | 数字 | 怎么看 |
+  |---|---|---|
+  | 3000 行首帧（构建行缓存 + 24 行切片） | **2 ms** | `[perf] 3000 行首帧…` |
+  | 2000 次滚轮帧（上+下各 1000） | **合计 <1 ms（≈0.5 µs/帧），`rows_builds` 增量 0** | 同上条目 |
+  | 整帧渲染 · 纯滚动帧（selftest 100×30） | **≈0.49 ms/帧** | 差值法（1001 帧 − 1 帧）/ 1000 |
+  | 整帧渲染 · 每帧内容都变（流式 / 新消息） | **≈2.75 ms/帧** | 同上 |
+  | 进程启动 + 读脚本（一次性） | ≈14 ms | n=1 的墙钟 |
+
+- **结论一：滚轮永远不重排，这条现在是断言而非印象** —— `scrolling_a_long_transcript_is_cheap` 里记下 `built = rows_builds()`，滚 2000 次后 `assert_eq!`。滚动帧的成本只剩「切片 + 整帧渲染」（0.5 µs + 0.5 ms），与对话长度无关；`VIRLEN_CLI_TUI_STATS=1` 在真终端里看到的 `rows_builds` 增量同样应为 0。
+- **结论二：内容变更帧随行数线性，2.75 ms/3000 行来自「全量重排」而非渲染** —— `transcript_rows` 的失效条件是 `rev` 变，一变就走 `rows::build_marked` + `measure`（整段）；3000 行下 2.7 ms 量级仍远低于 100 ms 的重绘节流与 16 ms 帧预算，所以**这一步不做增量重排**。什么时候该做：单帧超过 ~8 ms（约 1 万行且每帧都在流式追加）时再上「按 `rev` 分段缓存」，否则只是把一份正确实现拆成两份。
+- **整帧渲染的固定成本 ≈0.5 ms/帧**（100×30）：这是 selftest 的 `frame_text`，含 TestBackend 构造 + 30 行取 cell（比真终端多一步「把格子拼成字符串」），所以量到的是**上界**；真终端的 `tui.draw` 换成 diff + 写 stdout，同一量级。
+- **未做的部分（如实登记）**：协议里的「真终端连续滚轮 100 次 + `VIRLEN_CLI_TUI_STATS=1` 手验」**本环境无交互终端，未跑**。它验证的是同一件事（滚动不重排 + 每帧耗时可接受），而上面两条已由 release 用例与 selftest 卡死；剩余价值只在「conhost 上写字节的耗时」，属于 §11.75 / §11.82 那一类终端侧坑，本步不覆盖。
+- **顺手加固**：两条 perf 用例都加了 `eprintln!` 打印（`--nocapture` 才可见），这样「一条命令复现性能结论」不只是能过/不能过，还能拿到数字；用例总数与 `ignored` 数因此不变。
+- **依赖复核**：§8 六行结论逐条对代码核对无变化（`base64` 仍手写且单测钉着标准表、`markdown` 仍 `view/markdown.rs` 手写、`match_files` 仍是子串、无 `portable-pty`、ratatui/crossterm 版本未动）。
+
+**11.113 技术侧 T8 步骤 5：键位覆盖表（`<数据根>/cli-keybinds.json`）** —— 验收：`cargo test -p virlen-cli --lib` **538 passed / 2 ignored**（529 → 538：新增 9 例）；`clippy -p virlen-cli -p virlen-core --all-targets -- -D warnings` 零告警；`cargo test --workspace` 绿。
+
+- **落点**：新文件 `tui/keybinds.rs`（`ACTIONS` 名字表 / `parse` / `build` / `apply` / `rewrite_keys` / `load` / `parse_key_name`）；接线三处：`input.rs::map_key`（归一化后查表）、`app/mod.rs::run_tui`（第一帧前 `load`）、`view/help.rs`（`F1` 浮层按覆盖改写键名）。
+- **语义只有一条：`Key → Key` 替换** —— `state/key.rs` 的语义 `match` 一行未动（它是唯一实现）。`input.rs` 原来的 `map_key` 改名为私有 `normalize`，`map_key = keybinds::apply(normalize(k))`。
+- **哪些能改、哪些不能**：`ACTIONS` 只列非文本输入的动作（滚动 / 取消 / 工具块 / 搜索 / 撤销 / 按词移动 / 删到行尾行首 / 帮助 / 退出 …）；新键**禁止**是输入命脉键（`Enter` / `Newline` / `Tab` / `Backspace` / `Delete` / 任意普通字符）—— 那是 fail-closed：抢走 `Enter` 或 `j` 等于把输入框改坏，宁可报错也不让配。
+- **旧键必须失效**：`scrollUp: ctrl+u` 后 `PgUp` 不再上翻（否则一个动作两个键）。实现靠插入顺序：先 `旧键 -> None`，再 `新键 -> 动作的默认键`，后者覆盖前者 —— 「A 的新键正好是 B 的默认键」也自然变成「B 跟随被接管」。
+- **冲突 = 抢占别人的默认键，不是错**：双方**互换**键（`scrollUp: ctrl+u` + `killToStart: pgup`）一句警告都不出；只有单方面抢占才警告，文案把双方都点名：
+  `键位覆盖：Ctrl+U 原本是「删到行首」（killToStart），已被「上翻一页」（scrollUp）占用；还需要它的话，请把它也映射到别的键`。
+- ⚠️ **提示进消息区，不进 stderr**：备用屏全屏接管后，进屏前写的 stderr 会被第一帧清掉；所以冲突 / 配置错误在 `run_tui` 里变成 `UiEvent::Notice`（启动时第一屏就能看到）。无冲突时**不**提示（每次启动一句「已生效」就是噪音），只写 `%TEMP%\virlen-cli-tui.log`。
+- ⚠️ **整份不生效而不是静默退回默认**：坏 JSON / 未知动作名 / 未知键名 / 值类型不对 / 绑到命脉键，任何一条都让整份配置作废并报一行错（带文件名）—— 静默退回默认会让用户以为「设了没效果」（与 `parse_palette` 同口径）。唯一不报错的是「指回默认键」（= 没改，不记成覆盖）。
+- **`F1` 浮层跟着改**：`rewrite_keys` 把浮层里的默认键名换掉（禁用显示 `(禁用)`，按名字长度降序替换以免短名切碎长名）。`/help` 的**文本**仍是默认键位（它是两种模式的唯一一份，plain 模式没有键盘映射）—— 这是登记的偏差，以 `F1` 为准。
+- ⚠️ **键名这层是唯一源**：`selftest::parse_key` 的实现搬进 `keybinds::parse_key_name`（`Result` 版），`--tui-selftest` 脚本、`cli-keybinds.json`、`F1` 浮层三个入口用同一张名字表；名字集与 `input.rs::normalize` 的可达集**逐一对应**，认不出的名字在配置里直接报错（“配了也用不上”的宽容一律不要）。
+- **文档示例订正**：技术方案 §4.4 原示例写的 `"cancelTurn": "esc esc"` 是实现不了的 —— 覆盖表只能换「哪个键」，**双击语义属于动作**（Esc 按两次取消回合）；想换就写单个键，双击仍然有效。§4.4 已改成 `"esc"`。
+- **未做的部分**：真终端手验（写一份 `cli-keybinds.json` → `chat` → 按新键看效果）**未跑**（本环境无交互终端）；覆盖链路的每一段（解析 / 建表 / 替换 / 警告文案 / 读文件）都有单测，缺的只是「跨进程接一次真实终端」这一步。
+- ⚠️ **测试不能装全局表**：`TABLE` 是 `OnceLock`，装一次就撤不掉；用例里装它会随机弄挂 `input.rs` 的 `Ctrl+U` 断言。所以核心逻辑全部做成接受 `&Table` 的纯函数（`rewrite_keys_with` / `apply_key_with`），只有 `load` 负责装。

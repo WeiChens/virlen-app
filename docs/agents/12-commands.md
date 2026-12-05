@@ -27,6 +27,12 @@ pnpm cli list-agent              # 列出 Agent（读 app_settings.agents，含�
 pnpm cli provider add            # 交互式配一个供应商（逐步录入 → 验证 → 按 id 合并写入；需真终端）
 pnpm cli provider list --json    # 列出供应商（apiKey 已掩码）；另有 provider edit|rm|test
 pnpm cli agent add               # 交互式配一个 Agent（逐步录入；需真终端）；另有 agent edit|rm|list
+
+# TUI 护栏 / 诊断（技术侧 T7 / T9，细节见 docs/agents/07-pitfalls-cli.md §11.109–§11.112）
+pnpm cli chat --tui-selftest <script.json>   # 无 TTY 自动化验收（contract-v6）；帧 dump 落 %TEMP%\virlen-cli-selftest-<pid>.txt
+VIRLEN_CLI_TUI_GOLDEN=update cargo test -p virlen-cli --lib golden   # 重写 golden 四帧（改排版后；PowerShell 写 $env:VIRLEN_CLI_TUI_GOLDEN="update"）
+VIRLEN_CLI_TUI_STATS=1 pnpm cli chat        # 每 60 帧记 frame/rows_builds/scroll → %TEMP%\virlen-cli-tui.log
+cargo test -p virlen-cli --lib -- --ignored --nocapture   # perf gate 手跑（加 --release 拿真数字，见 §11.112）
 ```
 
 - 测试文件实际位于 **`src/tests/**`（不是 `tests/`）**，`vitest.config.ts` include 已固定，setup 文件 `src/tests/setup.ts`（模拟 Tauri API）。

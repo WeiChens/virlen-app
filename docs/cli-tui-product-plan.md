@@ -39,7 +39,7 @@
 | PJ 注意力提示 | ✅ 已落地 | 标题（OSC 0）+ BEL；`/bell on|off`；完成 / 失败 / 等待授权 / 思考中 四种标题；退出写回 `virlen-cli`（Windows 拿不回原标题） |
 | PK 会话管理 | ✅ 已落地 | `/rename`（先读再改）/ `/export [md|json] [路径]`（读全量消息）/ `/delete` 两段式（5s + `confirm`）；`/export` 不走忙闸 |
 
-> 与设计稿的偏差（均已在 §11.104 / §11.105 / §11.106 / §11.107 记录）：① PA 的 `--no-tui` 侧保持现状；② PD 的解析与排版落在 **`virlen-cli/src/diff.rs`**（而不是 `tui/state/diff.rs`）—— `run`（`--no-tui`）与 TUI 必须共用**同一份** parser，而 `run` 不能反向依赖 `tui`；③ PE 的思考正文不跑 markdown（按行原样、暗色）；④ `/think on|off` 与 `/effort` 的别名 `think` 共用命令名（`on|off` 才是显示开关，其余仍是强度）；⑤ PH 的 `/retry` 跳过「看着像命令」的旧行（`/status` 的回显也是 `User` 行）；⑥ PG 的排队项**取消即回填**输入框（而不是直接丢掉）；⑦ PI 的 `/help` **没有**改成浮层（它归 `Report`，文本是两种模式的唯一一份；浮层入口只给 `F1`）；⑧ PI 的键位覆盖表（`cli-keybinds.json`）未做（属于技术侧 T8 步骤 5，单独一步）；⑨ `/theme <名称>` 归 `Act` → 回合进行中会被忙闸拒绕（「稍后再试」）。
+> 与设计稿的偏差（均已在 §11.104 / §11.105 / §11.106 / §11.107 记录）：① PA 的 `--no-tui` 侧保持现状；② PD 的解析与排版落在 **`virlen-cli/src/diff.rs`**（而不是 `tui/state/diff.rs`）—— `run`（`--no-tui`）与 TUI 必须共用**同一份** parser，而 `run` 不能反向依赖 `tui`；③ PE 的思考正文不跑 markdown（按行原样、暗色）；④ `/think on|off` 与 `/effort` 的别名 `think` 共用命令名（`on|off` 才是显示开关，其余仍是强度）；⑤ PH 的 `/retry` 跳过「看着像命令」的旧行（`/status` 的回显也是 `User` 行）；⑥ PG 的排队项**取消即回填**输入框（而不是直接丢掉）；⑦ PI 的 `/help` **没有**改成浮层（它归 `Report`，文本是两种模式的唯一一份；浮层入口只给 `F1`）；⑧ PI 的键位覆盖表（`cli-keybinds.json`）当时未做，已由技术侧 T8 步骤 5 补齐（2026-12-06，`tui/keybinds.rs`，见 `docs/agents/07-pitfalls-cli.md` §11.113；`F1` 浮层会跟着改写，`/help` 文本仍是默认）；⑨ `/theme <名称>` 归 `Act` → 回合进行中会被忙闸拒绕（「稍后再试」）。
 
 **复核订正（2026-12-06，对照代码）**：
 * PA–PI 八个步骤均可在代码里找到对应实现；**PJ / PK 已于 2026-12-06 第二批落地**（细节见 `docs/agents/07-pitfalls-cli.md` §11.109）。
@@ -52,7 +52,7 @@
 |---|---|---|
 | 1 | **PJ** 注意力提示 | ✅ 已落地（2026-12-06）
 | 2 | **PK** 会话管理 | ✅ 已落地（2026-12-06）
-| 3 | 技术侧 **T6 → T4b → T5 → T7** | T6 / T4b ✅；T7 的 selftest + stats ✅，golden 帧与 T5 仍待做
+| 3 | 技术侧 **T6 → T4b → T5 → T7 → T9 → T8⑤** | T6 / T4b / **T5** / T7（selftest + stats + golden 四帧 + perf gate）/ **T9**（release profiling）/ **T8 步骤 5**（`cli-keybinds.json` 键位覆盖，§11.113）✅；仅剩两项真终端手验未跑 |
 
 > PJ 与 PK 之间无依赖，可交换；但两者都宜在技术侧 T5/T7 **之前**完成 —— 它们新增的文案与状态位越早进入，golden 帧只需冻结一次。
 
@@ -403,7 +403,7 @@
 
 > **落地状态（2026-12）**：✅ 已交（偏差见 §0.1 的 ⑦⑧⑨、细节见 `docs/agents/07-pitfalls-cli.md` §11.107）：
 > `/theme` 面板与直切、外置 palette 进列表、`F1` 只读浮层都可用；`/help` 仍打文本（不改为浮层），
-> 键位覆盖表（`cli-keybinds.json`）留给技术侧 T8 的单独一步。
+> 键位覆盖表（`cli-keybinds.json`）已在技术侧 T8 步骤 5 补齐（`tui/keybinds.rs`）：`F1` 浮层按实际键位显示，`/help` 文本仍写默认值。
 
 **目标**：好看一点，且「键位不用背」。
 
