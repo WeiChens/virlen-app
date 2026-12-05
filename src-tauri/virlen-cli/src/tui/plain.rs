@@ -8,7 +8,8 @@ use crate::session_rt::{
     compress_session, context_line, current_context_tokens, default_compress_mode, models_text,
     report_line, switch_model, CompressError, SessionRuntime, UNTITLED,
 };
-use crate::tui::commands::{CompressArg, ModelArg, Slash};
+use crate::tui::commands::{CompressArg, CopyArg, ModelArg, SessionArg, Slash, UsageArg};
+use crate::usage;
 use crate::EXIT_OK;
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -20,7 +21,9 @@ use virlen_core::agent::host::HostEnv;
 use virlen_core::agent::provider::DefaultProviderFactory;
 
 use super::commands;
-use super::history::{history_preview, resume_hint, HISTORY_PREVIEW};
+use super::history::{
+    history_preview, resume_hint, session_summary, session_title, HISTORY_PREVIEW, SESSION_LIST_MAX,
+};
 use super::Input;
 use virlen_core::agent::compress as agent_compress;
 
@@ -51,7 +54,8 @@ pub(crate) async fn run_plain(
     let interactive = std::io::stdin().is_terminal();
     let (tx, mut rx) = mpsc::unbounded_channel::<run::Rendered>();
     let bridge = Arc::new(AgentBridgeState::default());
-    let sink: Arc<dyn EventSink> = Arc::new(CliEventSink::new(bridge.clone(), tx, false, interactive));
+    let sink: Arc<dyn EventSink> =
+        Arc::new(CliEventSink::new(bridge.clone(), tx, false, interactive));
     let engine = AgentEngine::with_deps(
         bridge.clone(),
         sink.clone(),
@@ -112,8 +116,7 @@ pub(crate) async fn run_plain(
                 };
                 match compress_session(&mut rt, mode).await {
                     Ok(report) => {
-                        let window =
-                            agent_compress::window_tokens_from_settings(&rt.settings);
+                        let window = agent_compress::window_tokens_from_settings(&rt.settings);
                         let _ = writeln!(out, "{}", report_line(&report, window));
                         let _ = out.flush();
                     }
@@ -156,8 +159,86 @@ pub(crate) async fn run_plain(
                 }
                 continue;
             }
+            // 用量账本（与 `usage` 子命令同一份渲染）
+            Some(Slash::Usage(arg)) => {
+                let opts = match arg {
+                    UsageArg::Session => usage::UsageOptions {
+                        session: Some(rt.session.id.clone()),
+                        group_by: "kind".to_string(),
+                        ..Default::default()
+                    },
+                    UsageArg::All => usage::UsageOptions {
+                        // 与 TUI 同一条窗口（14 天）：顺序模式输出到终端，同样不该刷满屏
+                        from: Some(
+                            virlen_core::telemetry::now_ms() - 14 * 24 * 3_600_000
+                        ),
+                        ..Default::default()
+                    },
+                    UsageArg::Invalid(name) => {
+                        let _ = writeln!(
+                            err,
+                            "[chat] 未知统计范围: {}（不带参数 = 本会话；all = 全部会话）",
+                            name
+                        );
+                        continue;
+                    }
+                };
+                match usage::report_for(&rt.db, &opts).await {
+                    Ok(text) => {
+                        let _ = write!(out, "{}", text);
+                        let _ = out.flush();
+                    }
+                    Err(e) => {
+                        let _ = writeln!(err, "[chat] {}", e);
+                    }
+                }
+                continue;
+            }
+            // `/copy` 靠 OSC52 写终端，而顺序输出模式的 stdout 可能被重定向 → 不写剪贴板，
+            // 只把能直接复制的文本打出来（会话 id 是这个模式里唯一“拿不到就只能退出”的东西）。
+            Some(Slash::Copy(arg)) => {
+                let _ = match arg {
+                    CopyArg::Id => writeln!(out, "会话 id: {}", rt.session.id),
+                    _ => writeln!(
+                        err,
+                        "[chat] 顺序输出模式不写剪贴板（stdout 可能被重定向）；正文已经打在上面，直接选中复制即可"
+                    ),
+                };
+                let _ = out.flush();
+                continue;
+            }
             Some(Slash::Unknown(c)) => {
                 let _ = writeln!(err, "[chat] 未知命令 /{}（/help 查看）", c);
+                continue;
+            }
+            // 会话清单 / 切换（与 TUI 同一条 `SessionRuntime::activate`：工作目录、安全策略、
+            // 工具定义都跟着重算，不需要这里再补任何一步）
+            Some(Slash::Sessions(arg)) => {
+                match arg {
+                    SessionArg::Switch(id) => {
+                        if id == rt.session.id {
+                            let _ = writeln!(err, "[chat] 已经在这个会话里");
+                        } else {
+                            match rt.activate(Some(&id)).await {
+                                Ok(()) => {
+                                    let _ = writeln!(
+                                        err,
+                                        "[chat] 已切换到会话 {}（{} 条消息）",
+                                        rt.session.id,
+                                        rt.messages.len()
+                                    );
+                                    // 新会话的历史重新打一遍：屏幕上不能留着上一个会话的正文
+                                    print_history_preview(&rt, &mut *out);
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(err, "[chat] 切换会话失败: {}", e);
+                                }
+                            }
+                        }
+                    }
+                    // 没有选择面板：直接打印最近几条（带完整 id 供上面那种写法）
+                    SessionArg::Pick => print_session_list(&rt, &mut *out).await,
+                }
                 continue;
             }
             None => {}
@@ -226,6 +307,47 @@ fn print_history_preview(rt: &SessionRuntime, out: &mut dyn Write) {
     let _ = out.flush();
 }
 
+/// `/sessions` 在顺序输出模式下的清单（没有选择面板：直接列出最近几条）。
+///
+/// id 打全（与 `chat --session` / `sessions <id>` 同一个值），用户能直接复制回命令行 ——
+/// 这正是 TUI 面板的存在意义，文本模式用「可复制的 id」代替。
+async fn print_session_list(rt: &SessionRuntime, out: &mut dyn Write) {
+    let all = match rt.db.repo.list_sessions().await {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = writeln!(out, "[chat] 读取会话失败: {}", e);
+            return;
+        }
+    };
+    if all.is_empty() {
+        let _ = writeln!(out, "库里还没有会话。");
+        return;
+    }
+    let now = virlen_core::telemetry::now_ms();
+    let shown = all.len().min(SESSION_LIST_MAX);
+    let _ = writeln!(
+        out,
+        "最近的会话（共 {} 个，显示 {} 个；`*` = 当前）:",
+        all.len(),
+        shown
+    );
+    for s in all.iter().take(shown) {
+        let current = s.id == rt.session.id;
+        let _ = writeln!(
+            out,
+            "  {} {}  {}",
+            if current { "*" } else { " " },
+            s.id,
+            session_summary(session_title(s), &s.model_id, s.updated_at, now, current)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "切换: /sessions <会话id>（或 `virlen-cli chat --session <id>`）"
+    );
+    let _ = out.flush();
+}
+
 /// `/status` 的文本（两种模式共用；**必须**写明与桌面端的已知差异，红线 #6）
 ///
 /// `context_tokens` = 当前上下文占用（两种界面各自已取到，避免这里再异步读库）。
@@ -247,7 +369,11 @@ pub(crate) fn status_text(rt: &SessionRuntime, context_tokens: Option<i64>) -> S
          \x20 - 技能启用状态 / 路径黑白名单仍在桌面端 localStorage，CLI 读不到\n\
          \x20 - Gemini 等需前端 JS 桥的 Provider 不支持（装配期已拒绝；压缩同理）",
         s.id,
-        if s.title.trim().is_empty() { UNTITLED } else { s.title.trim() },
+        if s.title.trim().is_empty() {
+            UNTITLED
+        } else {
+            s.title.trim()
+        },
         r.model_id,
         r.provider.provider_id,
         r.provider.provider_type,

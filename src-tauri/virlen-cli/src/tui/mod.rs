@@ -1,4 +1,4 @@
-//! `virlen-cli chat` —— 交互式会话：默认内联视口 TUI，另有顺序输出模式兜底。
+//! `virlen-cli chat` —— 交互式会话：默认全屏（alt-screen）TUI，另有顺序输出模式兜底。
 //!
 //! ```text
 //! virlen-cli chat [--session <id>] [--workspace <path>] [--no-tui]
@@ -11,6 +11,17 @@
 //! 呈现」「输入从哪来」—— 非终端（管道 / CI）或终端连续失败超 5s 时降级为顺序输出，不重实现任何
 //! 判定（安全 / 工具 / 会话）。
 //!
+//! TUI 的形态对齐 opencode：**备用屏全屏** —— 无会话时是**首页**（字标 + 居中输入块 + 按键提示 +
+//! 右下角版本号，没有 header），发出第一句话后换成常规布局：header（会话 / 模型 / 上下文占用）、
+//! 可滚动消息区、底部输入块（左侧品牌竖条 + 元信息行）、footer（状态与键位）、居中浮层
+//! （授权 / 选择面板 / 切换会话面板）；输入框上方还有 `/` 触发的**命令补全**浮层。
+//! 会话可以在界面里切（`/sessions`：带参数直切 id，不带参数弹最近会话面板）——
+//! 走的是与 `/new` 同一条 `SessionRuntime::activate`（工作目录 / 安全策略 / 工具跟着重算）。
+//! 输入框两种补全：`/` 命令、`@` 工程文件（索引由 `files.rs` 启动时扫好，`app` 经 `UiEvent::FileIndex` 下发）；
+//! 回合进行中按回车 = **排队**（`take_next_queued` 在回合结束后续发）；输入历史落盘到 `prompt_history.rs`
+//! （跳进程 ↑↓）；`/copy` 走 OSC52（`term::osc52_copy`，状态机只存文本不写终端）。
+//! 配色与命令在 `theme.rs` / `commands.rs`，排版在 `view/`，终端接管在 `term.rs`。
+//!
 //! 主任务（tokio 当前线程）只 `select!` 两条无条件分支：用户动作 ← TUI 线程、回合结果 ← spawned
 //! 任务（回合必须 spawn，`send_message` 是长 future）。
 //!
@@ -18,16 +29,18 @@
 //! 用 `bridge::handle_user_interaction_response` 回执。未知交互类型也必须应答，否则引擎一直等；
 //! 授权是显式二选一（←/→ + Enter，默认「拒绝」），不能像 `run` 那样把空白当「允许」（fail-open）。
 
-
+pub(crate) mod app;
 pub(crate) mod commands;
+pub(crate) mod files;
 pub(crate) mod history;
 pub(crate) mod input;
+pub(crate) mod plain;
+pub(crate) mod prompt_history;
+pub(crate) mod sink;
 pub(crate) mod state;
 pub(crate) mod term;
+pub(crate) mod theme;
 pub(crate) mod view;
-pub(crate) mod app;
-pub(crate) mod plain;
-pub(crate) mod sink;
 
 use crate::session_rt::{RunOptions, SessionRuntime};
 use crate::{EXIT_ERROR, EXIT_OK};
@@ -97,15 +110,31 @@ virlen-cli chat —— 交互式会话（与桌面端共用同一份配置与会
   -h, --help            显示本帮助
 
 界面内的命令:
-  /help  /status  /new  /model  /exit           （见 `chat` 内的 /help）
-  按键: Enter 提交 · Esc 取消当前回合 · ↑↓ 历史 · Ctrl+C 取消/退出 · Ctrl+D 退出
+  /help  /status  /new  /sessions  /model  /compress  /usage  /copy  /exit  （见 `chat` 内的 /help）
+  /sessions 不带参数会弹出「最近使用的会话」面板（↑↓ 选 · Enter 切换 · Esc 取消）；
+            /sessions <会话id> 直接切（id 可从清单或 `list-session` 复制）。切会话会把消息区
+            整块换成新会话的历史预览，工作目录 / 安全策略 / 工具也跟着重算。
+  /model  不带参数弹出模型面板（候选 = 该 Provider 在设置里配的模型）；/model <id> 直接切。
+  /usage  用量账本：默认只看本会话（按类型分桶），/usage all = 全部会话最近 14 天（按天）。
+  /copy   复制到系统剪贴板（OSC52）：/copy = 最后一条回复，/copy id = 会话 id，/copy all = 全文。
+          ⚠️ 需要终端支持 OSC52（Windows Terminal / iTerm2 / kitty / WezTerm 等）；
+             不支持的终端不会报错，但剪贴板里不会有东西。
+  按键: Enter 提交（回合进行中 = 排队，结束后自动发）· Shift+Enter 换行 · Esc 取消当前回合
+        ↑↓ 历史（跨进程保留）· PgUp/PgDn 翻页 · Ctrl+C 清空输入 / 取消 / 退出 · Ctrl+D 退出
+        敲 `/` 弹命令补全，敲 `@` 弹工程文件补全（↑↓ 选 · Tab 采纳 · Esc 关掉）
   授权面板（命令需授权时弹出）: ←/→（或 ↑/↓）选择「拒绝 / 允许」· Enter 确认
                                默认选中「拒绝」—— 不动就回车 = 拒绝
 
 运行模式:
-  默认是内联视口 TUI（正文固化进终端原生滚动区，输入框钉在底部）。
+  默认是全屏（alt-screen）TUI：无会话时是首页（字标 + 居中输入块 + 按键提示 + 版本号），
+  发出第一句话后换成常规布局（顶部 header、可滚动消息区、底部输入块与状态栏）。
   以下情况自动改用**顺序输出模式**：stdout / stdin 不是终端（重定向 / 管道 / CI）、
   指定了 --no-tui、或终端连续绘制失败超过 5 秒（降级，并在 stderr 说明原因）。
+  ⚠️ 全屏模式退出后终端里不留正文（终端回到进入前的屏幕）；需要留下记录请用 --no-tui
+     或 `virlen-cli run`。
+
+配色:
+  VIRLEN_CLI_THEME=dark|light|mono（默认 dark）· NO_COLOR=1 等同 mono
 
 ⚠️ 已知限制:
   - Provider 需与 `run` 一致：CLI 只支持 openai / openai responses / anthropic（Gemini 等需前端 JS 桥）。

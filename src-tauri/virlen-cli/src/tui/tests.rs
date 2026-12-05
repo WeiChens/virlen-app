@@ -8,9 +8,9 @@ use virlen_core::agent::event_sink::EventSink;
 use virlen_core::agent::host::HostEnv;
 use virlen_core::agent::types::{AgentEvent, Message, ToolUseContent};
 
-use super::*;
 use super::history::{history_preview, resume_hint, HISTORY_PREVIEW};
 use super::sink::{first_line, input_preview, text_of, UiEventSink};
+use super::*;
 use crate::config::{self, ConfigCmd};
 use virlen_core::host::CliHost;
 
@@ -72,7 +72,13 @@ async fn seed_provider(h: &Arc<dyn HostEnv>) {
 fn parse_defaults_to_new_session() {
     assert_eq!(parse(args(&[])), Ok(ChatCmd::Chat(ChatOptions::default())));
     assert_eq!(
-        parse(args(&["--session", "s1", "--workspace", "E:/w", "--no-tui"])),
+        parse(args(&[
+            "--session",
+            "s1",
+            "--workspace",
+            "E:/w",
+            "--no-tui"
+        ])),
         Ok(ChatCmd::Chat(ChatOptions {
             session_id: Some("s1".into()),
             workspace: Some("E:/w".into()),
@@ -87,9 +93,7 @@ fn parse_defaults_to_new_session() {
 #[test]
 fn parse_accepts_provider_model_and_no_tools() {
     assert_eq!(
-        parse(args(&[
-            "--provider", "p1", "--model", "m2", "--no-tools"
-        ])),
+        parse(args(&["--provider", "p1", "--model", "m2", "--no-tools"])),
         Ok(ChatCmd::Chat(ChatOptions {
             provider_id: Some("p1".into()),
             model_id: Some("m2".into()),
@@ -300,6 +304,109 @@ async fn plain_mode_new_session_switches() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `/sessions`：清单里带**完整 id**；`/sessions <id>` 切过去（与 `/new` 同一条 `activate` 链）
+#[tokio::test]
+async fn plain_mode_sessions_lists_and_switches() {
+    let dir = tmpdir("sessions");
+    let h = host(&dir);
+    seed_provider(&h).await;
+
+    // 库里先放一条旧会话（模拟「以前用桌面端/run 聊过」）—— 用 JSON 构造，免得手写十几个字段
+    let db = virlen_core::session_db::open_session_db(h.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })
+    .unwrap();
+    let old: virlen_core::agent::types::Session = serde_json::from_value(json!({
+        "id": "s-old-0001",
+        "title": "旧的对话",
+        "providerConfigId": "p1",
+        "modelId": "m1",
+        "systemPrompt": "",
+        "params": { "temperature": 0.7, "topP": 1.0, "maxTokens": 1024, "stream": true },
+        "createdAt": 1,
+        "updatedAt": 2,
+        "pinned": false
+    }))
+    .unwrap();
+    db.repo.upsert_session(&old).await.unwrap();
+
+    // ① 不带参数：打印清单（id 要能直接复制去 `/sessions <id>`）
+    let mut out: Vec<u8> = Vec::new();
+    let mut err: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(b"/sessions\n/exit\n".to_vec());
+    let mut input = Input::Buf(&mut cursor);
+    assert_eq!(
+        run_with(
+            &h,
+            ChatCmd::Chat(ChatOptions {
+                no_tui: true,
+                ..Default::default()
+            }),
+            &mut out,
+            &mut err,
+            &mut input
+        )
+        .await,
+        EXIT_OK
+    );
+    let text = String::from_utf8_lossy(&out).to_string();
+    assert!(text.contains("s-old-0001"), "清单要带完整 id: {text}");
+    assert!(text.contains("旧的对话"), "清单要带标题: {text}");
+    assert!(text.contains("/sessions <会话id>"), "要给切换写法: {text}");
+
+    // ② 带 id：切过去
+    let mut out: Vec<u8> = Vec::new();
+    let mut err: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(b"/sessions s-old-0001\n/exit\n".to_vec());
+    let mut input = Input::Buf(&mut cursor);
+    assert_eq!(
+        run_with(
+            &h,
+            ChatCmd::Chat(ChatOptions {
+                no_tui: true,
+                ..Default::default()
+            }),
+            &mut out,
+            &mut err,
+            &mut input
+        )
+        .await,
+        EXIT_OK
+    );
+    assert!(
+        String::from_utf8_lossy(&err).contains("已切换到会话 s-old-0001"),
+        "err={}",
+        String::from_utf8_lossy(&err)
+    );
+
+    // ③ 不存在的 id：报错且**不退出**（下一条 /exit 仍然有效）
+    let mut out: Vec<u8> = Vec::new();
+    let mut err: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(b"/sessions nope\n/exit\n".to_vec());
+    let mut input = Input::Buf(&mut cursor);
+    assert_eq!(
+        run_with(
+            &h,
+            ChatCmd::Chat(ChatOptions {
+                no_tui: true,
+                ..Default::default()
+            }),
+            &mut out,
+            &mut err,
+            &mut input
+        )
+        .await,
+        EXIT_OK
+    );
+    assert!(
+        String::from_utf8_lossy(&err).contains("切换会话失败"),
+        "err={}",
+        String::from_utf8_lossy(&err)
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// 未知斜杠命令：给可读反馈，绝不当作提问发给模型
 #[tokio::test]
 async fn plain_mode_reports_unknown_slash() {
@@ -385,7 +492,11 @@ fn history_preview_keeps_only_the_last_five() {
     let lines = history_preview(&msgs, HISTORY_PREVIEW);
     assert_eq!(lines.len(), 6, "1 行表头 + 5 条消息");
     assert_eq!(lines[0].kind, LineKind::Notice);
-    assert!(lines[0].text.contains("最近 5 条 / 共 8 条"), "{}", lines[0].text);
+    assert!(
+        lines[0].text.contains("最近 5 条 / 共 8 条"),
+        "{}",
+        lines[0].text
+    );
     assert!(
         !lines[1].text.contains("第 2 条"),
         "更早的消息不该出现: {}",
@@ -563,14 +674,15 @@ fn sink_maps_tool_frames() {
         ),
     );
     let ev = rx.try_recv().unwrap();
-    assert!(
-        matches!(ev, UiEvent::ToolStart { ref name, ref detail, .. }
-            if name == "execute_command" && detail == "npm test")
-    );
+    assert!(matches!(ev, UiEvent::ToolStart { ref name, ref detail, .. }
+            if name == "execute_command" && detail == "npm test"));
     // 结束帧（带 result）不产出开始事件
     sink.emit_agent_event(
         "s1",
-        &AgentEvent::new("tool_call", json!({ "id": "tc1", "name": "x", "result": "ok" })),
+        &AgentEvent::new(
+            "tool_call",
+            json!({ "id": "tc1", "name": "x", "result": "ok" }),
+        ),
     );
     assert!(rx.try_recv().is_err());
 
@@ -614,4 +726,46 @@ fn sink_treats_tool_output_as_live_output() {
     );
     let ev = rx.try_recv().unwrap();
     assert!(matches!(ev, UiEvent::ToolOutput { ref chunk } if chunk == "hi\n"));
+}
+
+/// 顺序模式的 `/usage` 与 `/copy`：一个只读账本（空账本也要给出可读结论），
+/// 一个**不写剪贴板**（stdout 可能被重定向，OSC52 会把转义序列污染进输出）而是把可复制的文本打出来。
+#[tokio::test]
+async fn plain_mode_usage_and_copy_stay_readonly() {
+    let dir = tmpdir("usage_copy");
+    let h = host(&dir);
+    seed_provider(&h).await;
+
+    let mut out: Vec<u8> = Vec::new();
+    let mut err: Vec<u8> = Vec::new();
+    let mut cursor = std::io::Cursor::new(
+        b"/usage\n/usage all\n/usage nope\n/copy id\n/copy\n/exit\n".to_vec(),
+    );
+    let mut input = Input::Buf(&mut cursor);
+    assert_eq!(
+        run_with(
+            &h,
+            ChatCmd::Chat(ChatOptions {
+                no_tui: true,
+                ..Default::default()
+            }),
+            &mut out,
+            &mut err,
+            &mut input
+        )
+        .await,
+        EXIT_OK
+    );
+    let out = String::from_utf8_lossy(&out).to_string();
+    let err = String::from_utf8_lossy(&err).to_string();
+    assert!(out.contains("用量账本"), "{out}");
+    // 空账本也要给结论（不能什么都不打）
+    assert!(out.contains("没有匹配的流水"), "{out}");
+    // `/copy id`：这个模式里唯一「退出就找不回来」的东西
+    assert!(out.contains("会话 id: "), "{out}");
+    // `/copy`：不得写 OSC52（重定向时会把转义序列写进文件）
+    assert!(!out.contains("\u{1b}]52;"), "顺序模式不得写 OSC52: {out}");
+    assert!(err.contains("不写剪贴板"), "{err}");
+    // 认不出的范围必须有可读错误，而不是静默按默认跑
+    assert!(err.contains("未知统计范围"), "{err}");
 }

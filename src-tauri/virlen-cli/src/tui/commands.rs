@@ -1,5 +1,8 @@
 //! 斜杠命令 —— 只做解析（纯函数，可单测），执行在 `mod.rs`（那里才拿得到会话与引擎：`/new` 要重算
 //! 工作目录与安全策略、`/status` 要读会话运行时，都需异步与库访问）。
+//!
+//! 另一半是**补全**（`/` 之后弹出候选浮层）：候选表 + 触发判定 + 过滤也全是纯函数，
+//! 状态机（`state`）只负责「高亮哪一个 / 要不要收起来」，视图只负责画。
 
 use virlen_core::agent::compress::CompressMode;
 
@@ -13,10 +16,16 @@ pub(crate) enum Slash {
     Status,
     /// 新建一条会话（旧会话留在库里，桌面端可继续）
     New,
+    /// 浏览 / 切换会话（`/sessions [<id>]`）
+    Sessions(SessionArg),
     /// 压缩上下文（`/compress [ai|raw]`）
     Compress(CompressArg),
     /// 查看 / 切换当前会话的模型（`/model [<id>]`）
     Model(ModelArg),
+    /// 用量账本（`/usage [all]`）—— 只读 `usage_ledger`，与桌面端「用量统计」同一份
+    Usage(UsageArg),
+    /// 复制到剪贴板（`/copy [last|id|all]`，走 OSC52，不依赖任何剪贴板库）
+    Copy(CopyArg),
     /// 未识别的命令：**不能**当普通消息发给模型（用户以为自己敲的是命令）
     Unknown(String),
 }
@@ -30,6 +39,48 @@ pub(crate) enum ModelArg {
     Set(String),
 }
 
+/// `/sessions` 的参数
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionArg {
+    /// 不带参数：TUI 弹出选择面板、顺序输出模式打印最近一页清单
+    Pick,
+    /// 指定会话 id：直接切过去（id 可从清单里复制，与 `chat --session` 同一个值）
+    Switch(String),
+}
+
+/// `/usage` 的统计范围
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UsageArg {
+    /// 不带参数：只看**当前会话**（最常问的是「这一轮花了多少」）
+    Session,
+    /// `all`：全部会话（按天分桶，看总体趋势）
+    All,
+    /// 认不出的参数：不静默退回默认范围（用户以为自己看的是全部，实际只有一条会话）
+    Invalid(String),
+}
+
+/// `/copy` 复制的对象
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopyArg {
+    /// 不带参数：最后一条助手回复正文（最常复制的东西）
+    Last,
+    /// 当前会话 id（要拿去续连 / 贴给别人）
+    Id,
+    /// 本进程看到的整段对话（含工具行摘要）
+    All,
+}
+
+impl CopyArg {
+    /// 复制成功的回显里那句「复制了什么」
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Last => "最后一条回复",
+            Self::Id => "会话 id",
+            Self::All => "本次对话全文",
+        }
+    }
+}
+
 /// `/compress` 的参数
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompressArg {
@@ -39,6 +90,223 @@ pub(crate) enum CompressArg {
     Mode(CompressMode),
     /// 认不出的方式名
     Invalid(String),
+}
+
+// ==================== 补全（`/` 浮层） ====================
+
+/// 一条斜杠命令的补全候选
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Completion {
+    /// 命令名（不含前导 `/`）
+    pub(crate) name: &'static str,
+    /// 别名：只参与匹配、不展示（敲 `/q` 也能补全出 `/exit`）
+    pub(crate) aliases: &'static [&'static str],
+    /// 一句话说明（浮层右侧的暗色文本）
+    pub(crate) desc: &'static str,
+}
+
+/// 候选表 —— **声明顺序即展示顺序**（字母序：不带查询词时用户是扫菜单，不是看源码顺序）
+///
+/// ⚠️ 说明文本里不要出现 `·` / `…` 这类**歧义宽度**字符（见 `view/mod.rs` 约定 #3：浮层行里的
+/// 歧义宽度字符会让整行右移 1 列）。
+pub(crate) const COMPLETIONS: &[Completion] = &[
+    Completion {
+        name: "compress",
+        aliases: &["compact"],
+        desc: "压缩上下文（ai 摘要 / raw 正文压缩）",
+    },
+    Completion {
+        name: "copy",
+        aliases: &["cp"],
+        desc: "复制：最后回复 / 会话id / 全文",
+    },
+    Completion {
+        name: "exit",
+        aliases: &["quit", "q"],
+        desc: "退出会话",
+    },
+    Completion {
+        name: "help",
+        aliases: &["h", "?"],
+        desc: "显示命令帮助",
+    },
+    Completion {
+        name: "model",
+        aliases: &[],
+        desc: "查看 / 切换当前会话的模型",
+    },
+    Completion {
+        name: "new",
+        aliases: &[],
+        desc: "新建会话（当前会话留在库里）",
+    },
+    Completion {
+        name: "sessions",
+        aliases: &["session", "resume"],
+        desc: "切换到其他会话（最近使用）",
+    },
+    Completion {
+        name: "status",
+        aliases: &["s"],
+        desc: "会话 / 模型 / 工作目录 / 上下文占用",
+    },
+    Completion {
+        name: "usage",
+        aliases: &["cost"],
+        desc: "用量账本（本会话 / 全部会话）",
+    },
+];
+
+/// 斜杠命令的触发位置 → (`/` 的**字符**下标, `/` 与光标之间的查询词)。
+///
+/// 语义对齐 opencode（`packages/tui/src/prompt/display.ts::slashTriggerIndex`）：
+/// * 从光标往前找最近的 `/`；
+/// * 它必须是**行首或空白之后** —— `E:/code/a` 里的 `/` 是路径，不该弹命令菜单；
+/// * 它到光标之间**不能有空白**（`/compress ai` 已经在写参数了，浮层该收起来），
+///   也不能有第二个 `/`。
+///
+/// 返回 `None` = 没触发（普通提问里出现 `/` 是常事：路径、除法、网址）。
+pub(crate) fn slash_trigger(input: &str, cursor: usize) -> Option<(usize, &str)> {
+    trigger(input, cursor, '/')
+}
+
+/// 文件引用的触发位置（`@`）—— 与 `/` 同一套规则（行首或空白之后、中间不能有空白）。
+///
+/// `@` 多一条例外：查询词里**允许** `/`（用户在写路径：`@src-tauri/virlen`）。
+pub(crate) fn mention_trigger(input: &str, cursor: usize) -> Option<(usize, &str)> {
+    trigger(input, cursor, '@')
+}
+
+/// 两种触发器的公共实现：`mark` 是行首或空白之后的那个指示符
+fn trigger(input: &str, cursor: usize, mark: char) -> Option<(usize, &str)> {
+    let chars: Vec<char> = input.chars().collect();
+    let cur = cursor.min(chars.len());
+    let mut i = cur;
+    while i > 0 {
+        i -= 1;
+        let ch = chars[i];
+        if ch == mark {
+            if i > 0 && !chars[i - 1].is_whitespace() {
+                continue;
+            }
+            let start = char_byte(input, i);
+            let end = char_byte(input, cur);
+            let query = input.get(start + 1..end).unwrap_or("");
+            if query.chars().any(char::is_whitespace) {
+                return None;
+            }
+            // 命令名里不能再出现 `/`（那是参数了）；文件路径里当然可以
+            if mark == '/' && query.contains('/') {
+                return None;
+            }
+            return Some((i, query));
+        }
+        if ch.is_whitespace() {
+            return None;
+        }
+    }
+    None
+}
+
+/// 字符下标 → 字节下标（越界返回 `len`）
+fn char_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+/// 按查询词过滤 + 排序候选（前缀 > 别名前缀 > 子串 > 子序列）；空查询 = 全表
+pub(crate) fn complete(query: &str) -> Vec<&'static Completion> {
+    let q = query.to_ascii_lowercase();
+    let mut scored: Vec<(u8, usize, &'static Completion)> = COMPLETIONS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| rank(c, &q).map(|r| (r, i, c)))
+        .collect();
+    // 同分保持声明顺序（`sort_by_key` 已稳定，这里再多带一个下标兜底）
+    scored.sort_by_key(|(r, i, _)| (*r, *i));
+    scored.into_iter().map(|(_, _, c)| c).collect()
+}
+
+/// 单个候选的匹配档位（`None` = 不匹配）
+fn rank(c: &Completion, q: &str) -> Option<u8> {
+    if q.is_empty() {
+        return Some(0);
+    }
+    if c.name.starts_with(q) {
+        return Some(0);
+    }
+    if c.aliases.iter().any(|a| a.starts_with(q)) {
+        return Some(1);
+    }
+    if c.name.contains(q) || c.aliases.iter().any(|a| a.contains(q)) {
+        return Some(2);
+    }
+    // 子序列也算：`/cmp` → `compress`（只当兜底，不抢前缀的位）
+    if subsequence(c.name, q) {
+        return Some(3);
+    }
+    None
+}
+
+/// `q` 的字符是否**按顺序**出现在 `s` 里
+fn subsequence(s: &str, q: &str) -> bool {
+    let mut it = s.chars();
+    q.chars().all(|want| it.any(|c| c == want))
+}
+
+/// 输入是否**恰好**是一条已知命令（`/help` / `/q`）—— 决定回车是「补全」还是「执行」。
+///
+/// 没有这条判定，用户敲完整命令再回车就会变成「把 `/help ` 补全到输入框里」，永远发不出去。
+pub(crate) fn is_exact_command(name: &str) -> bool {
+    COMPLETIONS.iter().any(|c| {
+        c.name.eq_ignore_ascii_case(name) || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+    })
+}
+
+// ==================== 文件补全（`@` 浮层） ====================
+
+/// 文件候选最多给几条（再多也看不过来；浮层本身也只画得下七行）
+pub(crate) const FILE_MATCH_MAX: usize = 8;
+
+/// 按查询词过滤工程文件（`files` 是相对工作目录、以 `/` 分隔的路径，由 `app` 启动时扫好下发）。
+///
+/// 分档（与命令补全同一套思路，但匹配的是**文件名**优先）：
+/// 0. 文件名前缀（`@app` → `.../app.rs`）—— 敲的通常是文件名；
+/// 1. 文件名子串；
+/// 2. 路径子串（`@virlen-cli/tui`）；
+/// 3. 文件名子序列（`@apts` → `app.ts`）—— 只当兜底。
+///
+/// 同档内**短路径优先**：用户敲 `@app` 时更可能是 `src/app.rs` 而不是 `a/b/c/d/app.rs`。
+pub(crate) fn match_files<'a>(files: &'a [String], query: &str) -> Vec<&'a String> {
+    let q = query.trim().replace('\\', "/").to_ascii_lowercase();
+    let mut scored: Vec<(u8, usize, &'a String)> = files
+        .iter()
+        .filter_map(|p| {
+            let lower = p.to_ascii_lowercase();
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            // 空查询与「文件名前缀」同档（都是最值得先看到的几条）
+            let rank = if q.is_empty() || name.starts_with(&q) {
+                0
+            } else if name.contains(&q) {
+                1
+            } else if lower.contains(&q) {
+                2
+            } else if subsequence(name, &q) {
+                3
+            } else {
+                return None;
+            };
+            Some((rank, p.chars().count(), p))
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+    scored
+        .into_iter()
+        .take(FILE_MATCH_MAX)
+        .map(|(_, _, p)| p)
+        .collect()
 }
 
 /// 解析一行输入；不是斜杠命令返回 `None`（= 普通提问）
@@ -55,12 +323,28 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
         "exit" | "quit" | "q" => Slash::Exit,
         "status" | "s" => Slash::Status,
         "new" => Slash::New,
+        // `/sessions`（清单 / 面板）/ `/sessions <id>`（直接切）
+        "sessions" | "session" | "resume" => Slash::Sessions(parse_session_arg(arg)),
         // `/compress`（弹面板）/ `/compress ai|raw`（直接指定）
         "compress" | "compact" => Slash::Compress(parse_compress_arg(arg)),
-        // `/model`（列清单）/ `/model <id>`（切换）
+        // `/model`（TUI 弹面板 / 顺序模式列清单）/ `/model <id>`（切换）
         "model" => Slash::Model(parse_model_arg(arg)),
+        // 用量账本：`/usage`（本会话）/ `/usage all`（全部会话）
+        "usage" | "cost" => Slash::Usage(parse_usage_arg(arg)),
+        // 复制到剪贴板：`/copy`（最后回复）/ `/copy id` / `/copy all`
+        "copy" | "cp" => Slash::Copy(parse_copy_arg(arg)),
         other => Slash::Unknown(other.to_string()),
     })
+}
+
+/// 解析 `/sessions` 的第二个词：空 = 清单 / 面板（不猜一个会话去切）
+fn parse_session_arg(arg: &str) -> SessionArg {
+    let t = arg.trim();
+    if t.is_empty() {
+        SessionArg::Pick
+    } else {
+        SessionArg::Switch(t.to_string())
+    }
 }
 
 /// 解析 `/compress` 的第二个词
@@ -77,13 +361,35 @@ fn parse_compress_arg(arg: &str) -> CompressArg {
     }
 }
 
-/// 解析 `/model` 的第二个词：空 = 列清单（不猜一个模型去切）
+/// 解析 `/model` 的第二个词：空 = 弹面板（TUI）/ 列清单（顺序输出模式）
 fn parse_model_arg(arg: &str) -> ModelArg {
     let t = arg.trim();
     if t.is_empty() {
         ModelArg::List
     } else {
         ModelArg::Set(t.to_string())
+    }
+}
+
+/// 解析 `/usage` 的第二个词：空 = 本会话；`all` = 全部会话
+///
+/// 认不出的词**不静默退回默认范围**：「按本会话」与「全部会话」差得远，猜错会让用户拿错数。
+fn parse_usage_arg(arg: &str) -> UsageArg {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "" | "session" | "s" => UsageArg::Session,
+        "all" | "a" | "global" => UsageArg::All,
+        other => UsageArg::Invalid(other.to_string()),
+    }
+}
+
+/// 解析 `/copy` 的第二个词：空 / `last` = 最后一条回复；`id` = 会话 id；`all` = 全文
+///
+/// 认不出的词退化成「最后一条回复」：复制**不改变任何状态**，回显里会写清复制了什么。
+fn parse_copy_arg(arg: &str) -> CopyArg {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "id" => CopyArg::Id,
+        "all" | "a" => CopyArg::All,
+        _ => CopyArg::Last,
     }
 }
 
@@ -94,8 +400,11 @@ pub(crate) fn help_text() -> String {
   /help            显示本帮助
   /status          显示会话 / 模型 / 工作目录 / 上下文占用 / 用量，以及与桌面端的已知能力差异
   /new             新建会话（当前会话留在库里，可在桌面端继续）
-  /model [模型id]  查看 / 切换当前会话的模型（不带参数则列出当前 Provider 的可用模型）
+  /sessions [会话id]  列出最近的会话并切换（不带参数则弹出选择面板）
+  /model [模型id]  查看 / 切换当前会话的模型（TUI 里不带参数弹出模型面板）
   /compress [ai|raw]  压缩上下文（不带参数则弹出模式选择面板）
+  /usage [all]     用量账本（默认只看本会话；带 all = 全部会话最近 14 天按天）
+  /copy [last|id|all]  复制到系统剪贴板（最后回复 / 会话id / 本次对话全文）
   /exit            退出（同 Ctrl+C / Ctrl+D）
 
 上下文与压缩:
@@ -105,16 +414,23 @@ pub(crate) fn help_text() -> String {
   占用 < 40% 时不做（与桌面端同一条闸）——上下文充裕时压缩只会白花钱
 
 按键:
-  Enter            提交输入
-  Esc              取消当前回合（回合进行中）；有交互提示时 = 拒绝 / 取消
-  ↑ / ↓            浏览输入历史
-  Ctrl+C           回合进行中 = 取消；空闲 = 退出
+  Enter            提交输入（补全浮层开着且命令没敲全时 = 采纳高亮项）
+                   上一个回合还没结束时 = **排队**（回合结束后自动发下一条）
+  Shift+Enter      换行（输入框是多行的；粘贴多行文本也走同一条路）
+  Tab              采纳补全浮层里高亮的项（命令或文件）
+  Esc              关闭补全浮层 / 取消当前回合；有交互提示时 = 拒绝 / 取消
+  ↑ / ↓            浏览输入历史（跨进程保留；补全浮层开着时 = 在候选里移动）
+                   PgUp / PgDn  = 翻消息区
+  Ctrl+C           回合进行中 = 取消；输入框有字 = **清空输入**；都没了 = 退出
   Ctrl+D           退出
 
-压缩方式选择面板（`/compress` 弹出）:
-  ↑ / ↓（或 ← / →）  在「AI 摘要」「正文压缩」之间移动
-  Enter            按当前高亮项压缩
-  Esc / Ctrl+C     取消（不压缩）
+输入框里的两种补全（浮层都在输入框上方）:
+  `/`  命令补全（下文）；`@`  文件补全（插相对路径，模型会自己去读）
+
+选择面板（`/compress` / `/sessions` / `/model` 弹出）:
+  ↑ / ↓（或 ← / →）  在选项之间移动
+  Enter            确认当前高亮项（压缩 / 切换会话 / 切换模型）
+  Esc / Ctrl+C     取消（什么也不做）
 
 授权面板（命令需要授权时弹出）:
   ← / →（或 ↑ / ↓）  在「拒绝」与「允许」之间移动，**默认「拒绝」**
@@ -123,6 +439,17 @@ pub(crate) fn help_text() -> String {
 
   ⚠️ 面板开着时普通字符（含 y / n）一律不参与授权 ——
      避免「正在打字时误触回车 = 直接放行」这类误操作。
+
+命令补全（在输入框里敲 `/` 就弹出，浮层在输入框上方）:
+  直接敲               按前缀 / 别名 / 子序列过滤（`/cmp` 也能找到 `/compress`）
+  ↑ / ↓                在候选里移动
+  Tab（或 Enter）      采纳高亮项 —— 补成 `/命令 `，接着敲参数
+  Esc                  关掉浮层（输入框内容不动）
+
+文件补全（在输入框里敲 `@` 就弹出；插的是相对工作目录的路径）:
+  直接敲               按路径 / 文件名模糊过滤（`@tui` 能命中 `src-tauri/virlen-cli/src/tui/app.rs`）
+  Tab（或 Enter）      采纳高亮项 —— 补成 `@路径 `（不自动发问，你可以继续写要求）
+  ⚠️ 只索引工作目录下的文本文件（跳过 .git / node_modules / target 等目录，最多 2 万个）
 "
     .to_string()
 }
@@ -141,6 +468,18 @@ mod tests {
         assert_eq!(parse_slash("/quit"), Some(Slash::Exit));
         assert_eq!(parse_slash("/status"), Some(Slash::Status));
         assert_eq!(parse_slash("/new"), Some(Slash::New));
+        assert_eq!(
+            parse_slash("/sessions"),
+            Some(Slash::Sessions(SessionArg::Pick))
+        );
+        assert_eq!(
+            parse_slash("/session"),
+            Some(Slash::Sessions(SessionArg::Pick))
+        );
+        assert_eq!(
+            parse_slash("/resume"),
+            Some(Slash::Sessions(SessionArg::Pick))
+        );
         // 斜杠后有空格 / 带参数
         assert_eq!(parse_slash("/ status"), Some(Slash::Status));
         assert_eq!(parse_slash("/new 随便写点"), Some(Slash::New));
@@ -156,7 +495,10 @@ mod tests {
     #[test]
     fn parses_compress_with_and_without_mode() {
         // 不带参数 → 面板（让用户显式选）；带参数 → 直接指定
-        assert_eq!(parse_slash("/compress"), Some(Slash::Compress(CompressArg::Ask)));
+        assert_eq!(
+            parse_slash("/compress"),
+            Some(Slash::Compress(CompressArg::Ask))
+        );
         assert_eq!(
             parse_slash("/compress ai"),
             Some(Slash::Compress(CompressArg::Mode(CompressMode::Ai)))
@@ -165,8 +507,10 @@ mod tests {
             parse_slash("/compress RAW"),
             Some(Slash::Compress(CompressArg::Mode(CompressMode::Raw)))
         );
-        assert_eq!(parse_slash("/compress   raw  "),
-            Some(Slash::Compress(CompressArg::Mode(CompressMode::Raw))));
+        assert_eq!(
+            parse_slash("/compress   raw  "),
+            Some(Slash::Compress(CompressArg::Mode(CompressMode::Raw)))
+        );
         // 认不出的方式名**绝不**静默退化成默认
         assert_eq!(
             parse_slash("/compress 全文"),
@@ -184,13 +528,49 @@ mod tests {
     #[test]
     fn help_lists_every_command() {
         let h = help_text();
-        for c in ["/help", "/status", "/new", "/compress", "/exit", "/model"] {
+        for c in [
+            "/help",
+            "/status",
+            "/new",
+            "/sessions",
+            "/compress",
+            "/exit",
+            "/model",
+            "/usage",
+            "/copy",
+        ] {
             assert!(h.contains(c), "帮助里缺少 {c}");
         }
         // 面板键位与两种模式都必须写在帮助里（用户不看源码也知道怎么用）
-        for s in ["AI 摘要", "正文压缩", "Enter", "Esc"] {
+        for s in ["AI 摘要", "正文压缩", "Enter", "Esc", "切换会话"] {
             assert!(h.contains(s), "帮助里缺少 {s}");
         }
+        // 本轮新增行为的说明不能漏（否则用户以为 Ctrl+C 只会退出 / 以为忙时输入被丢了）
+        for s in ["清空输入", "排队", "@", "剪贴板"] {
+            assert!(h.contains(s), "帮助里缺少 {s}");
+        }
+    }
+
+    /// `/sessions`：不带参数 = 清单 / 面板；带参数 = 直接切（空 id 不得静默退化成「面板」之外的东西）
+    #[test]
+    fn parses_sessions_command() {
+        assert_eq!(
+            parse_slash("/sessions"),
+            Some(Slash::Sessions(SessionArg::Pick))
+        );
+        assert_eq!(
+            parse_slash("/sessions   "),
+            Some(Slash::Sessions(SessionArg::Pick))
+        );
+        assert_eq!(
+            parse_slash("/sessions 1f2e3d4c"),
+            Some(Slash::Sessions(SessionArg::Switch("1f2e3d4c".into())))
+        );
+        // 命令名大小写不敏感，参数（会话 id）原样保留
+        assert_eq!(
+            parse_slash("/SESSIONS 1F2E"),
+            Some(Slash::Sessions(SessionArg::Switch("1F2E".into())))
+        );
     }
 
     /// `/model`：不带参数 = 列清单；带参数 = 切换（空值绝不静默退化成别的模型）
@@ -207,5 +587,195 @@ mod tests {
             parse_slash("/MODEL GPT-4o"),
             Some(Slash::Model(ModelArg::Set("GPT-4o".into())))
         );
+    }
+
+    /// `/usage`：不带参数 = 本会话；`all` = 全部；认不出的词不静默退回默认范围
+    #[test]
+    fn parses_usage_command() {
+        assert_eq!(parse_slash("/usage"), Some(Slash::Usage(UsageArg::Session)));
+        assert_eq!(
+            parse_slash("/usage   "),
+            Some(Slash::Usage(UsageArg::Session))
+        );
+        assert_eq!(parse_slash("/usage all"), Some(Slash::Usage(UsageArg::All)));
+        assert_eq!(parse_slash("/cost ALL"), Some(Slash::Usage(UsageArg::All)));
+        assert_eq!(
+            parse_slash("/usage 全部"),
+            Some(Slash::Usage(UsageArg::Invalid("全部".into())))
+        );
+    }
+
+    /// `/copy`：空 / last / id / all；认不出的退化成「最后回复」（复制不改状态，但回显会写清）
+    #[test]
+    fn parses_copy_command() {
+        assert_eq!(parse_slash("/copy"), Some(Slash::Copy(CopyArg::Last)));
+        assert_eq!(parse_slash("/copy last"), Some(Slash::Copy(CopyArg::Last)));
+        assert_eq!(parse_slash("/copy ID"), Some(Slash::Copy(CopyArg::Id)));
+        assert_eq!(parse_slash("/copy all"), Some(Slash::Copy(CopyArg::All)));
+        assert_eq!(parse_slash("/cp a"), Some(Slash::Copy(CopyArg::All)));
+        assert_eq!(parse_slash("/copy xyz"), Some(Slash::Copy(CopyArg::Last)));
+        // 回显文案不能弄反（「复制了会话 id」跟「复制了全文」是两回事）
+        assert_eq!(CopyArg::Id.label(), "会话 id");
+    }
+
+    // ==================== 补全 ====================
+
+    fn names(items: &[&'static Completion]) -> Vec<String> {
+        items.iter().map(|c| c.name.to_string()).collect()
+    }
+
+    /// 行首的 `/` 就是命令触发器；路径里的 `/` 不是
+    #[test]
+    fn slash_trigger_only_at_a_word_start() {
+        assert_eq!(slash_trigger("/", 1), Some((0, "")));
+        assert_eq!(slash_trigger("/hel", 4), Some((0, "hel")));
+        assert_eq!(slash_trigger("  /st", 5), Some((2, "st")));
+        // 路径 / 除法 / 网址：`/` 前面不是空白 → 不是命令
+        assert_eq!(slash_trigger("E:/code/a", 9), None);
+        assert_eq!(slash_trigger("1/2", 3), None);
+        assert_eq!(slash_trigger("https://a.b", 11), None);
+        // 没有 `/`，或光标在 `/` 前面
+        assert_eq!(slash_trigger("hello", 5), None);
+        assert_eq!(slash_trigger("/help", 0), None);
+    }
+
+    /// 参数阶段（`/compress ai`）浮层必须收起来：那已经不是命令名了
+    #[test]
+    fn slash_trigger_stops_at_arguments() {
+        assert_eq!(slash_trigger("/compress ", 10), None);
+        assert_eq!(slash_trigger("/compress ai", 12), None);
+        // 多行输入里逐行看：第二行的 `/` 也是行首
+        assert_eq!(slash_trigger("你好\n/ne", 6), Some((3, "ne")));
+    }
+
+    /// 空查询 = 全表（菜单）；过滤按前缀 → 别名 → 子串 → 子序列
+    #[test]
+    fn completion_filters_by_prefix_alias_and_fuzzy() {
+        assert_eq!(
+            names(&complete("")),
+            vec![
+                "compress",
+                "copy",
+                "exit",
+                "help",
+                "model",
+                "new",
+                "sessions",
+                "status",
+                "usage"
+            ]
+        );
+        assert_eq!(names(&complete("he")), vec!["help"]);
+        // 别名也能命中（`q` 是 `/exit` 的别名）
+        assert_eq!(names(&complete("q")), vec!["exit"]);
+        // 子串：`pact` 只在 `compact` 里
+        assert_eq!(names(&complete("pact")), vec!["compress"]);
+        // 子序列：`cmp` → compress（当兜底，不抢前缀的位）
+        assert_eq!(names(&complete("cmp")), vec!["compress"]);
+        // 匹配不上就没有候选（浮层不显示，回车当普通输入）
+        assert!(complete("zzz").is_empty());
+        // 大小写不敏感（用户敲的是 `/HELP`）
+        assert_eq!(names(&complete("HELP")), vec!["help"]);
+    }
+
+    /// 前缀命中排在子序列命中前面（`/s` 先 `sessions` / `status` 再 `compress`）
+    #[test]
+    fn prefix_matches_come_first() {
+        let got = names(&complete("s"));
+        // `sessions` 与 `status` 都是前缀命中（按声明顺序排在前面）；`compress` 只是子序列兜底
+        assert_eq!(&got[..2], &["sessions", "status"], "{got:?}");
+        assert!(got.contains(&"compress".to_string()), "{got:?}");
+    }
+
+    /// 回车只在「命令没敲全」时用于补全；敲全了就是要执行
+    #[test]
+    fn exact_command_is_detected() {
+        for n in ["help", "HELP", "q", "compact", "status", "s"] {
+            assert!(is_exact_command(n), "{n} 应该算完整命令");
+        }
+        for n in ["", "he", "help ", "nope"] {
+            assert!(!is_exact_command(n), "{n} 不该算完整命令");
+        }
+    }
+
+    /// 候选表自身的约束：命令名 ASCII、说明里没有歧义宽度字符（浮层行会被推歪 1 列）
+    #[test]
+    fn completion_descriptions_are_safe_for_terminal_width() {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        for c in COMPLETIONS {
+            assert!(
+                c.name.is_ascii() && !c.name.is_empty(),
+                "命令名必须是 ASCII: {}",
+                c.name
+            );
+            let amb = c
+                .desc
+                .chars()
+                .filter(|ch| UnicodeWidthChar::width_cjk(*ch) != UnicodeWidthChar::width(*ch))
+                .count();
+            assert_eq!(amb, 0, "{} 的说明里有 {amb} 个歧义宽度字符", c.name);
+            // 说明别长到把浮层撑满整屏（会挤掉命令名）
+            assert!(
+                UnicodeWidthStr::width(c.desc) <= 40,
+                "{} 的说明太长",
+                c.name
+            );
+        }
+    }
+
+    // ==================== 文件补全（`@`） ====================
+
+    fn files() -> Vec<String> {
+        vec![
+            "src-tauri/virlen-cli/src/tui/app.rs".to_string(),
+            "src-tauri/virlen-cli/src/tui/view/appearance.rs".to_string(),
+            "src-tauri/virlen-cli/src/main.rs".to_string(),
+            "docs/agents/07-pitfalls-cli.md".to_string(),
+            "package.json".to_string(),
+        ]
+    }
+
+    /// `@` 也是「行首或空白之后」才算引用；邮箱 / 装饰符不算
+    #[test]
+    fn mention_trigger_only_at_a_word_start() {
+        assert_eq!(mention_trigger("@", 1), Some((0, "")));
+        assert_eq!(mention_trigger("看看 @app", 6), Some((3, "ap")));
+        assert_eq!(mention_trigger("@src-tauri/tu", 13), Some((0, "src-tauri/tu")));
+        // 前面不是空白 → 不是引用（邮件地址 / 装饰符）
+        assert_eq!(mention_trigger("a@b.com", 7), None);
+        // 光标前已经有空白 → 引用已结束（那是正文了）
+        assert_eq!(mention_trigger("@app 然后", 7), None);
+        // 没有 `@`
+        assert_eq!(mention_trigger("hello", 5), None);
+    }
+
+    /// 文件名前缀 > 文件名子串 > 路径子串 > 子序列；同档短路径优先
+    #[test]
+    fn file_matching_prefers_the_file_name() {
+        let files = files();
+        let got: Vec<&str> = match_files(&files, "app")
+            .into_iter()
+            .map(String::as_str)
+            .collect();
+        // 两个都是文件名前缀命中（app.rs / appearance.rs），短的在前
+        assert_eq!(
+            got,
+            vec![
+                "src-tauri/virlen-cli/src/tui/app.rs",
+                "src-tauri/virlen-cli/src/tui/view/appearance.rs",
+            ]
+        );
+        // 带目录的查询走「路径子串」
+        let got = match_files(&files, "view/appearance");
+        assert_eq!(got[0], "src-tauri/virlen-cli/src/tui/view/appearance.rs");
+        // 大小写 / 反斜杠都不影响（Windows 用户会敲反斜杠）
+        let got = match_files(&files, "src-tauri\\VIRLEN-CLI\\src\\tui\\app");
+        assert_eq!(got[0], "src-tauri/virlen-cli/src/tui/app.rs", "{got:?}");
+        // 匹配不上就没有候选
+        assert!(match_files(&files, "zzzz").is_empty());
+        // 空查询 = 给前几条（短的优先）
+        let got = match_files(&files, "");
+        assert_eq!(got.len(), files.len().min(FILE_MATCH_MAX));
+        assert_eq!(*got[0], "package.json", "短路径先出场");
     }
 }

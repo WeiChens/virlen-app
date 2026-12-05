@@ -1,31 +1,32 @@
-//! 终端接管与恢复 —— raw mode、内联视口、四条健壮性措施、降级判定。
+//! 终端接管与恢复 —— raw mode + **备用屏（alt-screen）**、重试退避、降级判定。
 //!
 //! Windows 上改窗口尺寸期间 conhost 会让 `CONOUT$` 查询/写入短暂失败（`os error 233`），约
-//! 0.25–5s 自愈，而 `draw` / `size` / `insert_before` 都走这条路径。真的崩是因为我们把瞬时失败
-//! 当致命错误、退出路径 `println!` 再失败 → panic → abort。故四条措施：
+//! 0.25–5s 自愈，而 `draw` / `size` 都走这条路径。真的崩是因为我们把瞬时失败当致命错误、退出路径
+//! `println!` 再失败 → panic → abort。故四条措施：
 //! 1. **resize 去抖**：收到 resize 后 300ms 内不碰终端，调用方须把读事件排在绘制之前；
-//! 2. **退避重试**：`draw` / `commit` / `size` 失败先记日志 + 退避 250ms 重试；
+//! 2. **退避重试**：`draw` / `size` 失败先记日志 + 退避 250ms 重试；
 //! 3. **禁止 `println!`**：输出走 `writeln!` 且忽略错误；自装 panic 钩子先把消息与 backtrace 落盘；
 //! 4. **降级**：连续失败超阈值（20 × 250ms ≈ 5s）→ 返回 `Err`，调用方切顺序输出模式。
+//!
+//! ⚠️ 形态从「内联视口 + 把正文固化进终端原生滚动区」改成了**备用屏全屏**（对齐 opencode 的观感）：
+//! 代价是退出后终端里不留正文（备用屏恢复后回到进入前的屏幕），滚动完全由 `view` 自己算；
+//! 换来的是能做「整屏一帧」的布局（header / 可滚动消息区 / 输入块 / 浮层），也不会再有
+//! 「固化分块 / 宽字符 continuation / 视口高度写死」那一堆内联视口专属的坑。
 
-use crate::tui::state::{expand, OutLine, UiState};
+use crate::tui::state::UiState;
 use crate::tui::view;
 use ratatui::backend::CrosstermBackend;
-use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::crossterm::cursor;
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Paragraph, Widget, Wrap};
-use ratatui::{DefaultTerminal, Terminal, TerminalOptions, Viewport};
+use ratatui::crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::{DefaultTerminal, Terminal};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Once;
 use std::time::{Duration, Instant};
-
-/// 内联视口高度：`ratatui` 的内联视口运行期改不了高度（`resize()` 只用构造期高度重算原点），
-/// 本常量即「在飞内容尾巴 + 交互面板 + 输入行 + 状态行」的硬上限。
-pub(crate) const VIEWPORT_H: u16 = 10;
 
 /// resize 去抖窗口：这段时间内完全不碰终端
 const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -55,9 +56,7 @@ pub(crate) fn log(msg: &str) {
 
 /// 措施 #3：自装 panic 钩子。
 ///
-/// 装在最外层（`ratatui::init` 的前面也没关系：它在恢复终端后会调用**上一层**钩子），
 /// 这样无论谁 panic：先恢复终端 → 再把消息 + backtrace 落盘。
-///
 /// 只装一次（进程级）：重复装会把自己的钩子串成一条链，日志重复且难读。
 fn install_panic_hook() {
     static ONCE: Once = Once::new();
@@ -67,7 +66,12 @@ fn install_panic_hook() {
             // 绝对不能 println!/eprintln!（stdout 可能正是坏掉的那个）→ 一律 writeln! 并忽略错误
             let _ = disable_raw_mode();
             let mut out = io::stdout();
-            let _ = execute!(out, cursor::Show);
+            let _ = execute!(
+                out,
+                LeaveAlternateScreen,
+                DisableBracketedPaste,
+                cursor::Show
+            );
             log(&format!(
                 "!!! PANIC: {info}\n!!! BACKTRACE:\n{}",
                 std::backtrace::Backtrace::force_capture()
@@ -77,41 +81,41 @@ fn install_panic_hook() {
     });
 }
 
-/// 终端句柄（进入 = 开 raw mode + 内联视口；离开 = 恢复）
+/// 终端句柄（进入 = 备用屏 + raw mode；离开 = 恢复）
 pub(crate) struct Tui {
     terminal: DefaultTerminal,
     quiet_until: Option<Instant>,
     fails: u32,
-    commits: usize,
 }
 
 impl Tui {
-    /// 接管终端。失败时已经把 raw mode 回滚（不留"半接管"状态）。
+    /// 接管终端。失败时已经把 raw mode / 备用屏回滚（不留"半接管"状态）。
     pub(crate) fn enter() -> io::Result<Self> {
         install_panic_hook();
         enable_raw_mode()?;
+        // **启用 bracketed paste**：不开时粘贴的多行文本会变成一串 Enter 键事件
+        // → 在第一行就把消息提交出去（`input.rs` 的 `Event::Paste` 分支也永远收不到）。
+        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste) {
+            let _ = disable_raw_mode();
+            return Err(e);
+        }
         let backend = CrosstermBackend::new(io::stdout());
-        let terminal = match Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(VIEWPORT_H),
-            },
-        ) {
+        let terminal = match Terminal::new(backend) {
             Ok(t) => t,
             Err(e) => {
+                let _ = execute!(io::stdout(), LeaveAlternateScreen);
                 let _ = disable_raw_mode();
                 return Err(e);
             }
         };
         log(&format!(
-            "TUI 启动: viewport=Inline({VIEWPORT_H}) size={:?}",
+            "TUI 启动: alt-screen 全屏 size={:?}",
             terminal.size().map(|s| (s.width, s.height))
         ));
         Ok(Self {
             terminal,
             quiet_until: None,
             fails: 0,
-            commits: 0,
         })
     }
 
@@ -126,17 +130,22 @@ impl Tui {
 
     /// 恢复终端（消费 self：恢复后不能再画）
     ///
-    /// 退出前先清掉**动态区**（视口）：`ratatui` 的 `restore` 只关 raw mode / 显光标，不会擦掉
-    /// 已经画在屏幕上的输入框与状态行 —— 不清的话它们会与退出提示、shell 提示符叠在一起。
-    /// `Terminal::clear()` 对内联视口是「从视口原点往下清」，**上方已固化的正文不受影响**。
+    /// 备用屏里画的东西会随 `LeaveAlternateScreen` 一起消失，不需要额外清屏
+    /// （`Terminal::clear` 反而会把退出前那一帧闪一下）。
     pub(crate) fn restore(mut self) {
-        let _ = self.terminal.clear();
-        ratatui::restore();
-        log(&format!("TUI 退出: 已 restore，累计固化 {} 批", self.commits));
+        let _ = self.terminal.show_cursor();
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            DisableBracketedPaste,
+            cursor::Show
+        );
+        let _ = disable_raw_mode();
+        log("TUI 退出: 已恢复终端（备用屏已退出）");
     }
 
     /// 画一帧；瞬时失败自动退避重试，连续失败超阈值 → `Err`（调用方切顺序输出模式）
-    pub(crate) fn draw(&mut self, st: &UiState) -> Result<(), String> {
+    pub(crate) fn draw(&mut self, st: &mut UiState) -> Result<(), String> {
         loop {
             // autoresize 与 draw 分开调（draw 内部也会 autoresize）——分开只为把失败点记清楚
             let r = self
@@ -165,194 +174,75 @@ impl Tui {
             }
         }
     }
-
-    /// 把内容**分块**固化进终端原生滚动区（D9：一次性灌入会被上限截断）
-    pub(crate) fn commit(&mut self, lines: &[OutLine]) -> Result<(), String> {
-        if lines.is_empty() {
-            return Ok(());
-        }
-        let (width, height) = self.size()?;
-        // 单次上限 = 终端高 − 视口高（再减去一点余量，避免刚好卡在边界）
-        let max_h = (height.saturating_sub(VIEWPORT_H)).max(1) as usize;
-        let chunks = chunk(lines, width, max_h);
-        for c in chunks {
-            let h = out_lines_height(&c, width).clamp(1, max_h) as u16;
-            self.insert_before(&c, h)?;
-            self.commits += 1;
-        }
-        log(&format!(
-            "固化 {} 行 / {} 批（尺寸 {width}x{height}，单批上限 {max_h} 行）",
-            lines.len(),
-            self.commits
-        ));
-        Ok(())
-    }
-
-    /// 取终端尺寸（同样要重试：resize 期间 `size()` 正是最先坏的那个）
-    fn size(&mut self) -> Result<(u16, u16), String> {
-        let mut fails = 0;
-        loop {
-            match self.terminal.size() {
-                Ok(s) => return Ok((s.width.max(1), s.height.max(1))),
-                Err(e) => {
-                    fails += 1;
-                    log(&format!("取终端尺寸失败 #{fails}: {e}"));
-                    if fails >= MAX_FAILS {
-                        return Err(format!("无法获取终端尺寸（最后一次: {}）", e));
-                    }
-                    std::thread::sleep(BACKOFF);
-                }
-            }
-        }
-    }
-
-    fn insert_before(&mut self, lines: &[OutLine], h: u16) -> Result<(), String> {
-        let text = to_text(lines);
-        let mut fails = 0;
-        loop {
-            let para = Paragraph::new(text.clone()).wrap(Wrap { trim: false });
-            let r = self.terminal.insert_before(h, |buf| {
-                Widget::render(para.clone(), buf.area, buf);
-                strip_wide_continuations(buf);
-            });
-            match r {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    fails += 1;
-                    log(&format!("insert_before 失败 #{fails}: {e}"));
-                    if fails >= MAX_FAILS {
-                        return Err(format!("写入滚动区失败（最后一次: {}）", e));
-                    }
-                    std::thread::sleep(BACKOFF);
-                }
-            }
-        }
-    }
 }
 
-/// 一批 `OutLine` 的**视觉**行高（按 `width` 换行后）。
+// ==================== 剪贴板（OSC52） ====================
+
+/// 裸 OSC52 序列（纯函数：不读环境、不碰终端，可以单测）
 ///
-/// 必须与渲染用同一套参数（`Wrap { trim: false }`），否则「算 3 行、画 5 行」→ 丢内容。
-fn out_lines_height(lines: &[OutLine], width: u16) -> usize {
-    expand(lines)
-        .iter()
-        .map(|(_, s)| {
-            Paragraph::new(Line::from(*s))
-                .wrap(Wrap { trim: false })
-                .line_count(width)
-                .max(1)
-        })
-        .sum()
+/// `c` = 系统剪贴板；`\x07`（BEL）作终止符 —— 比 ST（`ESC \`）兼容面更宽。
+fn osc52_raw(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", base64(text.as_bytes()))
 }
 
-/// 按「视觉高度不超过 max_h」贪心分块（D9）
-fn chunk(lines: &[OutLine], width: u16, max_h: usize) -> Vec<Vec<OutLine>> {
-    let mut out: Vec<Vec<OutLine>> = Vec::new();
-    let mut cur: Vec<OutLine> = Vec::new();
-    let mut cur_h = 0usize;
-    for l in lines {
-        let h = out_lines_height(std::slice::from_ref(l), width);
-        if cur_h + h > max_h && !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
-            cur_h = 0;
-        }
-        cur_h += h;
-        cur.push(l.clone());
+/// tmux 会拦下未知序列，需要 `ESC Ptmux; … ESC \` 包一层（内层 ESC 加倍）
+fn wrap_tmux(seq: &str) -> String {
+    format!("\x1bPtmux;{}\x1b\\", seq.replace('\x1b', "\x1b\x1b"))
+}
+
+/// 把文本写成 OSC52 序列
+///
+/// OSC52 =「叫终端自己把它写进系统剪贴板」，不依赖剪贴板库与平台 API。现代终端基本都支持
+/// （Windows Terminal / iTerm2 / kitty / WezTerm / alacritty …）；不支持的终端会把它当不可见
+/// 转义序列吞掉 —— 所以 `/copy` 的回显必须把「复制了什么、多少字」写清楚。
+pub(crate) fn osc52_sequence(text: &str) -> String {
+    let seq = osc52_raw(text);
+    if std::env::var_os("TMUX").is_some() {
+        wrap_tmux(&seq)
+    } else {
+        seq
     }
-    if !cur.is_empty() {
-        out.push(cur);
+}
+
+/// 写进系统剪贴板（失败只记日志：复制不成功不该打断会话）
+///
+/// ⚠️ 只该由 TUI 线程调用：它与画帧共用 stdout（画帧是整帧重绘、OSC52 不移动光标，不会画乱）。
+pub(crate) fn osc52_copy(text: &str) {
+    let seq = osc52_sequence(text);
+    let mut out = io::stdout();
+    if let Err(e) = out.write_all(seq.as_bytes()).and_then(|()| out.flush()) {
+        log(&format!("剪贴板写入失败（OSC52）: {e}"));
+    }
+}
+
+/// 标准 base64（`+/` 字母表、`=` 补齐）—— 只为 OSC52 用，不为它引入一个新 crate
+fn base64(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
-}
-
-/// 修复 ratatui `insert_before`（无 `scrolling-regions` 时）的 continuation 空格 bug。
-///
-/// 视口内 diff 会跳过宽字符后的 continuation cell，而 `insert_before` 在 Windows 上走的
-/// `insert_before_no_scrolling_regions` 会逐 cell 遍历、不跳过（continuation cell 的 symbol 是空格），
-/// 于是固化的正文每个宽字符后多一个空格（`我 是 你 的`）。这里在交给 `insert_before` 前把它清成空串。
-///
-/// 必须 `set_symbol("")` 而不是 `reset()`（`reset` 回到 `symbol = None`，而 `Cell::symbol()` 对 `None`
-/// 返回 `" "`，等于没清）。
-fn strip_wide_continuations(buf: &mut Buffer) {
-    let width = buf.area.width as usize;
-    for row in buf.content.chunks_mut(width) {
-        let mut skip = 0usize;
-        for cell in row.iter_mut() {
-            if skip > 0 {
-                cell.set_symbol("");
-                skip -= 1;
-            } else {
-                skip = (cell.cell_width() as usize).saturating_sub(1);
-            }
-        }
-    }
-}
-
-/// `OutLine` → 带样式的 `Text`（颜色与视口里**同一份** `view::style_of`）
-fn to_text(lines: &[OutLine]) -> Text<'static> {
-    let rows: Vec<Line<'static>> = expand(lines)
-        .iter()
-        .map(|(k, s)| Line::from(Span::styled(s.to_string(), view::style_of(*k))))
-        .collect();
-    Text::from(rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::state::LineKind;
-    use ratatui::layout::Rect;
-    use ratatui::style::Style;
-
-    fn ol(kind: LineKind, s: &str) -> OutLine {
-        OutLine::new(kind, s)
-    }
-
-    #[test]
-    fn height_counts_wrapped_lines() {
-        // 20 列宽下，30 个 ASCII 字符 = 2 行
-        let lines = vec![ol(LineKind::Assistant, &"x".repeat(30))];
-        assert_eq!(out_lines_height(&lines, 20), 2);
-        // 空行也算 1 行（否则 insert_before 的高度会算少）
-        let lines = vec![ol(LineKind::Assistant, "")];
-        assert_eq!(out_lines_height(&lines, 20), 1);
-        // 内嵌换行按逻辑行分开算
-        let lines = vec![ol(LineKind::Assistant, "a\nb")];
-        assert_eq!(out_lines_height(&lines, 20), 2);
-    }
-
-    /// D9 的回归点：一次性固化超长内容必须被切成多批
-    #[test]
-    fn chunking_respects_the_height_cap() {
-        let lines: Vec<OutLine> = (0..30)
-            .map(|i| ol(LineKind::Assistant, &format!("第 {} 行", i + 1)))
-            .collect();
-        let chunks = chunk(&lines, 40, 4);
-        assert!(chunks.len() >= 8, "30 行 / 每批 4 行 → 至少 8 批: {}", chunks.len());
-        for c in &chunks {
-            assert!(out_lines_height(c, 40) <= 4);
-        }
-        // 一行都不丢
-        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), 30);
-    }
-
-    /// 单行本身超过上限时也必须能出去（否则会死循环或丢内容）
-    #[test]
-    fn oversized_single_line_still_gets_a_chunk() {
-        let lines = vec![ol(LineKind::Assistant, &"y".repeat(200))];
-        let chunks = chunk(&lines, 20, 3);
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].len(), 1);
-    }
-
-    #[test]
-    fn to_text_keeps_styles() {
-        let t = to_text(&[ol(LineKind::Error, "boom")]);
-        assert_eq!(t.lines.len(), 1);
-        let span = &t.lines[0].spans[0];
-        assert_eq!(span.style.fg, Some(ratatui::style::Color::Red));
-        assert_eq!(span.content, "boom");
-    }
 
     #[test]
     fn log_path_is_in_temp_dir() {
@@ -362,37 +252,26 @@ mod tests {
         assert!(content.contains("单元测试写日志"));
     }
 
-    /// 回归（真机实测：固化进滚动区的中文正文每个字后多一个空格）：
-    /// `strip_wide_continuations` 必须只清宽字符的 continuation，真实空格与 ASCII 不受影响。
+    /// 三个长度类别的 base64（含中文：OSC52 传的是 UTF-8 字节）
     #[test]
-    fn strip_wide_continuations_removes_only_the_filler() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
-        buf.set_string(0, 0, "你好 世界", Style::default());
-        strip_wide_continuations(&mut buf);
-
-        // 宽字符后面的 continuation cell 被清空（不再是空格）
-        assert_eq!(buf[(1, 0)].symbol(), "", "「你」的 continuation");
-        assert_eq!(buf[(3, 0)].symbol(), "", "「好」的 continuation");
-        assert_eq!(buf[(6, 0)].symbol(), "", "「世」的 continuation");
-        assert_eq!(buf[(8, 0)].symbol(), "", "「界」的 continuation");
-
-        // 真实空格保留
-        assert_eq!(buf[(4, 0)].symbol(), " ");
-
-        // 宽字符本身不受影响
-        assert_eq!(buf[(0, 0)].symbol(), "你");
-        assert_eq!(buf[(2, 0)].symbol(), "好");
-        assert_eq!(buf[(5, 0)].symbol(), "世");
-        assert_eq!(buf[(7, 0)].symbol(), "界");
+    fn base64_matches_the_standard_alphabet() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"h"), "aA==");
+        assert_eq!(base64(b"he"), "aGU=");
+        assert_eq!(base64(b"hel"), "aGVs");
+        assert_eq!(base64(b"hello"), "aGVsbG8=");
+        assert_eq!(base64("你好".as_bytes()), "5L2g5aW9");
     }
 
+    /// 序列形态：以 OSC52 开头、BEL 结尾，负载就是 base64（终端拿到的必须是这个形状）
     #[test]
-    fn strip_wide_continuations_leaves_ascii_untouched() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 1));
-        buf.set_string(0, 0, "AB CD", Style::default());
-        strip_wide_continuations(&mut buf);
-
-        let flat: String = (0..5).map(|x| buf[(x, 0)].symbol()).collect();
-        assert_eq!(flat, "AB CD");
+    fn osc52_sequence_shape() {
+        let seq = osc52_raw("hi");
+        assert_eq!(seq, "\x1b]52;c;aGk=\x07");
+        // tmux 包装：首尾是 DCS，内层 ESC 加倍
+        let wrapped = wrap_tmux(&seq);
+        assert!(wrapped.starts_with("\x1bPtmux;"));
+        assert!(wrapped.ends_with("\x1b\\"));
+        assert!(wrapped.contains("\x1b\x1b]52;c;aGk="));
     }
 }

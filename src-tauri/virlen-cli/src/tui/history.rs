@@ -1,12 +1,19 @@
-//! 续连体验的两处共享格式化 —— 「历史预览」与「退出时的续连提示」。
+//! 续连 / 会话切换的两处共享格式化 —— 「历史预览」、「会话清单行」与「退出时的续连提示」。
 //!
 //! TUI（`app.rs`）与顺序输出模式（`plain.rs`）各调一次，放一处才不会「一条路径显示会话 id、另一条
-//! 忘了」这类静默分叉。本模块无 I/O、不碰终端：`history_preview` 是纯函数可直接单测；呈现方式
-//! （TUI 上色 / 顺序打印）由调用方决定，两种模式用同一份文本。
+//! 忘了」这类静默分叉。本模块无 I/O、不碰终端：`history_preview` / `session_summary` 都是纯函数
+//! 可直接单测；呈现方式（TUI 上色 / 顺序打印）由调用方决定，两种模式用同一份文本。
 
+use crate::session_rt::UNTITLED;
 use crate::tui::sink::first_line;
 use crate::tui::state::{LineKind, OutLine};
-use virlen_core::agent::types::Message;
+use virlen_core::agent::types::{Message, Session};
+
+/// 会话清单 / 选择面板最多列几条（`/sessions` 的两种界面共用）
+///
+/// 库里可能存着几百条（每次 `run` 都是一条），全列出来只会让人疯狂按 ↓；更早的会话
+/// 可以用 `/sessions <id>` 直接跳，或者去桌面端找。
+pub(crate) const SESSION_LIST_MAX: usize = 10;
 
 /// 续连时预览的历史消息条数：取最近 5 条（会话末尾）—— 续连时最有用的是「上次说到哪」。
 /// `get_messages` 返回从旧到新的时序，故取尾部。
@@ -85,5 +92,107 @@ fn preview_body(m: &Message) -> String {
         "（空）".to_string()
     } else {
         format!("（调用工具 {}）", names.join("、"))
+    }
+}
+
+// ==================== 会话清单 / 选择面板（`/sessions`） ====================
+
+/// 会话标题的展示值（新会话还没有标题 → 占位）。
+///
+/// 三处（header / `/sessions` 清单 / 切换提示）都用它，免得一处显示 `(未命名)`、另一处空白。
+pub(crate) fn session_title(s: &Session) -> &str {
+    let t = s.title.trim();
+    if t.is_empty() {
+        UNTITLED
+    } else {
+        t
+    }
+}
+
+/// 会话清单 / 选择面板里的一行摘要：`标题 | 相对时间 | 模型[ | 当前]`。
+///
+/// `label` = 顺序输出模式那一列与 TUI 选择面板的选项文本共用同一份 —— 两种界面对「这个会话叫什么、
+/// 什么时候用过」不可能给出不同答案。分隔符用 ASCII `|`：`·` 是**歧义宽度**字符，在 CJK 字体下
+/// 会被终端按 2 列推进，面板选项会被推过右边界（见 `view/mod.rs` 约定 #3）。
+///
+/// `title` 为空（新会话还没标题）时由调用方先换掉；这里不做猜测。
+pub(crate) fn session_summary(
+    title: &str,
+    model: &str,
+    updated_at: i64,
+    now: i64,
+    current: bool,
+) -> String {
+    let mut s = format!("{} | {}", title, relative_time(updated_at, now));
+    if !model.trim().is_empty() {
+        s.push_str(" | ");
+        s.push_str(model.trim());
+    }
+    if current {
+        s.push_str(" | 当前");
+    }
+    s
+}
+
+/// 毫秒时间戳 → 相对时间（`刚刚` / `3 分钟前` / `2 小时前` / `5 天前`，超过一个月给日期）。
+///
+/// 为什么不用绝对时间：选择会话时用户脑子里想的是「刚才那个」而不是「2026-07-12 14:03」。
+/// 时钟回拨（`updated_at` 在未来）按 `刚刚` 处理，不输出负号。
+pub(crate) fn relative_time(updated_at: i64, now: i64) -> String {
+    const MIN: i64 = 60_000;
+    let d = now.saturating_sub(updated_at).max(0);
+    if d < MIN {
+        "刚刚".to_string()
+    } else if d < 60 * MIN {
+        format!("{} 分钟前", d / MIN)
+    } else if d < 24 * 60 * MIN {
+        format!("{} 小时前", d / (60 * MIN))
+    } else if d < 30 * 24 * 60 * MIN {
+        format!("{} 天前", d / (24 * 60 * MIN))
+    } else {
+        chrono::DateTime::from_timestamp_millis(updated_at)
+            .map(|dt| {
+                dt.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "-".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_time_buckets() {
+        let now = 1_000_000_000_000i64;
+        assert_eq!(relative_time(now, now), "刚刚");
+        assert_eq!(relative_time(now - 59_000, now), "刚刚");
+        assert_eq!(relative_time(now - 3 * 60_000, now), "3 分钟前");
+        assert_eq!(relative_time(now - 5 * 3_600_000, now), "5 小时前");
+        assert_eq!(relative_time(now - 2 * 86_400_000, now), "2 天前");
+        // 时钟回拨（未来时间）不能说「-1 分钟前」
+        assert_eq!(relative_time(now + 60_000, now), "刚刚");
+        // 超过一个月 → 日期（不是「400 天前」）
+        let old = relative_time(now - 400 * 86_400_000, now);
+        assert_eq!(old.chars().count(), 10, "应该是 YYYY-MM-DD: {old}");
+    }
+
+    /// 选择面板的选项：标题 + 相对时间 + 模型，当前会话带标记；没有歧义宽度字符
+    #[test]
+    fn session_summary_marks_the_current_one() {
+        let now = 1_000_000_000_000i64;
+        let s = session_summary("重构 tui 布局", "deepseek-chat", now - 120_000, now, true);
+        assert_eq!(s, "重构 tui 布局 | 2 分钟前 | deepseek-chat | 当前");
+        let other = session_summary("旧会话", "", now, now, false);
+        assert_eq!(other, "旧会话 | 刚刚", "模型为空时不留下多余的分隔符");
+        // 面板选项没有边框，一旦出现歧义宽度字符就会被推过右边界
+        use unicode_width::UnicodeWidthChar;
+        let amb = s
+            .chars()
+            .filter(|c| UnicodeWidthChar::width_cjk(*c) != UnicodeWidthChar::width(*c))
+            .count();
+        assert_eq!(amb, 0, "{s}");
     }
 }

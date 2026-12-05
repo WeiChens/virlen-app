@@ -268,24 +268,7 @@ pub(super) async fn run(
         None
     };
     // 按会话分桶时把 uuid 换成人看得懂的标题（每次都读一次会话表：本地 SQLite，几百行以内）
-    let titles: HashMap<String, String> = if opts.group_by == "session" {
-        db.repo
-            .list_sessions()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| {
-                let t = if s.title.trim().is_empty() {
-                    crate::session_rt::UNTITLED.to_string()
-                } else {
-                    s.title.clone()
-                };
-                (s.id, t)
-            })
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    let titles = session_titles(&db).await;
 
     if opts.json {
         let payload = serde_json::json!({
@@ -312,18 +295,83 @@ pub(super) async fn run(
         return EXIT_OK;
     }
 
-    render_report(&opts, &stats, records.as_ref(), &titles, out, err)
+    let _ = write!(out, "{}", render_report(&opts, &stats, records.as_ref(), &titles));
+    // 费用说明走 stderr：stdout 只放数据（脚本可整块解析），提示不该混进去
+    let _ = writeln!(err, "{}", COST_HINT);
+    EXIT_OK
+}
+
+/// 费用说明（**两种界面共用一份文本**）
+///
+/// CLI 打到 stderr（stdout 只放数据），TUI 的 `/usage` 接在报表末尾
+/// —— 一份文案，不会一处说不含费用、另一处又让人以为有。
+pub(crate) const COST_HINT: &str =
+    "提示: 本命令只统计 token —— 费用（按价目表算）请在桌面端「用量统计」里看（Rust 侧不持价目表）";
+
+/// TUI 的 `/usage` 复用入口：返回**人类可读报表**（与 `usage` 子命令同一份渲染）
+///
+/// 为什么不直接打印：TUI 需要一段可放进消息区的 `String`（它没有 `Write` 端点，
+/// 也不能在已接管 stdout 的情况下再写一份）。两层走同一条 `render_report`，
+/// 所以「命令行看到的表」与「界面里看到的表」不会分叉。
+pub(crate) async fn report_for(db: &SessionDb, opts: &UsageOptions) -> Result<String, String> {
+    let query = UsageQuery {
+        from_ts: opts.from,
+        to_ts: opts.to,
+        session_id: opts.session.clone(),
+        model: opts.model.clone(),
+        kind: opts.kind.clone(),
+        group_by: Some(opts.group_by.clone()),
+        limit: Some(opts.limit),
+        offset: None,
+    };
+    let stats = db
+        .repo
+        .usage_stats(&query)
+        .await
+        .map_err(|e| format!("读取用量统计失败: {}", e))?;
+    let records = if opts.records {
+        db.repo.usage_records(&query).await.ok()
+    } else {
+        None
+    };
+    let titles = session_titles(db).await;
+    Ok(format!(
+        "{}\n{}",
+        render_report(opts, &stats, records.as_ref(), &titles),
+        COST_HINT
+    ))
+}
+
+/// 会话 id → 标题（分桶是 `session` 时用；其它维度用不上，返回空表）
+async fn session_titles(db: &SessionDb) -> HashMap<String, String> {
+    db.repo
+        .list_sessions()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| {
+            let t = if s.title.trim().is_empty() {
+                crate::session_rt::UNTITLED.to_string()
+            } else {
+                s.title.clone()
+            };
+            (s.id, t)
+        })
+        .collect()
 }
 
 /// 人类可读报表（纯渲染：数据全部由调用方备好）
+///
+/// 返回一段文本：`usage` 子命令打到 stdout，TUI 的 `/usage` 放进消息区 —— 同一份渲染，
+/// 两种界面不可能给出不同数字。
 fn render_report(
     opts: &UsageOptions,
     stats: &UsageStats,
     records: Option<&UsageRecordPage>,
     titles: &HashMap<String, String>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> i32 {
+) -> String {
+    // 报表里有表格对齐（手算列宽），先写进缓冲再整体转成 String
+    let mut out: Vec<u8> = Vec::new();
     // 头部：过滤条件 + 账本覆盖范围
     let mut filters: Vec<String> = Vec::new();
     if let Some(s) = &opts.session {
@@ -360,8 +408,11 @@ fn render_report(
     }
 
     if stats.totals.calls == 0 {
-        let _ = writeln!(out, "\n没有匹配的流水（账本可能是空的：只有跑过对话 / 压缩后才有记录）");
-        return EXIT_OK;
+        let _ = writeln!(
+            out,
+            "\n没有匹配的流水（账本可能是空的：只有跑过对话 / 压缩后才有记录）"
+        );
+        return finish(out);
     }
 
     let dim = match opts.group_by.as_str() {
@@ -492,12 +543,13 @@ fn render_report(
         }
     }
 
-    // 费用说明走 stderr：stdout 只放数据（脚本可整块解析），提示不该混进去
-    let _ = writeln!(
-        err,
-        "提示: 本命令只统计 token —— 费用（按价目表算）请在桌面端「用量统计」里看（Rust 侧不持价目表）"
-    );
-    EXIT_OK
+    // 费用说明贴在报表末行（调用方决定放哪里：CLI 走 stderr，TUI 接在正文后）
+    finish(out)
+}
+
+/// 报表缓冲 → String（`writeln!` 直接写 `Vec<u8>`，省一层 `format!` 拼接）
+fn finish(out: Vec<u8>) -> String {
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// 桶名 → 展示文本。

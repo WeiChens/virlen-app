@@ -9,11 +9,12 @@
 //! | `run_tui` | 调用方 | 接管终端、起线、receive 结果；失败超阈值则**降级**回顺序输出模式 |
 
 use crate::session_rt::{
-    compress_session, current_context_tokens, default_compress_mode, models_text, report_line,
-    switch_model, CompressError, SessionRuntime, UNTITLED,
+    compress_session, current_context_tokens, default_compress_mode, report_line, switch_model,
+    CompressError, SessionRuntime,
 };
-use crate::tui::commands::{CompressArg, ModelArg, Slash};
-use crate::tui::state::{Action, Key, UiEvent, UiState};
+use crate::tui::commands::{CompressArg, ModelArg, SessionArg, Slash, UsageArg};
+use crate::tui::state::{Action, Key, SessionChoice, UiEvent, UiState};
+use crate::usage;
 use crate::EXIT_OK;
 use std::io::Write;
 use std::sync::Arc;
@@ -26,10 +27,15 @@ use virlen_core::agent::event_sink::EventSink;
 use virlen_core::agent::host::HostEnv;
 use virlen_core::agent::provider::DefaultProviderFactory;
 
-use super::history::{history_preview, resume_hint, HISTORY_PREVIEW};
+use super::history::{
+    history_preview, resume_hint, session_summary, session_title, HISTORY_PREVIEW, SESSION_LIST_MAX,
+};
 use super::plain::{run_plain, status_text};
 use super::sink::UiEventSink;
-use super::{commands, input, term, Input, POLL, REDRAW_EVERY};
+use super::{commands, files, input, prompt_history, term, Input, POLL, REDRAW_EVERY};
+
+/// `/usage all` 的默认时间窗（14 天）：整个账本按天铺开会把消息区刷满
+const USAGE_ALL_WINDOW_MS: i64 = 14 * 24 * 3_600_000;
 
 // ==================== TUI 模式 ====================
 
@@ -67,6 +73,10 @@ pub(crate) async fn run_tui(
     let (evt_tx, evt_rx) = mpsc::unbounded_channel::<UiEvent>();
     let (act_tx, mut act_rx) = mpsc::unbounded_channel::<Action>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    // 输入历史（跨进程 ↑↓）的落盘位置 —— 读写在两端：TUI 线程启动读一次，主循环提交时追加
+    let hist_path = prompt_history::path(&host.data_dir());
+    // 主循环也要用它（提交时追加）—— 交给 TUI 线程的那份是 clone
+    let hist_for_chat = hist_path.clone();
 
     let handle = std::thread::Builder::new()
         .name("virlen-cli-tui".to_string())
@@ -75,7 +85,7 @@ pub(crate) async fn run_tui(
             match entered {
                 Ok(tui) => {
                     let _ = ready_tx.send(Ok(()));
-                    tui_loop(tui, evt_rx, act_tx)
+                    tui_loop(tui, evt_rx, act_tx, hist_path)
                 }
                 Err(e) => {
                     // 终端接管失败 → 主循环改用顺序输出模式（不 panic、不留半接管状态）
@@ -131,12 +141,15 @@ pub(crate) async fn run_tui(
         running: false,
         compressing: false,
         context_tokens: None,
+        hist: hist_for_chat,
     };
     // 续连（`chat --session <id>`）时先把最近几条消息显示出来，方便用户预览历史。
     // 顺序在「已就绪」**之前**：先看见历史，再看见就绪；新会话没有历史 → 什么也不显示。
-    let resumed = chat.rt.opts.session_id.is_some();
     chat.preview_history();
-    chat.announce(if resumed { "已续连会话" } else { "已就绪" });
+    // 会话元信息只走 `SessionChanged`（header / 输入块元信息行靠它），**不往消息区塞一条
+    // 「已就绪 · 会话 … · 模型 … · 工作目录 …」**：那是重复信息，而且会把「无会话首页」顶掉
+    // （首页只在 transcript 全空时出现，判定见 `state::UiState::landing`）。
+    chat.push_session(chat.rt.messages.len());
     // 设置里的默认压缩方式（`app_settings.contextCompressMode`）→ 选择面板据此标「默认」
     if let Some(m) = default_compress_mode(&chat.rt.settings) {
         let _ = chat.evt.send(UiEvent::DefaultCompressMode(m));
@@ -146,9 +159,8 @@ pub(crate) async fn run_tui(
     let _ = chat.evt.send(UiEvent::ContextWindowTokens(window));
     // 一上来就把上下文占用推给状态行（续连已有会话时立刻能看到百分比）
     chat.refresh_context().await;
-    let _ = chat.evt.send(UiEvent::Notice(
-        "Ctrl+C（空闲时）= 退出 · Esc = 取消当前回合 · /help 看命令".to_string(),
-    ));
+    // 工程文件索引（`@` 补全）：扫描是 I/O，放后台阻塞任务；扫完再下发，界面不被卡住
+    chat.rescan_files();
 
     let mut degraded: Option<String> = None;
     loop {
@@ -209,8 +221,14 @@ fn tui_loop(
     mut tui: term::Tui,
     mut evt_rx: mpsc::UnboundedReceiver<UiEvent>,
     act_tx: mpsc::UnboundedSender<Action>,
+    hist_path: std::path::PathBuf,
 ) -> TuiExit {
     let mut st = UiState::new();
+    // 输入历史（上一次进程里问过的话）—— ≤ 50 条、几 KB，启动时同步读一次
+    let hist = prompt_history::load(&hist_path);
+    if !hist.is_empty() {
+        st.seed_history(hist);
+    }
     let mut keys: Vec<Key> = Vec::new();
     let mut last_draw = Instant::now() - REDRAW_EVERY;
     // resize 后必须**强制重绘一次**：`Terminal::resize` 会清空视口区域（`clear_viewport`），
@@ -227,7 +245,9 @@ fn tui_loop(
         match input::drain(POLL, &mut keys) {
             Ok(Some((w, h))) => {
                 // 诊断日志（%TEMP%\virlen-cli-tui.log）：先记「收到了 resize」再进去抖
-                term::log(&format!("resize {w}x{h} → 进入 300ms 去抖（此期间不碰终端）"));
+                term::log(&format!(
+                    "resize {w}x{h} → 进入 300ms 去抖（此期间不碰终端）"
+                ));
                 tui.note_resize();
                 need_redraw = true;
             }
@@ -243,6 +263,15 @@ fn tui_loop(
                 let _ = act_tx.send(a);
             }
         }
+        // 状态机只记「要复制什么 / 攒下了哪几句」，真正干活的是这两行：
+        // * `/copy` → OSC52 写剪贴板（与画帧共用 stdout，但 OSC52 不移动光标）
+        // * 排队提问 → 回合结束后逐条出队，走与手敲回车同一条 `Action::Submit`
+        if let Some(text) = st.take_clipboard() {
+            term::osc52_copy(&text);
+        }
+        if let Some(a) = st.take_next_queued() {
+            let _ = act_tx.send(a);
+        }
         st.tick();
         if st.should_quit {
             break TuiExit::Quit;
@@ -251,20 +280,11 @@ fn tui_loop(
         if tui.in_debounce() {
             continue;
         }
-        // ④ 固化（回合结束 / 提示）：分块写进原生滚动区
-        let commit = st.take_commit();
-        if !commit.is_empty() {
-            if let Err(e) = tui.commit(&commit) {
-                let _ = act_tx.send(Action::Degrade(e.clone()));
-                break TuiExit::Degrade;
-            }
-        }
-        // ⑤ 绘制（有变化就画；resize 后强制一帧；运行中按 100ms 节流画 spinner 与用时）
-        let due = st.is_dirty()
-            || need_redraw
-            || (st.running() && last_draw.elapsed() >= REDRAW_EVERY);
+        // ④ 绘制（有变化就画；resize 后强制一帧；运行中按 100ms 节流画 spinner 与用时）
+        let due =
+            st.is_dirty() || need_redraw || (st.running() && last_draw.elapsed() >= REDRAW_EVERY);
         if due {
-            if let Err(e) = tui.draw(&st) {
+            if let Err(e) = tui.draw(&mut st) {
                 let _ = act_tx.send(Action::Degrade(e.clone()));
                 break TuiExit::Degrade;
             }
@@ -274,11 +294,6 @@ fn tui_loop(
         }
     };
 
-    // 退出前把还没固化的内容交给滚动区（失败就算了：终端可能已经不可用）
-    let rest = st.take_commit();
-    if !rest.is_empty() {
-        let _ = tui.commit(&rest);
-    }
     tui.restore();
     exit
 }
@@ -295,6 +310,8 @@ struct Chat {
     compressing: bool,
     /// 当前上下文占用（供 `/status` 显示；状态行那份由 UI 侧持有）
     context_tokens: Option<i64>,
+    /// 输入历史文件（提交时追加；跨进程 ↑↓ 靠它）
+    hist: std::path::PathBuf,
 }
 
 impl Chat {
@@ -311,11 +328,7 @@ impl Chat {
         let s = &self.rt.session;
         let _ = self.evt.send(UiEvent::SessionChanged {
             session_id: s.id.clone(),
-            title: if s.title.trim().is_empty() {
-                UNTITLED.to_string()
-            } else {
-                s.title.clone()
-            },
+            title: session_title(s).to_string(),
             model: self.rt.resources.model_id.clone(),
             workspace: self.rt.resources.workspace.clone(),
             messages,
@@ -327,10 +340,7 @@ impl Chat {
         self.push_session(self.rt.messages.len());
         self.note(format!(
             "{} · 会话 {} · 模型 {} · 工作目录 {}",
-            prefix,
-            self.rt.session.id,
-            self.rt.resources.model_id,
-            self.rt.resources.workspace
+            prefix, self.rt.session.id, self.rt.resources.model_id, self.rt.resources.workspace
         ));
     }
 
@@ -342,6 +352,21 @@ impl Chat {
         let tokens = current_context_tokens(&self.rt).await;
         self.context_tokens = tokens;
         let _ = self.evt.send(UiEvent::ContextUsage { tokens });
+    }
+
+    /// 扫一遍工作目录，把文件索引下发给 `@` 补全
+    ///
+    /// 放 `spawn_blocking`：递归读目录在大仓库里要几百毫秒，不能占着主循环。
+    /// 扫不到（权限 / 巨仓）时下发空表 —— 界面上只是 `@` 不弹浮层，其余一切照旧。
+    fn rescan_files(&self) {
+        let evt = self.evt.clone();
+        let root = std::path::PathBuf::from(&self.rt.resources.workspace);
+        tokio::spawn(async move {
+            let list = tokio::task::spawn_blocking(move || files::scan(&root))
+                .await
+                .unwrap_or_default();
+            let _ = evt.send(UiEvent::FileIndex(list));
+        });
     }
 
     /// 续连时先展示历史预览（`chat --session <id>` 命中已有会话）。
@@ -451,6 +476,14 @@ impl Chat {
                 self.compress(mode).await;
                 Flow::Continue
             }
+            Action::SwitchSession(id) => {
+                self.switch_session(&id).await;
+                Flow::Continue
+            }
+            Action::SwitchModel(id) => {
+                self.switch_model_to(&id).await;
+                Flow::Continue
+            }
         }
     }
 
@@ -459,6 +492,10 @@ impl Chat {
             // UI 侧也会拦（`state::submit_input`）—— 这里只是兜底，不改变状态
             self.error("上一个回合还没结束（Esc 可取消），该输入已忽略");
             return;
+        }
+        // 落盘输入历史（跨进程 ↑↓）：写失败只记日志，不影响本回合
+        if let Err(e) = prompt_history::append(&self.hist, &prompt) {
+            term::log(&format!("输入历史写入失败: {e}"));
         }
         let messages = match self.rt.turn_messages(&prompt).await {
             Ok(m) => m,
@@ -499,9 +536,7 @@ impl Chat {
                 // 不会绕到这里（`submit_input`）。留着它不影响正确性，也避免将来多一个
                 // 生产者时静默丢动作。
                 CompressArg::Mode(m) => self.compress(m).await,
-                CompressArg::Ask => {
-                    self.note("用法: /compress [ai|raw]（不带参数会弹出选择面板）")
-                }
+                CompressArg::Ask => self.note("用法: /compress [ai|raw]（不带参数会弹出选择面板）"),
                 CompressArg::Invalid(name) => self.note(format!(
                     "未知压缩方式: {}（可用：ai = AI 摘要 / raw = 正文压缩）",
                     name
@@ -521,22 +556,139 @@ impl Chat {
                 }
             }
             Slash::Model(arg) => match arg {
-                ModelArg::List => self.note(models_text(&self.rt)),
-                ModelArg::Set(id) => {
-                    // 先把结果取出来（而不是在 match 的 scrutinee 里 await）：
-                    // scrutinee 里的临时变量活到整个 match 结束，会让下面的 `self.*` 借不到。
-                    let outcome = switch_model(&mut self.rt, &id).await;
-                    match outcome {
-                        Ok(msg) => {
-                            // 模型换了 → 状态行要立刻跟上（`SessionChanged` 带回 model 字段）
-                            self.push_session(self.rt.messages.len());
-                            self.note(msg);
-                        }
-                        // 校验不过（模型不在 Provider 的 models 里）→ 给出可选清单，不静默换
-                        Err(e) => self.error(e),
-                    }
+                // TUI 里不带参数 = **弹面板**（顺序输出模式仍打印清单，见 `plain.rs`）
+                ModelArg::List => {
+                    let _ = self.evt.send(UiEvent::ModelChoices {
+                        models: self.rt.resources.models.clone(),
+                        current: self.rt.resources.model_id.clone(),
+                    });
                 }
+                ModelArg::Set(id) => self.switch_model_to(&id).await,
             },
+            // 浏览 / 切换会话（与 `/new` 同一道忙闸：切会话会重建资源与系统提示词）
+            Slash::Sessions(arg) => match arg {
+                SessionArg::Pick => self.session_choices().await,
+                SessionArg::Switch(id) => self.switch_session(&id).await,
+            },
+            // 用量账本：只读 `usage_ledger`，与 `usage` 子命令共用同一份渲染
+            Slash::Usage(arg) => self.usage_report(arg).await,
+            // `/copy` 全在 UI 侧完成（状态机已处理）；走到这里只可能是将来多了一个生产者
+            Slash::Copy(_) => self.note("/copy 由界面直接处理（没收到可复制的文本）"),
+        }
+    }
+
+    /// `/usage`：本会话（按类型分桶）/ 全部会话（**最近 14 天**按天分桶）
+    ///
+    /// 为什么「全部」要带窗口：真账本按天铺开是几十行（实测 35+ 行 / 几百条流水），
+    /// 会把消息区整个刷满 —— 看趋势 14 天已经够了，要看全部请用 `virlen-cli usage`。
+    async fn usage_report(&mut self, arg: UsageArg) {
+        let opts = match arg {
+            UsageArg::Session => usage::UsageOptions {
+                session: Some(self.rt.session.id.clone()),
+                group_by: "kind".to_string(),
+                ..Default::default()
+            },
+            UsageArg::All => usage::UsageOptions {
+                from: Some(virlen_core::telemetry::now_ms() - USAGE_ALL_WINDOW_MS),
+                ..Default::default()
+            },
+            UsageArg::Invalid(name) => {
+                // 不静默退回默认范围：「本会话」与「全部会话」差得远，猜错会让用户拿错数
+                self.note(format!(
+                    "未知统计范围: {}（不带参数 = 本会话；all = 全部会话）",
+                    name
+                ));
+                return;
+            }
+        };
+        match usage::report_for(&self.rt.db, &opts).await {
+            Ok(text) => self.note(text),
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// 切模型（`/model <id>` 与面板选中共用）—— 校验 → 改内存 → 落库都在 `session_rt`
+    async fn switch_model_to(&mut self, id: &str) {
+        // 与切会话同一道忙闸：本回合的 `send_options` 已经拍下旧模型，此时改会让人以为
+        // 「这句是用新模型跑的」（实际不是）——不如直接拦住。
+        if self.running || self.compressing {
+            self.error("忙时不能切模型（等当前回合结束）");
+            return;
+        }
+        // 先把结果取出来（而不是在 match 的 scrutinee 里 await）：
+        // scrutinee 里的临时变量活到整个 match 结束，会让下面的 `self.*` 借不到。
+        let outcome = switch_model(&mut self.rt, id).await;
+        match outcome {
+            Ok(msg) => {
+                // 模型换了 → 状态行要立刻跟上（`SessionChanged` 带回 model 字段）
+                self.push_session(self.rt.messages.len());
+                self.note(msg);
+            }
+            // 校验不过（模型不在 Provider 的 models 里）→ 给出可选清单，不静默换
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// 把「最近使用的会话」推给 UI（`/sessions` 不带参数）—— 面板由状态机开，这里只负责读库
+    ///
+    /// 读失败不静默：用户敲了命令却什么也没发生是最难排查的一类体验。
+    async fn session_choices(&self) {
+        let all = match self.rt.db.repo.list_sessions().await {
+            Ok(l) => l,
+            Err(e) => {
+                self.error(format!("读取会话失败: {}", e));
+                return;
+            }
+        };
+        // 顺序 = 库给的 `updated_at` 降序（最近用过的在上）：面板初始高亮只认「当前」，
+        // 但不改顺序 —— 用户扫的还是「最近用过的那几个」
+        let now = virlen_core::telemetry::now_ms();
+        let choices: Vec<SessionChoice> = all
+            .iter()
+            .take(SESSION_LIST_MAX)
+            .map(|s| SessionChoice {
+                id: s.id.clone(),
+                label: session_summary(
+                    session_title(s),
+                    &s.model_id,
+                    s.updated_at,
+                    now,
+                    s.id == self.rt.session.id,
+                ),
+                current: s.id == self.rt.session.id,
+            })
+            .collect();
+        let _ = self.evt.send(UiEvent::SessionChoices(choices));
+    }
+
+    /// 切到另一个会话：与 `/new` 同一条入口（`SessionRuntime::activate`），只多了历史预览。
+    ///
+    /// transcript **整块换成**新会话的历史 —— 旧的属于上一个会话，留在屏幕上会读串。
+    async fn switch_session(&mut self, id: &str) {
+        if self.running || self.compressing {
+            self.error("忙时不能切会话（等当前操作结束）");
+            return;
+        }
+        if id == self.rt.session.id {
+            self.note("已经在这个会话里");
+            return;
+        }
+        let outcome = self.rt.activate(Some(id)).await;
+        match outcome {
+            Ok(()) => {
+                let history = history_preview(&self.rt.messages, HISTORY_PREVIEW);
+                let _ = self.evt.send(UiEvent::SessionOpened { history });
+                self.push_session(self.rt.messages.len());
+                self.note(format!(
+                    "已切换到会话: {}（{} 条消息）",
+                    session_title(&self.rt.session),
+                    self.rt.messages.len()
+                ));
+                self.refresh_context().await;
+                // 工作目录变了 → 文件索引跟着重扫（`@` 补全不能还指向上一个工程）
+                self.rescan_files();
+            }
+            Err(e) => self.error(format!("切换会话失败: {}", e)),
         }
     }
 }
