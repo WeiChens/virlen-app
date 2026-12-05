@@ -1,14 +1,16 @@
 /**
  * hook-edit-modal · 编辑器的组成与几条硬约定。
  *
- * 守五件事：
- *  ① 脚本区是**真的代码编辑器**（且带补全），不是 textarea；
+ * 守六件事：
+ *  ① 脚本区是**真的代码编辑器**（且带补全 + TS 类型检查），不是 textarea；
  *  ② 出错策略用公共 `Select`（原生 `<select>` 在深色主题下只有系统配色、宽度也不受控）；
  *  ③ 本页自带按钮样式（`btn-primary` / `btn-secondary` / `icon-btn` 是**分页作用域**的类，
  *     仓库里没有全局定义 —— 早先直接用类名没带样式，按钮就退化成无边框的原生 button）；
  *  ④ 插入示例模板会同时覆盖 `onError`（屏蔽词模板必须 `block`，否则脚本写坏＝静默放行）；
  *  ⑤ **一个插件一个脚本**：文件名只由 id 推导（没有「脚本文件」输入框），挂载点是复选列表，
- *     入口函数名由后端下发（`knownHooks`），界面不自己写死映射。
+ *     入口函数名由后端下发（`knownHooks`），界面不自己写死映射；
+ *  ⑥ **两页 Tab**：基本信息 / 脚本各自吃满宽度；脚本页首次进入才建编辑器、切走只隐藏，
+ *     校验失败会把用户送回出错的那个字段（不是丢一句 toast 就完事）。
  *
  * Monaco 整个换成桩：本用例只看组件接线，编辑器内部行为由 `hook-completions.test.ts` 守。
  */
@@ -87,7 +89,7 @@ let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 
 /** 渲染「新建」态弹窗（编辑态要多给 readScript 桩，本用例不涉及） */
-function render() {
+function render(onSaved: () => void = () => {}) {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -100,7 +102,7 @@ function render() {
         knownHooks={KNOWN_HOOKS}
         dir="/data/hooks"
         onClose={() => {}}
-        onSaved={() => {}}
+        onSaved={onSaved}
       />,
     ),
   )
@@ -112,6 +114,19 @@ function button(label: string) {
     (node) => node.textContent?.trim() === label,
   )
 }
+
+const tabs = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.hook-tab'))
+const tabOf = (label: string) => tabs().find((node) => node.textContent?.trim() === label)!
+
+/** 切到某一页（页签就是 role=tab 的按钮） */
+function openTab(label: '基本信息' | '脚本') {
+  const tab = tabOf(label)
+  expect(tab, `页签「${label}」`).toBeTruthy()
+  act(() => tab.click())
+}
+
+const panelOf = (key: 'basic' | 'script') =>
+  document.querySelector<HTMLElement>(`#hook-panel-${key}`)
 
 /** 受控 input 要用原生 setter 才能触发 React 的 onChange */
 function typeInto(input: HTMLInputElement, value: string) {
@@ -149,7 +164,65 @@ afterEach(() => {
   host.remove()
 })
 
+it('两页 Tab：默认停在「基本信息」，脚本页（含编辑器）此时还没建', () => {
+  expect(tabs()).toHaveLength(2)
+  expect(tabs()[0].textContent).toContain('基本信息')
+  expect(tabs()[1].textContent).toContain('脚本')
+  // ARIA tabs：选中的那个 aria-selected=true 且可 Tab 到，另一个只能方向键进
+  expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+  expect(tabs()[1].getAttribute('aria-selected')).toBe('false')
+  expect(tabs()[0].getAttribute('tabindex')).toBe('0')
+  expect(tabs()[1].getAttribute('tabindex')).toBe('-1')
+
+  expect(panelOf('basic')!.hidden).toBe(false)
+  // 脚本页按需创建：Monaco 建一次要几百 ms，没看脚本就不该付这份钱
+  expect(panelOf('script')).toBeNull()
+  expect(document.querySelector('.stub-code-editor')).toBeNull()
+  expect(document.querySelector('#hook-id')).not.toBeNull()
+})
+
+it('切到脚本页才创建编辑器；切回来只是隐藏，同一个实例不重建', () => {
+  openTab('脚本')
+  const editor = document.querySelector('.stub-code-editor')
+  expect(editor).not.toBeNull()
+  expect(panelOf('script')!.hidden).toBe(false)
+  expect(panelOf('basic')!.hidden).toBe(true)
+
+  openTab('基本信息')
+  // 节点还是那一个（切走没卸载）：撤销栈 / 光标 / 滚动位置才不会丢
+  expect(document.querySelector('.stub-code-editor')).toBe(editor)
+  expect(panelOf('script')!.hidden).toBe(true)
+  expect(panelOf('basic')!.hidden).toBe(false)
+})
+
+it('页签用方向键切换（ARIA tabs 惯例：Tab 键离开整组，组内用方向键）', () => {
+  act(() => {
+    tabs()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  })
+  expect(tabs()[1].getAttribute('aria-selected')).toBe('true')
+  expect(document.querySelector('.stub-code-editor')).not.toBeNull()
+
+  act(() => {
+    tabs()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+  })
+  expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+})
+
+it('校验失败把用户送回出错的那个字段（切页 + 聚焦），不是只丢一句 toast', async () => {
+  openTab('脚本')
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.modal-footer .btn-confirm')!.click()
+  })
+
+  expect(repo.upsert).not.toHaveBeenCalled()
+  // id 空着 → 校验先拦它：页签切回「基本信息」并把焦点放到 #hook-id 上
+  expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+  expect(document.activeElement).toBe(document.querySelector('#hook-id'))
+  expect(vi.mocked(showToast).mock.calls.map((c) => String(c[0])).join(' ')).toContain('插件 id')
+})
+
 it('脚本区用代码编辑器，并打开补全 + TS 类型检查', () => {
+  openTab('脚本')
   expect(document.querySelector('.stub-code-editor')).not.toBeNull()
   // 弹窗里不再有承载脚本的 textarea
   expect(document.querySelector('#hook-id')).not.toBeNull()
@@ -165,8 +238,8 @@ it('出错策略走公共 Select（没有原生 select）', () => {
   expect(select!.textContent).toContain('继续（放行本次请求）')
 })
 
-it('启用开关走公共 Toggle 组件', () => {
-  const toggle = document.querySelector('.hook-switches .virlen-toggle')
+it('启用开关在 Tab 行里（两个页签都看得见），走公共 Toggle 组件', () => {
+  const toggle = document.querySelector('.hook-tabs-row .hook-enable .virlen-toggle')
   expect(toggle).not.toBeNull()
   expect(toggle!.querySelector('input')!.getAttribute('role')).toBe('switch')
 })
@@ -202,6 +275,7 @@ it('脚本文件名只由 id 推导：没有脚本文件输入框，也不再有
 })
 
 it('插入「屏蔽关键字」模板：脚本被替换，同时把 onError 切到拦截', () => {
+  openTab('脚本')
   act(() => button('屏蔽关键字')!.click())
 
   expect(editorText()).toContain('block: true')
@@ -209,6 +283,11 @@ it('插入「屏蔽关键字」模板：脚本被替换，同时把 onError 切�
   expect(document.querySelector('.hook-editor .custom-select')!.textContent).toContain(
     '拦截本次请求并报错',
   )
+})
+
+it('脚本页状态条带上「该实现哪几个入口函数」（由上一页勾的挂载点算出）', () => {
+  openTab('脚本')
+  expect(document.querySelector('.hook-script-status')!.textContent).toContain('onRequest')
 })
 
 it('本页自带按钮样式：btn-primary / btn-secondary / icon-btn 都在 hooks-settings.scss 里', () => {
@@ -242,7 +321,8 @@ it('介绍字段：文本框、限 120 字，保存时随清单一并提交', as
   })
 })
 
-it('脚本可以全屏：段头按钮切换 fullscreen（全屏只是放大，不另开编辑器实例）', () => {
+it('脚本可以全屏：页签内的按钮切换 fullscreen（全屏只是放大，不另开编辑器实例）', () => {
+  openTab('脚本')
   const editor = () => document.querySelector('.stub-code-editor')!
   expect(editor().getAttribute('data-fullscreen')).toBe('false')
   // 普通态只有「全屏」
@@ -251,7 +331,7 @@ it('脚本可以全屏：段头按钮切换 fullscreen（全屏只是放大，�
 
   act(() => button('全屏')!.click())
   expect(editor().getAttribute('data-fullscreen')).toBe('true')
-  // 段头按钮跟着回显当前状态（与全屏工具条上的「退出全屏」是两个入口）
+  // 按钮跟着回显当前状态（与全屏工具条上的「退出全屏」是两个入口）
   expect(button('退出全屏')).toBeTruthy()
 
   act(() => button('退出全屏')!.click())
@@ -260,6 +340,7 @@ it('脚本可以全屏：段头按钮切换 fullscreen（全屏只是放大，�
 
 it('全屏工具条上的保存 = 页脚的保存：校验 → 清单 → 正文', async () => {
   typeInto(document.querySelector('#hook-id') as HTMLInputElement, 'add-org-header')
+  openTab('脚本')
 
   await act(async () => {
     document.querySelector<HTMLButtonElement>('.stub-save')!.click()
@@ -270,6 +351,7 @@ it('全屏工具条上的保存 = 页脚的保存：校验 → 清单 → 正文
 })
 
 it('全屏工具条的「退出全屏」会写回状态（Esc 走同一条回调）', () => {
+  openTab('脚本')
   act(() => button('全屏')!.click())
   expect(document.querySelector('.stub-code-editor')!.getAttribute('data-fullscreen')).toBe(
     'true',
@@ -282,26 +364,11 @@ it('全屏工具条的「退出全屏」会写回状态（Esc 走同一条回调
   )
 })
 
-it('编译不过就不保存：不调 onSaved，诊断带行列显示在编辑器下方', async () => {
+it('编译不过就不保存：不调 onSaved，诊断带行列显示在脚本页', async () => {
   const onSaved = vi.fn()
   // 重新渲染一份带 onSaved 的（beforeEach 里那份拿不到它）
   act(() => root.unmount())
-  host = document.createElement('div')
-  document.body.appendChild(host)
-  root = createRoot(host)
-  act(() =>
-    root.render(
-      <HookEditModal
-        visible
-        entry={null}
-        limits={LIMITS}
-        knownHooks={KNOWN_HOOKS}
-        dir="/data/hooks"
-        onClose={() => {}}
-        onSaved={onSaved}
-      />,
-    ),
-  )
+  render(onSaved)
 
   repo.writeScript.mockResolvedValueOnce({
     ok: false,
@@ -317,7 +384,9 @@ it('编译不过就不保存：不调 onSaved，诊断带行列显示在编辑�
   })
 
   expect(onSaved).not.toHaveBeenCalled()
-  // 行列必须原样展示：用户靠它去编辑器里跳
+  // 诊断挂在脚本页：保存被拒时自动切过去，否则用户只看到一句 toast、不知道错在哪一行
+  expect(tabs()[1].getAttribute('aria-selected')).toBe('true')
+  expect(tabs()[1].className).toContain('has-error')
   const diags = document.querySelector('.hook-script-diags')
   expect(diags?.textContent).toContain('第 2 行第 18 列')
   expect(diags?.textContent).toContain('Unexpected token')
@@ -328,6 +397,7 @@ it('编译不过就不保存：不调 onSaved，诊断带行列显示在编辑�
 })
 
 it('状态条显示类型错误数（TS 语言服务算的，与能不能保存无关）', () => {
+  openTab('脚本')
   expect(document.querySelector('.hook-script-status')?.textContent).toContain('没有问题')
 
   act(() => document.querySelector<HTMLButtonElement>('.stub-markers')!.click())

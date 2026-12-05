@@ -16,7 +16,17 @@ export interface HookValidationError {
   /** i18n 键（中文即 key），可含 `$__name__` 占位符 */
   key: string
   params?: Record<string, string | number>
+  /**
+   * 出错字段 —— 编辑器按它把用户送到出错的那一页 / 那个输入框。
+   *
+   * 三条规则当前都落在「基本信息」里，但这不该由 UI 猜（过去靠错误文案反推字段，
+   * 一改文案就静默失配）：字段是规则的一部分，跟 key 一起给出。
+   */
+  field: HookValidationField
 }
+
+/** 出错字段（与编辑器「基本信息」里的控件一一对应） */
+export type HookValidationField = 'id' | 'hooks' | 'timeout'
 
 /** 返回错误（`null` = 合规） */
 export function validateHookManifest(
@@ -27,11 +37,12 @@ export function validateHookManifest(
   if (!HOOK_ID_PATTERN.test(manifest.id)) {
     return {
       key: '插件 id 只能包含字母、数字、- 和 _，长度 1–64（它同时是脚本文件名）',
+      field: 'id',
     }
   }
   // 没有挂载点的插件永远不会被调用 —— 与后端同一条：保存那一刻就拦住，而不是让它静静地躺在列表里
   if (manifest.hooks.length === 0) {
-    return { key: '至少选择一个挂载点' }
+    return { key: '至少选择一个挂载点', field: 'hooks' }
   }
   const available = knownHooks.map((point) => point.hook)
   const unknown = manifest.hooks.find(
@@ -41,6 +52,7 @@ export function validateHookManifest(
     return {
       key: '挂载点不存在，可用：$__hooks__',
       params: { hooks: available.join(' / ') },
+      field: 'hooks',
     }
   }
   if (
@@ -51,6 +63,7 @@ export function validateHookManifest(
     return {
       key: '超时必须落在 $__min__–$__max__ ms',
       params: { min: limits.minTimeoutMs, max: limits.maxTimeoutMs },
+      field: 'timeout',
     }
   }
   return null

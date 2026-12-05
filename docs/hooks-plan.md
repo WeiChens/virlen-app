@@ -77,7 +77,7 @@ virlen-core/src/hooks/
 └── host.rs       HookHost trait + 全局 attach（未 attach = Noop）
 
 src-tauri/src/commands/hooks.rs   GUI 命令层（list / upsert / remove / setEnabled / read·writeScript / checkScript）
-src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表（按启停分组的卡片：名称 + 介绍，开关在右）+ 编辑器（左侧清单 / 右侧脚本的两栏）
+src/ui/pages/Settings/hooks-settings.tsx + hook-edit-modal.tsx   设置页：列表（按启停分组的卡片：名称 + 介绍，开关在右）+ 编辑器（「基本信息 / 脚本」两页 Tab，启用开关在 Tab 行）
 src/ui/pages/Settings/hook-completions.ts   脚本 API 的补全表（模块加载即注册，见 §4.6；TS 检查就绪时主动让位）
 src/domain/hooks/script-types.ts            注入给 Monaco TS 语言服务的 Hook API `.d.ts`（以字符串存，见 §4.7）
 src/monaco/completions.ts                   补全注册层（唯一引 suggest contrib 的地方）
@@ -373,7 +373,7 @@ async function onRequest(req: HookRequestInput): Promise<HookRequestPatch | null
 
 **全屏编辑**
 
-脚本段头右侧有「全屏」按钮（不放编辑器右上角：那里是 Ctrl+F 查找框的地盘），全屏后：
+脚本页动作条右侧有「全屏」按钮（与模板 chips 同一行；不放编辑器右上角：那里是 Ctrl+F 查找框的地盘），全屏后：
 
 - 容器 `position: fixed` 铺满 —— **同一个 Monaco 实例、只换定位**，撤销栈 / 光标 / 滚动位置都留着；
   另开一个实例共享 `value` 会把这三样全丢掉（受控 `value` 回写是一次整篇替换，光标会跳到文末）。
@@ -562,6 +562,7 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 | P4·布局2 | 卡片只留「名称 + 介绍」（挂载点 / 出错策略 / 超时下移编辑器），开关移到右侧；清单新增 `description`（Rust + TS + 编辑器输入框） | ✅ 2026-12 |
 | P4·补全 | 补全层重构：`priority` 分组排序、多级成员路径（`res.response.usage.`）、注释 / 字符串里不弹；表补齐 `response.text` / `provider.*` / `usage.*` / QuickJS 内建 | ✅ 2026-12 |
 | P4·全屏 | 脚本编辑器全屏：段头按钮 + 全屏工具条（保存 / 退出全屏），Esc 先退全屏而不是关弹窗 | ✅ 2026-12 |
+| P4·Tab | 编辑器改两页 **Tab**（基本信息 / 脚本）：启用开关提到 Tab 行（两页都看得见）；脚本页首次进入才建编辑器、切走只隐藏（撤销栈 / 光标不丢）；校验失败切回出错字段并聚焦，编译失败切到脚本页 | ✅ 2026-12 |
 | P4·TS | 脚本改 **TypeScript**：oxc 编译（`ts.rs`）+ Monaco 真类型检查（`tsService.ts` + 注入的 `.d.ts`）+ 保存前编译；旧 `.js` 只读兼容 | ✅ 2026-12 |
 | P4·原生 | 原生接口（`native.rs`）：console / hash / base64 / uuid / now / readText / fetch；支持 `async` 入口与日志回显 | ✅ 2026-12 |
 | P5 | 脚本 bytecode 缓存（`Module::write` + mtime 失效）、CLI 管理子命令 | ⬜ |
