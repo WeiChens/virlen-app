@@ -1,0 +1,26 @@
+ 会话                     |▌ virlen  重构 tui                           virlen-cli | deepseek-chat  
+                          |                                                                         
+ （还没有会话）           |▌                                                                        
+                          |▌  把 render 拆成几块，别让 rows.rs 继续长                               
+                          |▌                                                                        
+                          |                                                                         
+                          |   拆成 tool_block / message_block / plain_block 三块，编排层只分派。    
+                          |   ✓ read_file  src/tui/view/rows.rs                                     
+                          |     ⎿ 1..160 · ok · 18 字符 … (Ctrl+O 展开)                             
+                          |   ✓ 完成 · 用时 4.2s                                                    
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          |                                                                         
+                          | ▌                                                                       
+                          | ▌  问点什么...  例如「帮我改一下 tui 的配色」                           
+                          | ▌                                                                       
+                          | ▌  virlen | deepseek-chat                                               
+                          | ▌                                                                       
+ + 新建会话               | 就绪                        / 命令 | PgUp/PgDn/滚轮 翻页 | Ctrl+C 退出  

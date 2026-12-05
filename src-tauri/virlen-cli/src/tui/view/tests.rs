@@ -1463,6 +1463,7 @@ fn scrolling_a_long_transcript_is_cheap() {
     }
     // 先建一次缓存（之后再滚就不该重排了）
     let _ = st.transcript_rows(100);
+    let built = st.rows_builds();
     let start = std::time::Instant::now();
     for _ in 0..1000 {
         st.apply_key(Key::WheelUp(50, 20));
@@ -1471,6 +1472,197 @@ fn scrolling_a_long_transcript_is_cheap() {
         let _ = cache.total();
         let _ = cache.slice(0, 40);
     }
+    let us = start.elapsed().as_micros();
+    // 滚轮帧只换切片：重排次数必须一动不动（与 `scrolling_and_redrawing_never_rebuilds_the_transcript` 同一口径）
+    assert_eq!(
+        st.rows_builds(),
+        built,
+        "1000 次滚轮里发生了重排（{}ms）——缓存又被打穿了",
+        us / 1000
+    );
+    eprintln!(
+        "[perf] 3000 行 × 2000 次滚轮帧: {}ms（每帧 ≈ {:.1}µs），rows_builds 增量 0",
+        us / 1000,
+        us as f64 / 2000.0
+    );
+    assert!(us < 500_000, "1000 次滚动切片花了 {}ms（是不是又每帧重排整段了？）", us / 1000);
+}
+
+/// 一帧 3000 行 transcript 的构建 + 折行不许超过 300ms（debug；release 会快一个量级）
+///
+/// 这是 T7 的 perf gate：只抓「退化一个数量级」（比如把 `RowsCache` 拆了、或每帧重建整段）。
+#[test]
+#[ignore = "性能骨架：本地 / release 手跑（cargo test -p virlen-cli --lib -- --ignored）"]
+fn one_frame_of_3000_lines_is_under_300ms() {
+    let mut st = state_with_content();
+    for i in 0..3000 {
+        st.apply(UiEvent::Notice(format!("第 {i} 行")));
+    }
+    let start = std::time::Instant::now();
+    let rows = st.transcript_rows(100);
+    let n = rows.total();
+    let _ = rows.slice(0, 24);
     let ms = start.elapsed().as_millis();
-    assert!(ms < 500, "1000 次滚动切片花了 {ms}ms（是不是又每帧重排整段了？）");
+    assert!(n > 0, "3000 行应该真的进了 transcript");
+    eprintln!("[perf] 3000 行首帧（构建 + 24 行切片）: {ms}ms，共 {n} 行");
+    assert!(ms < 300, "一帧 3000 行花了 {ms}ms（上限 300ms）");
+}
+
+// ==================== golden 帧（T7 第 2 步） ====================
+//
+// 四个关键画面整帧逐行快照，防「改排版把别处画歪」。只锁**结构行**：样式（背景色 / 加粗）不进快照，
+// 那部分交给 `testkit::assert_fits` 与 conhost 三条硬约定。
+//
+// 改排版后重写快照：`VIRLEN_CLI_TUI_GOLDEN=update cargo test -p virlen-cli --lib golden`。
+// 帧稳的前提：① `st.frame` 固定 0（spinner 取第 0 帧）；② 用时 / 路径 / workspace 都用字面值；
+// ③ 不锁「上滑回补」场景（`pinned` 的行数随会话历史变化，见 contract-v5）。
+
+/// 快照目录（与本文件同名的子目录，里面只有 `.txt`）
+fn golden_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("tui")
+        .join("view")
+        .join("golden")
+}
+
+/// 一条带**固定**会话信息的初始状态（header / footer 靠它才有内容；workspace 不能取真 cwd）
+fn golden_state() -> UiState {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionChanged {
+        session_id: "0123456789abcdef".into(),
+        title: "重构 tui".into(),
+        model: "deepseek-chat".into(),
+        workspace: "src/virlen-cli".into(),
+        messages: 4,
+    });
+    st
+}
+
+/// 一次已完成的回合：用户块 + 助手正文 + 一对工具行 + 完成提示
+fn golden_chat() -> UiState {
+    let mut st = golden_state();
+    // 用户行没有对应的 `UiEvent`（进程内由 `start_turn` / `echo_command` 直接 push），
+    // 这里用同一个构造，帧里就是用户真正看到的那个块
+    st.push(OutLine::new(
+        LineKind::User,
+        "把 render 拆成几块，别让 rows.rs 继续长".to_string(),
+    ));
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "拆成 `tool_block` / `message_block` / `plain_block` 三块，编排层只分派。".into(),
+    });
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "read_file".into(),
+        detail: "src/tui/view/rows.rs".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 18,
+        preview: "1..160".into(),
+        body: "mod rows;\nmod tool_block;".into(),
+        ui: None,
+    });
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 4200,
+    });
+    st
+}
+
+/// 四个场景：`(文件名, 状态)` —— 尺寸统一 100×26，行数一变就会当场报
+fn golden_scenes() -> Vec<(&'static str, UiState)> {
+    // ① 无会话首页：字标 + 输入块 + 提示行 + 右下角版本号
+    let home = golden_state();
+
+    // ② 常规对话 + 工具行
+    let chat = golden_chat();
+
+    // ③ 授权浮层：fail-closed 的二选一面板（默认高亮「拒绝」）
+    let permission = {
+        let mut st = golden_chat();
+        st.apply(UiEvent::Interaction {
+            request_id: "r1".into(),
+            kind: "confirm_command_native".into(),
+            data: json!({ "title": "删除构建产物", "desc": "rm -rf target", "risk": "dangerous" }),
+        });
+        st
+    };
+
+    // ④ 模型面板：跨 Provider 分组，当前组展开、其余折叠
+    let models = {
+        let mut st = golden_chat();
+        st.apply(UiEvent::ModelChoices {
+            groups: vec![
+                ModelGroup {
+                    provider_id: "p1".into(),
+                    label: "本地".into(),
+                    models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
+                    current: true,
+                },
+                ModelGroup {
+                    provider_id: "p2".into(),
+                    label: "远端".into(),
+                    models: vec!["gpt-4o".into()],
+                    current: false,
+                },
+            ],
+            current: "deepseek-chat".into(),
+        });
+        st
+    };
+
+    vec![
+        ("home", home),
+        ("chat", chat),
+        ("permission", permission),
+        ("models", models),
+    ]
+}
+
+/// 四帧逐行相等；`VIRLEN_CLI_TUI_GOLDEN=update` 时改为重写快照（评审能看到文件 diff）
+#[test]
+fn golden_frames_match_snapshots() {
+    let update = std::env::var("VIRLEN_CLI_TUI_GOLDEN").is_ok_and(|v| v.trim() == "update");
+    let dir = golden_dir();
+    std::fs::create_dir_all(&dir).expect("建不了 golden 目录");
+    let mut bad = Vec::new();
+    for (name, mut st) in golden_scenes() {
+        let mut got = draw::frame_text(&mut st, 100, 26).join("\n");
+        got.push('\n');
+        let path = dir.join(format!("{name}.txt"));
+        if update {
+            std::fs::write(&path, &got).expect("写不了 golden 快照");
+            continue;
+        }
+        let want = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!("读不到快照 {}（{e}）；首次生成用 VIRLEN_CLI_TUI_GOLDEN=update", path.display())
+        });
+        // 快照是 LF 写的，但别的机器 `core.autocrlf=true` 会 checkout 成 CRLF —— 只在比对时归一
+        let want = want.replace("\r\n", "\n");
+        if got != want {
+            bad.push(golden_diff(name, &want, &got));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "golden 帧不一致（确认是想要的变化后跑 VIRLEN_CLI_TUI_GOLDEN=update 重写）:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// 只报「第一处不同的行」：整帧倒出来反而看不见差在哪儿
+fn golden_diff(name: &str, want: &str, got: &str) -> String {
+    for (i, (a, b)) in want.lines().zip(got.lines()).enumerate() {
+        if a != b {
+            return format!("[{name}] 第 {} 行不同\n  快照: {a:?}\n  实际: {b:?}", i + 1);
+        }
+    }
+    format!(
+        "[{name}] 行数不同（快照 {} / 实际 {}）—— 尺寸变了？",
+        want.lines().count(),
+        got.lines().count()
+    )
 }

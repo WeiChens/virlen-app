@@ -5,7 +5,7 @@
 
 use crate::diff::{unified_lines, DiffBlock, DiffLineKind, DIFF_MAX_LINES};
 use crate::tui::theme::Theme;
-use crate::tui::view::rows::INDENT_BODY;
+use crate::tui::view::INDENT_BODY;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 

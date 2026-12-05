@@ -40,7 +40,11 @@ pub(crate) mod draw;
 pub(crate) mod help;
 pub(crate) mod home;
 pub(crate) mod markdown;
+/// 消息块（用户 / 助手正文 / 思考区）：一条 `OutLine` 长成多行的块
+pub(crate) mod message_block;
 pub(crate) mod panel;
+/// 单行块（提示 / 错误 / 顶部历史提示）
+pub(crate) mod plain_block;
 pub(crate) mod prompt;
 pub(crate) mod rows;
 pub(crate) mod sidebar;
@@ -48,6 +52,8 @@ pub(crate) mod sidebar;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub(crate) mod text;
+/// 工具块（摘要 / 结果 / 展开正文与 diff / 实时输出尾部）
+pub(crate) mod tool_block;
 
 use crate::tui::state::{ClickTarget, UiState};
 use crate::tui::theme::theme;
@@ -60,6 +66,13 @@ use ratatui::Frame;
 
 /// 画面右侧永远不画的列数（见文件头约定 #1）
 pub(crate) const RIGHT_MARGIN: u16 = 2;
+/// 正文 / 工具行的缩进（列）
+///
+/// 放在这里而不是 `rows.rs`：`diff` / `tool_block` / `message_block` / `plain_block` 都要用它，
+/// 谁也不应该反过来依赖编排层。
+pub(crate) const INDENT: usize = 3;
+/// 展开后的正文 / diff 的缩进：与工具结果行 `⎿` 后面的文字对齐（`INDENT + 2`）
+pub(crate) const INDENT_BODY: usize = INDENT + 2;
 /// 太小就只画一行提示（用户拖窗口时会真的发生，不能 panic）
 const MIN_WIDTH: u16 = 8;
 const MIN_HEIGHT: u16 = 4;

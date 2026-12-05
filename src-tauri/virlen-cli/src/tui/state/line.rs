@@ -34,6 +34,14 @@ pub(crate) enum LineKind {
 }
 
 impl LineKind {
+    /// 是不是工具类的行（四种：运行中 / 成功 / 失败 / 结果）—— 编排层靠它一次分派给 `tool_block`
+    pub(crate) fn is_tool(self) -> bool {
+        matches!(
+            self,
+            Self::Tool | Self::ToolOk | Self::ToolFail | Self::ToolOutput
+        )
+    }
+
     /// 工具行的状态图标（两个显示列；不是工具行时返回 `None`）
     ///
     /// 宽度固定 2 列 —— 渲染层把它当「图标列」用，正文从同一列起，工具行才不会参差。
