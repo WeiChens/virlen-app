@@ -404,11 +404,8 @@ impl Provider for NativeAnthropicProvider {
         )
         .await?;
         let response_start_ms = out.response_start_ms;
-        let text = out
-            .resp
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read the response: {}", e))?;
+        // 读体也要可取消：非流式请求的正文要等模型生成完才到齐（压缩的 AI 摘要就是这条路）
+        let text = super::retry::read_body_cancellable(out.resp, cancel).await?;
         // 非流式只能拿到「收完整个响应」的时刻，首字节无法与读取耗时分开 → 不采集
         self.store_metrics(RequestMetrics {
             request_bytes,

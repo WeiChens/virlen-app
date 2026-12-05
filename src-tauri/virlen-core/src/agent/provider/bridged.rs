@@ -83,7 +83,7 @@ impl Provider for BridgedProvider {
     async fn chat(
         &self,
         request: &ChatRequest,
-        _cancel: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> Result<Message, String> {
         let request_value = self.request_value(request);
         let mut rx = self
@@ -99,7 +99,19 @@ impl Provider for BridgedProvider {
             )
             .await?;
 
-        while let Some(msg) = rx.recv().await {
+        loop {
+            // 取消要能打断等待：桥接协议的「正文」在 JS 侧生成，非流式调用（压缩的 AI 摘要）
+            // 以前只是干等 `Done`—— 用户看到的就是「点了取消没反应」。（丢弃接收端是安全的：
+            // 迟到的事件 / `Done` 只是发送失败，槽位由 `handle_provider_stream_done` 摘。）
+            let msg = tokio::select! {
+                _ = cancel.cancelled() => {
+                    return Err(super::retry::MSG_CANCELLED.to_string())
+                }
+                msg = rx.recv() => msg,
+            };
+            let Some(msg) = msg else {
+                return Err("Provider stream closed early".into());
+            };
             if let ProviderBridgeMsg::Done { result, error } = msg {
                 if let Some(err) = error {
                     return Err(err);
@@ -110,7 +122,6 @@ impl Provider for BridgedProvider {
                 return Err("Provider returned no result".into());
             }
         }
-        Err("Provider stream closed early".into())
     }
 
     async fn chat_stream(

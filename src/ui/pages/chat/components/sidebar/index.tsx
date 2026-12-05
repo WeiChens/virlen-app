@@ -63,6 +63,11 @@ import {
   type SessionGroup as AnySessionGroup,
 } from './session-grouping'
 import { statusFlagKind, type StatusFlagKind } from './session-status'
+import {
+  GroupNewReplyDot,
+  SessionNewReplyDot,
+  SessionPausedMark,
+} from './session-runtime-marks'
 import type { PanelTabSummary } from '../side-panel/sessions'
 
 interface Props {
@@ -678,10 +683,8 @@ function ChatSidebar({
         onClick={() => handleSelect(session.id)}
         // 右键即菜单：openAt 会 preventDefault + stopPropagation，顺带拦掉默认菜单
         onContextMenu={(e) => sessionMenu.openAt(e, session)}>
-        {/* 非当前会话有新回复 → 左侧红点提示 */}
-        {rt.hasNewReply && !isCurrent && (
-          <span className="new-reply-dot" title={t('有新的回复')} />
-        )}
+        {/* 非当前会话有新回复 → 左侧红点提示（observer 自带订阅，见 session-runtime-marks） */}
+        <SessionNewReplyDot sessionId={session.id} />
         <div className="session-info">
           {editingId === session.id ? (
             <input
@@ -703,11 +706,7 @@ function ChatSidebar({
                   <PinSvg />
                 </span>
               )}
-              {rt.paused && (
-                <span className="shelved-indicator" title={t('有待处理的提问')}>
-                  <svg className="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" width="200" height="200"><path d="M885.333333 85.333333H138.666667a53.393333 53.393333 0 0 0-53.333334 53.333334v746.666666a53.393333 53.393333 0 0 0 53.333334 53.333334h746.666666a53.393333 53.393333 0 0 0 53.333334-53.333334V138.666667a53.393333 53.393333 0 0 0-53.333334-53.333334z m-458.666666 618.666667a21.333333 21.333333 0 0 1-42.666667 0V320a21.333333 21.333333 0 0 1 42.666667 0z m213.333333 0a21.333333 21.333333 0 0 1-42.666667 0V320a21.333333 21.333333 0 0 1 42.666667 0z" fill="var(--accent-color)"></path></svg>
-                </span>
-              )}
+              <SessionPausedMark sessionId={session.id} />
               <SessionStatusFlag sessionId={session.id} />
               <span className="session-title">{session.title}</span>
               {session.archived && (
@@ -1098,12 +1097,6 @@ function SessionGroupView({
     [group.sessions],
   )
 
-  // 组内有未查看的新回复（折叠时分组头显示红点）
-  const hasNewReplySession = useMemo(
-    () => group.sessions.some((s) => getSessionRuntime(s.id).hasNewReply),
-    [group.sessions],
-  )
-
   /** 折叠时组内还有几个右侧标签页（展开时每个会话行自己的徽标会说明） */
   const panelTabCount = useMemo(
     () =>
@@ -1228,10 +1221,8 @@ function SessionGroupView({
         </span>
         {/* 折叠时组内有会话在忙 / 有交互要你回答：同槽只亮一枚（等你回答优先） */}
         {isCollapsed && <GroupStatusFlag sessions={group.sessions} />}
-        {/* 折叠分组内有未查看的新回复 → 分组头部红点 */}
-        {isCollapsed && hasNewReplySession && (
-          <span className="new-reply-dot" title={t('有新的回复')} />
-        )}
+        {/* 折叠分组内有未查看的新回复 → 分组头部红点（observer，同上） */}
+        {isCollapsed && <GroupNewReplyDot sessionIds={group.sessions.map((s) => s.id)} />}
         {/* 已置顶 → 只挂一枚图钉，不改图标 / 文字颜色 */}
         {isPinned && (
           <span className="group-pin-indicator" title={t('已置顶分组')}>

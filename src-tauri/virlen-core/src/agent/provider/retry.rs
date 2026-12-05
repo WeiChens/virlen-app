@@ -9,7 +9,8 @@
 //!   重试；400 这类参数错也重试（用户明确要求「先不抛异常，先重试」），代价是最多
 //!   `retry_count × RETRY_DELAY_MS` 的额外等待。
 //! - 余额不足（401 / 429 且报文含 `balance` 或「余额」）**不重试**：再试三次只是三次同样的失败。
-//! - 用户取消（`CancellationToken`）立刻退出，绝不在重试等待里继续睡。
+//! - 用户取消（`CancellationToken`）立刻退出，绝不在重试等待里继续睡，也绝不卡在「等正文」上
+//!   （非流式读体走 [`read_body_cancellable`] —— `send_with_retry` 只盖到响应头，见 §11.115）。
 //! - 次数来自设置 `modelRequestRetryCount`（默认 [`DEFAULT_RETRY_COUNT`]），间隔固定
 //!   [`RETRY_DELAY_MS`]（4 秒）。
 //!
@@ -54,6 +55,43 @@ pub const SETTINGS_KEY_RETRY_COUNT: &str = "modelRequestRetryCount";
 /// 它由 Rust 生成、经字符串跨 IPC，前端无从翻译（同 `MSG_SESSION_BUSY` 的既有做法）。
 pub const MSG_INSUFFICIENT_BALANCE: &str =
     "可能当前供应商账号余额不足，请到供应商后台检查余额或更换供应商";
+
+/// 用户取消时返回的错误文案（重试驱动器与非流式读体共用一份）。
+pub const MSG_CANCELLED: &str = "cancelled";
+
+// ==================== 取消 ====================
+
+/// 「等一个异步结果，但令牌一置位就立即放弃」—— **所有可取消等待的唯一入口**。
+///
+/// 为什么单独抽出来：`select!` 写漏一处就是「点了取消没反应」，而这处的漏很难在测试里发现
+/// （详见 [`read_body_cancellable`]）。
+pub async fn cancellable<T, F>(cancel: &CancellationToken, fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    tokio::select! {
+        _ = cancel.cancelled() => Err(MSG_CANCELLED.to_string()),
+        r = fut => r,
+    }
+}
+
+/// 读非流式响应体 —— **可取消**。
+///
+/// ⚠️ `reqwest::Response::text()` 只是「等到响应头」之后的**第二步**：非流式请求（压缩的
+/// AI 摘要就是它，`stream: false`）在响应头回来之后，正文要等模型**生成完**才一次性到齐。
+/// 只把令牌交给 `send_with_retry` 而不包这一步，用户看到的就是「刚点下去能取消、等几秒再点
+/// 就取消不了」—— 那段等待里没任何东西在轮询令牌（2026-12 用户报）。取消即丢弃连接。
+pub async fn read_body_cancellable(
+    resp: reqwest::Response,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    cancellable(cancel, async move {
+        resp.text()
+            .await
+            .map_err(|e| format!("Failed to read the response: {}", e))
+    })
+    .await
+}
 
 // ==================== 分类 ====================
 
@@ -167,7 +205,7 @@ where
     let mut tried: u32 = 0;
     loop {
         let outcome = tokio::select! {
-            _ = cancel.cancelled() => return Err("cancelled".into()),
+            _ = cancel.cancelled() => return Err(MSG_CANCELLED.into()),
             r = attempt() => r,
         };
         match outcome {
@@ -190,7 +228,7 @@ where
                 });
                 // 等待也要能被取消：用户点「停止」后不该再睡满 4 秒才响应
                 tokio::select! {
-                    _ = cancel.cancelled() => return Err("cancelled".into()),
+                    _ = cancel.cancelled() => return Err(MSG_CANCELLED.into()),
                     _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                 }
             }
@@ -462,5 +500,40 @@ mod tests {
         .await;
         assert_eq!(out.unwrap_err(), "cancelled");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// 非流式读体期间取消要立刻返回：压缩的 AI 摘要（`stream: false`）在响应头回来之后
+    /// 正文还要等模型生成完，这一段以前没人轮询令牌 —— 用户报的「等几秒再点取消就不生效」。
+    #[tokio::test]
+    async fn cancellable_aborts_while_reading_body() {
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            token.cancel();
+        });
+        let started = std::time::Instant::now();
+        // 模拟「响应头已到、正文还在生成」：一个远大于用例超时的读取
+        let out: Result<String, String> = cancellable(&cancel, async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Ok("摘要正文".to_string())
+        })
+        .await;
+        assert_eq!(out.unwrap_err(), MSG_CANCELLED);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "取消后必须立即返回，不能等读取自己结束"
+        );
+    }
+
+    /// 没取消时原样透传结果与错误（包一层不能改变语义）
+    #[tokio::test]
+    async fn cancellable_passes_through() {
+        let cancel = CancellationToken::new();
+        let ok: Result<u32, String> = cancellable(&cancel, async { Ok(7) }).await;
+        assert_eq!(ok.unwrap(), 7);
+        let err: Result<u32, String> =
+            cancellable(&cancel, async { Err("boom".to_string()) }).await;
+        assert_eq!(err.unwrap_err(), "boom");
     }
 }
