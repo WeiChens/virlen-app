@@ -105,6 +105,9 @@ fn ctrl_c_cancels_when_running_and_quits_when_idle() {
     st.apply_key(Key::Enter);
     assert_eq!(st.apply_key(Key::CtrlC), Some(Action::Cancel));
     assert!(!st.should_quit, "运行中第一次 Ctrl+C 只取消，不退出");
+    // Esc 从 W1 起是**两次确认**（产品 PC）：第一次只上膛并提示，第二次才真的取消
+    assert_eq!(st.apply_key(Key::Esc), None);
+    assert!(st.interrupt_armed());
     assert_eq!(st.apply_key(Key::Esc), Some(Action::Cancel));
 }
 
@@ -250,6 +253,8 @@ fn next_message_text_starts_a_new_block_after_the_tool_line() {
         ok: true,
         chars: 2,
         preview: "答案".into(),
+        body: "答案".into(),
+        ui: None,
     });
     st.apply(UiEvent::TextDelta {
         message_id: "m2".into(),
@@ -299,6 +304,8 @@ fn tool_start_dedupes_two_frames_and_keeps_output_tail() {
         ok: true,
         chars: 12,
         preview: "ok".into(),
+        body: "ok\n".into(),
+        ui: None,
     });
     assert!(st.tool_tail().is_empty());
     // 工具行**原地**翻成「成功」（不是再插一行）
@@ -705,6 +712,146 @@ fn queue_keeps_order_and_is_blocked_while_compressing() {
     assert_eq!(st.apply_key(Key::Enter), None);
     assert_eq!(st.queued_len(), 0, "压缩中不入队");
     assert_eq!(st.input(), "等一下", "输入内容保留");
+}
+
+// ==================== 排队项面板（产品 PG） ====================
+
+/// `/queue`：列出排队的那几句；回车 = 取消那一条并把文本**放回输入框**
+#[test]
+fn queue_panel_cancels_an_item_and_puts_it_back_into_the_input() {
+    let mut st = UiState::new();
+    keys(&mut st, "first");
+    st.apply_key(Key::Enter);
+    for m in ["second", "third"] {
+        keys(&mut st, m);
+        assert_eq!(st.apply_key(Key::Enter), None);
+    }
+    assert_eq!(st.queued_len(), 2);
+
+    keys(&mut st, "/queue");
+    assert_eq!(st.apply_key(Key::Enter), None, "开面板不产生动作");
+    let p = st.picker().expect("应打开排队面板");
+    assert_eq!(p.purpose, PickerPurpose::Queued);
+    assert_eq!(p.list.items().len(), 2, "两句都列出来");
+    assert!(p.list.items()[0].label.starts_with("1. second"), "带序号与前缀");
+
+    // 取消第一条：文本回到输入框，队列剩 1 条
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(st.picker().is_none(), "确认后面板关闭");
+    assert_eq!(st.input(), "second", "文本回填输入框，用户不用重打");
+    assert_eq!(st.queued_len(), 1);
+    // 剩下的那条仍然是原来的顺序（出队时先发它）
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 1,
+    });
+    assert_eq!(st.take_next_queued(), Some(Action::Submit("third".into())));
+}
+
+/// 空队列不弹空白面板（只能按 Esc 的界面等于没反应）
+#[test]
+fn queue_command_with_an_empty_queue_explains_itself() {
+    let mut st = UiState::new();
+    keys(&mut st, "/queue");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(st.picker().is_none());
+    assert!(
+        st.transcript().iter().any(|l| l.text.contains("没有排队中的输入")),
+        "{:?}",
+        st.transcript()
+    );
+}
+
+// ==================== 消息级操作（产品 PH） ====================
+
+/// `Ctrl+E` / `/edit`：取回上一条**提问**，旧消息标记成「已编辑」且**不删**
+#[test]
+fn edit_last_prompt_fills_the_input_and_marks_the_old_line() {
+    let mut st = UiState::new();
+    keys(&mut st, "第一句");
+    st.apply_key(Key::Enter);
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 1,
+    });
+
+    st.apply_key(Key::EditLast);
+    assert_eq!(st.input(), "第一句", "正文回填输入框");
+    assert_eq!(st.cursor(), "第一句".chars().count(), "光标在末尾");
+    // 旧消息仍在，只是标成「已编辑」
+    let user: Vec<_> = st
+        .transcript()
+        .iter()
+        .filter(|l| matches!(l.kind, LineKind::User | LineKind::UserEdited))
+        .collect();
+    assert_eq!(user.len(), 1, "旧消息不删");
+    assert_eq!(user[0].kind, LineKind::UserEdited);
+    assert_eq!(user[0].text, "第一句");
+    // 改完再发 = 新的一条（不回滚历史）
+    st.apply_key(Key::Char('改'));
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Submit("第一句改".into()))
+    );
+}
+
+/// 输入框有草稿时 `Ctrl+E` 不默默盖掉它
+#[test]
+fn edit_last_refuses_to_overwrite_a_draft() {
+    let mut st = UiState::new();
+    keys(&mut st, "旧的");
+    st.apply_key(Key::Enter);
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 1,
+    });
+    keys(&mut st, "正在写");
+    st.apply_key(Key::EditLast);
+    assert_eq!(st.input(), "正在写", "草稿必须留着");
+    assert!(
+        st.transcript().iter().any(|l| l.text.contains("输入框里还有内容")),
+        "{:?}",
+        st.transcript()
+    );
+}
+
+/// `/retry`：把上一条提问原样再发一次（走与手敲回车同一条 `start_turn`）
+#[test]
+fn retry_resends_the_last_prompt_and_respects_the_busy_gate() {
+    let mut st = UiState::new();
+    // 没有提问时：只提示
+    keys(&mut st, "/retry");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(!st.running());
+
+    keys(&mut st, "重跑这句");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Submit("重跑这句".into()))
+    );
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 1,
+    });
+    keys(&mut st, "/retry");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Submit("重跑这句".into())),
+        "重发走同一条 `start_turn`（回显 / running 一并就位）"
+    );
+    assert!(st.running());
+    // 忙时再按：拒绝（不偷偷插一句）
+    keys(&mut st, "/retry");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(
+        st.transcript().iter().any(|l| l.text.contains("忙时不能重发")),
+        "{:?}",
+        st.transcript()
+    );
 }
 
 // ==================== 上下文占用与压缩 ====================
@@ -1204,6 +1351,8 @@ fn trimming_the_transcript_keeps_indices_consistent() {
         ok: true,
         chars: 1,
         preview: "ok".into(),
+        body: String::new(),
+        ui: None,
     });
     let kinds: Vec<LineKind> = st.transcript().iter().map(|l| l.kind).collect();
     assert!(kinds.contains(&LineKind::ToolOk), "工具行应被翻成成功");
@@ -1262,8 +1411,9 @@ fn typing_a_slash_opens_completion_and_tab_accepts() {
         crate::tui::commands::COMPLETIONS.len()
     );
     keys(&mut st, "he");
-    assert_eq!(cmd_names(&st), vec!["help"]);
+    assert_eq!(cmd_names(&st), vec!["help", "theme"], "`theme` 里含 `he`（子串档）");
 
+    // ↑↓ 把高亮移到 `help` 再采纳（子串档排在后面，`help` 仍是第一项）
     st.apply_key(Key::Tab);
     assert_eq!(st.input(), "/help ", "Tab 应补成完整命令（并留一个空格）");
     assert_eq!(st.cursor(), 6);
@@ -1277,8 +1427,8 @@ fn completion_selection_moves_and_accepts() {
     keys(&mut st, "/");
     st.apply_key(Key::Down);
     assert_eq!(st.completion_index(cmd_names(&st).len()), 1);
-    // 已经在最后一项时再按 ↓ 不越界
-    for _ in 0..10 {
+    // 已经在最后一项时再按 ↓ 不越界（按候选数循环，加命令/文件候选时用例不用改）
+    for _ in 0..cmd_names(&st).len() {
         st.apply_key(Key::Down);
     }
     let last = cmd_names(&st).len() - 1;
@@ -1468,6 +1618,8 @@ fn opening_another_session_replaces_the_transcript() {
         ok: true,
         chars: 1,
         preview: "ok".into(),
+        body: String::new(),
+        ui: None,
     });
     assert_eq!(st.transcript().last().unwrap().kind, LineKind::ToolOutput);
     // 正文块也重新认：`m1` 不再指向旧 transcript 的下标
@@ -2165,3 +2317,681 @@ fn the_sidebar_does_not_hijack_clicks_while_a_panel_is_open() {
     assert_eq!(st.apply_key(Key::Click(2, 3)), None);
     assert_eq!(st.apply_key(Key::Click(2, 20)), None);
 }
+
+// ==================== W0：思考双事件（与正文各记各的账） ====================
+
+/// 思考增量与正文增量**互不干扰**：各按 `messageId` 记账，正文一个字符都不能被思考污染
+#[test]
+fn reasoning_is_kept_apart_from_the_assistant_body() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "先想一下".into(),
+    });
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "答案".into(),
+    });
+    assert_eq!(st.thinking_len("m1"), 4);
+    let body: String = st
+        .transcript()
+        .iter()
+        .map(|l| l.text.clone())
+        .collect::<Vec<_>>()
+        .join("");
+    assert_eq!(body, "答案", "思考不能被当正文写进去: {body:?}");
+
+    // 收尾帧的全量思考：**整块替换**（纠正增量偏差）
+    st.apply(UiEvent::ReasoningContent {
+        message_id: "m1".into(),
+        content: "换个想法".into(),
+    });
+    assert_eq!(st.thinking_len("m1"), 4);
+}
+
+/// 切会话会把思考表一起清空（否则切回来会拼出错乱的文字）
+#[test]
+fn switching_sessions_drops_the_thinking_table() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "想".into(),
+    });
+    st.apply(UiEvent::SessionOpened {
+        history: vec![OutLine::new(LineKind::User, "旧问题")],
+        has_more: false,
+    });
+    assert_eq!(st.thinking_len("m1"), 0);
+}
+
+// ==================== W1-PA：工具块展开 ====================
+
+/// 一次带正文的工具调用
+fn tool_with_body(st: &mut UiState, body: &str) {
+    st.apply(UiEvent::ToolStart {
+        id: "tc1".into(),
+        name: "execute_command".into(),
+        detail: "cargo test".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: body.chars().count(),
+        preview: "88 passed".into(),
+        body: body.to_string(),
+        ui: None,
+    });
+}
+
+#[test]
+fn ctrl_o_toggles_only_the_latest_tool_block() {
+    let mut st = UiState::new();
+    tool_with_body(&mut st, "第一块\n第二行");
+    tool_with_body(&mut st, "第二块的正文");
+    let last = st.last_tool_block().expect("刚有正文，应该能找到那一行");
+    assert_eq!(st.transcript()[last].text, "88 passed");
+    assert!(st.transcript()[last].collapsed, "默认折叠");
+
+    st.apply_key(Key::ToggleToolBlock);
+    assert!(!st.transcript()[last].collapsed, "展开最新的那一块");
+    // 更早的那一块不受影响
+    let first = st
+        .transcript()
+        .iter()
+        .position(|l| l.kind == LineKind::ToolOutput)
+        .expect("还有第一块");
+    assert!(st.transcript()[first].collapsed, "其它块不能被一起展开");
+
+    st.apply_key(Key::ToggleToolBlock);
+    assert!(st.transcript()[last].collapsed, "再按一次收起");
+}
+
+/// 没有正文的工具结果：`Ctrl+O` 什么也不做（不能把一行没内容的块当成"可展开"）
+#[test]
+fn ctrl_o_without_a_body_is_a_noop() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolStart {
+        id: "tc1".into(),
+        name: "read_file".into(),
+        detail: "a.rs".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 1,
+        preview: "ok".into(),
+        body: String::new(),
+        ui: None,
+    });
+    assert_eq!(st.last_tool_block(), None);
+    st.apply_key(Key::ToggleToolBlock);
+    assert!(st.transcript().iter().all(|l| l.collapsed));
+}
+
+/// 展开 / 收起必须让行缓存失效（否则展开后屏幕不变 —— 最像「功能没反应」的那种 bug）
+#[test]
+fn toggling_a_block_invalidates_the_row_cache() {
+    let mut st = UiState::new();
+    tool_with_body(&mut st, "正文");
+    let _ = st.transcript_rows(40);
+    let before = st.rows_builds();
+    st.apply_key(Key::ToggleToolBlock);
+    let _ = st.transcript_rows(40);
+    assert!(st.rows_builds() > before, "切换后必须重排");
+}
+
+/// 切会话后展开态不复存在（新 transcript 的每一行都是默认折叠）
+#[test]
+fn switching_sessions_resets_the_expanded_state() {
+    let mut st = UiState::new();
+    tool_with_body(&mut st, "正文");
+    st.apply_key(Key::ToggleToolBlock);
+    st.apply(UiEvent::SessionOpened {
+        history: vec![OutLine::new(LineKind::User, "旧问题")],
+        has_more: false,
+    });
+    assert!(st.transcript().iter().all(|l| l.collapsed));
+    assert_eq!(st.last_tool_block(), None);
+}
+
+// ==================== W1-PB：输入编辑（撤销 / 按词 / 删到行首尾） ====================
+
+#[test]
+fn undo_and_redo_walk_the_draft_back_and_forth() {
+    let mut st = UiState::new();
+    keys(&mut st, "hello world");
+    // 一次撤销退到上一个词边界（空白处是确定的断点，不靠时钟）
+    st.apply_key(Key::Undo);
+    assert_eq!(st.input(), "hello ");
+    st.apply_key(Key::Undo);
+    assert_eq!(st.input(), "hello");
+    st.apply_key(Key::Undo);
+    assert_eq!(st.input(), "");
+    // 再按就到底了，不会掉进"上一句"
+    st.apply_key(Key::Undo);
+    assert_eq!(st.input(), "");
+    // 重做逐段回来
+    st.apply_key(Key::Redo);
+    assert_eq!(st.input(), "hello");
+    st.apply_key(Key::Redo);
+    assert_eq!(st.input(), "hello ");
+    st.apply_key(Key::Redo);
+    assert_eq!(st.input(), "hello world");
+    assert_eq!(st.cursor(), st.input().chars().count());
+}
+
+/// 新的编辑会清空重做栈（所有编辑器同口径）
+#[test]
+fn typing_after_undo_clears_the_redo_stack() {
+    let mut st = UiState::new();
+    keys(&mut st, "abc def");
+    st.apply_key(Key::Undo);
+    assert_eq!(st.input(), "abc ");
+    keys(&mut st, "x");
+    assert_eq!(st.input(), "abc x");
+    st.apply_key(Key::Redo);
+    assert_eq!(st.input(), "abc x", "重做栈已失效");
+}
+
+/// 提交后撤销不会把已发出去的内容拽回来
+#[test]
+fn submitting_clears_the_undo_stack() {
+    let mut st = UiState::new();
+    keys(&mut st, "写一句");
+    st.apply_key(Key::Enter);
+    assert!(st.input().is_empty());
+    st.apply_key(Key::Undo);
+    assert!(st.input().is_empty(), "不能把上一条消息的草稿抽回来");
+}
+
+/// Ctrl+Backspace / Ctrl+Delete 按词删（`--all` 是「分隔符 + 词」，先删 `all` 再删 `--`）
+#[test]
+fn word_deletion_eats_whole_words() {
+    let mut st = UiState::new();
+    keys(&mut st, "cargo test --all");
+    st.apply_key(Key::WordDeleteBackward);
+    assert_eq!(st.input(), "cargo test --");
+    st.apply_key(Key::WordDeleteBackward);
+    assert_eq!(st.input(), "cargo ");
+    // 光标回行首后按 Ctrl+Delete 删右侧一词
+    st.apply_key(Key::DocStart);
+    st.apply_key(Key::WordDeleteForward);
+    assert_eq!(st.input(), "", "词 + 词后的分隔符一起消掉");
+}
+
+/// 按词移动：英文按词，中文**每个字一词**（不这样的话按词跳在中文里原地不动）
+#[test]
+fn word_movement_handles_cjk_and_paths() {
+    let mut st = UiState::new();
+    keys(&mut st, "改一下 src/tui/view.rs 的配色");
+    // 「改一下 … 的配色」一共 23 字，光标在末尾
+    st.apply_key(Key::WordLeft);
+    assert_eq!(st.cursor(), 22, "汉字一个一个字退");
+    st.apply_key(Key::WordLeft);
+    assert_eq!(st.cursor(), 21);
+    st.apply_key(Key::WordLeft);
+    assert_eq!(st.cursor(), 20);
+    // 再往左是路径：`.` 与 `/` 都是分隔符（方案 §4 的口径），所以按**段**退
+    st.apply_key(Key::WordLeft);
+    assert_eq!(st.cursor(), 17, "停在 view.rs 的 `rs` 前面（`.` 是分隔符）");
+    st.apply_key(Key::WordLeft);
+    assert_eq!(st.cursor(), 12, "停在 tui/ 的 `tui` 前面");
+    st.apply_key(Key::WordRight);
+    assert_eq!(st.cursor(), 17, "右移一“词”：view");
+    st.apply_key(Key::WordRight);
+    assert_eq!(st.cursor(), 20, "越过 rs 与它后面的空格");
+}
+
+/// Ctrl+K / Ctrl+U：只动当前逻辑行；行尾再按 Ctrl+K 就把换行删掉（readline 口径）
+#[test]
+fn kill_to_line_edges_stays_inside_the_line() {
+    let mut st = UiState::new();
+    keys(&mut st, "ab\ncd");
+    st.apply_key(Key::DocStart);
+    assert_eq!(st.cursor(), 0);
+    st.apply_key(Key::KillToEnd);
+    assert_eq!(st.input(), "\ncd", "只删本行（不跨行）");
+    st.apply_key(Key::KillToEnd);
+    assert_eq!(st.input(), "cd", "已在行尾：删掉换行，把下一行接上来");
+    st.apply_key(Key::DocEnd);
+    st.apply_key(Key::KillToStart);
+    assert_eq!(st.input(), "");
+}
+
+// ==================== W1-PC：Esc 两次确认 ====================
+
+#[test]
+fn one_esc_arms_and_the_second_cancels() {
+    let mut st = UiState::new();
+    keys(&mut st, "跑长任务");
+    st.apply_key(Key::Enter);
+    assert_eq!(st.apply_key(Key::Esc), None, "第一次只上膛");
+    assert!(st.interrupt_armed());
+    assert_eq!(st.apply_key(Key::Esc), Some(Action::Cancel));
+    assert!(!st.interrupt_armed(), "取消后要清位");
+}
+
+/// 隔了 5s 以上再按：算新的第一次
+#[test]
+fn esc_after_the_window_starts_over() {
+    let mut st = UiState::new();
+    keys(&mut st, "跑长任务");
+    st.apply_key(Key::Enter);
+    st.apply_key(Key::Esc);
+    // 手动把上膛时间推到窗口外（单测不睡 5 秒）
+    st.interrupt_armed_ms = Some(virlen_core::telemetry::now_ms() - 6000);
+    assert!(!st.interrupt_armed());
+    assert_eq!(st.apply_key(Key::Esc), None, "过窗后的按键算第一次");
+    assert_eq!(st.apply_key(Key::Esc), Some(Action::Cancel));
+}
+
+/// 回合结束后清位：下一回合的第一次 Esc 不会被当成第二次
+#[test]
+fn run_finished_clears_the_armed_state() {
+    let mut st = UiState::new();
+    keys(&mut st, "跑长任务");
+    st.apply_key(Key::Enter);
+    st.apply_key(Key::Esc);
+    st.apply(UiEvent::RunFinished {
+        ok: true,
+        error: None,
+        elapsed_ms: 10,
+    });
+    assert!(!st.interrupt_armed());
+}
+
+/// 空闲时 Esc 不上膛（它只是关浮层 / 清选区）
+#[test]
+fn esc_while_idle_never_arms() {
+    let mut st = UiState::new();
+    st.apply_key(Key::Esc);
+    assert!(!st.interrupt_armed());
+}
+
+// ==================== W2-PE：思考折叠区 ====================
+
+/// 思考行在正文**之前**，且与正文各记各的账
+#[test]
+fn thinking_line_sits_above_the_answer() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "先看代码".into(),
+    });
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "改好了".into(),
+    });
+    let rows = st.transcript();
+    assert_eq!(rows[0].kind, LineKind::Thinking, "{rows:?}");
+    assert_eq!(rows[0].body, "先看代码");
+    assert!(rows[0].collapsed, "默认折叠（一行）");
+    assert_eq!(rows[1].kind, LineKind::Assistant);
+    assert_eq!(rows[1].text, "改好了", "正文不能被思考污染");
+    assert_eq!(st.thinking_len("m1"), 4);
+}
+
+/// 正文先到、思考后到：思考仍要插在正文**前面**（事件交错是常态）
+#[test]
+fn late_thinking_is_still_inserted_above_the_answer() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "答案".into(),
+    });
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "想过".into(),
+    });
+    let kinds: Vec<LineKind> = st.transcript().iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, vec![LineKind::Thinking, LineKind::Assistant]);
+    // 正文块的下标要让插行后的位置仍然正确（否则后续增量会写到思考行里）
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "！".into(),
+    });
+    assert_eq!(st.transcript()[1].text, "答案！");
+    assert_eq!(st.transcript()[0].body, "想过");
+}
+
+/// 全量思考（快照改写）**整块替换**，不是追加
+#[test]
+fn reasoning_content_replaces_the_whole_thinking_block() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "旧的".into(),
+    });
+    st.apply(UiEvent::ReasoningContent {
+        message_id: "m1".into(),
+        content: "全新的思考".into(),
+    });
+    assert_eq!(st.transcript()[0].body, "全新的思考");
+    assert_eq!(st.transcript().len(), 1, "不能变成两行");
+}
+
+/// `Ctrl+T` = 全局显示开关（不删内容）；`/think off` 同义
+#[test]
+fn ctrl_t_toggles_the_thinking_visibility() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "想过".into(),
+    });
+    assert!(st.show_thinking());
+    st.apply_key(Key::ToggleThinking);
+    assert!(!st.show_thinking());
+    assert_eq!(st.thinking_len("m1"), 2, "内容还在（只是不画）");
+    st.apply_key(Key::ToggleThinking);
+    assert!(st.show_thinking());
+
+    // `/think off` 同一条路径
+    let mut st = UiState::new();
+    keys(&mut st, "/think off");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(!st.show_thinking());
+    keys(&mut st, "/think on");
+    st.apply_key(Key::Enter);
+    assert!(st.show_thinking());
+}
+
+/// 点击 `▸ 思考（N 字）` 那一行 = 展开单块（与点击工具摘要行同一套可点区域）
+#[test]
+fn clicking_a_thinking_row_toggles_only_that_block() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "想过".into(),
+    });
+    let idx = st.last_thinking_block().expect("应有思考行");
+    st.add_click(
+        ratatui::layout::Rect::new(0, 5, 40, 1),
+        ClickTarget::Thinking(idx),
+    );
+    assert_eq!(st.apply_key(Key::Click(3, 5)), None);
+    assert!(!st.transcript()[idx].collapsed, "点一下展开");
+    // 不是思考行时什么也不做（点错地方不能翻掉别的块）
+    assert!(!st.toggle_thinking_block(999));
+}
+
+/// 切会话：思考表整块清掉（否则新会话会拼到旧会话的思考上）
+#[test]
+fn switching_session_clears_the_thinking_table() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "想过".into(),
+    });
+    st.apply(UiEvent::SessionOpened {
+        history: vec![OutLine::new(LineKind::User, "旧问题")],
+        has_more: false,
+    });
+    assert_eq!(st.thinking_len("m1"), 0);
+    assert!(st.transcript().iter().all(|l| l.kind != LineKind::Thinking));
+}
+
+// ==================== W2-PF：会话内搜索 ====================
+
+/// 造一段有内容的 transcript（用户 / 助手 / 工具结果各一条）
+fn state_with_text() -> UiState {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionOpened {
+        history: vec![
+            OutLine::new(LineKind::User, "看看 ExecuteCommand 怎么调"),
+            OutLine::new(LineKind::Assistant, "它执行命令"),
+            OutLine::with_detail(LineKind::ToolOk, "execute_command", "cargo test"),
+            OutLine::new(LineKind::ToolOutput, "88 passed").with_body("88 passed\n耗时 3s"),
+        ],
+        has_more: false,
+    });
+    st
+}
+
+/// 大小写不敏感；命中是 transcript 下标（升序）；计数跟着当前命中走
+#[test]
+fn find_collects_case_insensitive_hits() {
+    let mut st = state_with_text();
+    st.find_open("execute");
+    assert!(st.find_active());
+    assert_eq!(st.find_hits(), &[0, 2], "大写也要命中，且工具行也算");
+    assert_eq!(st.find_counter(), "(1/2)");
+    st.find_next();
+    assert_eq!(st.find_counter(), "(2/2)");
+}
+
+/// 正文（展开后的 `body`）也参与命中；不区分大小写
+#[test]
+fn find_looks_inside_the_tool_body() {
+    let mut st = state_with_text();
+    st.find_open("88 PASSED");
+    assert_eq!(st.find_hits(), &[3]);
+    assert_eq!(st.find_counter(), "(1/1)");
+    // 无命中：给 (0/0)，不弹错误也不崩
+    st.find_open("zzz");
+    assert_eq!(st.find_counter(), "(0/0)");
+    assert_eq!(st.find_mark(0), None);
+}
+
+/// ↑↓ 在两个方向上回绕（到末尾再往下 = 第一条）
+#[test]
+fn find_wraps_around_in_both_directions() {
+    let mut st = state_with_text();
+    st.find_open("o");
+    let n = st.find_hits().len();
+    assert!(n >= 2, "这段文本里至少两行有 o");
+    for _ in 0..n {
+        st.find_next();
+    }
+    assert_eq!(st.find_counter(), format!("(1/{n})"));
+    st.find_prev();
+    assert_eq!(st.find_counter(), format!("({n}/{n})"));
+}
+
+/// 搜索期间输入的字符进查询词，**输入框内容不动**（Esc 退出后原样还在）
+#[test]
+fn find_does_not_touch_the_draft() {
+    let mut st = state_with_text();
+    keys(&mut st, "草稿");
+    st.apply_key(Key::Find);
+    assert!(st.find_active());
+    for c in "passed".chars() {
+        st.apply_key(Key::Char(c));
+    }
+    assert_eq!(st.find_query(), "passed");
+    assert_eq!(st.input(), "草稿", "搜索不该改草稿");
+    st.apply_key(Key::Esc);
+    assert!(!st.find_active());
+    assert_eq!(st.input(), "草稿");
+}
+
+/// 搜索期间 Agent 继续输出：命中按内容重算（不崩、不按旧坐标乱跳）
+#[test]
+fn find_recomputes_when_new_content_arrives() {
+    let mut st = state_with_text();
+    st.find_open("passed");
+    assert_eq!(st.find_hits(), &[3]);
+    st.apply(UiEvent::Notice("another passed line".into()));
+    assert_eq!(st.find_hits(), &[3, 4], "新内容里的命中要算进去");
+}
+
+/// Esc 退出搜索：滚动位置不动（用户是想接着读，不是想回底部）
+#[test]
+fn find_close_keeps_the_scroll_position() {
+    let mut st = state_with_text();
+    // 视口组拆包后不再直接写字段（contract-v2 承诺的访问器就是这一条）
+    st.viewport_mut().scroll = 7;
+    st.find_open("passed");
+    st.find_close();
+    assert_eq!(st.scroll(), 7);
+}
+
+/// 首页（transcript 全空）按 Ctrl+F：不开搜索行 —— 那里没有消息区，开了也看不见
+#[test]
+fn find_on_the_landing_page_explains_itself() {
+    let mut st = UiState::new();
+    st.apply_key(Key::Find);
+    assert!(!st.find_active());
+    assert!(
+        st.transcript().iter().any(|l| l.text.contains("还没有内容可搜索")),
+        "{:?}",
+        st.transcript()
+    );
+}
+
+// ==================== 配色主题（产品 PI） ====================
+
+/// `/theme`：候选 = `app` 下发的主题表，当前那一项带「（当前）」；回车把名字交给 `app`
+#[test]
+fn theme_picker_lists_themes_and_hands_the_choice_to_the_app() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Themes {
+        names: vec!["dark".into(), "light".into(), "My-Dark".into()],
+        current: "light".into(),
+    });
+    keys(&mut st, "/theme");
+    assert_eq!(st.apply_key(Key::Enter), None, "开面板不产生动作");
+    let p = st.picker().expect("应打开主题面板");
+    assert_eq!(p.purpose, PickerPurpose::Theme);
+    assert_eq!(
+        p.list.items().iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        vec!["dark", "light（当前）", "My-Dark"]
+    );
+    // 高亮默认落在当前主题上（盲按回车不会把主题切到别的）
+    assert_eq!(p.list.index(), 1);
+
+    // 选第三项：名字交给 `app`（真正换主题的是它，状态机不碰全局主题表）
+    st.apply_key(Key::Down);
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::SetTheme("My-Dark".into()))
+    );
+    assert!(st.picker().is_none(), "确认后面板关闭");
+}
+
+/// 切完主题 `app` 会重推一次主题表：面板开着就关掉（候选里的「（当前）」已经过期）
+#[test]
+fn a_refreshed_theme_list_closes_the_open_panel() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Themes {
+        names: vec!["dark".into(), "light".into()],
+        current: "dark".into(),
+    });
+    keys(&mut st, "/theme");
+    st.apply_key(Key::Enter);
+    assert!(st.picker().is_some());
+    st.apply(UiEvent::Themes {
+        names: vec!["dark".into(), "light".into()],
+        current: "light".into(),
+    });
+    assert!(st.picker().is_none(), "重推主题表后面板关闭");
+}
+
+/// 没有任何主题表时不能弹一个空面板（只能按 Esc 的界面等于没反应）
+#[test]
+fn theme_command_without_a_table_explains_itself() {
+    let mut st = UiState::new();
+    keys(&mut st, "/theme");
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(st.picker().is_none());
+    assert!(
+        st.transcript()
+            .iter()
+            .any(|l| l.text.contains("还没读到主题表")),
+        "{:?}",
+        st.transcript()
+    );
+}
+
+// ==================== 帮助浮层（产品 PI） ====================
+
+/// `F1` 开关帮助浮层；打开期间是**只读模态**：字符不漏进输入框、回车只用来关
+#[test]
+fn f1_toggles_the_help_overlay_and_swallows_typing() {
+    let mut st = UiState::new();
+    assert!(!st.help_open());
+    assert_eq!(st.apply_key(Key::Help), None);
+    assert!(st.help_open());
+
+    keys(&mut st, "你好");
+    assert_eq!(st.input(), "", "帮助开着时字符不能漏进输入框");
+
+    // 回车关闭，但**不能**顺手把空输入提交 / 把帮助盖着时敲的字发出去
+    st.apply_key(Key::Enter);
+    assert!(!st.help_open());
+    assert_eq!(st.input(), "");
+
+    // Esc 也能关
+    st.apply_key(Key::Help);
+    st.apply_key(Key::Esc);
+    assert!(!st.help_open());
+    // 关掉之后再敲字恢复正常
+    keys(&mut st, "hi");
+    assert_eq!(st.input(), "hi");
+}
+
+/// 授权面板开着时 `F1` 不能把安全闸门盖住（它可以被看不见，但不能被遮住）
+#[test]
+fn help_never_covers_the_authorization_panel() {
+    let mut st = UiState::new();
+    push_confirm(&mut st, "req-1");
+    st.apply_key(Key::Help);
+    assert!(!st.help_open(), "授权是安全闸门：F1 不得盖在它上面");
+}
+
+/// 帮助开着时 Ctrl+C 仍然能退出（否则「帮助盖着时退不出去」）
+#[test]
+fn ctrl_c_still_quits_while_help_is_open() {
+    let mut st = UiState::new();
+    st.apply_key(Key::Help);
+    assert_eq!(st.apply_key(Key::CtrlC), Some(Action::Quit));
+    assert!(!st.help_open(), "退出前先把浮层收掉");
+}
+
+/// `edit_file` 的结果：块挂在结果行上，统计写回**调用行**的附注
+#[test]
+fn tool_done_keeps_diff_blocks_and_stats() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "edit_file".into(),
+        detail: "src/foo.rs".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 30,
+        preview: "File edited: src/foo.rs".into(),
+        body: "File edited: src/foo.rs".into(),
+        ui: Some(json!({
+            "fullPath": "src/foo.rs",
+            "edits": [{ "oldStartLine": 12, "oldString": "a\nb", "newString": "a\nc\nd" }]
+        })),
+    });
+    let rows = st.transcript();
+    assert_eq!(rows[0].kind, LineKind::ToolOk);
+    assert!(
+        rows[0].detail.contains("src/foo.rs") && rows[0].detail.contains("1 处 · +3/-2"),
+        "调用行要带差异统计: {}",
+        rows[0].detail
+    );
+    assert_eq!(rows[1].blocks.len(), 1, "结果行挂着差异块");
+    assert!(rows[1].has_body(), "有块也算可展开");
+}
+
+/// 普通工具（没有 uiData）：没块、附注不变（不能凭空多出一段统计）
+#[test]
+fn plain_tools_have_no_diff_blocks() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "read_file".into(),
+        detail: "a.rs".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 3,
+        preview: "abc".into(),
+        body: "abc".into(),
+        ui: None,
+    });
+    assert!(st.transcript()[1].blocks.is_empty());
+    assert_eq!(st.transcript()[0].detail, "a.rs");
+}
+

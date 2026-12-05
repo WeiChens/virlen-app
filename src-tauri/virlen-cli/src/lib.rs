@@ -17,6 +17,8 @@
 //! 故 `config set` 改的就是桌面端读的那份 `app_settings`。输出文案用中文，JSON 输出保持原样可直接解析。
 
 mod config;
+// 工具结果的差异解析与 unified 排版（TUI 与顺序输出模式**共用一份**，见 `diff.rs` 文件头）
+mod diff;
 mod list;
 mod memory;
 mod run;

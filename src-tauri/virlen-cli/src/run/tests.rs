@@ -576,6 +576,34 @@ fn render_tool_lines_go_to_stderr() {
     assert!(out.stderr.contains("line1 line2"), "预览压成单行: {}", out.stderr);
 }
 
+/// `edit_file` 的结果：`--no-tui` 也把 `-` / `+` 行打出来（与 TUI 同一份排版，只是没颜色）
+#[test]
+fn render_prints_the_diff_for_edit_file() {
+    let mut state = RenderState::default();
+    let ev = AgentEvent::new(
+        "tool_result_created",
+        json!({ "message": {
+            "id": "m1", "role": "tool",
+            "content": "File edited: src/foo.rs", "isError": false,
+            "uiData": {
+                "fullPath": "src/foo.rs",
+                "edits": [{ "oldStartLine": 5, "oldString": "let a = 1;", "newString": "let a = 2;" }]
+            }
+        } }),
+    );
+    let out = render_event(&ev, false, &mut state);
+    assert!(out.stderr.contains("-- src/foo.rs:5 --"), "{}", out.stderr);
+    assert!(out.stderr.contains("-    5  let a = 1;"), "{}", out.stderr);
+    assert!(out.stderr.contains("+    5  let a = 2;"), "{}", out.stderr);
+    // 普通工具（没有 uiData）不能凭空多出几行
+    let plain = AgentEvent::new(
+        "tool_result_created",
+        json!({ "message": { "id": "m2", "role": "tool", "content": "ok", "isError": false } }),
+    );
+    let out = render_event(&plain, false, &mut state);
+    assert!(!out.stderr.contains("-- "), "{}", out.stderr);
+}
+
 /// 同一次工具调用的两帧「开始」事件只打一行（GUI 靠 id 去重，CLI 也要）
 #[test]
 fn render_dedupes_repeated_tool_call_starts() {

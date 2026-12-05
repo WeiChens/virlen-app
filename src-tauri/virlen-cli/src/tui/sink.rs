@@ -69,7 +69,7 @@ impl EventSink for UiEventSink {
                     if let Some(d) = patch.get("contentDelta").and_then(Value::as_str) {
                         if !d.is_empty() {
                             self.send(UiEvent::TextDelta {
-                                message_id: msg_id,
+                                message_id: msg_id.clone(),
                                 delta: d.to_string(),
                             });
                         }
@@ -77,6 +77,25 @@ impl EventSink for UiEventSink {
                 } else if let Some(c) = patch.get("content").and_then(Value::as_str) {
                     if !c.is_empty() {
                         self.send(UiEvent::AssistantContent {
+                            message_id: msg_id.clone(),
+                            content: c.to_string(),
+                        });
+                    }
+                }
+                // 思考：**两个字段互不影响、也都不看 `streaming`**。引擎在「快照被整体改写」时
+                // 会在**流式帧**里改发全量 `reasoningContent`（见 `llm_round::flush_stream_state`），
+                // 因此不能像正文那样用 `streaming` 二选一 —— 否则整段思考会被丢掉。
+                if let Some(d) = patch.get("reasoningDelta").and_then(Value::as_str) {
+                    if !d.is_empty() {
+                        self.send(UiEvent::ReasoningDelta {
+                            message_id: msg_id.clone(),
+                            delta: d.to_string(),
+                        });
+                    }
+                }
+                if let Some(c) = patch.get("reasoningContent").and_then(Value::as_str) {
+                    if !c.is_empty() {
+                        self.send(UiEvent::ReasoningContent {
                             message_id: msg_id,
                             content: c.to_string(),
                         });
@@ -114,6 +133,11 @@ impl EventSink for UiEventSink {
                     ok: !failed,
                     chars: content.chars().count(),
                     preview: first_line(&content, 80),
+                    // 全文原样下去：清洗与截断只在 `OutLine::with_body` 一处做
+                    body: content,
+                    // `uiData` 原样下去（`edit_file` 的差异块从这里解）——
+                    // 只认 `message.uiData`：引擎把它落进 `messages.ui_data`，历史与实时是同一份
+                    ui: msg.and_then(|m| m.get("uiData")).cloned().filter(|v| !v.is_null()),
                 });
             }
             "error" => {

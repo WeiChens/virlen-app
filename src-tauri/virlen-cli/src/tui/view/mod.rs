@@ -33,16 +33,23 @@
 
 pub(crate) mod completion;
 pub(crate) mod dialog;
+/// 差异块渲染（产品 PD）：`src/diff.rs` 排好版，这里只上色 + 加缩进
+pub(crate) mod diff;
 pub(crate) mod draw;
+/// 键位帮助浮层（产品 PI，`F1`）：数据在 `commands::KEY_HINTS`，这里只排版
+pub(crate) mod help;
 pub(crate) mod home;
 pub(crate) mod markdown;
 pub(crate) mod panel;
 pub(crate) mod prompt;
 pub(crate) mod rows;
 pub(crate) mod sidebar;
+/// 帧断言工具（T0 护栏）：一份宽度 / 歧义宽度字符的口径，新块只走它
+#[cfg(test)]
+pub(crate) mod testkit;
 pub(crate) mod text;
 
-use crate::tui::state::UiState;
+use crate::tui::state::{ClickTarget, UiState};
 use crate::tui::theme::theme;
 use ratatui::buffer::CellDiffOption;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -96,8 +103,13 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState) {
             sidebar::render(f, st, side);
         }
         let cursor = home::render(f, st, main);
+        // 首页也能呼出帮助（`F1` 在无会话时照样有用：用户正是在这个时候不知道能敲什么）
+        if st.help_open() {
+            help::render(f, st, main);
+        }
         let outcome = dialog::render(f, st, main);
-        set_cursor(f, outcome, cursor);
+        // 帮助盖着时不显示输入框光标（同上：不许暗示「能一边看帮助一边打字」）
+        set_cursor(f, outcome, if st.help_open() { None } else { cursor });
         mark_full_repaint(f, outer, content_width);
         return;
     }
@@ -117,21 +129,44 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState) {
     ])
     .split(area);
 
+    // 搜索行（产品 PF）占消息区顶部一行（行高从消息区里扣）：退出搜索就自动还原。
+    // 消息区只剩一行时**不占**（否则正文区高度变 0，屏幕上一片空）—— 宁可叠在这里也要看得见内容。
+    let find_area = (st.find_active() && chunks[2].height >= 2).then(|| Rect {
+        height: 1,
+        ..chunks[2]
+    });
+    let transcript_area = match find_area {
+        Some(r) => Rect {
+            y: r.y + r.height,
+            height: chunks[2].height.saturating_sub(r.height),
+            ..chunks[2]
+        },
+        None => chunks[2],
+    };
+
     // transcript 的可见行数决定 PgUp/PgDn 的步长（状态机不碰终端，由这里下发）
-    st.set_view_rows(chunks[2].height);
+    st.set_view_rows(transcript_area.height);
 
     render_header(f, st, chunks[0]);
-    render_transcript(f, st, chunks[2]);
+    if let Some(r) = find_area {
+        render_find_row(f, st, r);
+    }
+    render_transcript(f, st, transcript_area);
     let cursor = prompt::render(f, st, chunks[3]);
     render_footer(f, st, chunks[4]);
     // 补全浮层：贴着输入块上沿往上长（只许落在消息区里）。传的是**去掉外边距后**的块矩形，
     // 否则浮层比输入块向左偏一列（看着像没对齐）
-    completion::render(f, st, prompt::block_rect(chunks[3]), chunks[2]);
+    completion::render(f, st, prompt::block_rect(chunks[3]), transcript_area);
 
     // 浮层最后画（盖在最上面）。授权 / 选择面板是**显式选择**，不显示文本光标（留光标会暗示
     // 「这里可以打字」—— 那正是旧实现「回车即放行」被误触的根源）；`user_choice` 的行输入要光标。
+    // 帮助浮层排在授权之前：授权是安全闸门，永远在最上层。
+    if st.help_open() {
+        help::render(f, st, area);
+    }
     let outcome = dialog::render(f, st, area);
-    set_cursor(f, outcome, cursor);
+    // 帮助盖着时不显示输入框光标（否则看着像能一边看帮助一边打字）
+    set_cursor(f, outcome, if st.help_open() { None } else { cursor });
     // ⚠️ 传的是**切分前**的内容宽度：`mark_full_repaint` 拿它当「每行前几列要强制重绘」，
     // 传主区宽度会把侧边栏右边那一整块排除在外（于是那几列靠 diff，宽字符残影就回来了）。
     mark_full_repaint(f, outer, content_width);
@@ -250,10 +285,22 @@ fn render_transcript(f: &mut Frame, st: &mut UiState, area: Rect) {
         return;
     };
     let (lines, skip) = cache.slice(offset, area.height);
+    // 可点击的工具摘要行：视觉行号到这一步才算得出来（折行的结果），所以登记放在渲染层
+    let marks = cache.mark_clicks();
     let para = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
         .scroll((skip, 0));
     f.render_widget(&para, area);
+    let top = u32::from(offset);
+    for (row_top, _, target) in marks {
+        let Some(dy) = row_top.checked_sub(top).and_then(|d| u16::try_from(d).ok()) else {
+            continue; // 滚出可见区（上半部分）或编不过来（极端高终端）
+        };
+        if dy >= area.height {
+            continue;
+        }
+        st.add_click(Rect::new(area.x, area.y + dy, area.width, 1), target);
+    }
 
     // 选区高亮 + 逐行文本快照（鼠标拖动复制，见 `state::UiState::selected_text`）
     paint_selection(f, st, area);
@@ -292,10 +339,39 @@ fn paint_selection(f: &mut Frame, st: &UiState, area: Rect) {
     }
 }
 
-/// footer：左边状态（spinner + 已用时），右边键位提示
-fn render_footer(f: &mut Frame, st: &UiState, area: Rect) {
+/// 搜索行（产品 PF）：`⌕ 关键字  (3/17)` —— 占消息区顶部一行，退出搜索即消失
+///
+/// 不用框 / 底面：它只在搜索期间出现，一行文字已经足够说明「现在在找什么、一共几处」。
+fn render_find_row(f: &mut Frame, st: &UiState, area: Rect) {
+    let t = theme();
+    let left = vec![
+        Span::styled(" ⌕ ", Style::default().fg(t.accent)),
+        Span::styled(st.find_query().to_string(), Style::default().fg(t.text)),
+        Span::styled(format!("  {}", st.find_counter()), t.faint_style()),
+    ];
+    let right = vec![Span::styled(
+        "Enter 下一条 | Esc 退出",
+        t.faint_style(),
+    )];
+    let buf = f.buffer_mut();
+    draw::fill_row(buf, area.x, area.y, area.width, Style::default());
+    draw::spans_at(
+        buf,
+        area.x,
+        area.y,
+        area.width,
+        &draw::justify(left, right, area.width),
+    );
+}
+
+/// footer：左边状态（spinner + 已用时 / 队列 / 复制结果），右边键位提示
+///
+/// 「队列 N」是**可点**的（产品 PG）：点它 = 打开排队项面板 —— 一个只在屏幕上看得见的东西，
+/// 就应该能直接点（与「跳转到底部」同一条口径）。
+fn render_footer(f: &mut Frame, st: &mut UiState, area: Rect) {
     let t = theme();
     let mut left: Vec<Span<'static>> = Vec::new();
+    let mut queue_at: Option<(u16, u16)> = None;
     if st.busy() {
         let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][(st.frame() as usize) % 8];
         left.push(Span::styled(
@@ -314,12 +390,17 @@ fn render_footer(f: &mut Frame, st: &UiState, area: Rect) {
     } else {
         left.push(Span::styled(" 就绪", Style::default().fg(t.faint)));
     }
-    // 排队中的提问（回合进行中按的回车不会丢）—— 用警告色：用户需要知道“还有几句没发”
+    let used: u16 = left.iter().map(|s| draw::disp_width(&s.content)).sum();
+    // 排队中的提问（回合进行中按的回车不会丢）—— 用警告色：用户需要知道“还有几句没发”，
+    // 而且这一块可以点开取消（产品 PG）
     if st.queued_len() > 0 {
-        left.push(Span::styled(
-            format!(" | 队列 {}", st.queued_len()),
-            Style::default().fg(t.warning),
-        ));
+        let text = format!(" | 队列 {}（点此取消）", st.queued_len());
+        let w = draw::disp_width(&text);
+        // 只记「真画得下」的情形（否则点不到它）
+        if used.saturating_add(w) <= area.width {
+            queue_at = Some((used, w));
+        }
+        left.push(Span::styled(text, Style::default().fg(t.warning)));
     }
     // 拖选复制的结果（OSC52 在有的终端上什么都不做，不报一句用户会以为没选中）
     if let Some(note) = st.copy_notice() {
@@ -330,7 +411,13 @@ fn render_footer(f: &mut Frame, st: &UiState, area: Rect) {
     }
 
     let mut right: Vec<Span<'static>> = Vec::new();
-    if !st.following() {
+    if st.interrupt_armed() {
+        // 回合进行中按过一次 Esc：把「再按一次才真的取消」说在明处（warning 色）
+        right.push(Span::styled(
+            "⏸ 再按一次 Esc 取消回合",
+            Style::default().fg(t.warning),
+        ));
+    } else if !st.following() {
         // 只剩「离底部多远」这个信息：回到底部不再绑键位，靠输入块面板**外**上方那一行右边的
         // 可点「跳转到底部」（见 `view/prompt.rs`）—— 屏幕上看得见的东西就不用背键位。
         right.push(Span::styled(
@@ -361,6 +448,13 @@ fn render_footer(f: &mut Frame, st: &UiState, area: Rect) {
         area.width,
         &draw::justify(left, right, area.width),
     );
+    // 「队列 N」登记为可点：点它 = `/queue`（与键盘入口同一条链）
+    if let Some((col, w)) = queue_at {
+        st.add_click(
+            Rect::new(area.x.saturating_add(col), area.y, w, 1),
+            ClickTarget::QueueBadge,
+        );
+    }
 }
 
 /// 整帧标 `AlwaysUpdate`（见文件头约定 #2）：只标内容宽度内，右侧保留列一个格子都不碰

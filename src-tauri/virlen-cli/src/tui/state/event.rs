@@ -18,17 +18,27 @@ impl UiState {
                 message_id,
                 content,
             } => self.set_assistant(&message_id, &content),
+            // 思考过程：与正文**各记各的账**（按 `messageId`），W1 只攒不画
+            UiEvent::ReasoningDelta {
+                message_id,
+                delta,
+            } => self.append_thinking(&message_id, &delta),
+            UiEvent::ReasoningContent {
+                message_id,
+                content,
+            } => self.set_thinking(&message_id, &content),
             UiEvent::ToolStart { id, name, detail } => {
-                if !id.is_empty() && !self.started_tools.insert(id) {
+                if !id.is_empty() && !self.transcript.started_tools.insert(id) {
                     return; // 同一次调用的第二帧
                 }
-                self.tool_tail.clear();
+                self.transcript.tool_tail.clear();
                 self.push(OutLine::with_detail(LineKind::Tool, name, detail));
             }
             UiEvent::ToolOutput { chunk } => {
-                self.tool_tail.push_str(&sanitize(&chunk));
-                if self.tool_tail.chars().count() > TOOL_TAIL_MAX {
+                self.transcript.tool_tail.push_str(&sanitize(&chunk));
+                if self.transcript.tool_tail.chars().count() > TOOL_TAIL_MAX {
                     let keep: String = self
+                        .transcript
                         .tool_tail
                         .chars()
                         .rev()
@@ -37,14 +47,24 @@ impl UiState {
                         .into_iter()
                         .rev()
                         .collect();
-                    self.tool_tail = keep;
+                    self.transcript.tool_tail = keep;
                 }
             }
-            UiEvent::ToolDone { ok, chars, preview } => {
-                self.tool_tail.clear();
-                self.finish_tool_row(ok);
+            UiEvent::ToolDone {
+                ok,
+                chars,
+                preview,
+                body,
+                ui,
+            } => {
+                self.transcript.tool_tail.clear();
+                // 差异块只在这里解一次（`edit_file` 的 `uiData.edits`）；统计写回**工具行**的
+                // `detail`（也就是 `✓ edit_file  src/foo.rs  3 处 · +18/-6` 那一段）
+                let blocks = crate::diff::parse_edit_ui_data(ui.as_ref());
+                let suffix = crate::diff::summary_suffix(ui.as_ref(), &blocks);
+                self.finish_tool_row(ok, &suffix);
                 // 结果摘要行：`⎿ 预览 · ok · 1.2k 字符`（渲染层按 `⎿` 前缀 + 暗色处理）
-                self.push(OutLine::with_detail(
+                let line = OutLine::with_detail(
                     LineKind::ToolOutput,
                     preview,
                     format!(
@@ -52,7 +72,9 @@ impl UiState {
                         if ok { "ok" } else { "failed" },
                         count(chars)
                     ),
-                ));
+                );
+                // 全文与差异块都挂在同一行上（摘要行不变）；`with_body` 自己清洗 + 截断
+                self.push(line.with_body(body).with_blocks(blocks));
             }
             UiEvent::Usage { total } => {
                 self.status.tokens = Some(total);
@@ -64,7 +86,7 @@ impl UiState {
                 self.compressing = on;
             }
             UiEvent::DefaultCompressMode(m) => {
-                self.default_compress_mode = Some(m);
+                self.overlays.default_compress_mode = Some(m);
             }
             UiEvent::ContextWindowTokens(w) => {
                 self.status.context_window_tokens = w;
@@ -75,9 +97,9 @@ impl UiState {
                 data,
             } => {
                 let it = Interaction::new(request_id, kind, data);
-                match self.interaction {
-                    None => self.interaction = Some(it),
-                    Some(_) => self.queue.push_back(it),
+                match self.overlays.interaction {
+                    None => self.overlays.interaction = Some(it),
+                    Some(_) => self.overlays.queue.push_back(it),
                 }
             }
             UiEvent::Notice(t) => self.push(OutLine::new(LineKind::Notice, t)),
@@ -89,7 +111,9 @@ impl UiState {
             } => {
                 self.running = false;
                 self.turn_started_ms = None;
-                self.tool_tail.clear();
+                // 回合已结束，没有「待确认取消」这回事了（否则下一回合的第一次 Esc 会被当成第二次）
+                self.interrupt_armed_ms = None;
+                self.transcript.tool_tail.clear();
                 if let Some(e) = error {
                     self.push(OutLine::new(LineKind::Error, e));
                 }
@@ -129,15 +153,15 @@ impl UiState {
             // 切会话：transcript 整块换新会话的历史窗口（行已经是真消息的 kind，不再压暗）
             UiEvent::SessionOpened { history, has_more } => {
                 self.reset_transcript(history);
-                self.history_more = has_more;
-                self.history_loading = false;
-                self.history_wanted = false;
+                self.viewport.history_more = has_more;
+                self.viewport.history_loading = false;
+                self.viewport.history_wanted = false;
             }
             // 上滑回补的一页更早历史：插到**顶部**（`scroll` 是距底部的行数 → 视口自然不动）
             UiEvent::HistoryPrepended { lines, more } => {
-                self.history_loading = false;
+                self.viewport.history_loading = false;
                 // 空一页（到底了 / 读失败）：把开关关掉，不能变成「一直请求、一直空页」
-                self.history_more = more && !lines.is_empty();
+                self.viewport.history_more = more && !lines.is_empty();
                 self.prepend_transcript(lines);
             }
             // `/model` 的候选：空清单不弹空面板（用户只能 Esc），直接说清楚为什么
@@ -150,23 +174,41 @@ impl UiState {
                 default,
                 levels,
             } => {
-                self.effort = Effort::new(current, default, levels);
+                self.overlays.effort = Effort::new(current, default, levels);
             }
             // 侧边栏的会话清单（与 `/sessions` 的面板是两条路：那个会弹面板，这个不弹）
             UiEvent::SessionList(choices) => {
-                self.sessions = choices;
+                self.overlays.sessions = choices;
             }
             // 文件索引：`@` 补全的候选集（扫描失败时是空表 → `@` 不弹浮层，不影响其他功能）
             UiEvent::FileIndex(files) => {
-                self.files = files;
+                self.editor.files = files;
             }
             // `/settings` 的配置快照：面板由状态机开（读库是 I/O，`app` 负责）
             UiEvent::Settings { values, focus } => {
                 self.open_settings_picker(values, focus.as_deref());
             }
+            // 主题表（内置 + 外置 palette）：只存名字，开面板时再用。
+            // 刚切完主题时 `app` 会重推一次：面板开着就关掉（候选里的「（当前）」已经是旧的了）
+            UiEvent::Themes { names, current } => {
+                self.overlays.theme_names = names;
+                self.overlays.theme_current = current;
+                if self
+                    .overlays
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.purpose == PickerPurpose::Theme)
+                {
+                    self.overlays.picker = None;
+                }
+            }
             UiEvent::Shutdown => {
                 self.should_quit = true;
             }
+        }
+        // 搜索开着时 Agent 还在输出：命中位置**按内容重算**（不按屏幕坐标缓存）
+        if self.transcript.find.active() {
+            self.find_refresh();
         }
     }
 
@@ -179,16 +221,16 @@ impl UiState {
             return;
         };
         // 用 take/放回避免每次增量都 clone 一整块正文（长回复下是 O(n²)）
-        let mut text = std::mem::take(&mut self.transcript[idx].text);
+        let mut text = std::mem::take(&mut self.transcript.lines[idx].text);
         text.push_str(delta);
-        self.transcript[idx].text = sanitize(&text);
+        self.transcript.lines[idx].text = sanitize(&text);
     }
 
     /// 全量内容：**整块替换这条消息的块**（收尾帧用它纠正增量偏差）
     fn set_assistant(&mut self, msg_id: &str, content: &str) {
         let clean = sanitize(content);
         if let Some(idx) = self.assistant_idx(msg_id, false) {
-            self.transcript[idx].text = clean;
+            self.transcript.lines[idx].text = clean;
             return;
         }
         if clean.is_empty() {
@@ -197,8 +239,8 @@ impl UiState {
         // 该消息还没有块（只有收尾帧、没收到过增量）→ 新起一块并记账
         self.push(OutLine::new(LineKind::Assistant, clean));
         if !msg_id.is_empty() {
-            self.assistant_blocks
-                .insert(msg_id.to_string(), self.transcript.len() - 1);
+            self.transcript.assistant_blocks
+                .insert(msg_id.to_string(), self.transcript.lines.len() - 1);
         }
     }
 
@@ -208,8 +250,8 @@ impl UiState {
     /// 这正是旧行为，保留它只是为了不把正文弄丢。
     fn assistant_idx(&mut self, msg_id: &str, create: bool) -> Option<usize> {
         if !msg_id.is_empty() {
-            if let Some(&i) = self.assistant_blocks.get(msg_id) {
-                if i < self.transcript.len() {
+            if let Some(&i) = self.transcript.assistant_blocks.get(msg_id) {
+                if i < self.transcript.lines.len() {
                     return Some(i);
                 }
             }
@@ -217,12 +259,13 @@ impl UiState {
                 return None;
             }
             self.push(OutLine::new(LineKind::Assistant, String::new()));
-            let i = self.transcript.len() - 1;
-            self.assistant_blocks.insert(msg_id.to_string(), i);
+            let i = self.transcript.lines.len() - 1;
+            self.transcript.assistant_blocks.insert(msg_id.to_string(), i);
             return Some(i);
         }
         if let Some(i) = self
             .transcript
+            .lines
             .iter()
             .rposition(|l| l.kind == LineKind::Assistant)
         {
@@ -232,25 +275,35 @@ impl UiState {
             return None;
         }
         self.push(OutLine::new(LineKind::Assistant, String::new()));
-        Some(self.transcript.len() - 1)
+        Some(self.transcript.lines.len() - 1)
     }
 
-    /// 工具结束：把**最后一个还在运行中**的工具行原地翻成成功 / 失败。
+    /// 工具结束：把**最后一个还在运行中**的工具行原地翻成成功 / 失败（`suffix` 追加到它的附注后）
     ///
     /// 事件里没有 tool_call id（引擎的 `tool_result_created` 只带结果），所以按「最后一行运行中的
     /// 工具行」定位 —— 引擎的工具调用是串行的，这个近似与事实一致；真的并行时最坏也只是图标翻错一行，
     /// 不会丢内容（结果摘要行始终独立追加）。
-    fn finish_tool_row(&mut self, ok: bool) {
+    fn finish_tool_row(&mut self, ok: bool, suffix: &str) {
         if let Some(i) = self
             .transcript
+            .lines
             .iter()
             .rposition(|l| l.kind == LineKind::Tool)
         {
-            self.transcript[i].kind = if ok {
+            let line = &mut self.transcript.lines[i];
+            line.kind = if ok {
                 LineKind::ToolOk
             } else {
                 LineKind::ToolFail
             };
+            // 差异统计写在**调用行**上（`✓ edit_file  src/foo.rs  3 处 · +18/-6`）：
+            // 结果行已经够长（预览 + 状态 + 字数），再挂一串数字就挤成两行了。
+            if !suffix.is_empty() {
+                if !line.detail.is_empty() {
+                    line.detail.push_str("  ");
+                }
+                line.detail.push_str(suffix);
+            }
         }
     }
 }

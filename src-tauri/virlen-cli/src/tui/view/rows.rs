@@ -13,8 +13,9 @@
 //! ⚠️ 一条 `OutLine` 的正文里可以带 `\n`（工具输出、`/help` 这种多行提示）：必须**自己按 `\n` 切开**
 //! 一 visual 行一行 `Line` —— `Paragraph` 不会替你切 span 里的换行符，整段会被挤成一行。
 
-use crate::tui::state::{LineKind, UiState};
+use crate::tui::state::{ClickTarget, LineKind, OutLine, UiState, BODY_MAX_CHARS};
 use crate::tui::theme::{theme, Theme};
+use crate::tui::view::diff as diff_view;
 use crate::tui::view::markdown;
 use crate::tui::view::text;
 use ratatui::style::{Color, Style};
@@ -23,8 +24,23 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 /// 正文 / 工具行的缩进（列）
 pub(crate) const INDENT: usize = 3;
+/// 展开后的正文 / diff 的缩进：与工具结果行 `⎿` 后面的文字对齐（`INDENT + 2`）
+pub(crate) const INDENT_BODY: usize = INDENT + 2;
 /// 工具实时输出在屏幕上保留几行尾部
 const TAIL_ROWS: usize = 4;
+/// 展开后最多画几行正文
+///
+/// 一个 `execute_command` 可以是几 MB：全画出来会把消息区顶到无法翻阅（而且没人真会一屏一屏看完），
+/// 所以展开只看前 N 行，剩下给一句「共 N 行」。
+const BODY_ROWS: usize = 20;
+/// 思考行折叠时的那一行前缀（`▸` = 1 显示列，不是歧义宽度字符）
+const THINK_GLYPH: &str = "▸ ";
+/// 思考展开态的行数上限（与工具正文同一条理由：思考可以很长）
+const THINK_ROWS: usize = 40;
+/// 折叠态的展开提示（只挂在真的能展开的那一行）
+const HINT_EXPAND: &str = "… (Ctrl+O 展开)";
+/// 展开态正文末尾的说明
+const HINT_COLLAPSE: &str = "（Ctrl+O 收起）";
 /// 用户消息块的左侧竖条（`▌` 是半格实心块 —— 一个显示列）
 const BAR: &str = "▌";
 /// 工具结果的引导符
@@ -48,12 +64,43 @@ fn pane(t: &Theme, fg: Color) -> Style {
 ///
 /// 顶部「还有更早的历史」提示也在这里拼（它是 transcript 的第一行）：放在最后 `insert(0, …)`
 /// 就不会多出一个空行（下面「用户消息前插空行」的规则只看正文）。
+///
+/// 产品代码走 [`build_marked`]（还要可点行）；这个名字方便只看行内容的用例。
+#[cfg(test)]
 pub(crate) fn build(st: &UiState, width: u16) -> Vec<Line<'static>> {
-    let mut out = body(st, width);
+    build_marked(st, width).lines
+}
+
+/// 同 [`build`]，并额外报出可点行与「transcript 下标 → 逻辑行」表
+///
+/// 为什么不在渲染时重算位置：视觉行号是**折行的结果**（`RowsCache::prefix`），只有缓存里那份是权威的；
+/// 这里只负责「哪条逻辑行可以点」，屏幕坐标由 `view::render_transcript` 换算并登记。
+pub(crate) fn build_marked(st: &UiState, width: u16) -> Built {
+    let (mut out, mut marks, mut line_start) = body(st, width);
     if st.history_more() {
         out.insert(0, history_hint(st));
+        // 顶部提示插在最前面：可点行与行首表的编号也要跟着右移一位（否则点到的会是上一行）
+        for (logical, _) in marks.iter_mut() {
+            *logical += 1;
+        }
+        for start in line_start.iter_mut() {
+            *start += 1;
+        }
     }
-    out
+    Built {
+        lines: out,
+        marks,
+        line_start,
+    }
+}
+
+/// [`build_marked`] 的产物
+pub(crate) struct Built {
+    pub(crate) lines: Vec<Line<'static>>,
+    /// 可点行：`(逻辑行下标, 点击目标)`
+    pub(crate) marks: Vec<(usize, ClickTarget)>,
+    /// `line_start[t]` = 第 t 条 transcript 行的首个逻辑行（搜索跳转要用：`scroll` 靠视觉行换算）
+    pub(crate) line_start: Vec<u32>,
 }
 
 /// transcript 顶部那行「还有更早的历史」提示
@@ -99,24 +146,43 @@ fn line_height(line: &Line<'static>, width: u16) -> u16 {
     u16::try_from(para.line_count(width)).unwrap_or(u16::MAX).max(1)
 }
 
-/// transcript 的正文行（不含顶部提示）
-fn body(st: &UiState, width: u16) -> Vec<Line<'static>> {
+/// transcript 的正文行（不含顶部提示）；同时报出可点行与行首表
+fn body(st: &UiState, width: u16) -> (Vec<Line<'static>>, Vec<(usize, ClickTarget)>, Vec<u32>) {
     let t = theme();
     let mut out: Vec<Line<'static>> = Vec::new();
-    for line in st.transcript() {
+    let mut marks: Vec<(usize, ClickTarget)> = Vec::new();
+    let mut line_start: Vec<u32> = Vec::with_capacity(st.transcript().len());
+    for (idx, line) in st.transcript().iter().enumerate() {
+        // 用户消息前的空行属于「上一段」的节奏，不是这一行的内容（高亮不该涂到它上面）
+        if matches!(line.kind, LineKind::User | LineKind::UserEdited) && !out.is_empty() {
+            out.push(Line::from(""));
+        }
+        let start = out.len();
+        line_start.push(u32::try_from(start).unwrap_or(u32::MAX));
         match line.kind {
-            LineKind::User => {
-                if !out.is_empty() {
-                    out.push(Line::from(""));
-                }
-                out.extend(user_block(&line.text, width, t));
+            kind @ (LineKind::User | LineKind::UserEdited) => {
+                out.extend(user_block(
+                    &line.text,
+                    kind == LineKind::UserEdited,
+                    width,
+                    t,
+                ));
                 out.push(Line::from(""));
             }
             LineKind::Assistant => {
-                if has_content(out.last()) {
+                let before = if start > 0 { out.get(start - 1) } else { None };
+                if has_content(before) {
                     out.push(Line::from(""));
                 }
                 out.extend(markdown::render(&line.text, width, INDENT));
+            }
+            // 思考区（产品 PE）：`/think off` 时整块不画（内容仍留在 transcript 里）
+            LineKind::Thinking => {
+                if st.show_thinking() {
+                    out.extend(thinking_block(line, t));
+                    // 只有折叠态那一行可点（展开态再点同一行就是收起）
+                    marks.push((start, ClickTarget::Thinking(idx)));
+                }
             }
             kind @ (LineKind::Tool | LineKind::ToolOk | LineKind::ToolFail) => {
                 for part in line.text.split('\n') {
@@ -124,8 +190,17 @@ fn body(st: &UiState, width: u16) -> Vec<Line<'static>> {
                 }
             }
             LineKind::ToolOutput => {
+                let expandable = line.has_body();
+                let hint = (expandable && line.collapsed).then_some(HINT_EXPAND);
                 for part in line.text.split('\n') {
-                    out.push(result_row(part, &line.detail, t));
+                    out.push(result_row(part, &line.detail, hint, t));
+                }
+                if expandable {
+                    // 摘要行可点（展开 / 折叠）；展开态再把 diff 或正文画在它下面
+                    marks.push((start, ClickTarget::ToolBlock(idx)));
+                    if !line.collapsed {
+                        out.extend(expanded_section(line, t));
+                    }
                 }
             }
             LineKind::Notice => {
@@ -139,16 +214,113 @@ fn body(st: &UiState, width: u16) -> Vec<Line<'static>> {
                 }
             }
         }
+        // 搜索命中（产品 PF）：整行（含折行）涂底色 —— **只改颜色，字符一个不动**，
+        // 于是复制 / 选区取到的仍是同一份屏幕文本
+        if let Some(current) = st.find_mark(idx) {
+            paint_hits(&mut out[start..], current, t);
+        }
     }
     // 运行中的工具实时输出（只留尾部几行：长命令的输出可以无限长）
     let tail: Vec<&str> = st.tool_tail().lines().collect();
     for l in tail.iter().rev().take(TAIL_ROWS).rev() {
         out.push(Line::from(vec![
-            Span::raw(" ".repeat(INDENT + 2)),
+            Span::raw(" ".repeat(INDENT_BODY)),
             Span::styled("│ ", t.faint_style()),
             Span::styled((*l).to_string(), t.faint_style()),
         ]));
     }
+    (out, marks, line_start)
+}
+
+/// 展开态的内容：有差异块就画 diff（`edit_file` 到底改了什么），否则画结果全文
+fn expanded_section(line: &OutLine, t: &Theme) -> Vec<Line<'static>> {
+    if line.blocks.is_empty() {
+        return expanded_body(line, t);
+    }
+    let mut out = diff_view::render(&line.blocks, t);
+    out.push(plain_row(HINT_COLLAPSE, INDENT_BODY, t.faint_style()));
+    out
+}
+
+/// 思考行：折叠 = 一行 `▸ 思考（N 字）`；展开 = 原文（暗色、逐行，不跑 markdown）
+///
+/// 不跑 markdown 是刻意的：思考里经常带草稿用的标记，渲染成正式排版会让人以为那是回答。
+fn thinking_block(line: &OutLine, t: &Theme) -> Vec<Line<'static>> {
+    let mut out = vec![plain_row(
+        &format!("{THINK_GLYPH}思考（{} 字）", kilo(line.body.chars().count())),
+        INDENT,
+        t.faint_style(),
+    )];
+    if line.collapsed {
+        return out;
+    }
+    let parts: Vec<&str> = line.body.split('\n').collect();
+    let total = parts.len();
+    let shown = total.min(THINK_ROWS);
+    for p in parts.iter().take(shown) {
+        out.push(plain_row(p, INDENT, t.faint_style()));
+    }
+    if total > shown {
+        out.push(plain_row(
+            &format!("… 共 {total} 行，已显示前 {shown} 行"),
+            INDENT,
+            t.faint_style(),
+        ));
+    }
+    out
+}
+
+/// 搜索命中的底色（**只改颜色**；`mono` 主题没有颜色可用，才退回反显）
+fn paint_hits(rows: &mut [Line<'static>], current: bool, t: &Theme) {
+    for line in rows.iter_mut() {
+        line.style = highlight_style(line.style, current, t);
+        for span in line.spans.iter_mut() {
+            span.style = highlight_style(span.style, current, t);
+        }
+    }
+}
+
+fn highlight_style(base: Style, current: bool, t: &Theme) -> Style {
+    use ratatui::style::Modifier;
+    if t.fills {
+        let bg = if current { t.accent } else { t.selection };
+        base.bg(bg)
+    } else if current {
+        base.add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    } else {
+        base.add_modifier(Modifier::REVERSED)
+    }
+}
+
+/// 字数：小于 1000 直接给出，否则 `1.2k`（与工具结果行同一个口径）
+fn kilo(n: usize) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        format!("{:.1}k", n as f64 / 1000.0)
+    }
+}
+
+/// 展开态的工具结果正文：缩进与 `⎿` 后的文字对齐，末尾一行说明「一共多少行 / 怎么收起」
+fn expanded_body(line: &OutLine, t: &Theme) -> Vec<Line<'static>> {
+    let parts: Vec<&str> = line.body.split('\n').collect();
+    let total = parts.len();
+    let shown = total.min(BODY_ROWS);
+    let mut out: Vec<Line<'static>> = parts
+        .iter()
+        .take(shown)
+        .map(|p| plain_row(p, INDENT_BODY, t.dim()))
+        .collect();
+    let mut tail = if total > shown {
+        format!("… 共 {total} 行，已显示前 {shown} 行")
+    } else {
+        format!("… 共 {total} 行")
+    };
+    if line.truncated {
+        tail.push_str(&format!("，内容过长已截断至前 {BODY_MAX_CHARS} 字符"));
+    }
+    tail.push_str(HINT_COLLAPSE);
+    out.push(plain_row(&tail, INDENT_BODY, t.faint_style()));
     out
 }
 
@@ -158,16 +330,41 @@ fn has_content(line: Option<&Line<'_>>) -> bool {
 }
 
 /// 用户消息块
-fn user_block(body: &str, width: u16, t: &Theme) -> Vec<Line<'static>> {
+fn user_block(body: &str, edited: bool, width: u16, t: &Theme) -> Vec<Line<'static>> {
     let inner = usize::from(width.saturating_sub(1 + 2)); // 竖条 1 列 + 左右各 1 列内边距
     let mut out = Vec::new();
     out.push(pane_filler(width, t));
-    for row in text::wrap(body, inner) {
-        let pad = inner.saturating_sub(text::width(&row));
-        out.push(Line::from(vec![
-            Span::styled(BAR, t.bar()),
-            Span::styled(format!("  {row}{}", " ".repeat(pad)), pane(t, t.text)),
-        ]));
+    let rows = text::wrap(body, inner);
+    let last = rows.len().saturating_sub(1);
+    for (i, row) in rows.iter().enumerate() {
+        let pad = inner.saturating_sub(text::width(row));
+        let mut spans = vec![Span::styled(BAR, t.bar())];
+        // 「已编辑」标记只加在**最后一行**尾部（产品 PH）：旧消息留在对话里，但要看得出来它已被改过
+        if edited && i == last {
+            let mark = "（已编辑）";
+            let mark_w = text::width(mark);
+            // 本行放不下就把标记前那几个空格吃回来（宁可挤一点，也不能画到面板外面）
+            let keep = pad.saturating_sub(mark_w);
+            spans.push(Span::styled(format!("  {row}"), pane(t, t.text)));
+            spans.push(Span::styled(
+                format!("{}{}", " ".repeat(keep), mark),
+                Style::default().fg(t.faint),
+            ));
+            // 追加的标记可能把行撑宽：用满宽减去已用部分补足
+            let used = 1 + 2 + text::width(row) + keep + mark_w;
+            if used < usize::from(width) {
+                spans.push(Span::styled(
+                    " ".repeat(usize::from(width) - used),
+                    pane(t, t.text),
+                ));
+            }
+        } else {
+            spans.push(Span::styled(
+                format!("  {row}{}", " ".repeat(pad)),
+                pane(t, t.text),
+            ));
+        }
+        out.push(Line::from(spans));
     }
     out.push(pane_filler(width, t));
     out
@@ -208,8 +405,8 @@ fn tool_row(kind: LineKind, name: &str, detail: &str, frame: u64, t: &Theme) -> 
     Line::from(spans)
 }
 
-/// 工具结果行：`⎿ 预览 · ok · 12 字符`
-fn result_row(text_body: &str, detail: &str, t: &Theme) -> Line<'static> {
+/// 工具结果行：`⎿ 预览 · ok · 12 字符`（能展开时末尾再多一句提示）
+fn result_row(text_body: &str, detail: &str, hint: Option<&str>, t: &Theme) -> Line<'static> {
     let mut spans = vec![
         Span::raw(" ".repeat(INDENT + 2)),
         Span::styled(RESULT_GLYPH, t.faint_style()),
@@ -222,6 +419,10 @@ fn result_row(text_body: &str, detail: &str, t: &Theme) -> Line<'static> {
             spans.push(Span::raw(" "));
         }
         spans.push(Span::styled(format!("· {detail}"), t.faint_style()));
+    }
+    if let Some(hint) = hint {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(hint.to_string(), t.faint_style()));
     }
     Line::from(spans)
 }
@@ -255,7 +456,7 @@ mod tests {
     #[test]
     fn user_block_is_a_panel_with_a_bar() {
         let t = theme();
-        let rows: Vec<String> = user_block("你好\n第二行", 30, t)
+        let rows: Vec<String> = user_block("你好\n第二行", false, 30, t)
             .iter()
             .map(|l| {
                 l.spans
@@ -314,6 +515,8 @@ mod tests {
             ok: true,
             chars: 1200,
             preview: "88 passed".into(),
+            body: String::new(),
+            ui: None,
         });
         let rows = rows_of(&st, 60);
         assert!(rows[0].starts_with("   ✓ execute_command"), "{rows:?}");
@@ -334,6 +537,8 @@ mod tests {
             ok: false,
             chars: 3,
             preview: "err".into(),
+            body: String::new(),
+            ui: None,
         });
         let rows = rows_of(&st, 60);
         assert!(rows[0].starts_with("   ✗ read_file"), "{rows:?}");
@@ -377,5 +582,66 @@ mod tests {
         assert_eq!(tail.len(), TAIL_ROWS, "{rows:?}");
         assert!(rows.last().unwrap().contains("line 9"), "{rows:?}");
         assert!(!rows.iter().any(|r| r.contains("line 1\n")), "{rows:?}");
+    }
+
+    /// 有正文的结果行末尾多一句「Ctrl+O 展开」；没正文的不加（不能凭空许诺一个点不开的块）
+    #[test]
+    fn expandable_result_row_advertises_ctrl_o() {
+        let mut st = UiState::new();
+        st.apply(UiEvent::ToolStart {
+            id: "t1".into(),
+            name: "execute_command".into(),
+            detail: "cargo test".into(),
+        });
+        st.apply(UiEvent::ToolDone {
+            ok: true,
+            chars: 20,
+            preview: "测试通过".into(),
+            body: "测试通过\n共 88 个用例".into(),
+            ui: None,
+        });
+        let rows = rows_of(&st, 80);
+        assert!(rows[1].contains("Ctrl+O 展开"), "{rows:?}");
+
+        let mut plain = UiState::new();
+        plain.apply(UiEvent::ToolDone {
+            ok: true,
+            chars: 2,
+            preview: "ok".into(),
+            body: String::new(),
+            ui: None,
+        });
+        let rows = rows_of(&plain, 80);
+        assert!(!rows[0].contains("Ctrl+O"), "{rows:?}");
+    }
+
+    /// 展开态：正文缩进与 `⎿` 后的文字对齐（`INDENT + 2`），超上限只画前 20 行并报总数
+    #[test]
+    fn expanded_body_is_indented_and_capped() {
+        let mut st = UiState::new();
+        st.apply(UiEvent::ToolDone {
+            ok: true,
+            chars: 1,
+            preview: "首行".into(),
+            body: (1..=30)
+                .map(|i| format!("输出 {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ui: None,
+        });
+        st.apply_key(crate::tui::state::Key::ToggleToolBlock);
+        let rows = rows_of(&st, 80);
+        // 第 0 行是摘要，第 1 行是正文第一行：缩进 INDENT + 2 列
+        assert!(rows[1].starts_with("     输出 1"), "{rows:?}");
+        assert_eq!(
+            rows[0].find('⎿'),
+            Some(INDENT + 2),
+            "摘要行的 `⎿` 在 INDENT + 2 列（正文与它对齐）: {rows:?}"
+        );
+        assert!(rows.iter().any(|r| r.contains("输出 20")), "{rows:?}");
+        assert!(!rows.iter().any(|r| r.contains("输出 21")), "{rows:?}");
+        let tail = rows.last().map(String::as_str).unwrap_or("");
+        assert!(tail.contains("共 30 行，已显示前 20 行"), "{tail:?}");
+        assert!(tail.contains("Ctrl+O 收起"), "{tail:?}");
     }
 }

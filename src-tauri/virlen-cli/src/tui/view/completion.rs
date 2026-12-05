@@ -29,7 +29,7 @@ use ratatui::Frame;
 ///
 /// ⚠️ 必须 ≥ `commands::COMPLETIONS.len()`：菜单里少一条命令，用户就以为那条命令没了
 /// （没有“列表还能滚”的视觉提示）。`view/tests.rs::command_menu_fits_every_command` 钉住了这条。
-pub(crate) const MAX_ROWS: u16 = 11;
+pub(crate) const MAX_ROWS: u16 = 17;
 /// 最窄多少列才值得画（再窄连命令名都放不下）
 const MIN_WIDTH: u16 = 20;
 /// 最宽多少列（说明再长也不把浮层拉满整屏）

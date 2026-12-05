@@ -38,6 +38,8 @@ pub(crate) mod history;
 pub(crate) mod input;
 pub(crate) mod plain;
 pub(crate) mod prompt_history;
+/// `Report` 类命令的文本（两种模式共用一份，见技术方案 contract-v3）
+pub(crate) mod report;
 pub(crate) mod sink;
 pub(crate) mod state;
 pub(crate) mod term;
@@ -112,7 +114,7 @@ virlen-cli chat —— 交互式会话（与桌面端共用同一份配置与会
   -h, --help            显示本帮助
 
 界面内的命令:
-  /help  /status  /new  /sessions  /model  /effort  /compress  /usage  /copy  /settings  /exit（见 `chat` 内的 /help）
+  /help  /status  /new  /sessions  /model  /effort  /compress  /usage  /copy  /settings  /theme  /queue  /retry  /edit  /exit（见 `chat` 内的 /help）
   /sessions 不带参数会弹出「最近使用的会话」面板（↑↓ 选 · Enter 切换 · Esc 取消）；
             /sessions <会话id> 直接切（id 可从清单或 `list-session` 复制）。切会话会把消息区
             整块换成新会话的历史预览，工作目录 / 安全策略 / 工具也跟着重算。
@@ -148,6 +150,9 @@ virlen-cli chat —— 交互式会话（与桌面端共用同一份配置与会
 
 配色:
   VIRLEN_CLI_THEME=dark|light|mono（默认 dark）· NO_COLOR=1 等同 mono
+  界面里也能换：`/theme`（不带参数弹面板）或 `/theme light`
+  外置主题：<数据根>/cli-theme.json 或 <数据根>/cli-themes/*.json（自动出现在 /theme 列表里）
+  键位忘了就按 F1（帮助浮层；Esc / F1 关闭）
 
 ⚠️ 已知限制:
   - Provider 需与 `run` 一致：CLI 只支持 openai / openai responses / anthropic（Gemini 等需前端 JS 桥）。

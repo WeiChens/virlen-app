@@ -3,7 +3,7 @@
 //! 按键归一化成 `Key`。
 
 use super::*;
-use crate::tui::commands::{CompressArg, EffortArg, ModelArg, Slash};
+use crate::tui::commands::{CompressArg, EffortArg, ModelArg, Slash, SlashRoute, ThinkArg};
 use serde_json::json;
 
 /// 滚轮一格滚几行。
@@ -19,6 +19,64 @@ const WHEEL_STEP: i32 = 3;
 /// 3 条又容易错过想找的那条 —— 2 条是手感上的折中。
 const SIDEBAR_WHEEL_STEP: i32 = 2;
 
+/// 按词移动 / 按词删除的「词字符」
+///
+/// 非 ASCII（中文等）一律算词字符，但每个字**单独**算一词（见 [`UiState::prev_word`]）：
+/// 不这样处理的话按词跳在中文里会“原地不动”或一下跳很远。
+fn is_word_char(c: char) -> bool {
+    if !c.is_ascii() {
+        return true;
+    }
+    !c.is_whitespace()
+        && !matches!(
+            c,
+            '-' | '_'
+                | '.'
+                | '/'
+                | '\\'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ';'
+                | ':'
+                | '\''
+                | '"'
+                | '='
+                | '<'
+                | '>'
+                | '|'
+                | '&'
+                | '!'
+                | '?'
+                | '*'
+                | '+'
+                | '#'
+                | '@'
+                | '~'
+                | '`'
+                | '^'
+                | '%'
+                | '$'
+        )
+}
+
+/// 这一个字符会不会切断「一段连续键入」（撤销点的确定分界之一）
+fn is_typing_break(c: char) -> bool {
+    c.is_whitespace() || !is_word_char(c)
+}
+
+/// 撤销栈压栈（超上限丢最老的一步）
+fn push_bounded(stack: &mut Vec<Snapshot>, snap: Snapshot) {
+    if stack.len() >= UNDO_MAX {
+        stack.remove(0);
+    }
+    stack.push(snap);
+}
+
 impl UiState {
     // ==================== 按键 ====================
 
@@ -27,7 +85,7 @@ impl UiState {
         self.dirty = true;
         // 「已复制 N 字符」只活到下一次按键（拖动期间不闪也 不清）
         if !matches!(key, Key::Drag(..) | Key::Release(..)) {
-            self.copy_notice = None;
+            self.viewport.copy_notice = None;
         }
         // 鼠标三件事：按下 = 点击（命中可点区域）或选区起点；拖动 = 挪选区终点；
         // 抬起 = 复制。它们**不属于任何按键语义**，因此在下面那三个「谁接管键盘」的
@@ -52,11 +110,34 @@ impl UiState {
             self.clear_selection();
         }
         // 面板优先：本地选择面板（TUI 自己发起）> 引擎交互（授权 / 选择）> 正常输入
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return self.key_for_picker(key);
         }
-        if self.interaction.is_some() {
+        if self.overlays.interaction.is_some() {
             return self.key_for_interaction(key);
+        }
+        // 帮助浮层（产品 PI）：只读模态 —— Esc / F1 / Enter 关，其余键一律吐掉
+        // （盖在消息区上却让字符漏进输入框，用户会以为输入坏了）。
+        // 它排在面板 / 授权**之后**：授权是安全闸门，F1 不许把它盖住。
+        if self.overlays.help {
+            if matches!(key, Key::Help | Key::Esc | Key::Enter) {
+                self.overlays.help = false;
+                return None;
+            }
+            // 退出类键照旧生效（否则「帮助盖着时退不出去」）
+            if !matches!(key, Key::CtrlC | Key::CtrlD) {
+                return None;
+            }
+            self.overlays.help = false;
+        }
+        if matches!(key, Key::Help) {
+            self.overlays.help = true;
+            return None;
+        }
+        // 搜索行（产品 PF）：**输入框之上、补全之下**的一层 —— 字符进查询词而不是草稿，
+        // 但 Ctrl+O / Tab 这类键仍能落下去（搜索不该把界面冻住）。
+        if self.transcript.find.active() && self.key_for_find(key) {
+            return None;
         }
         // 补全浮层：↑↓ 选项、Tab / Enter 采纳、Esc 关闭。**必须排在提交之前** ——
         // 用户敲 `/comp` 按回车是想补全，不是想把半截命令发出去。
@@ -74,6 +155,42 @@ impl UiState {
             }
             // 补全浮层没开时的 Tab：什么也不做（不当成两个空格，也不往输入框里塞任何东西）
             Key::Tab => None,
+            // 工具块展开 / 折叠：只改最近一个有正文的工具结果行
+            Key::ToggleToolBlock => {
+                self.toggle_last_tool_block();
+                None
+            }
+            // 思考区全局开关（产品 PE）：`/think off` 同义
+            Key::ToggleThinking => {
+                let on = self.toggle_show_thinking();
+                self.push(OutLine::new(
+                    LineKind::Notice,
+                    if on {
+                        "（思考区：显示；Ctrl+T 隐藏）"
+                    } else {
+                        "（思考区：隐藏；Ctrl+T 恢复）"
+                    },
+                ));
+                None
+            }
+            // 会话内搜索（产品 PF）：`/find <kw>` 同义
+            Key::Find => {
+                // 首页（transcript 全空）没有消息区：开了搜索行也看不见，直接说清楚
+                if self.landing() {
+                    self.push(OutLine::new(
+                        LineKind::Notice,
+                        "（还没有内容可搜索：先问一句）",
+                    ));
+                    return None;
+                }
+                self.find_open("");
+                None
+            }
+            // 消息级操作（产品 PH）：把上一条用户消息取回输入框（`/edit` 同义）
+            Key::EditLast => {
+                self.edit_last();
+                None
+            }
             Key::Enter => self.submit_input(),
             Key::Backspace => {
                 self.backspace();
@@ -84,23 +201,64 @@ impl UiState {
                 None
             }
             Key::Left => {
-                self.cursor = self.cursor.saturating_sub(1);
+                self.editor.cursor = self.editor.cursor.saturating_sub(1);
                 None
             }
             Key::Right => {
-                if self.cursor < self.input.chars().count() {
-                    self.cursor += 1;
+                if self.editor.cursor < self.editor.input.chars().count() {
+                    self.editor.cursor += 1;
                 }
+                None
+            }
+            // ---- 按词移动 / 按词删除 / 删到行首尾 / 文档首尾（产品 PB）----
+            Key::WordLeft => {
+                self.editor.cursor = self.prev_word();
+                None
+            }
+            Key::WordRight => {
+                self.editor.cursor = self.next_word();
+                None
+            }
+            Key::WordDeleteBackward => {
+                self.delete_word_backward();
+                None
+            }
+            Key::WordDeleteForward => {
+                self.delete_word_forward();
+                None
+            }
+            Key::KillToStart => {
+                self.kill_to_start();
+                None
+            }
+            Key::KillToEnd => {
+                self.kill_to_end();
+                None
+            }
+            Key::DocStart => {
+                self.editor.cursor = 0;
+                None
+            }
+            Key::DocEnd => {
+                self.editor.cursor = self.editor.input.chars().count();
+                None
+            }
+            Key::Undo => {
+                self.undo();
+                None
+            }
+            Key::Redo => {
+                self.redo();
                 None
             }
             Key::Home => {
                 let (start, _) = self.line_bounds();
-                self.cursor = start;
+                self.editor.cursor = start;
                 None
             }
             Key::End => {
                 let (_, end) = self.line_bounds();
-                self.cursor = end;
+                self.editor.cursor = end;
                 None
             }
             // 多行输入里 ↑↓ 先走光标行；单行时才翻历史
@@ -138,8 +296,16 @@ impl UiState {
             Key::Click(..) | Key::Drag(..) | Key::Release(..) => None,
             Key::Esc => {
                 if self.running {
-                    Some(Action::Cancel)
-                } else if self.sel.is_some() {
+                    // ⚠️ 长任务里一次误触 Esc 不该直接中断回合（取消不可撤销）：第一次只「上膛」并在
+                    // footer 提示，窗口期内再按一次才真的取消。
+                    if self.interrupt_armed() {
+                        self.interrupt_armed_ms = None;
+                        Some(Action::Cancel)
+                    } else {
+                        self.interrupt_armed_ms = Some(virlen_core::telemetry::now_ms());
+                        None
+                    }
+                } else if self.viewport.sel.is_some() {
                     // 有选区时 Esc 先取消选区（与 opencode 同口径）；选区没了再按也什么也不做
                     self.clear_selection();
                     None
@@ -159,7 +325,7 @@ impl UiState {
                     // 用户刚拖完一段正文，此刻按 Ctrl+C 想要的百分之百是把它拷走。
                     self.finish_selection();
                     None
-                } else if !self.input.is_empty() {
+                } else if !self.editor.input.is_empty() {
                     // 有草稿时 Ctrl+C 是「丢掉这段」，不是「退出进程」—— 否则一段长输入会因为
                     // 一次手滑蒸发（与 opencode 的 `prompt.clear` 同口径）。再按一次（输入框空了）才退出。
                     self.clear_input();
@@ -177,6 +343,8 @@ impl UiState {
                 self.should_quit = true;
                 Some(Action::Quit)
             }
+            // `F1` 已在函数开头接走（开 / 关帮助浮层）——这里只为枚举穷尽
+            Key::Help => None,
         }
     }
 
@@ -215,14 +383,14 @@ impl UiState {
         match target {
             // 输入块里的模型名 → 与敲 `/model` 完全同一条链（候选由 `app` 下发）
             ClickTarget::Model => {
-                if self.picker.is_some() || self.interaction.is_some() {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
                     return None;
                 }
                 Some(Action::Slash(Slash::Model(ModelArg::List)))
             }
             // 输入块里的推理强度 → 面板由状态机自己开（档位已随事件下发，不必问 `app`）
             ClickTarget::Effort => {
-                if self.picker.is_some() || self.interaction.is_some() {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
                     return None;
                 }
                 self.open_effort_picker();
@@ -230,27 +398,27 @@ impl UiState {
             }
             // 面板行：先高亮到这一行再确认 —— 与「↑↓ 移过去 + Enter」等效
             ClickTarget::PickerRow(index) => {
-                self.picker.as_ref()?;
+                self.overlays.picker.as_ref()?;
                 self.picker_select(index);
                 self.picker_confirm()
             }
             // 分组头：折叠 / 展开（不关面板、不选东西）
             ClickTarget::PickerGroup(group) => {
-                self.picker.as_ref()?;
+                self.overlays.picker.as_ref()?;
                 self.picker_toggle_group(group);
                 None
             }
             // 侧边栏的一条会话：与 `/sessions <id>` 同一条链（忙闸在 `app` 侧）
             ClickTarget::SessionRow(index) => {
-                if self.picker.is_some() || self.interaction.is_some() {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
                     return None;
                 }
-                let id = self.sessions.get(index)?.id.clone();
+                let id = self.overlays.sessions.get(index)?.id.clone();
                 Some(Action::SwitchSession(id))
             }
             // 侧边栏底部「新建会话」= `/new`
             ClickTarget::NewSession => {
-                if self.picker.is_some() || self.interaction.is_some() {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
                     return None;
                 }
                 Some(Action::Slash(Slash::New))
@@ -260,10 +428,34 @@ impl UiState {
             // 面板 / 交互浮层开着时同样不接：那时鼠标归浮层（与「面板开着时滚轮不参与」
             // 同一条口径），否则会出现「点了按钮、背后那段动了、面板还在」的静默行为。
             ClickTarget::JumpToBottom => {
-                if self.picker.is_some() || self.interaction.is_some() {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
                     return None;
                 }
                 self.scroll_to_bottom();
+                None
+            }
+            // 工具摘要行：展开 / 折叠（与 `Ctrl+O` 同一个实现，只是点名到具体那一块）
+            ClickTarget::ToolBlock(index) => {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
+                    return None;
+                }
+                self.toggle_tool_block(index);
+                None
+            }
+            // 思考摘要行：展开 / 折叠（产品 PE；与 `▸ 思考（N 字）` 那一行一一对应）
+            ClickTarget::Thinking(index) => {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
+                    return None;
+                }
+                self.toggle_thinking_block(index);
+                None
+            }
+            // footer 的「队列 N」：打开排队项面板（与 `/queue` 同一条入口）
+            ClickTarget::QueueBadge => {
+                if self.overlays.picker.is_some() || self.overlays.interaction.is_some() {
+                    return None;
+                }
+                self.open_queue_picker();
                 None
             }
         }
@@ -300,11 +492,13 @@ impl UiState {
     /// 不存在「打到输入框里去」的可能。
     fn key_for_picker(&mut self, key: Key) -> Option<Action> {
         let filterable = self
+            .overlays
             .picker
             .as_ref()
             .map(|p| p.list.is_filterable())
             .unwrap_or(false);
         let grouped = self
+            .overlays
             .picker
             .as_ref()
             .map(|p| p.list.has_groups())
@@ -346,7 +540,7 @@ impl UiState {
             }
             Key::Enter => self.picker_confirm(),
             Key::Esc | Key::CtrlC => {
-                match self.picker.as_ref().map(|p| p.purpose) {
+                match self.overlays.picker.as_ref().map(|p| p.purpose) {
                     // 设置的第二级：退回设置清单（**不写回显** —— 来回按 Esc 不该把消息区刷满）
                     Some(PickerPurpose::SettingValue(key)) => {
                         self.close_picker();
@@ -377,7 +571,7 @@ impl UiState {
     /// `state/tests.rs::confirm_defaults_to_deny_so_a_stray_enter_never_approves`。
     fn key_for_interaction(&mut self, key: Key) -> Option<Action> {
         // ① 只影响「交互内部状态」的键（选择移动 / 行编辑）：吞掉，不产生动作
-        if let Some(it) = self.interaction.as_mut() {
+        if let Some(it) = self.overlays.interaction.as_mut() {
             match (it.is_confirm(), key) {
                 (true, Key::Left) | (true, Key::Up) => {
                     it.confirm = it.confirm.left();
@@ -411,7 +605,7 @@ impl UiState {
     /// 确认当前交互：授权 = **高亮项**，选择 = 已输入的文本
     fn answer_interaction(&mut self) -> Option<Action> {
         let (request_id, payload, line) = {
-            let it = self.interaction.as_ref()?;
+            let it = self.overlays.interaction.as_ref()?;
             let payload = it.answer();
             let line = it.answer_line(&payload);
             (it.request_id.clone(), payload, line)
@@ -426,7 +620,7 @@ impl UiState {
 
     /// 取消当前交互（Esc / Ctrl+C）—— 与授权面板选「拒绝」是同一条回执
     fn cancel_interaction(&mut self) -> Option<Action> {
-        let request_id = self.interaction.as_ref()?.request_id.clone();
+        let request_id = self.overlays.interaction.as_ref()?.request_id.clone();
         self.push(OutLine::new(LineKind::Notice, "→ 已取消"));
         self.close_interaction();
         Some(Action::Reply {
@@ -436,47 +630,27 @@ impl UiState {
     }
 
     fn close_interaction(&mut self) {
-        self.interaction = self.queue.pop_front();
+        self.overlays.interaction = self.overlays.queue.pop_front();
     }
 
     /// 提交输入框：斜杠命令 / 普通提问（忙时排队）/ 退出
     fn submit_input(&mut self) -> Option<Action> {
-        let text = self.input.trim().to_string();
+        let text = self.editor.input.trim().to_string();
         if text.is_empty() {
             return None;
         }
-        // 忙时：**回合在跑就把这句排队**（与 opencode 的 queued prompts 同口径）——
+        // 命令**先**解析：忙时排队只针对「提问」—— 命令排进队列后会被当成提问发给模型（老 bug），
+        // 而 `/queue` 本身正是「忙的时候才用」的命令。
+        let cmd = crate::tui::commands::parse_slash(&text);
+        // 忙时：**回合在跑就把这句话排队**（与 opencode 的 queued prompts 同口径）——
         // 用户往往正是在看回答时想到了下一句，拒绝掉只会让它丢掉。
         // 压缩中不排队：压缩会重建上下文，排进去的句子得等到压缩结束后才能发，不如直接提示。
         if self.busy() {
-            if self.running {
-                self.clear_input();
-                self.remember(&text);
-                self.queued.push(text.clone());
-                // 回显里带一眼预览（带引号才看得出哪是括号、哪是用户原话）
-                let mut preview: String = text.chars().take(40).collect();
-                if text.chars().count() > 40 {
-                    preview.push_str("...");
-                }
-                self.push(OutLine::new(
-                    LineKind::Notice,
-                    format!(
-                        "（已排队 {} 条，回合结束后自动发送）「{}」",
-                        self.queued.len(),
-                        preview
-                    ),
-                ));
-            } else {
-                self.push(OutLine::new(
-                    LineKind::Notice,
-                    "（正在压缩上下文，请稍候）",
-                ));
-            }
-            return None;
+            return self.submit_while_busy(text, cmd);
         }
         self.clear_input();
         self.remember(&text);
-        match crate::tui::commands::parse_slash(&text) {
+        match cmd {
             Some(Slash::Exit) => {
                 self.should_quit = true;
                 Some(Action::Quit)
@@ -485,13 +659,6 @@ impl UiState {
             Some(Slash::Compress(CompressArg::Mode(m))) => {
                 self.echo_command(&text);
                 Some(Action::Compress(m))
-            }
-            // `/compress` 不带参数 → 弹选择面板：本回合**不产生动作**
-            // （等用户在面板里选定后再由 `picker_confirm` 产生 `Action::Compress`）
-            Some(Slash::Compress(CompressArg::Ask)) => {
-                self.echo_command(&text);
-                self.open_compress_picker();
-                None
             }
             // `/effort`（不带参数 → 面板；带参数 → 直接改）：与点元信息行的「强度」同一份数据
             Some(Slash::Effort(arg)) => {
@@ -505,19 +672,132 @@ impl UiState {
                     EffortArg::Set(v) => Some(Action::SetEffort(Some(v))),
                 }
             }
+            // 界面自己的命令（开面板 / 进搜索 / 回填输入框 / 写剪贴板）：一条实现走到底
+            Some(c) if c.route() == SlashRoute::Ui => {
+                self.echo_command(&text);
+                self.run_ui_command(c)
+            }
+            // 其余（引擎 / 会话 / 库）：原样转发给异步侧
             Some(cmd) => {
                 self.echo_command(&text);
-                // `/copy` 完全在 UI 侧完成（状态机只把文本放进待写队列，TUI 线程用 OSC52 写出）
-                if let Slash::Copy(arg) = cmd {
-                    self.copy_to_clipboard(arg);
-                    return None;
-                }
                 Some(Action::Slash(cmd))
             }
             None => {
                 // 用户提问：回显 + 进入「运行中」（与队列出队共用同一条 `start_turn`）
                 Some(self.start_turn(text))
             }
+        }
+    }
+
+    /// 忙时的提交：提问排队；命令按 `route()` 分派（`Ui` 类立即执行，其余拒绝并说明）
+    ///
+    /// 为什么命令不排队：`take_next_queued` 是直接把文本当提问发出去的 —— 排进去的
+    /// `/new` / `/status` 会变成发给模型的一句话。
+    fn submit_while_busy(&mut self, text: String, cmd: Option<Slash>) -> Option<Action> {
+        match cmd {
+            // 界面自己的命令（`/queue` 就是为这一刻存在的）：立刻生效
+            Some(c) if c.route() == SlashRoute::Ui => {
+                self.clear_input();
+                self.remember(&text);
+                self.echo_command(&text);
+                self.run_ui_command(c)
+            }
+            // 要动引擎 / 会话 / 库：拒绝，输入**留在框里**（用户等下再发，不丢）
+            Some(c) => {
+                let what = if self.running {
+                    "回合进行中"
+                } else {
+                    "正在压缩上下文"
+                };
+                self.push(OutLine::new(
+                    LineKind::Notice,
+                    format!("（{what}：/{} 稍后再试）", c.name()),
+                ));
+                None
+            }
+            None => {
+                if self.running {
+                    self.clear_input();
+                    self.remember(&text);
+                    self.overlays.queued.push(text.clone());
+                    // 回显里带一眼预览（带引号才看得出哪是括号、哪是用户原话）
+                    self.push(OutLine::new(
+                        LineKind::Notice,
+                        format!(
+                            "（已排队 {} 条，回合结束后自动发送）「{}」",
+                            self.overlays.queued.len(),
+                            preview(&text, 40)
+                        ),
+                    ));
+                } else {
+                    self.push(OutLine::new(
+                        LineKind::Notice,
+                        "（正在压缩上下文，请稍候）",
+                    ));
+                }
+                None
+            }
+        }
+    }
+
+    /// `route() == Ui` 的命令：状态机自己的活（不碰引擎、不读库）
+    ///
+    /// 回显由调用方负责（忙时与空闲时的回显时机不同）。
+    fn run_ui_command(&mut self, cmd: Slash) -> Option<Action> {
+        match cmd {
+            // `/compress` 不带参数 → 弹选择面板：本回合**不产生动作**
+            // （等用户在面板里选定后再由 `picker_confirm` 产生 `Action::Compress`）
+            Slash::Compress(_) => {
+                self.open_compress_picker();
+                None
+            }
+            Slash::Effort(_) => {
+                self.open_effort_picker();
+                None
+            }
+            // `/think on|off`：思考区显示开关（纯 UI，不落库）；`/think high` 已在更前面归给强度
+            Slash::Thinking(arg) => {
+                match arg {
+                    ThinkArg::Show => {
+                        self.set_show_thinking(true);
+                        self.push(OutLine::new(LineKind::Notice, "（思考区：显示）"));
+                    }
+                    ThinkArg::Hide => {
+                        self.set_show_thinking(false);
+                        self.push(OutLine::new(LineKind::Notice, "（思考区：隐藏）"));
+                    }
+                }
+                None
+            }
+            // `/find <kw>`：打开搜索行（跳转靠 ↑↓ / Enter；TUI 里不看屏幕坐标）
+            Slash::Find(q) => {
+                self.find_open(&q);
+                None
+            }
+            // `/copy`：完全在 UI 侧完成（只把文本放进待写队列，TUI 线程用 OSC52 写出）
+            Slash::Copy(arg) => {
+                self.copy_to_clipboard(arg);
+                None
+            }
+            // `/queue`（产品 PG）：列出排队的那几句，回车 = 取回输入框并取消排队
+            Slash::Queue => {
+                self.open_queue_picker();
+                None
+            }
+            // `/retry`（产品 PH）：重发上一条用户消息（与手敲回车同一条 `start_turn`）
+            Slash::Retry => self.retry_last(),
+            // `/edit`（产品 PH）：取回上一条消息改完再发（与 Ctrl+E 同一条实现）
+            Slash::Edit => {
+                self.edit_last();
+                None
+            }
+            // `/theme` 不带参数：主题面板（带参数的已在 `app` 侧真正换主题）
+            Slash::Theme(_) => {
+                self.open_theme_picker();
+                None
+            }
+            // 防御：`route()` 说是 Ui、这里没列到的，交给异步侧（不静默吞）
+            other => Some(Action::Slash(other)),
         }
     }
 
@@ -529,24 +809,122 @@ impl UiState {
         self.scroll_to_bottom();
     }
 
+    // ==================== 消息级操作（产品 PH） ====================
+
+    /// 上一条**提问**在 transcript 里的下标
+    ///
+    /// 两条口径是刻意的：
+    /// 1. `UserEdited` 也算 —— 改过的那条仍然是「用户说过的话」；
+    /// 2. 跳过看着像命令的行使（`/status` 的回显也是 `User` 行）：`/retry` 要重发的是**提问**，
+    ///    把 `/status` 当问题发给模型没有任何意义。
+    fn find_user_prompt(&self) -> Option<usize> {
+        self.transcript.lines
+            .iter()
+            .rposition(|l| {
+                matches!(l.kind, LineKind::User | LineKind::UserEdited)
+                    && crate::tui::commands::parse_slash(&l.text).is_none()
+            })
+    }
+
+    /// `/retry`：把上一条用户消息**原样**再发一次
+    ///
+    /// 走与手敲回车**同一条** `start_turn`（于是回显 / running / 队列语义天然一致，不会分叉）。
+    /// 忙时按既有的「忙闸」拒绝：本回合的上下文已经拍下，此时插一句会让用户以为它在等。
+    pub(crate) fn retry_last(&mut self) -> Option<Action> {
+        if self.busy() {
+            self.push(OutLine::new(
+                LineKind::Notice,
+                "（忙时不能重发：等当前回合结束，或按 Esc 取消）",
+            ));
+            return None;
+        }
+        let Some(text) = self
+            .find_user_prompt()
+            .map(|i| self.transcript.lines[i].text.clone())
+        else {
+            self.push(OutLine::new(
+                LineKind::Notice,
+                "（没有可重发的消息：先问一句）",
+            ));
+            return None;
+        };
+        self.push(OutLine::new(
+            LineKind::Notice,
+            format!("（重发上一条：「{}」）", preview(&text, 40)),
+        ));
+        Some(self.start_turn(text))
+    }
+
+    /// `Ctrl+E` / `/edit`：把上一条用户消息取回输入框（旧消息**不删**，标成 `UserEdited`）
+    pub(crate) fn edit_last(&mut self) {
+        let Some(i) = self.find_user_prompt() else {
+            self.push(OutLine::new(
+                LineKind::Notice,
+                "（没有可编辑的消息：先问一句）",
+            ));
+            return;
+        };
+        let text = self.transcript.lines[i].text.clone();
+        if !self.editor.input.trim().is_empty() {
+            // 输入框里已有草稿：不默默盖掉它（用户可能敲了一半），说清楚再继续
+            self.push(OutLine::new(
+                LineKind::Notice,
+                "（输入框里还有内容：先清空（Ctrl+C）再用 Ctrl+E 取回）",
+            ));
+            return;
+        }
+        self.snapshot(false);
+        self.editor.input = text;
+        self.editor.cursor = self.editor.input.chars().count();
+        self.completion_reset();
+        // 旧消息标记成「已编辑」：用户要看得见自己改过哪一条（内容仍留在历史里）
+        if let Some(line) = self.transcript.lines.get_mut(i) {
+            line.kind = LineKind::UserEdited;
+        }
+        self.touch();
+        self.push(OutLine::new(
+            LineKind::Notice,
+            "（已取回上一条消息：改完回车 = 重发；旧消息会留在对话里并标「已编辑」）",
+        ));
+    }
+
+    /// 取消第 `index` 条排队（产品 PG）：文本**放回输入框**，队列里去掉
+    ///
+    /// 为什么回填而不是直接丢：用户排队的那句往往就是现在想改的那句，丢掉等于让他重打。
+    pub(crate) fn cancel_queued(&mut self, index: usize) {
+        if index >= self.overlays.queued.len() {
+            return;
+        }
+        let text = self.overlays.queued.remove(index);
+        self.snapshot(false);
+        self.editor.input = text;
+        self.editor.cursor = self.editor.input.chars().count();
+        self.completion_reset();
+        self.touch();
+        self.push(OutLine::new(
+            LineKind::Notice,
+            format!("→ 已取消第 {} 条排队（文本已放回输入框）", index + 1),
+        ));
+    }
+
     /// 输入框是否是多行（含换行符）
     fn multiline(&self) -> bool {
-        self.input.contains('\n')
+        self.editor.input.contains('\n')
     }
 
     /// 字符下标 → 字节下标
     pub(super) fn byte_at(&self, char_idx: usize) -> usize {
-        self.input
+        self.editor.input
             .char_indices()
             .nth(char_idx)
             .map(|(b, _)| b)
-            .unwrap_or(self.input.len())
+            .unwrap_or(self.editor.input.len())
     }
 
     /// 光标所在**逻辑行**的字符区间 `[start, end)`（不含换行符）
     fn line_bounds(&self) -> (usize, usize) {
-        let chars: Vec<char> = self.input.chars().collect();
-        let c = self.cursor.min(chars.len());
+        let chars: Vec<char> = self.editor.input.chars().collect();
+        let c = self.editor.cursor.min(chars.len());
         let start = chars[..c]
             .iter()
             .rposition(|ch| *ch == '\n')
@@ -566,92 +944,247 @@ impl UiState {
         if start == 0 {
             return;
         }
-        let col = self.cursor - start;
+        let col = self.editor.cursor - start;
         // 上一行 = [prev_start, start - 1)（`start - 1` 是换行符本身）
-        let chars: Vec<char> = self.input.chars().collect();
+        let chars: Vec<char> = self.editor.input.chars().collect();
         let prev_nl = chars[..start - 1]
             .iter()
             .rposition(|ch| *ch == '\n')
             .map(|i| i + 1)
             .unwrap_or(0);
-        self.cursor = (prev_nl + col).min(start - 1);
+        self.editor.cursor = (prev_nl + col).min(start - 1);
     }
 
     /// 光标下移一行（保持列位置，越界时贴到行尾）
     fn cursor_line_down(&mut self) {
         let (_, end) = self.line_bounds();
-        let chars: Vec<char> = self.input.chars().collect();
+        let chars: Vec<char> = self.editor.input.chars().collect();
         if end >= chars.len() {
             return;
         }
-        let col = self.cursor - self.line_bounds().0;
+        let col = self.editor.cursor - self.line_bounds().0;
         // 下一行 = [end + 1, next_nl)
         let next_nl = chars[end + 1..]
             .iter()
             .position(|ch| *ch == '\n')
             .map(|i| end + 1 + i)
             .unwrap_or(chars.len());
-        self.cursor = (end + 1 + col).min(next_nl);
+        self.editor.cursor = (end + 1 + col).min(next_nl);
+    }
+
+    // ---- 撤销 / 重做（产品 PB）：提交点集中在下面每一个「改输入框」的方法里 ----
+
+    /// 压一个撤销点（**所有**改输入框的动作前都走这里）
+    ///
+    /// `merging` = 本次动作是「连续键入中的一个字符」：只有它才允许与上一步合并（否则一次
+    /// `Ctrl+Z` 只退一个字，等于没有撤销）。两个分界点：键入间隔超 [`UNDO_MERGE_MS`]，或刚敲下的
+    /// 是分隔符（空白 / 标点 —— 于是「逐词退回」是确定的，不靠时钟，单测能直接断言）。
+    fn snapshot(&mut self, merging: bool) {
+        let now = virlen_core::telemetry::now_ms();
+        // 任何新的编辑都会让「重做」失效（与所有编辑器同口径）
+        self.editor.redo.clear();
+        if merging
+            && self.editor.typing_run
+            && now.saturating_sub(self.editor.last_edit_ms) <= UNDO_MERGE_MS
+        {
+            self.editor.last_edit_ms = now;
+            return;
+        }
+        let snap = Snapshot {
+            input: self.editor.input.clone(),
+            cursor: self.editor.cursor,
+        };
+        push_bounded(&mut self.editor.undo, snap);
+        self.editor.typing_run = merging;
+        self.editor.last_edit_ms = now;
+    }
+
+    /// 撤销：退回上一步的「整串 + 光标」
+    fn undo(&mut self) {
+        let Some(snap) = self.editor.undo.pop() else {
+            return;
+        };
+        let current = Snapshot {
+            input: std::mem::take(&mut self.editor.input),
+            cursor: self.editor.cursor,
+        };
+        push_bounded(&mut self.editor.redo, current);
+        self.editor.input = snap.input;
+        self.editor.cursor = snap.cursor.min(self.editor.input.chars().count());
+        // 撤销后再打字必须新起一段（否则下一次键入会并进刚退回来的那一步里）
+        self.editor.typing_run = false;
+        self.completion_reset();
+    }
+
+    /// 重做
+    fn redo(&mut self) {
+        let Some(snap) = self.editor.redo.pop() else {
+            return;
+        };
+        let current = Snapshot {
+            input: std::mem::take(&mut self.editor.input),
+            cursor: self.editor.cursor,
+        };
+        push_bounded(&mut self.editor.undo, current);
+        self.editor.input = snap.input;
+        self.editor.cursor = snap.cursor.min(self.editor.input.chars().count());
+        self.editor.typing_run = false;
+        self.completion_reset();
+    }
+
+    /// 光标左侧那一词的起始字符下标
+    ///
+    /// 非 ASCII 字（中文）**每个字单独一词**：否则整段中文会被当成一个词，按词跳变成「跳到段首」。
+    fn prev_word(&self) -> usize {
+        let chars: Vec<char> = self.editor.input.chars().collect();
+        let mut i = self.editor.cursor.min(chars.len());
+        while i > 0 && !is_word_char(chars[i - 1]) {
+            i -= 1;
+        }
+        if i == 0 {
+            return 0;
+        }
+        if !chars[i - 1].is_ascii() {
+            return i - 1;
+        }
+        while i > 0 && is_word_char(chars[i - 1]) && chars[i - 1].is_ascii() {
+            i -= 1;
+        }
+        i
+    }
+
+    /// 光标右侧那一词的结束字符下标
+    fn next_word(&self) -> usize {
+        let chars: Vec<char> = self.editor.input.chars().collect();
+        let mut i = self.editor.cursor.min(chars.len());
+        if i < chars.len() && !chars[i].is_ascii() {
+            return i + 1;
+        }
+        while i < chars.len() && is_word_char(chars[i]) {
+            i += 1;
+        }
+        while i < chars.len() && !is_word_char(chars[i]) {
+            i += 1;
+        }
+        i
+    }
+
+    /// 删掉光标左侧一词（`Ctrl+Backspace`）
+    fn delete_word_backward(&mut self) {
+        let to = self.prev_word();
+        if to >= self.editor.cursor {
+            return;
+        }
+        self.snapshot(false);
+        let (from, tod) = (self.byte_at(to), self.byte_at(self.editor.cursor));
+        self.editor.input.replace_range(from..tod, "");
+        self.editor.cursor = to;
+        self.completion_reset();
+    }
+
+    /// 删掉光标右侧一词（`Ctrl+Delete`）
+    fn delete_word_forward(&mut self) {
+        let to = self.next_word();
+        if to <= self.editor.cursor {
+            return;
+        }
+        self.snapshot(false);
+        let (from, tod) = (self.byte_at(self.editor.cursor), self.byte_at(to));
+        self.editor.input.replace_range(from..tod, "");
+        self.completion_reset();
+    }
+
+    /// 删到行首（`Ctrl+U`）：只到**本逻辑行**开头，不跨行
+    fn kill_to_start(&mut self) {
+        let (start, _) = self.line_bounds();
+        if start >= self.editor.cursor {
+            return;
+        }
+        self.snapshot(false);
+        let (from, to) = (self.byte_at(start), self.byte_at(self.editor.cursor));
+        self.editor.input.replace_range(from..to, "");
+        self.editor.cursor = start;
+        self.completion_reset();
+    }
+
+    /// 删到行尾（`Ctrl+K`）；已在行尾时删掉这个换行符（readline 口径：把下一行接上来）
+    fn kill_to_end(&mut self) {
+        let (_, end) = self.line_bounds();
+        let stop = if end > self.editor.cursor {
+            end
+        } else if end < self.editor.input.chars().count() {
+            // `end` 指向换行符本身：连它一起删
+            end + 1
+        } else {
+            return;
+        };
+        self.snapshot(false);
+        let (from, to) = (self.byte_at(self.editor.cursor), self.byte_at(stop));
+        self.editor.input.replace_range(from..to, "");
+        self.completion_reset();
     }
 
     fn insert_char(&mut self, c: char) {
-        let b = self.byte_at(self.cursor);
-        self.input.insert(b, c);
-        self.cursor += 1;
+        self.snapshot(!is_typing_break(c));
+        let b = self.byte_at(self.editor.cursor);
+        self.editor.input.insert(b, c);
+        self.editor.cursor += 1;
         self.completion_reset();
     }
 
     fn backspace(&mut self) {
-        if self.cursor == 0 {
+        if self.editor.cursor == 0 {
             return;
         }
-        let (from, to) = (self.byte_at(self.cursor - 1), self.byte_at(self.cursor));
-        self.input.replace_range(from..to, "");
-        self.cursor -= 1;
+        self.snapshot(false);
+        let (from, to) = (self.byte_at(self.editor.cursor - 1), self.byte_at(self.editor.cursor));
+        self.editor.input.replace_range(from..to, "");
+        self.editor.cursor -= 1;
         self.completion_reset();
     }
 
     fn delete(&mut self) {
-        if self.cursor >= self.input.chars().count() {
+        if self.editor.cursor >= self.editor.input.chars().count() {
             return;
         }
-        let (from, to) = (self.byte_at(self.cursor), self.byte_at(self.cursor + 1));
-        self.input.replace_range(from..to, "");
+        self.snapshot(false);
+        let (from, to) = (self.byte_at(self.editor.cursor), self.byte_at(self.editor.cursor + 1));
+        self.editor.input.replace_range(from..to, "");
         self.completion_reset();
     }
 
     fn history_prev(&mut self) {
-        if self.history.is_empty() {
+        if self.editor.history.is_empty() {
             return;
         }
-        let pos = match self.history_pos {
+        let pos = match self.editor.history_pos {
             None => {
-                self.draft = self.input.clone();
-                self.history.len() - 1
+                self.editor.draft = self.editor.input.clone();
+                self.editor.history.len() - 1
             }
             Some(0) => 0,
             Some(p) => p - 1,
         };
-        self.history_pos = Some(pos);
-        self.input = self.history[pos].clone();
-        self.cursor = self.input.chars().count();
+        self.editor.history_pos = Some(pos);
+        self.editor.input = self.editor.history[pos].clone();
+        self.editor.cursor = self.editor.input.chars().count();
         self.completion_reset();
     }
 
     fn history_next(&mut self) {
-        match self.history_pos {
+        match self.editor.history_pos {
             None => {}
-            Some(p) if p + 1 < self.history.len() => {
-                self.history_pos = Some(p + 1);
-                self.input = self.history[p + 1].clone();
-                self.cursor = self.input.chars().count();
+            Some(p) if p + 1 < self.editor.history.len() => {
+                self.editor.history_pos = Some(p + 1);
+                self.editor.input = self.editor.history[p + 1].clone();
+                self.editor.cursor = self.editor.input.chars().count();
                 self.completion_reset();
             }
             Some(_) => {
                 // 回到末尾 = 恢复进入历史前的草稿
-                self.history_pos = None;
-                self.input = std::mem::take(&mut self.draft);
-                self.cursor = self.input.chars().count();
+                self.editor.history_pos = None;
+                self.editor.input = std::mem::take(&mut self.editor.draft);
+                self.editor.cursor = self.editor.input.chars().count();
                 self.completion_reset();
             }
         }

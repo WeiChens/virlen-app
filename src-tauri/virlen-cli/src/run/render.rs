@@ -119,14 +119,19 @@ pub(crate) fn render_event(event: &AgentEvent, json: bool, state: &mut RenderSta
                 .and_then(|m| m.get("isError"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            // 差异（`edit_file` 的 `uiData.edits`）：与本模式以外的 TUI **同一份** 排版，
+            // 只是没有颜色 —— 日志里 `-` / `+` 前缀依旧看得出改了什么
+            let blocks = crate::diff::parse_edit_ui_data(msg.and_then(|m| m.get("uiData")));
+            let mut stderr = format!(
+                "[tool]   → {} ({} 字符): {}\n",
+                if failed { "failed" } else { "ok" },
+                content.chars().count(),
+                one_line_preview(content, TOOL_PREVIEW_CHARS)
+            );
+            stderr.push_str(&crate::diff::unified_text(&blocks, "[tool]   "));
             Rendered {
                 stdout: String::new(),
-                stderr: format!(
-                    "[tool]   → {} ({} 字符): {}\n",
-                    if failed { "failed" } else { "ok" },
-                    content.chars().count(),
-                    one_line_preview(content, TOOL_PREVIEW_CHARS)
-                ),
+                stderr,
             }
         }
         "error" => Rendered {

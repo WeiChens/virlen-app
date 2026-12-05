@@ -52,6 +52,13 @@ fn push_message_lines(out: &mut Vec<OutLine>, m: &Message) {
             }
         }
         "assistant" => {
+            // 思考（产品 PE）：历史里也要有这一行 —— 否则「刚跑完」与「重开会话」长得不一样
+            // （与工具块同一条口径：同一个投影）
+            if let Some(reasoning) = m.reasoning_content.as_deref() {
+                if !reasoning.trim().is_empty() {
+                    out.push(OutLine::new(LineKind::Thinking, String::new()).with_body(reasoning));
+                }
+            }
             if !text.trim().is_empty() {
                 out.push(OutLine::new(LineKind::Assistant, text.to_string()));
             }
@@ -67,15 +74,35 @@ fn push_message_lines(out: &mut Vec<OutLine>, m: &Message) {
         "tool" => {
             let preview = first_line(text, PREVIEW_CHARS);
             if !preview.is_empty() {
-                out.push(OutLine::with_detail(
+                // 口径（产品方案 §1.3）：「刚跑完」与「重开会话」必须是同一个块 —— 历史也要带全文，
+                // 否则切走再切回来、展开按钮就没了（README 里那句「同一个块」不靠巧合）
+                let line = OutLine::with_detail(
                     LineKind::ToolOutput,
                     preview,
-                    if m.is_error.unwrap_or(false) {
-                        "failed".to_string()
-                    } else {
-                        "ok".to_string()
-                    },
-                ));
+                    format!(
+                        "{} · {} 字符",
+                        if m.is_error.unwrap_or(false) {
+                            "failed"
+                        } else {
+                            "ok"
+                        },
+                        text.chars().count()
+                    ),
+                );
+                // 差异块同样从 `uiData` 解（与实时事件**同一个** 解析器）—— 切走再回来，
+                // `edit_file` 仍能展开看 diff
+                let blocks = crate::diff::parse_edit_ui_data(m.ui_data.as_ref());
+                // 统计写在**调用行**上（与实时路径同一个位置：`✓ edit_file  src/foo.rs  3 处 · +18/-6`）
+                let suffix = crate::diff::summary_suffix(m.ui_data.as_ref(), &blocks);
+                if !suffix.is_empty() {
+                    if let Some(call) = out.iter_mut().rfind(|l| l.kind == LineKind::ToolOk) {
+                        if !call.detail.is_empty() {
+                            call.detail.push_str("  ");
+                        }
+                        call.detail.push_str(&suffix);
+                    }
+                }
+                out.push(line.with_body(text.to_string()).with_blocks(blocks));
             }
         }
         // 压缩产物：它不是「用户说的话」，要让人知道这一条是摘要

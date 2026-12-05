@@ -1,4 +1,4 @@
-# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.103）
+# 常见坑 · CLI / TUI / 提示词 / 配置向导（§11.14–§11.27 · §11.90–§11.108）
 
 > 本册是 [`docs/AGENTS.md`](../AGENTS.md) 的分册：**原 §号保持不变**（源码注释与文档里的 §-引用照旧有效）。总入口 / 铁律 / 安全红线见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -222,3 +222,99 @@
 **11.27 CLI 配置向导 `provider` / `agent` + 供应商目录迁入 core** —— 改前只能 `config set providers '[{…完整 JSON…}]'`：**整键覆盖**（漏一个字段就毁掉现有配置）、写错键名**静默无效**（退出码却 0）。前置：模板表 / 推理档位表搬到 `virlen-core/src/agent/provider/provider_catalog.json`（Rust `include_str!` + 前端 `?raw`，**同一份物理文件**）+ 命令 `cmd_provider_catalog`；core 新增 `agent/provider/models.rs`（**不加进 trait**，否则 `BridgedProvider` 也得陪跑）。CLI 新增 `wizard.rs`（问答原语：默认值 / 可重问 / **密文关回显** / 多选；**EOF 一律报错**）、`settings_edit.rs`（数组键按 id 增删改 + **字段级合并** + 回读校验）、`provider.rs` / `agent.rs`（各 10 步向导 + `list` / `test` / `rm`），写入**只动改到的字段**。
 - ⚠️ **刻意不做**：`add` / `edit` 不支持命令行开关（脚本逃生口仍是 `config set`）；**stdin 不是终端 → 直接报用法错误（退出码 2）**，绝不半交互挂住。
 - **未闭环**：① **不是乐观锁**（桌面端开着时仍可能整组覆盖，回读校验只能把覆盖变成可见错误）；② `config get` 仍**明文输出 `apiKey`**（新命令 `provider list` 已自行打码，无新增泄漏面）；③ 项目规则文件路径校验仍是 TS / Rust **两份**实现（真准入闸在前端）；④ raw-mode 密文输入只能人眼验。详见 `docs/cli-tui-plan.md` §10。
+
+**11.104 TUI 产品/技术方案第一批落地：T0 护栏 + contract-v1 事件管道 + PA/PB/PC** —— 文档：`docs/cli-tui-product-plan.md`（产品 11 步）/ `docs/cli-tui-tech-plan.md`（技术 10 步）。本批交付 **W0 全部 + W1 的产品三步**，验收按技术方案 §7：`cargo test -p virlen-cli --lib` **437 passed / 1 ignored**、`cargo clippy --workspace --all-targets -- -D warnings` 零告警。
+- **T0 护栏（新尺子）**：`tui/view/testkit.rs`（`frame_rows` / `assert_fits` / `assert_no_double_ambiguous`）+ 两条**源码扫描**（`tui/tests.rs::view_does_not_parse_json`、`::no_panic_paths_in_tui`）+ `#[ignore]` perf 骨架（`scrolling_a_long_transcript_is_cheap`）。三个坑：
+  - `assert_fits` 必须**先 `trim_end`** 再量宽度：缓冲区里没写过的格子是空格，不 trim 就是「永远红」（反过来，真越界写的是非空白字符，trim 完依旧超限）。
+  - 源码扫描用「切到第一个 `#[cfg(test)]` / `#![cfg(test)]`」当边界（本仓的测试都长在文件尾）；`view/testkit.rs` 整个文件就是 `#![cfg(test)]`，不切就会被当成产品代码。
+  - 顺带修掉两处既有的 panic 路径：`state/mod.rs::transcript_rows` 的 `expect("上面刚填好")` 改成 `get_or_insert_with`；`app.rs` 的 `.expect("起 TUI 线程失败")` 改成**退回顺序输出模式**（与「终端接管失败」同一条退路）。
+- **contract-v1（事件管道）**：`OutLine` 新增 `body` / `truncated` / `collapsed`（`OutLine::new` / `with_detail` 签名不变，既有构造点零改动）；`UiEvent::ToolDone` 多带 `body`（全文）；新增 `UiEvent::{ReasoningDelta,ReasoningContent}`。
+  - ⚠️ **思考两个字段都不看 `streaming`**：引擎在「快照被整体改写」时会在**流式帧**里改发全量 `reasoningContent`（`llm_round::flush_stream_state`），照正文那套 `if streaming { delta } else { content }` 二选一会**整段把思考丢掉**。
+  - 思考先按 `messageId` 记账（`thinking_blocks`，与 `assistant_blocks` 同一口径）但**不画**：PE 落地时只补渲染、不再改管道；切会话（`reset_transcript`）连表一起清。
+  - 截断只在 `OutLine::with_body` **一处**做（上限 64 KiB）：两个地方各记一次「截断过没有」迟早不一致。
+- **PA 工具块展开**：摘要行末尾 `… (Ctrl+O 展开)`；展开正文缩进 `INDENT + 2`（与 `⎿` 同列）、最多 20 行、尾部 `… 共 N 行，已显示前 M 行（Ctrl+O 收起）`。
+  - 点击靠 `rows::build_marked` 报「哪条逻辑行可点」+ `RowsCache::mark_clicks` 换算视觉行号 → `view::render_transcript` 登记 `ClickTarget::ToolBlock(idx)`。
+  - ⚠️ **展开 / 收起必须 `touch()`**（推进 `rev`）：否则行缓存命中，「展开了但屏幕不动」——最像「功能没反应」的那种 bug（用例 `toggling_a_block_invalidates_the_row_cache` 钉住）。
+  - 展开态只活在内存里：切会话后新 transcript 每行都是默认折叠。
+  - **历史也要带全文**（`history.rs`）：不然「切走再切回来」展开按钮就没了，与产品方案 §1.3 的「同一个投影」口径相背；顺手把历史工具结果的 `detail` 对齐实时行的 `ok · N 字符`。
+  - `--no-tui` 侧保持现状（顺序输出仍打 80 字预览，对应 PA 第 7 步「不折叠不涉」）。
+- **PB 输入编辑**：`Ctrl+Z/Y`（撤销 / 重做）、`Ctrl+←/→`（按词）、`Ctrl+Backspace/Delete`（按词删）、`Ctrl+K/U`（删到行尾 / 行首）、`Ctrl+Home/End`（文档首尾）。
+  - 撤销栈存「整串 + 光标」（每步 clone 一次字符串；输入框最多几千字符，比 diff 补丁简单也不会错），上限 50 步；**提交 / `clear_input` 时清空**（否则 `Ctrl+Z` 会把已发出的内容抽回输入框）。
+  - 合并口径：一次连续键入并成一步，**分界点是确定的**（空白 / 非词字符，或间隔 > 800ms）——只靠时钟的话单测只能真的睡 800ms。
+  - 中文按词：**每个非 ASCII 字单独一词**（否则按词跳在中文里原地不动）；`.` `-` `_` `/` 都是分隔符，所以 `src/tui/view.rs` 是「按段」跳。
+- **PC Esc 两次确认**：`state/interrupt_armed_ms: Option<i64>` + 5s 窗口；第一次只上膛并让 footer 显示 `⏸ 再按一次 Esc 取消回合`，第二次才发 `Action::Cancel`；`RunFinished` 与 `tick` 都会清位。⚠️ **既有用例 `ctrl_c_cancels_when_running_and_quits_when_idle` 的 Esc 断言随语义一起改**（这是 PC 的**目的**，不是回归）。
+- **本批未做（用户选的推进顺序：W0 → W1 产品三步）**：技术侧 T1（`UiState` 拆分）/ T2（`app.rs` 拆分）/ T3（`SlashRoute`），以及 W2–W5 全部（PD diff / PE thinking 渲染 / PF 搜索 / PG 队列面板 / PH 重发 / PI 主题 / PJ 提醒 / PK 会话管理；T6 滚动选区修正 / T7 测试基建 / T5 渲染分块 / T8 主题数据化 / T9 收尾）。
+  - ⚠️ contract-v1 的 `uiData` 透传与 `DiffBlock` **故意留在 W2-PD**：W1 至今没有消费方，先加就是两个「写了没人读」的死字段（`clippy -D warnings` 会直接红）。
+
+**11.105 TUI 方案第二批：W2 三步（PD diff / PE 思考区 / PF 会话内搜索）** —— 验收：`cargo test -p virlen-cli --lib` **470 passed / 1 ignored**、`cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警、`cargo build -p virlen-cli` 通过。
+- **PD 差异视图**：解析与排版搬到了 **`virlen-cli/src/diff.rs`**（不是方案里的 `tui/state/diff.rs`）。原因：`run/render.rs`（`--no-tui` 日志）要的是**同一份** `-`/`+` 排版，而 `run` 不能反向依赖 `tui`（现状：`tui/plain.rs` → `run`）；两处各写一份 parser 就一定会「界面显示 +18/-6、日志显示 +0/-0」。现在一份 `parse_edit_ui_data` + `unified_lines`，TUI 只上色加缩进（`view/diff.rs`）。
+  - `OutLine.blocks: Vec<DiffBlock>`；`has_body()` = 有正文**或**有块（否则展开按钮不出现）。展开态**优先画 diff**，没有块才退回结果全文。
+  - 统计写回**调用行**的 `detail`（`✓ edit_file  src/foo.rs  3 处 · +18/-6`）：结果行已经够长（预览 + 状态 + 字数），再挂一串数字就挤成两行。历史（`history.rs`）走**同一个**位置同一个解析器 —— 切走再切回来长得一样。
+  - ⚠️ 字段名与引擎的 `uiData` 逐字对齐（`oldStartLine` / `oldString` / `replacedCount` / `fullPath` / `lineCount` / `existed`）：引擎改名而这里没跟上，症状是「展开后空白一片」，界面上看不出是解析失败。守卫在 `diff::tests`。
+  - `write_file` 没有 `edits`：靠 `lineCount` + `existed` 给「新增 N 行 / 覆盖 N 行」。
+- **PE 思考折叠区**：`LineKind::Thinking`（`text` 为空、正文在 `body`）+ `thinking_blocks` 从「字符串表」改成「**行下标表**」，一条消息一块、增量都写进同一行。
+  - ⚠️ **位置是插出来的**：正文可能先到（思考与正文的增量交错），所以新行要 `insert_at(正文块下标)` 而不是 `push`，并且把 `assistant_blocks` / `tool_rows` / `thinking_blocks` 三张绝对下标表一起右移 —— 否则新一行之后正文增量会写到思考行里。
+  - `Ctrl+T` / `/think on|off` 是**全局显示开关**（内容不删，只不画）；点 `▸ 思考（N 字）` 那一行才展单块（`ClickTarget::Thinking(idx)`）。
+  - ⚠️ **`/think` 与 `/effort` 的别名撞了**：以前 `/think high` 就是设推理强度。现在的规则是「`on|off|true|false|1|0|show|hide` → 显示开关，其余 → 推理强度」，两个意思都是「思考」，不为它再占一个命令名（`commands::parse_think_arg`）。
+  - 思考正文**不跑 markdown**：思考里常带草稿用的标记，渲染成正式排版会让人以为那是回答（与产品方案「纯文本档」同义）。
+- **PF 会话内搜索**：`state/find.rs`（`FindState`）+ `Ctrl+F` / `/find <kw>`；查询词进搜索行（输入框内容**一点不动**），命中按内容重算。
+  - 按键优先级：面板 > 交互 > **搜索** > 补全 > 输入框。搜索只吃「字符 / 退格 / ↑↓ / Enter / Esc」，其余键（`Ctrl+O` 等）照旧落下去 —— 搜索不该把界面冻住。
+  - 跳转靠**视觉行**换算：`scroll = total - visual`（`scroll` 是「距底部行数」的语义没动），所以 `RowsCache` 多了一张 `line_start[t]`（transcript 下标 → 首个逻辑行）——⚠️ **transcript 下标 ≠ 逻辑行下标**（一条消息可能出好几行，思考还可能整块不画），拿错表跳转就会跳到别处。
+  - 高亮**只改底色不改字符**（`t.fills` 为假时退回反显）：复制走的仍是同一份屏幕文本。
+  - 首页（transcript 全空）按 `Ctrl+F` **不开**搜索行（那里没有消息区），只给一句提示。
+  - `--no-tui`：`/find` 打一句「本模式请用 grep / 终端自己找」，不假装支持。
+- **顺手同步的既有用例**：`commands::COMPLETIONS` 多了 `find` / `think` 两条 → `view/completion.rs::MAX_ROWS` 11→13（菜单里少一条命令，用户就以为那条命令没了）；`completion_selection_moves_and_accepts` 的死循环次数从写死的 10 改成「候选数」。
+- **本批未做**：技术侧 T1/T2/T3 仍未开始（W2 技术面）；PG–PK 与 PI/PJ 未动。
+
+**11.106 首页字标改块状艺术字 + 技术侧 T3（`SlashRoute`）+ W3 两步（PG 排队面板 / PH 消息级操作）** —— 验收：`cargo test -p virlen-cli --lib` **481 passed / 1 ignored**、`cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警、`cargo build -p virlen-cli` 通过。
+- **首页字标**：换成块状 `VIRLEN`（6 行 × 46 列，`█ ╔ ═ ╝`）。
+  - ⚠️ 这些字符全属**歧义宽度**：CJK 字体下终端按 2 列推进、ratatui 按 1 列（`view/mod.rs` 约定 #3）。字标是这一屏**唯一豁免**「撑满行最多 1 个」的地方 —— 它不撑满宽度、也不碰右侧保留列；代价是终端真按 2 列渲染时整幅会向右错开一倍宽（已与用户确认接受）。真需要分圆就上「启动时探针」（`CSI 6n` 量一个歧义宽度字符占几列），现在不做。
+  - 顺带给「约定 #2」的口径**收窄到「撑满宽度的行」**：`view/tests.rs::padded_rows_avoid_ambiguous_width_chars` 先判 `reaches_right_edge`（内容顶到右侧保留区）再数歧义宽度字符。原来那条对首页也生效，块状字标一加就会撞红 —— 而它本来管的是「撑满行尾巴被推进保留列」。
+  - 整幅**同一个样式**（accent + BOLD）：块状字本身成型，再切「左暗右亮」会横穿字形（旧 ASCII 字标的 `LOGO_SPLIT` 与 `split_mark` 随之删除）。
+- **T3 `SlashRoute`（contract-v3）**：`commands.rs` 新增 `SlashRoute { Report, Ui, Act }` + `Slash::route()`，`match` **没有通配分支** —— 加一个变体不归类就编译不过；另有源码扫描钉住 `route()` 里不许出现 `_ =>`（否则「归类」退化成默认值）。
+  - `Report` = `/help` `/status` `/usage` / 未知命令：文本改由**新文件 `tui/report.rs`** 生成**一份**，TUI 折成消息行（多行提示按 `\n` 拆）、`--no-tui` 直接打印。守卫：`tui/tests.rs::report_text_has_a_single_source`（`plain.rs` / `app.rs` 不许再直接调 `commands::help_text(` / `status_text(&` / `usage::report_for(`）。
+  - `Ui` = `/compress`（无参）`/effort`（无参）`/think` `/find` `/copy` `/queue` `/retry` `/edit`：状态机本地处理；`Act` = 其余（含 `/model` `/sessions` `/settings` 不带参数 —— 候选要读库，状态机单靠按键流拿不到）。
+  - **偏差**：`Ui` 类在 `--no-tui` 里**不全是**「本模式不支持」—— `/model` `/sessions` `/settings` 不带参数本来就有文本等价物（清单），`/compress` 无参用设置里的默认方式。面板只是呈现方式，清单是同一份数据的文本形态，把这些降级成「不支持」等于**退化**（北星 #4）。
+- **PG 排队项面板**：`PickerPurpose::Queued` + `PickerAction::CancelQueued(i)`；入口三条（`/queue`、footer 的「队列 N（点此取消）」、`/queue` 别名 `queued`），确认 = 从 `queued` 里删掉并把文本**放回输入框**（`Ctrl+Z` 可撤销这次回填）。
+  - ⚠️ 顺手修掉一个老 bug：忙时任何输入都被排进 `queued`，而 `take_next_queued` 是**直接把文本当提问发出去**的 —— 于是回合中敲的 `/new` `/status` 会在回合结束后变成发给模型的一句话。现在 `submit_input` **先解析命令**再判忙：`Ui` 类命令立即生效（`/queue` 正是为这一刻存在的），`Act` 类拒绝并说明「稍后再试」，只有真提问才排队。
+- **PH 消息级操作**：`/retry`（重发上一条提问）+ `Ctrl+E` `/edit`（取回上一条提问改完再发）。
+  - `/retry` 走与手敲回车**同一条** `start_turn`（回显 / `running` / 队列语义因此不可能分叉）；忙时按既有忙闸拒绝。
+  - `/edit` **不删**旧消息：把那一行改成 `LineKind::UserEdited`，渲染时块尾标「（已编辑）」—— 用户要看得见自己改过哪一条（与 opencode 的 revert 语义相反，这里不抹历史）。
+  - 取「上一条提问」时**跳过看着像命令的行**（`/status` 的回显也是 `User` 行）：把 `/status` 当问题重发没有任何意义（`key.rs::find_user_prompt`）。
+  - 输入框里有草稿时 `Ctrl+E` **不默默盖掉**（提示先清空）—— 手滑一次不该让别人敲了一半的话蒸发。
+  - `--no-tui`：`/retry` 在匹配命令**之前**就把文本换成「上一条提问」再走同一条回合链（重发的不是命令）；`/edit` 说「本模式没有输入框」。
+- **顺手同步的既有用例**：`COMPLETIONS` 从 13 条涨到 16 条（`edit` / `queue` / `retry`）→ `view/completion.rs::MAX_ROWS` 13→16（少一条用户就以为命令没了），`complete("")` / `complete("q")` 的期望表跟着改（`/q` 现在先命中 `queue` 再是 `exit` 的别名）。
+
+**11.107 W4 半步：主题数据化（T8）+ 产品 PI（`/theme` 与 `F1` 帮助浮层）** —— 验收：`cargo test -p virlen-cli --lib` **496 passed / 1 ignored**（481 → 496）、`cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警。
+- **主题从常量变成数据**（`tui/theme.rs`）：`THEMES: OnceLock<Vec<NamedTheme>>`（内置 `dark` / `light` / `mono` 在前，外置 palette 按文件名序追加）+ `CURRENT: AtomicUsize`；`theme_names()` / `current_theme_name()` / `set_theme(name)`。
+  - ⚠️ **偏差①**：`theme()` 仍返回 `&'static Theme`（方案 §4.4 写的是按值 `Theme`）。理由：表本身活在整个进程里，`&'static` 借用与按值返回在**调用点完全一样**（`let t = theme();` 一处不改），而 `Theme` 有 22 个字段、按值会让全仓 `fn foo(t: &Theme)` 的每个调用点补 `&` —— 收益为零。
+  - ⚠️ **偏差②**：外置 palette 的落点是 **`<数据根>`**（`HostEnv::data_dir()`，与 `virlen.db` 同目录），不是方案里的 `~/.virlen/`。两种写法都认：单文件 `cli-theme.json` + 目录 `cli-themes/*.json`；目录遍历顺序不确定 → **按文件名排序**（否则 `/theme` 列表每次启动都可能变）；**内置名不许被同名外置覆盖**，同名外置只留第一个。
+  - ⚠️ **偏差③**：键位覆盖表（`cli-keybinds.json`）**本次未做**：`state/key.rs` 的 `match` 是键位的唯一语义实现，覆盖表需要另做「原键位冲突」检测；PI 不依赖它，单独一步再上。
+  - palette 解析口径（`parse_palette`，纯函数）：缺字段 = `dark` 那一档（只想改强调色时不必抄整张表）；**认不出的颜色 / 缺 `name` / 非 JSON 都报错**（静默退回默认会让用户以为「设了但没效果」）；颜色支持 `#rrggbb` / `#rgb` / `reset` / 基础 ANSI 名；`fills:false` 可关底色；键名与 `contract-v4` 对齐（camelCase：`codeBg` / `inlineCode` / `accentDim`）。
+  - ⚠️ `load_palettes` **必须早于第一帧**（`theme()` 首次调用就把表 `OnceLock` 固定）；调用点在 `app.rs::run_tui` 开头。读不到 / 解析失败只记日志（`term::log`），不影响启动。
+  - ⚠️ `set_theme` 是**全进程**开关：唯一的切换用例切完立刻切回（并行的渲染用例会读 `theme()` 比对颜色，不能在这几微秒里看到中间态）。
+- **`/theme`**：`ThemeArg { List, Set }`；`List → Ui`（TUI 弹面板 / `--no-tui` 打清单）、`Set → Act`（真正换主题在 `app`，主题是进程级全局，状态机不碰）。面板：`PickerPurpose::Theme` + `PickerAction::SetTheme(name)` + `UiEvent::Themes { names, current }`（`app` 下发，状态机只存名字）；切完 `app` 重推一次主题表把面板关掉（候选里的「（当前）」已过期）。
+  - ⚠️ **代价**（已知并接受）：`Set` 归 `Act` → 回合进行中 `/theme dark` 会被忙闸拒绝（「稍后再试」）。换成 `Ui` 就得让状态机改全局主题表，破坏「状态机不碰 IO / 全局」。
+- **`F1` 帮助浮层**：`Key::Help`（`input.rs` 映射 `KeyCode::F(1)`）+ `view/help.rs`（居中圆角浮层，数据来自 `commands::KEY_HINTS` 四组 27 行：对话 / 输入 / 面板 / 鼠标）。
+  - 它是**只读模态**：Esc / F1 / Enter 关，其余键一律吐掉（盖在消息区上却让字符漏进输入框，用户会以为输入坏了）；`Ctrl+C` / `Ctrl+D` 仍能退出（否则「帮助盖着时退不出去」）。
+  - ⚠️ 它排在面板 / 授权**之后**：授权是安全闸门，`F1` 不许把它盖住（`state/tests.rs::help_never_covers_the_authorization_panel`）。
+  - ⚠️ 24 行终端装不下 30+ 行键位表 → **截断 + 一句「窗口太小，其余键位见 /help」**（硬塞会把边框挤没）。键位列定宽 18，**一个歧义宽度字符都不放**（`↑↓←→` 全换成 `Up / Down`）；`commands` 的单测钉住四组顺序、分组连续、行宽 ≤ 62。
+  - ⚠️ **`/help` 没有改成浮层**（方案 §5 PI 写的是「`/help` 也开浮层」）：`/help` 是 `SlashRoute::Report`，它的文本是 TUI 与 `--no-tui` 的**唯一一份**（T3），改成浮层会让两种模式的语义分叉。浮层入口只给 `F1`。
+- **顺手同步的既有用例**：`COMPLETIONS` 16→17（`theme`）→ `view/completion.rs::MAX_ROWS` 16→17；`complete("he")` 现在多命中 `theme`（子串档，`help` 仍在前）；`input::tests::ignores_alt_and_function_keys` 里 `F1` 不再是 `None`。
+- **本批未做**：PJ（标题 + BEL）、PK（会话管理）；技术侧 T1/T2（结构拆分）仍未开始。
+
+**11.108 技术侧 T1（`UiState` 拆包）+ T2（`app.rs` 三拆）** —— 验收：`cargo test -p virlen-cli --lib` **497 passed / 1 ignored**（496 → 497，新增的是层禁扫描）、`cargo clippy -p virlen-cli --all-targets -- -D warnings` 零告警。
+- **规模**：`state/mod.rs` 1949 → **450 行**（方案要求 ≤ 500）；`app.rs` 941 → `app/mod.rs` 492 + `app/ops.rs` 310 + `app/commands.rs` 165。新文件：`state/{transcript,editor,viewport,overlays}.rs`。
+- **搬法（可复用）**：① 先按**行首标记**成块删（脚本，不手抄一千行）② 再按字段名正则改访问点（`self.scroll` → `self.viewport.scroll`）③ 剩下交给编译器（`no field` 就是漏改点）。
+  - ⚠️ 正则唯一漏网形态是**跨行链式访问**：`self\n    .picker\n    .as_ref()`。`self\.picker` 匹配不到它，编译器报「method, not a field」才看得见。所以搬迁后**必须先 `cargo build` 再看错误**，不要凭「正则跑完就是完了」。
+  - ⚠️ 成块删区域时，`impl` 块的收尾 `}` 很可能正好落在被删区间里（本次 `state/mod.rs` / `app/mod.rs` 各一次）—— 症状是「unclosed delimiter 指向文件末尾」。收尾时确认最后一个 `}` 还在。
+- **组方法写在各文件里的 `impl UiState`**（跨文件 `impl` 合法，子模块能看见父模块的**私有字段**）：于是 24+ 个调用点零改动，`state/tests.rs`（2873 行）**一行未改**全绿。纯数据组（`TranscriptState` / `EditorState` / `ViewportState` / `OverlayState`）只装字段 + 组内私有方法。
+  - 唯一例外：`state/tests.rs::find_close_keeps_the_scroll_position` 里 `st.scroll = 7` → `st.viewport_mut().scroll = 7`（字段搬进子结构后写法必须换；**断言一字未改**，且正好用上 contract-v2 承诺的访问器）。
+- ⚠️ **`use super::*` 会把父文件的 `use` 一起传下去**：`HashMap` / `Rect` / `Line` / `VecDeque` / `json!` / `Map` 全是这样被子模块拿到的。精简父文件 import 的那一刻，报错**落在子模块**（「cannot find type `Rect`」出现在 `viewport.rs`），很容易误判成子模块缺东西。本次给三个新文件补了显式 import，父文件只为「子模块经 glob 取用」的项留 `#[allow(unused_imports)]`。
+- ⚠️ **源码扫描护栏会跟着路径失效**：`tui/tests.rs::report_text_has_a_single_source` 里写死了 `["plain.rs", "app.rs"]`，文件一搬成 `app/` 立刻红（报的是「读不到源码」——如果扫描代码自己 `unwrap` 就会变成一条看不懂的 panic）。拆包时把扫描表扩到新文件，**覆盖面反而变大**。
+- **层禁写成可执行断言**（新增 `tui/tests.rs::app_layers_do_not_leak`）：`app/ops.rs` 出现 `ratatui::` / `UiState`，或 `app/mod.rs` 出现 `save_setting(` / `apply_setting(` / `compress_session(` / `switch_model(&` / `report::` / `usage::` 即失败。
+  - ⚠️ 扫描的是**源码文本**：注释里出现禁词同样会红（`ops.rs` 文件头原本写着「出现 `ratatui::` / `UiState` 即失败」，自己把自己钉住了）。文档注释要绕开字面量。
+  - 允许的薄分派：`handle` 里的 `self.set_effort(..)` / `self.switch_model_to(..)` 不算违规（`handle` 的职责就是把 `Action` 转给 `ops`），所以禁的是**底层实现符号**而不是方法名。
+- **contract 访问器**：`viewport_mut` / `overlays_mut` 已提供（后者当前无调用点 → `#[allow(dead_code)]` + 一行理由）；`transcript_mut` / `editor_mut` **未提供**（内容写入必须走 `push` / `insert_at` / `touch`，直改 `Vec` 会漏掉行缓存失效；输入框写入都在 `state/key.rs`）—— 方案 §4.2 的表已按现状标注。
+- **`dispatch` 不做二次 `route()` match**：`app/commands.rs::dispatch` 保持「`report::report_text` 先试、再 `match cmd`」的形态 —— `report_text` 内部就是 `route() != Report` 判定；再按 `route()` 分一遍支等于把同一条命令写两遍。
+- **本批未做**：T8 步骤 5（`cli-keybinds.json` 键位覆盖表）、T6/T7/T5/T9；产品侧 PJ/PK。

@@ -39,11 +39,33 @@ pub(crate) fn map_key(k: &KeyEvent) -> Option<Key> {
     Some(match k.code {
         KeyCode::Char('c') if ctrl => Key::CtrlC,
         KeyCode::Char('d') if ctrl => Key::CtrlD,
+        // 帮助浮层（产品 PI）：`F1`。功能键不被终端当字符抢（`F1` 在 Windows Terminal /
+        // conhost 都能拿到），不会被误当成正文输入
+        KeyCode::F(1) => Key::Help,
+        // ---- 新增的 Ctrl 组合（产品 PA / PB）：
+        // 刻意避开 `Ctrl+S` / `Ctrl+Q`（XON/XOFF 流控，老终端会「假死」）、`Ctrl+M`（= Enter）、
+        // `Ctrl+I`（= Tab）、`Ctrl+J`（= LF）—— 见产品方案 §4 的键位总表。
+        KeyCode::Char('o') if ctrl => Key::ToggleToolBlock,
+        // 思考区开关 / 会话内搜索（产品 PE / PF）
+        KeyCode::Char('t') if ctrl => Key::ToggleThinking,
+        KeyCode::Char('f') if ctrl => Key::Find,
+        // 消息级操作（产品 PH）：Ctrl+E = 把上一条用户消息取回输入框
+        KeyCode::Char('e') if ctrl => Key::EditLast,
+        KeyCode::Char('z') if ctrl => Key::Undo,
+        KeyCode::Char('y') if ctrl => Key::Redo,
+        KeyCode::Char('k') if ctrl => Key::KillToEnd,
+        KeyCode::Char('u') if ctrl => Key::KillToStart,
         KeyCode::Char(c) if !ctrl => Key::Char(c),
+        KeyCode::Backspace if ctrl => Key::WordDeleteBackward,
+        KeyCode::Delete if ctrl => Key::WordDeleteForward,
         KeyCode::Backspace => Key::Backspace,
         KeyCode::Delete => Key::Delete,
+        KeyCode::Left if ctrl => Key::WordLeft,
+        KeyCode::Right if ctrl => Key::WordRight,
         KeyCode::Left => Key::Left,
         KeyCode::Right => Key::Right,
+        KeyCode::Home if ctrl => Key::DocStart,
+        KeyCode::End if ctrl => Key::DocEnd,
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
         KeyCode::Up => Key::Up,
@@ -252,7 +274,45 @@ mod tests {
     #[test]
     fn ignores_alt_and_function_keys() {
         assert_eq!(map_key(&k(KeyCode::Char('g'), KeyModifiers::ALT)), None);
-        assert_eq!(map_key(&k(KeyCode::F(1), KeyModifiers::NONE)), None);
+        // `F1` 是帮助浮层（产品 PI）；其余功能键仍然不参与
+        assert_eq!(
+            map_key(&k(KeyCode::F(1), KeyModifiers::NONE)),
+            Some(Key::Help)
+        );
+        assert_eq!(map_key(&k(KeyCode::F(2), KeyModifiers::NONE)), None);
+        assert_eq!(map_key(&k(KeyCode::F(5), KeyModifiers::NONE)), None);
+    }
+
+    /// 输入编辑增强的键位（产品 PB）+ 工具块展开（PA）
+    #[test]
+    fn maps_the_editing_and_tool_block_keys() {
+        for (code, want) in [
+            (KeyCode::Char('o'), Key::ToggleToolBlock),
+            (KeyCode::Char('t'), Key::ToggleThinking),
+            (KeyCode::Char('f'), Key::Find),
+            (KeyCode::Char('e'), Key::EditLast),
+            (KeyCode::Char('z'), Key::Undo),
+            (KeyCode::Char('y'), Key::Redo),
+            (KeyCode::Char('k'), Key::KillToEnd),
+            (KeyCode::Char('u'), Key::KillToStart),
+            (KeyCode::Backspace, Key::WordDeleteBackward),
+            (KeyCode::Delete, Key::WordDeleteForward),
+            (KeyCode::Left, Key::WordLeft),
+            (KeyCode::Right, Key::WordRight),
+            (KeyCode::Home, Key::DocStart),
+            (KeyCode::End, Key::DocEnd),
+        ] {
+            assert_eq!(map_key(&k(code, KeyModifiers::CONTROL)), Some(want), "{code:?}");
+        }
+        // 不带 Ctrl 时这些键仍是原来的意思（不叠义）
+        assert_eq!(map_key(&k(KeyCode::Home, KeyModifiers::NONE)), Some(Key::Home));
+        assert_eq!(
+            map_key(&k(KeyCode::Char('o'), KeyModifiers::NONE)),
+            Some(Key::Char('o'))
+        );
+        // 流控键刻意不用（老终端上 Ctrl+S 会「假死」）
+        assert_eq!(map_key(&k(KeyCode::Char('s'), KeyModifiers::CONTROL)), None);
+        assert_eq!(map_key(&k(KeyCode::Char('q'), KeyModifiers::CONTROL)), None);
     }
 
     /// Tab 用于采纳补全（Shift+Tab 也当 Tab：我们不用它做别的）

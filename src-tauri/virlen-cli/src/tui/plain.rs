@@ -6,13 +6,15 @@
 use crate::run::{self, CliEventSink};
 use crate::session_rt::{
     apply_setting, compress_session, context_line, current_context_tokens, default_compress_mode,
-    effort_text, models_text, report_line, set_effort, settings_text, switch_model, CompressError,
-    SessionRuntime, UNTITLED,
+    effort_text, message_text, models_text, report_line, set_effort, settings_text, switch_model,
+    CompressError, SessionRuntime, UNTITLED,
 };
 use crate::tui::commands::{
-    CompressArg, CopyArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, UsageArg,
+    CompressArg, CopyArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, SlashRoute, ThinkArg,
+    ThemeArg,
 };
-use crate::usage;
+use crate::tui::report;
+use crate::tui::theme;
 use crate::EXIT_OK;
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -85,17 +87,30 @@ pub(crate) async fn run_plain(
         if text.is_empty() {
             continue;
         }
-        match commands::parse_slash(&text) {
-            Some(Slash::Exit) => break,
-            Some(Slash::Help) => {
-                let _ = writeln!(out, "{}", commands::help_text());
-                let _ = out.flush();
-                continue;
+        // `/retry`（产品 PH）：把「上一条用户消息」原样再发一次 —— 之后与手敲回车走**同一条**
+        // 回合链（不另写一份「重发」路径，否则回显 / 报错 / 标题生成会分叉）
+        let mut text = text;
+        let retried = matches!(commands::parse_slash(&text), Some(Slash::Retry));
+        if retried {
+            match last_user_prompt(&rt) {
+                Some(t) => text = t,
+                None => {
+                    let _ = writeln!(err, "[chat] 没有可重发的消息");
+                    continue;
+                }
             }
-            Some(Slash::Status) => {
-                let ctx = current_context_tokens(&rt).await;
-                let _ = writeln!(out, "{}", status_text(&rt, ctx));
-                let _ = out.flush();
+        }
+        // 重发的内容不再当命令解析（用户上一条可能恰好长得像 `/status`）
+        let parsed = if retried {
+            None
+        } else {
+            commands::parse_slash(&text)
+        };
+        match parsed {
+            Some(Slash::Exit) => break,
+            // Report 类（`/help` `/status` `/usage` / 未知命令）：文本与 TUI 共用 `tui::report`
+            Some(cmd) if cmd.route() == SlashRoute::Report => {
+                print_report(&mut *out, &mut *err, report::report_text(&rt, None, &cmd).await);
                 continue;
             }
             // 压缩上下文（与 TUI 同一条执行链 `session_rt::compress_session`，只是没有面板）
@@ -195,41 +210,6 @@ pub(crate) async fn run_plain(
                 }
                 continue;
             }
-            // 用量账本（与 `usage` 子命令同一份渲染）
-            Some(Slash::Usage(arg)) => {
-                let opts = match arg {
-                    UsageArg::Session => usage::UsageOptions {
-                        session: Some(rt.session.id.clone()),
-                        group_by: "kind".to_string(),
-                        ..Default::default()
-                    },
-                    UsageArg::All => usage::UsageOptions {
-                        // 与 TUI 同一条窗口（14 天）：顺序模式输出到终端，同样不该刷满屏
-                        from: Some(
-                            virlen_core::telemetry::now_ms() - 14 * 24 * 3_600_000
-                        ),
-                        ..Default::default()
-                    },
-                    UsageArg::Invalid(name) => {
-                        let _ = writeln!(
-                            err,
-                            "[chat] 未知统计范围: {}（不带参数 = 本会话；all = 全部会话）",
-                            name
-                        );
-                        continue;
-                    }
-                };
-                match usage::report_for(&rt.db, &opts).await {
-                    Ok(text) => {
-                        let _ = write!(out, "{}", text);
-                        let _ = out.flush();
-                    }
-                    Err(e) => {
-                        let _ = writeln!(err, "[chat] {}", e);
-                    }
-                }
-                continue;
-            }
             // `/copy` 靠 OSC52 写终端，而顺序输出模式的 stdout 可能被重定向 → 不写剪贴板，
             // 只把能直接复制的文本打出来（会话 id 是这个模式里唯一“拿不到就只能退出”的东西）。
             Some(Slash::Copy(arg)) => {
@@ -264,8 +244,67 @@ pub(crate) async fn run_plain(
                 let _ = out.flush();
                 continue;
             }
-            Some(Slash::Unknown(c)) => {
-                let _ = writeln!(err, "[chat] 未知命令 /{}（/help 查看）", c);
+            // `/find`：顺序输出模式没有滚动区（输出已经打在终端里，| 重定向后就归 grep 了）
+            Some(Slash::Find(q)) => {
+                let _ = writeln!(
+                    err,
+                    "[chat] 顺序输出模式没有搜索行；已打印的正文请用终端自己向后找（或 grep）{}",
+                    if q.is_empty() {
+                        String::new()
+                    } else {
+                        format!("，关键字：{}", q)
+                    }
+                );
+                continue;
+            }
+            // `/think on|off`：顺序输出模式本来就不打思考（只打正文，见 `run/render.rs`）
+            Some(Slash::Thinking(arg)) => {
+                let _ = writeln!(
+                    err,
+                    "[chat] 顺序输出模式不打印思考过程（{}）",
+                    match arg {
+                        ThinkArg::Show => "本模式下该开关无效果",
+                        ThinkArg::Hide => "等同于默认行为",
+                    }
+                );
+                continue;
+            }
+            // 排队面板（产品 PG）：顺序模式不排队（一句一回），只需要说清楚
+            Some(Slash::Queue) => {
+                let _ = writeln!(
+                    err,
+                    "[chat] 顺序输出模式不排队（一句一回），没有可取消的排队项"
+                );
+                continue;
+            }
+            // `/retry` 已在上面的 match 之前转成「重发那句话」；`/edit` 在无输入框的模式里没有归宿
+            Some(Slash::Retry) => continue,
+            Some(Slash::Edit) => {
+                let _ = writeln!(
+                    err,
+                    "[chat] 顺序输出模式没有输入框：直接重新输入那句即可（想重发上一条用 /retry）"
+                );
+                continue;
+            }
+            // `/theme`（产品 PI）：顺序输出模式不打配色 —— 只报当前值 / 换完后说一句「本模式看不到」
+            Some(Slash::Theme(arg)) => {
+                let _ = match arg {
+                    ThemeArg::List => writeln!(
+                        out,
+                        "主题: {}\n可用: {}（顺序输出模式不画配色）",
+                        theme::current_theme_name(),
+                        theme::theme_names().join(" / ")
+                    ),
+                    ThemeArg::Set(name) => match theme::set_theme(&name) {
+                        Ok(c) => writeln!(
+                            out,
+                            "→ 主题: {}（顺序输出模式不画配色；下次进 TUI 生效）",
+                            c
+                        ),
+                        Err(e) => writeln!(err, "[chat] {}", e),
+                    },
+                };
+                let _ = out.flush();
                 continue;
             }
             // 会话清单 / 切换（与 TUI 同一条 `SessionRuntime::activate`：工作目录、安全策略、
@@ -296,6 +335,16 @@ pub(crate) async fn run_plain(
                     // 没有选择面板：直接打印最近几条（带完整 id 供上面那种写法）
                     SessionArg::Pick => print_session_list(&rt, &mut *out).await,
                 }
+                continue;
+            }
+            // Report 类（`/help` `/status` `/usage` / 未知命令）已由上面的守卫分支接走；
+            // 走到这里说明 `route()` 与实际分派不一致
+            Some(cmd) => {
+                let _ = writeln!(
+                    err,
+                    "[chat] 内部错误：/{} 未被分派（Report 类应走 tui::report）",
+                    cmd.name()
+                );
                 continue;
             }
             None => {}
@@ -351,6 +400,38 @@ pub(crate) async fn run_plain(
     // 会话 id 必须**完整**打出来（状态行里那个只显示前 8 位，不足以续连）
     let _ = writeln!(err, "{}", resume_hint(&rt.session.id));
     EXIT_OK
+}
+
+/// 打印一份文本报告（`tui::report` 的产出）：`error` 为真走 stderr
+///
+/// 顺序模式里 stdout 就是「对话记录」，所以错误类报告（未知命令 / 读库失败）不能混进去。
+fn print_report(out: &mut dyn Write, err: &mut dyn Write, report: Option<report::Report>) {
+    let Some(r) = report else {
+        return;
+    };
+    let _ = if r.error {
+        writeln!(err, "[chat] {}", r.text)
+    } else if r.text.ends_with('\n') {
+        // 已经自带换行的（`/usage` 报表）不再多打一行空行
+        write!(out, "{}", r.text)
+    } else {
+        writeln!(out, "{}", r.text)
+    };
+    let _ = out.flush();
+    let _ = err.flush();
+}
+
+/// 上一条用户**提问**（`/retry` 用）：与 `session_rt::message_text` 同一口径取正文；
+/// 看着像命令的跳过（`/status` 之类的回显不是提问）
+fn last_user_prompt(rt: &SessionRuntime) -> Option<String> {
+    rt.messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == "user")
+        .map(|m| message_text(&m.content))
+        .find(|t| {
+            !t.trim().is_empty() && commands::parse_slash(t).is_none()
+        })
 }
 
 /// 续连时把历史预览打到 stdout。

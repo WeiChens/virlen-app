@@ -18,6 +18,161 @@ fn args(v: &[&'static str]) -> Vec<&'static str> {
     v.to_vec()
 }
 
+// ==================== T0 护栏：源码扫描（把「约定」变成可执行断言） ====================
+
+/// `src/tui` 下所有 `.rs` 文件的绝对路径
+fn tui_source_files() -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("tui");
+    let mut out = Vec::new();
+    walk(&root, &mut out);
+    assert!(!out.is_empty(), "源码扫描没找到任何文件（路径变了就得同步改这个测试）");
+    out
+}
+
+/// 去掉测试部分：从 `#[cfg(test)]` / `#![cfg(test)]` 那一行开始到文件尾都不算「产品代码」
+fn production_head(src: &str) -> &str {
+    let cut = ["#![cfg(test)]", "#[cfg(test)]"]
+        .iter()
+        .filter_map(|m| src.find(m))
+        .min()
+        .unwrap_or(src.len());
+    &src[..cut]
+}
+
+/// 纪律 #2：事件语义只解释一次 —— `view/*` 不得自己解析 JSON
+#[test]
+fn view_does_not_parse_json() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("tui")
+        .join("view");
+    let mut offenders = Vec::new();
+    for path in tui_source_files() {
+        if !path.starts_with(&dir) || path.file_name().is_some_and(|n| n == "tests.rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("读不到渲染层源码");
+        let head = production_head(&src);
+        for pat in ["serde_json", "uiData", "ui_data"] {
+            if head.contains(pat) {
+                offenders.push(format!("{}: {pat}", path.display()));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "渲染层不许解析 JSON（解析在 state；见技术方案 §3 纪律 #2）: {offenders:?}"
+    );
+}
+
+/// 纪律 #4：`tui/` 非测试代码禁止 `unwrap()` / `expect(` / `panic!`（界面不能因为一个空值就崩）
+#[test]
+fn no_panic_paths_in_tui() {
+    let mut offenders = Vec::new();
+    for path in tui_source_files() {
+        if path.file_name().is_some_and(|n| n == "tests.rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("读不到 TUI 源码");
+        let head = production_head(&src);
+        for (i, line) in head.lines().enumerate() {
+            for pat in ["unwrap()", "expect(", "panic!"] {
+                if line.contains(pat) {
+                    offenders.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "`tui/` 非测试代码出现 panic 路径（见技术方案 §3 纪律 #4）: {offenders:?}"
+    );
+}
+
+/// contract-v3：`Report` 类命令的文本**只有一份**（`tui/report.rs`）
+///
+/// 两种模式各自拼一份是「同一件事两个答案」的根源（`/usage` 的时间窗就曾各写一份）。
+/// 这条扫描钉住：`plain.rs` / `app/` 的三个文件不得再直接调把这些文本拼出来的函数。
+#[test]
+fn report_text_has_a_single_source() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("tui");
+    let mut offenders = Vec::new();
+    for name in ["plain.rs", "app/mod.rs", "app/ops.rs", "app/commands.rs"] {
+        let Ok(src) = std::fs::read_to_string(root.join(name)) else {
+            offenders.push(format!("{name}: 读不到源码"));
+            continue;
+        };
+        let head = production_head(&src);
+        for pat in ["commands::help_text(", "status_text(&", "usage::report_for("] {
+            if head.contains(pat) {
+                offenders.push(format!("{name}: {pat}"));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "Report 类命令的文本只允许在 `tui/report.rs` 生成一次: {offenders:?}"
+    );
+}
+
+/// T2 层禁：`app/ops.rs` 只做业务（不画界面、不碰状态机）；`app/mod.rs` 只做线程编排（不直接执行业务）
+///
+/// 把分层写成可执行断言：`ops.rs` 一旦 `use ratatui` 或持有 `UiState`，「换个渲染方式」就不再是
+/// 局部改动；`mod.rs` 一旦出现业务符号（落库 / 压缩 / 请求组装），主循环又会开始长业务分支 ——
+/// 那正是这次拆分要解决的。
+///
+/// 注意：`self.set_effort(..)` / `self.switch_model_to(..)` 这类**薄分派**在 `mod.rs` 里是允许的
+/// （`handle` 的职责就是把 `Action` 转给 ops），所以只禁「直接调底层实现」。
+#[test]
+fn app_layers_do_not_leak() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("tui");
+    let read = |name: &str| {
+        std::fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("{name}: 读不到源码（{e}）"))
+    };
+
+    let ops_src = read("app/ops.rs");
+    let ops = production_head(&ops_src);
+    for pat in ["ratatui::", "UiState"] {
+        assert!(
+            !ops.contains(pat),
+            "`app/ops.rs` 不得出现 `{pat}`（业务层不画界面、不碰状态机）"
+        );
+    }
+
+    let main_src = read("app/mod.rs");
+    let main = production_head(&main_src);
+    for pat in [
+        "save_setting(",
+        "apply_setting(",
+        "compress_session(",
+        "switch_model(&",
+        "report::",
+        "usage::",
+    ] {
+        assert!(
+            !main.contains(pat),
+            "`app/mod.rs` 不得出现 `{pat}`（业务实现在 ops.rs / 分派在 commands.rs）"
+        );
+    }
+}
+
 fn host(dir: &std::path::Path) -> Arc<dyn HostEnv> {
     Arc::new(CliHost::new(vec![], dir.to_path_buf()))
 }
@@ -579,7 +734,66 @@ fn history_lines_render_tool_calls_and_results() {
     assert_eq!(lines[0].detail, "cargo test", "与实时工具行同一个入参预览");
     assert_eq!(lines[1].kind, LineKind::ToolOutput);
     assert_eq!(lines[1].text, "88 passed 耗时 3s", "结果只留一行");
-    assert_eq!(lines[1].detail, "ok");
+    assert_eq!(lines[1].detail, "ok · 15 字符", "与实时结果行同一个摘要口径");
+    // 口径（产品方案 §1.3）：历史里的工具块也要能展开 —— 否则切走再切回来按钮就没了
+    assert!(lines[1].has_body(), "历史工具结果要带全文");
+    assert!(lines[1].body.contains("耗时 3s"), "{}", lines[1].body);
+}
+
+/// `edit_file` 的历史结果：差异块从 `uiData` 解（与实时事件同一个解析器），
+/// 统计写在调用行上、块挂在结果行上 —— 切走再回来仍能展开看 diff
+#[test]
+fn history_lines_keep_the_diff_blocks() {
+    let host = Message {
+        id: "m1".into(),
+        role: "assistant".into(),
+        content: json!(""),
+        tool_calls: Some(vec![ToolUseContent {
+            type_: "tool_use".into(),
+            id: "t1".into(),
+            name: "edit_file".into(),
+            input: json!({ "path": "src/foo.rs" }),
+        }]),
+        timestamp: 0,
+        ..Default::default()
+    };
+    let result = Message {
+        id: "m2".into(),
+        role: "tool".into(),
+        content: json!("File edited: src/foo.rs"),
+        tool_call_id: Some("t1".into()),
+        ui_data: Some(json!({
+            "fullPath": "src/foo.rs",
+            "edits": [{ "oldStartLine": 5, "oldString": "a", "newString": "b\nc" }]
+        })),
+        timestamp: 1,
+        ..Default::default()
+    };
+    let lines = history_lines(&[host, result]);
+    assert_eq!(lines[0].kind, LineKind::ToolOk);
+    assert!(
+        lines[0].detail.contains("1 处 · +2/-1"),
+        "统计在调用行: {}",
+        lines[0].detail
+    );
+    assert_eq!(lines[1].blocks.len(), 1, "结果行挂着差异块");
+}
+
+/// 思考：历史里也要有那一行（否则「刚跑完」与「重开会话」长得不一样）
+#[test]
+fn history_lines_include_the_thinking_block() {
+    let m = Message {
+        id: "m1".into(),
+        role: "assistant".into(),
+        content: json!("答案"),
+        reasoning_content: Some("想过很久".into()),
+        timestamp: 0,
+        ..Default::default()
+    };
+    let lines = history_lines(&[m]);
+    assert_eq!(lines[0].kind, LineKind::Thinking, "思考在正文之前");
+    assert_eq!(lines[0].body, "想过很久");
+    assert_eq!(lines[1].kind, LineKind::Assistant);
 }
 
 /// 压缩摘要是个特殊消息：要标明「这是摘要」而不是当成用户说的话
@@ -765,7 +979,43 @@ fn sink_maps_tool_frames() {
     );
     let ev = rx.try_recv().unwrap();
     assert!(
-        matches!(ev, UiEvent::ToolDone { ok: false, chars: 11, ref preview } if preview == "line1 line2")
+        matches!(ev, UiEvent::ToolDone { ok: false, chars: 11, ref preview, .. } if preview == "line1 line2")
+    );
+}
+
+/// 思考双事件（`reasoningDelta` / `reasoningContent`）都要送进 UI，且与正文**互不干扰**
+///
+/// 引擎在「快照被整体改写」时会在**流式帧**里改发全量 `reasoningContent`，所以两个字段都不能看
+/// `streaming` 决定要不要读 —— 否则整段思考会静默丢掉。
+#[test]
+fn sink_maps_reasoning_without_touching_content() {
+    let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
+    let sink = UiEventSink::new(tx, Arc::new(AgentBridgeState::default()));
+    sink.emit_agent_event(
+        "s1",
+        &AgentEvent::new(
+            "assistant_message_updated",
+            json!({ "messageId": "m1", "patch": {
+                "streaming": true, "contentDelta": "正文", "reasoningDelta": "想一想" } }),
+        ),
+    );
+    let first = rx.try_recv().unwrap();
+    let second = rx.try_recv().unwrap();
+    assert!(matches!(first, UiEvent::TextDelta { ref delta, .. } if delta == "正文"));
+    assert!(matches!(second, UiEvent::ReasoningDelta { ref delta, .. } if delta == "想一想"));
+
+    // 流式帧里的全量思考（快照被改写）也要读到
+    sink.emit_agent_event(
+        "s1",
+        &AgentEvent::new(
+            "assistant_message_updated",
+            json!({ "messageId": "m1", "patch": {
+                "streaming": true, "reasoningContent": "另起一段想法" } }),
+        ),
+    );
+    let third = rx.try_recv().unwrap();
+    assert!(
+        matches!(third, UiEvent::ReasoningContent { ref content, .. } if content == "另起一段想法")
     );
 }
 

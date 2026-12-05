@@ -3,13 +3,22 @@
 //! 渲染层（`view`）从它生成带样式的行，顺序输出模式（`plain`）只用它的 `text`。
 //! 无状态、不依赖 `UiState`，故单独一层。
 
+use crate::diff::DiffBlock;
+
 /// 一行输出的**语义**（渲染层据此上色与排版；状态机不关心颜色）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineKind {
     /// 用户输入（渲染成「左侧品牌竖条 + 略亮面板」的消息块）
     User,
+    /// 被 `/edit`（或 `Ctrl+E`）取回改过的用户消息（产品 PH）：正文照旧，只在块尾标「已编辑」
+    ///
+    /// 为什么不直接删掉旧行：用户要看得见「自己改过什么」（与 opencode 的 revert 语义相反 ——
+    /// 重发不抹历史，而是新增一条）
+    UserEdited,
     /// 助手正文（markdown-lite）
     Assistant,
+    /// 模型的思考过程（产品 PE）：折叠成一行 `▸ 思考（N 字）`，展开是原文
+    Thinking,
     /// 工具调用，**运行中**（图标 `│`）
     Tool,
     /// 工具调用，成功（图标 `✓`）
@@ -49,7 +58,26 @@ pub(crate) struct OutLine {
     /// 为什么不直接拼进 `text`：渲染层要让「工具名亮、参数暗」，拼在一起就只能靠猜分隔符；
     /// 而纯文本模式（`plain`）压根不需要这段附注（`run` 那边自己会打）。
     pub detail: String,
+    /// 全量正文（工具结果全文）：空 = 这一行不可展开
+    ///
+    /// 只放「展开后才看的内容」，摘要行仍然是 `text` + `detail` —— 于是折叠态一行都不用变粗。
+    pub body: String,
+    /// 工具结果的**差异块**（`uiData.edits` 解析而来，见 [`crate::diff`]）：非空时展开态画 diff
+    ///
+    /// 与 `body` 分开：`body` 是模型侧的那段文字，diff 是界面侧的投影；两者都在时优先画 diff
+    /// （它就是「这个工具到底改了什么」），收起后仍是一行摘要。
+    pub blocks: Vec<DiffBlock>,
+    /// `body` 是否因超长被截断（见 [`BODY_MAX_CHARS`]）
+    pub truncated: bool,
+    /// 默认 `true`：折叠。展开态只活在内存里（切会话即恢复默认）
+    pub collapsed: bool,
 }
+
+/// `body` 的字符数上限（64 KiB）
+///
+/// `transcript` 有 3000 逻辑行的上限，但**行内长度无上限**：`execute_command` 一次可以吐几 MB，
+/// 全留在内存里会让「切会话 / 重排」直接卡住。超限截断并置 [`OutLine::truncated`]（UI 会说明）。
+pub(crate) const BODY_MAX_CHARS: usize = 64 * 1024;
 
 impl OutLine {
     pub(crate) fn new(kind: LineKind, text: impl Into<String>) -> Self {
@@ -57,6 +85,10 @@ impl OutLine {
             kind,
             text: sanitize(&text.into()),
             detail: String::new(),
+            body: String::new(),
+            blocks: Vec::new(),
+            truncated: false,
+            collapsed: true,
         }
     }
 
@@ -70,7 +102,36 @@ impl OutLine {
             kind,
             text: sanitize(&text.into()),
             detail: sanitize(&detail.into()),
+            body: String::new(),
+            blocks: Vec::new(),
+            truncated: false,
+            collapsed: true,
         }
+    }
+
+    /// 挂上全量正文（清洗 + 按 [`BODY_MAX_CHARS`] 截断）—— 空串等于不挂
+    #[must_use]
+    pub(crate) fn with_body(mut self, body: impl Into<String>) -> Self {
+        let clean = sanitize(&body.into());
+        if clean.chars().count() > BODY_MAX_CHARS {
+            self.body = clean.chars().take(BODY_MAX_CHARS).collect();
+            self.truncated = true;
+        } else {
+            self.body = clean;
+        }
+        self
+    }
+
+    /// 这一行有没有可展开的内容（结果正文或差异块）
+    pub(crate) fn has_body(&self) -> bool {
+        !self.body.is_empty() || !self.blocks.is_empty()
+    }
+
+    /// 挂上差异块（`uiData.edits`）：`edit_file` 的改动就是这样进界面的
+    #[must_use]
+    pub(crate) fn with_blocks(mut self, blocks: Vec<DiffBlock>) -> Self {
+        self.blocks = blocks;
+        self
     }
 }
 

@@ -51,6 +51,10 @@ pub(crate) enum PickerAction {
     },
     /// 设置会话级推理强度（`None` = 清掉覆盖，跟随 Provider 默认）
     SetEffort(Option<String>),
+    /// 取消第 `index` 条排队输入（产品 PG）：文本**回填输入框**，不静默丢掉
+    CancelQueued(usize),
+    /// 切到这个配色主题（产品 PI；名字由 `theme.rs` 校验）
+    SetTheme(String),
 }
 
 /// 渲染出来的一行（分组头与候选交错）

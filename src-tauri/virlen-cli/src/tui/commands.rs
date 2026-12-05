@@ -24,14 +24,88 @@ pub(crate) enum Slash {
     Model(ModelArg),
     /// 推理强度（`/effort [<档位>]`）—— 与输入块元信息行里点「强度」同一份数据
     Effort(EffortArg),
+    /// 思考区显示开关（`/think on|off`）—— 纯界面开关，不落库、不碰推理强度
+    Thinking(ThinkArg),
+    /// 会话内搜索（`/find [<关键字>]`）
+    Find(String),
     /// 用量账本（`/usage [all]`）—— 只读 `usage_ledger`，与桌面端「用量统计」同一份
     Usage(UsageArg),
     /// 设置（`/settings` 面板 / `/settings <键> <值>` 直写）—— 与桌面端同一份 `app_settings`
     Settings(SettingsArg),
+    /// 配色主题（`/theme` 列表 / `/theme <名称>` 切换）—— 产品 PI；主题表见 `theme.rs`
+    Theme(ThemeArg),
     /// 复制到剪贴板（`/copy [last|id|all]`，走 OSC52，不依赖任何剪贴板库）
     Copy(CopyArg),
+    /// 排队项（`/queue`）：回合中排队的那几句能看到、能删（产品 PG）
+    Queue,
+    /// 重发上一条用户消息（`/retry`，产品 PH）
+    Retry,
+    /// 把上一条用户消息取回输入框（`/edit`，产品 PH；`Ctrl+E` 同义）
+    Edit,
     /// 未识别的命令：**不能**当普通消息发给模型（用户以为自己敲的是命令）
     Unknown(String),
+}
+
+/// 命令「归谁处理」（contract-v3，见 `docs/cli-tui-tech-plan.md` §4.3）
+///
+/// 为什么要有这一层：同一条命令在 TUI 与 `--no-tui` 里各写一遍行为，就是「两边不一致」的根源
+/// （`/status` 的字段、`/usage` 的时间窗都曾各写一份）。分类是纯函数，加命令时 [`Slash::route`]
+/// 的 `match` 没有通配分支 —— 编译器会逼着作者当场归类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlashRoute {
+    /// 纯文本报告：文本由 `tui::report` 生成**一份**，TUI 折成一条消息行、plain 直接打印
+    Report,
+    /// 界面自己的事（开面板 / 进搜索态 / 回填输入框 / 写剪贴板）：状态机本地处理，plain 给可读替代
+    Ui,
+    /// 交给异步侧（引擎 / 库）：产生 `Action`。需要读库拿候选的 `/model` `/sessions` `/settings`
+    /// 也归这里 —— 状态机单靠按键流拿不到候选，它们的「本地化」止步于「app 把候选事件推回来」。
+    Act,
+}
+
+impl Slash {
+    /// 这条命令归谁处理 —— 无通配分支（加变体不归类就编译失败）
+    pub(crate) fn route(&self) -> SlashRoute {
+        match self {
+            // 纯文本：两种模式的内容必须一致
+            Self::Help | Self::Status | Self::Usage(_) | Self::Unknown(_) => SlashRoute::Report,
+            // 界面自己的事（不需要异步侧配合）
+            Self::Thinking(_) | Self::Find(_) | Self::Copy(_) | Self::Queue | Self::Retry | Self::Edit => {
+                SlashRoute::Ui
+            }
+            // 子变体先于「通体」分枝：`/compress` 不带参数 = 开面板，`/effort` 不带参数 = 同
+            Self::Compress(CompressArg::Ask) => SlashRoute::Ui,
+            Self::Effort(EffortArg::List) => SlashRoute::Ui,
+            // `/theme` 不带参数 = 开主题面板（列清单也是面板）；带参数要真的换主题 → 交 `app`
+            Self::Theme(ThemeArg::List) => SlashRoute::Ui,
+            // 其余：跑引擎 / 改会话 / 读库拿候选
+            Self::Compress(_) | Self::Effort(_) | Self::Model(_) | Self::Sessions(_)
+            | Self::Settings(_) | Self::New | Self::Exit | Self::Theme(_) => SlashRoute::Act,
+        }
+    }
+
+    /// 命令名（不带 `/`）——“本模式不支持 /xxx”这类回显靠它，不靠 `Debug`
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Help => "help",
+            Self::Exit => "exit",
+            Self::Status => "status",
+            Self::New => "new",
+            Self::Sessions(_) => "sessions",
+            Self::Compress(_) => "compress",
+            Self::Model(_) => "model",
+            Self::Effort(_) => "effort",
+            Self::Thinking(_) => "think",
+            Self::Find(_) => "find",
+            Self::Usage(_) => "usage",
+            Self::Settings(_) => "settings",
+            Self::Theme(_) => "theme",
+            Self::Copy(_) => "copy",
+            Self::Queue => "queue",
+            Self::Retry => "retry",
+            Self::Edit => "edit",
+            Self::Unknown(_) => "?",
+        }
+    }
 }
 
 /// `/model` 的参数
@@ -52,6 +126,15 @@ pub(crate) enum EffortArg {
     Set(String),
     /// `default` / `auto`：清掉会话覆盖，跟随 Provider 默认
     Default,
+}
+
+/// `/think` 的参数（与 `/effort` 的别名共用这个命令名，见 [`parse_slash`]）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThinkArg {
+    /// `on`：显示思考区（默认）
+    Show,
+    /// `off`：整屏不画思考行（内容仍留着，切回即显）
+    Hide,
 }
 
 /// `/sessions` 的参数
@@ -83,6 +166,17 @@ pub(crate) enum SettingsArg {
     Set { key: String, value: String },
     /// 只给了键：不能静默当成「列清单」（用户以为自己改了）
     MissingValue(String),
+}
+
+/// `/theme` 的参数（产品 PI）
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
+pub(crate) enum ThemeArg {
+    /// 不带参数：TUI 弹主题面板；顺序输出模式打印清单
+    #[default]
+    List,
+    /// 指定主题名（大小写不敏感；不认识的名字由 `app` 报错并列出候选）
+    Set(String),
 }
 
 /// `/copy` 复制的对象
@@ -147,6 +241,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         desc: "复制：最后回复 / 会话id / 全文",
     },
     Completion {
+        name: "edit",
+        aliases: &[],
+        desc: "把上一条消息取回输入框（Ctrl+E）",
+    },
+    Completion {
         name: "exit",
         aliases: &["quit", "q"],
         desc: "退出会话",
@@ -162,6 +261,11 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         desc: "查看 / 切换推理强度（模型思考档位）",
     },
     Completion {
+        name: "find",
+        aliases: &["search"],
+        desc: "会话内搜索关键字（Ctrl+F）",
+    },
+    Completion {
         name: "model",
         aliases: &[],
         desc: "查看 / 切换当前会话的模型",
@@ -170,6 +274,16 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         name: "new",
         aliases: &[],
         desc: "新建会话（当前会话留在库里）",
+    },
+    Completion {
+        name: "queue",
+        aliases: &["queued"],
+        desc: "查看 / 取消排队中的输入",
+    },
+    Completion {
+        name: "retry",
+        aliases: &["again"],
+        desc: "重发上一条消息",
     },
     Completion {
         name: "sessions",
@@ -185,6 +299,16 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
         name: "status",
         aliases: &["s"],
         desc: "会话 / 模型 / 工作目录 / 上下文占用",
+    },
+    Completion {
+        name: "theme",
+        aliases: &["color", "colors"],
+        desc: "切换配色主题（dark / light / mono）",
+    },
+    Completion {
+        name: "think",
+        aliases: &[],
+        desc: "显示 / 隐藏思考区（on|off；Ctrl+T）",
     },
     Completion {
         name: "usage",
@@ -366,13 +490,29 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
         // `/model`（TUI 弹面板 / 顺序模式列清单）/ `/model <id>`（切换）
         "model" => Slash::Model(parse_model_arg(arg)),
         // 推理强度：`/effort`（面板）/ `/effort high`（直接设）/ `/effort default`（跟随 Provider）
-        "effort" | "reasoning" | "think" => Slash::Effort(parse_effort_arg(arg)),
+        // `/think on|off` 是**思考区显示开关**（产品 PE）—— 与推理强度共用一个命令名：
+        // 以前 `/think high` 就是设强度，现在只有 `on|off` 才被当成显示开关，其余仍归强度
+        // （两个意思都是「思考」，用户不会为此去背两个命令）。
+        "effort" | "reasoning" => Slash::Effort(parse_effort_arg(arg)),
+        "think" | "thinking" => match parse_think_arg(arg) {
+            Some(t) => Slash::Thinking(t),
+            None => Slash::Effort(parse_effort_arg(arg)),
+        },
+        // 会话内搜索：`/find`（打开搜索行）/ `/find <关键字>`（直接跳第一处命中）
+        "find" | "search" => Slash::Find(rest.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")),
         // 用量账本：`/usage`（本会话）/ `/usage all`（全部会话）
         "usage" | "cost" => Slash::Usage(parse_usage_arg(arg)),
         // 设置：`/settings`（面板 / 清单）/ `/settings <键> <值>`（直写）
         "settings" | "setting" => Slash::Settings(parse_settings_arg(arg, &words.collect::<Vec<_>>())),
+        // 配色主题：`/theme`（面板 / 清单）/ `/theme <名称>`（直接切）
+        "theme" | "color" | "colors" => Slash::Theme(parse_theme_arg(arg)),
         // 复制到剪贴板：`/copy`（最后回复）/ `/copy id` / `/copy all`
         "copy" | "cp" => Slash::Copy(parse_copy_arg(arg)),
+        // 排队项（产品 PG）：回合中排队的那几句能看到、能删
+        "queue" | "queued" => Slash::Queue,
+        // 消息级操作（产品 PH）：重发上一条 / 取回上一条改完再发
+        "retry" | "again" => Slash::Retry,
+        "edit" => Slash::Edit,
         other => Slash::Unknown(other.to_string()),
     })
 }
@@ -411,6 +551,15 @@ fn parse_model_arg(arg: &str) -> ModelArg {
     }
 }
 
+/// 解析 `/think` 的第二个词：`on|off|true|false|1|0` = 显示开关；其余（`high` / `default`）= 推理强度
+fn parse_think_arg(arg: &str) -> Option<ThinkArg> {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "show" => Some(ThinkArg::Show),
+        "off" | "false" | "0" | "hide" => Some(ThinkArg::Hide),
+        _ => None,
+    }
+}
+
 /// 解析 `/effort` 的第二个词：空 = 面板；`default` / `auto` = 清掉覆盖；其余当成档位名
 ///
 /// 档位名**不在这里校验**：合法档位是「当前 Provider 声明了哪些」，只有拿着运行时才知道。
@@ -444,6 +593,19 @@ fn parse_copy_arg(arg: &str) -> CopyArg {
     }
 }
 
+/// 解析 `/theme` 的第二个词：空 / `list` = 面板（或清单）；其余 = 主题名（合法性只能由 `theme.rs` 判）
+///
+/// `list` 也算「列清单」：用户手边的习惯写法（与 `/model` `/sessions` 不带参数等价），
+/// 而主题名里带 `list` 的概率为零。
+fn parse_theme_arg(arg: &str) -> ThemeArg {
+    let t = arg.trim();
+    if t.is_empty() || matches!(t.to_ascii_lowercase().as_str(), "list" | "ls") {
+        ThemeArg::List
+    } else {
+        ThemeArg::Set(t.to_string())
+    }
+}
+
 /// 解析 `/settings`：空 = 清单 / 面板；只给键 = 用法错误；键 + 值 = 直接写
 ///
 /// 值允许带空格（合并回去）：`/settings sandboxMode on 写隔离` 里的 `on 写隔离` 是**面板上的显示名**，
@@ -462,6 +624,158 @@ fn parse_settings_arg(key: &str, rest: &[&str]) -> SettingsArg {
     }
 }
 
+/// 帮助浮层（`F1`）的一行键位 —— 与产品方案 §4「键位总表」同源
+///
+/// ⚠️ 键名列一律 ASCII：`↑↓←→` 是**歧义宽度**字符（CJK 字体下终端按 2 列推进、ratatui 按 1 列），
+/// 在需要对齐的列里会把整行推歪（见 `view/mod.rs` 约定 #3）。
+pub(crate) struct KeyHint {
+    /// 分组名（连续的同一分组 = 一段；`view/help.rs` 按声明顺序画分组头）
+    pub(crate) section: &'static str,
+    /// 键位（左列，ASCII）
+    pub(crate) keys: &'static str,
+    /// 一句话说明
+    pub(crate) desc: &'static str,
+}
+
+/// 帮助浮层的内容（`F1`）—— 四组：对话 / 输入 / 面板 / 鼠标
+pub(crate) const KEY_HINTS: &[KeyHint] = &[
+    KeyHint {
+        section: "对话",
+        keys: "Enter",
+        desc: "提交（回合中 = 排队，结束后自动发）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "Shift+Enter",
+        desc: "换行（输入框是多行的；粘贴多行同一条路）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "Esc Esc",
+        desc: "取消当前回合（5s 内按两次）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "Ctrl+O",
+        desc: "展开 / 折叠最近一个工具块（点摘要行也可）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "Ctrl+T",
+        desc: "显示 / 隐藏思考区（/think on|off）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "Ctrl+F",
+        desc: "会话内搜索（/find）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "Ctrl+E",
+        desc: "取回上一条消息改完再发（/edit）",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "F1",
+        desc: "打开 / 关闭本帮助浮层",
+    },
+    KeyHint {
+        section: "对话",
+        keys: "PgUp / PgDn",
+        desc: "翻消息区；清到顶继续往上 = 加载更早的历史",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Up / Down",
+        desc: "翻输入历史（跨进程保留）",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+Z / Ctrl+Y",
+        desc: "撤销 / 重做",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+Left/Right",
+        desc: "按词移动光标",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+Backspace",
+        desc: "按词删除（Ctrl+Delete = 往后删）",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+K / Ctrl+U",
+        desc: "删到行尾 / 行首",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+Home/End",
+        desc: "跳到文档首 / 尾",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Tab",
+        desc: "采纳补全（`/` 命令 / `@` 文件）",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+C",
+        desc: "有选区 = 复制；有草稿 = 清空；空闲 = 退出",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+D",
+        desc: "退出",
+    },
+    KeyHint {
+        section: "面板",
+        keys: "Up / Down",
+        desc: "在候选之间移动（跳过折叠的组）",
+    },
+    KeyHint {
+        section: "面板",
+        keys: "Left / Right",
+        desc: "模型面板：折叠 / 展开当前分组",
+    },
+    KeyHint {
+        section: "面板",
+        keys: "Enter",
+        desc: "确认高亮项（/queue = 取回输入框）",
+    },
+    KeyHint {
+        section: "面板",
+        keys: "Esc / Ctrl+C",
+        desc: "关闭面板（设置第二级 = 退回清单）",
+    },
+    KeyHint {
+        section: "鼠标",
+        keys: "拖动消息区",
+        desc: "选中一段，松开即复制到剪贴板（OSC52）",
+    },
+    KeyHint {
+        section: "鼠标",
+        keys: "点工具摘要行",
+        desc: "展开 / 折叠该块",
+    },
+    KeyHint {
+        section: "鼠标",
+        keys: "点 footer 队列 N",
+        desc: "打开排队项面板",
+    },
+    KeyHint {
+        section: "鼠标",
+        keys: "点侧边栏标题",
+        desc: "切到那条会话（底部 + = 新建会话）",
+    },
+    KeyHint {
+        section: "鼠标",
+        keys: "Shift + 拖动",
+        desc: "用终端自己的选区（程序占着鼠标时）",
+    },
+];
+
 /// `/help` 的文本（也在 `chat --help` 里给出提示用）
 pub(crate) fn help_text() -> String {
     "\
@@ -473,10 +787,16 @@ pub(crate) fn help_text() -> String {
   /model [模型id]  查看 / 切换当前会话的模型（TUI 里不带参数弹出模型面板：全部 Provider 分组）
                    面板顶部可直接输入筛选；点分组头（或 ←/→）折叠 / 展开；跨供应商切换会连连接一起换
   /effort [档位]   查看 / 切换推理强度（TUI 里也可直接点输入块元信息行的「强度」）
+  /think on|off    显示 / 隐藏思考区（纯界面开关，不落库；`/think high` 仍等于切换推理强度）
+  /find [关键字]   会话内搜索（不区分大小写；↑↓ / Enter 在上一条 / 下一条之间跳，Esc 退出）
   /compress [ai|raw]  压缩上下文（不带参数则弹出模式选择面板）
   /usage [all]     用量账本（默认只看本会话；带 all = 全部会话最近 14 天按天）
   /copy [last|id|all]  复制到系统剪贴板（最后回复 / 会话id / 本次对话全文）
+  /retry           重发上一条用户消息（不清空现有对话）
+  /edit            把上一条用户消息取回输入框（同 Ctrl+E；旧消息保留并标「已编辑」）
+  /queue           查看 / 取消回合中排队的那几句（也可点 footer 的「队列 N」）
   /settings [键 值]  查看 / 修改与桌面端共享的配置（不带参数在 TUI 里弹出设置面板）
+  /theme [名称]    配色主题：不带参数（或 `/theme list`）弹出主题面板（内置 dark / light / mono + 外置 palette）
   /exit            退出（同 Ctrl+C / Ctrl+D）
 
 设置（`/settings`；键名 = 桌面端 `SettingsStore` 的同名字段，写的是同一份 app_settings）:
@@ -507,6 +827,12 @@ pub(crate) fn help_text() -> String {
                    翻上去之后 = 回到底部靠鼠标点输入块**上方**那一行右边的「跳转到底部」（Esc 不管这个）
   Ctrl+C           回合进行中 = 取消；有选区 = **复制选区**；输入框有字 = 清空输入；都没了 = 退出
   Ctrl+D           退出
+  Ctrl+O           展开 / 折叠最近一个工具块（点那行摘要也可；展开后 `edit_file` 显示 diff）
+  Ctrl+T           显示 / 隐藏思考区（同 `/think on|off`；点 `▸ 思考（N 字）` 那一行只展单块）
+  Ctrl+F           会话内搜索（同 `/find`）
+  Ctrl+E           把上一条用户消息取回输入框（同 `/edit`：改完回车 = 重发，旧消息保留并标「已编辑」）
+  F1               键位帮助浮层（按 Esc / F1 / Enter 关闭；同一条表也在下面的「按键」一节）
+  /retry           重发上一条用户消息（回合进行中会被拒：先等它跑完）
 
 鼠标:
   在消息区拖动       选中一段并高亮；**松开即复制到系统剪贴板**（与 /copy 同一条 OSC52 通道）
@@ -518,7 +844,7 @@ pub(crate) fn help_text() -> String {
 输入框里的两种补全（浮层都在输入框上方）:
   `/`  命令补全（下文）；`@`  文件补全（插相对路径，模型会自己去读）
 
-选择面板（`/compress` / `/sessions` / `/model` / `/effort` / `/settings` 弹出）:
+选择面板（`/compress` / `/sessions` / `/model` / `/effort` / `/settings` / `/queue` / `/theme` 弹出）:
   ↑ / ↓            在选项之间移动（分组面板里跳过折叠的组）
   ← / →            分组面板（模型）：收起 / 展开当前分组；其余面板里等同 ↑ / ↓
   直接敲字符        仅模型面板：顶部搜索框（可删；搜索时忽略折叠）
@@ -640,6 +966,12 @@ mod tests {
             "/usage",
             "/copy",
             "/settings",
+            "/find",
+            "/think",
+            "/queue",
+            "/retry",
+            "/edit",
+            "/theme",
         ] {
             assert!(h.contains(c), "帮助里缺少 {c}");
         }
@@ -723,6 +1055,22 @@ mod tests {
             parse_slash("/think low"),
             Some(Slash::Effort(EffortArg::Set("low".into())))
         );
+        // `/think on|off` 是**思考区显示开关**（产品 PE），不是推理强度
+        assert_eq!(parse_slash("/think on"), Some(Slash::Thinking(ThinkArg::Show)));
+        assert_eq!(parse_slash("/think OFF"), Some(Slash::Thinking(ThinkArg::Hide)));
+        assert_eq!(parse_slash("/thinking 0"), Some(Slash::Thinking(ThinkArg::Hide)));
+    }
+
+    /// `/find`：不带参数 = 打开搜索行；带参数（可含空格）= 直接搜那一串
+    #[test]
+    fn parses_find_command() {
+        assert_eq!(parse_slash("/find"), Some(Slash::Find(String::new())));
+        assert_eq!(parse_slash("/find kw"), Some(Slash::Find("kw".into())));
+        assert_eq!(
+            parse_slash("/FIND  代码 审查 "),
+            Some(Slash::Find("代码 审查".into()))
+        );
+        assert_eq!(parse_slash("/search kw"), Some(Slash::Find("kw".into())));
     }
 
     /// `/usage`：不带参数 = 本会话；`all` = 全部；认不出的词不静默退回默认范围
@@ -822,20 +1170,26 @@ mod tests {
             vec![
                 "compress",
                 "copy",
+                "edit",
                 "exit",
                 "help",
                 "effort",
+                "find",
                 "model",
                 "new",
+                "queue",
+                "retry",
                 "sessions",
                 "settings",
                 "status",
+                "theme",
+                "think",
                 "usage"
             ]
         );
-        assert_eq!(names(&complete("he")), vec!["help"]);
-        // 别名也能命中（`q` 是 `/exit` 的别名）
-        assert_eq!(names(&complete("q")), vec!["exit"]);
+        assert_eq!(names(&complete("he")), vec!["help", "theme"], "`theme` 里含 `he`（子串档）");
+        // 别名也能命中（`q` 是 `/exit` 的别名）；但 `/queue` 的名字前缀更优先
+        assert_eq!(names(&complete("q")), vec!["queue", "exit"]);
         // 子串：`pact` 只在 `compact` 里
         assert_eq!(names(&complete("pact")), vec!["compress"]);
         // 子序列：`cmp` → compress（当兜底，不抢前缀的位）
@@ -949,5 +1303,170 @@ mod tests {
         let got = match_files(&files, "");
         assert_eq!(got.len(), files.len().min(FILE_MATCH_MAX));
         assert_eq!(*got[0], "package.json", "短路径先出场");
+    }
+
+    // ==================== 命令三分类（contract-v3） ====================
+
+    /// 每个变体各一份样本（新增变体后不补样本 → `route()` 的 `match` 先报编译错，
+    /// 而漏填这一表 → `every_variant_is_sampled` 报红）
+    fn samples() -> Vec<Slash> {
+        vec![
+            Slash::Help,
+            Slash::Exit,
+            Slash::Status,
+            Slash::New,
+            Slash::Sessions(SessionArg::Pick),
+            Slash::Sessions(SessionArg::Switch("id".into())),
+            Slash::Compress(CompressArg::Ask),
+            Slash::Compress(CompressArg::Invalid("x".into())),
+            Slash::Compress(CompressArg::Mode(CompressMode::Ai)),
+            Slash::Model(ModelArg::List),
+            Slash::Model(ModelArg::Set("m".into())),
+            Slash::Effort(EffortArg::List),
+            Slash::Effort(EffortArg::Set("high".into())),
+            Slash::Effort(EffortArg::Default),
+            Slash::Thinking(ThinkArg::Show),
+            Slash::Find(String::new()),
+            Slash::Usage(UsageArg::Session),
+            Slash::Settings(SettingsArg::List),
+            Slash::Settings(SettingsArg::Set {
+                key: "k".into(),
+                value: "v".into(),
+            }),
+            Slash::Copy(CopyArg::Last),
+            Slash::Queue,
+            Slash::Retry,
+            Slash::Edit,
+            Slash::Theme(ThemeArg::List),
+            Slash::Theme(ThemeArg::Set("light".into())),
+            Slash::Unknown("nope".into()),
+        ]
+    }
+
+    /// 归类本身：Report 类只能靠文本表达，Ui 类不开异步侧，其余都是 Act
+    #[test]
+    fn routes_follow_the_contract() {
+        let r = |c: &Slash| c.route();
+        for c in [Slash::Help, Slash::Status, Slash::Usage(UsageArg::All), Slash::Unknown("x".into())] {
+            assert_eq!(r(&c), SlashRoute::Report, "{c:?} 应该是纯文本报告");
+        }
+        for c in [
+            Slash::Compress(CompressArg::Ask),
+            Slash::Effort(EffortArg::List),
+            Slash::Thinking(ThinkArg::Show),
+            Slash::Find(String::new()),
+            Slash::Copy(CopyArg::All),
+            Slash::Queue,
+            Slash::Retry,
+            Slash::Edit,
+            Slash::Theme(ThemeArg::List),
+        ] {
+            assert_eq!(r(&c), SlashRoute::Ui, "{c:?} 应该由界面自己处理");
+        }
+        for c in [
+            Slash::Compress(CompressArg::Mode(CompressMode::Raw)),
+            Slash::Compress(CompressArg::Invalid("x".into())),
+            Slash::Effort(EffortArg::Set("high".into())),
+            Slash::Effort(EffortArg::Default),
+            Slash::Model(ModelArg::List),
+            Slash::Sessions(SessionArg::Pick),
+            Slash::Settings(SettingsArg::List),
+            Slash::New,
+            Slash::Exit,
+            Slash::Theme(ThemeArg::Set("light".into())),
+        ] {
+            assert_eq!(r(&c), SlashRoute::Act, "{c:?} 要交给异步侧");
+        }
+    }
+
+    /// `/theme`：不带参数 = 面板；带参数 = 主题名（合法性由 `theme.rs` 判，这里不猜）
+    #[test]
+    fn parses_theme_command() {
+        assert_eq!(parse_slash("/theme"), Some(Slash::Theme(ThemeArg::List)));
+        assert_eq!(parse_slash("/theme   "), Some(Slash::Theme(ThemeArg::List)));
+        // `list` 也是「列清单」（用户习惯写法；主题名里带 list 的概率为零）
+        assert_eq!(parse_slash("/theme list"), Some(Slash::Theme(ThemeArg::List)));
+        assert_eq!(parse_slash("/theme LS"), Some(Slash::Theme(ThemeArg::List)));
+        assert_eq!(
+            parse_slash("/theme light"),
+            Some(Slash::Theme(ThemeArg::Set("light".into())))
+        );
+        // 别名（`/color`）；命令名大小写不敏感，参数原样保留（错的名字要原样回显给用户）
+        assert_eq!(
+            parse_slash("/COLOR My-Dark"),
+            Some(Slash::Theme(ThemeArg::Set("My-Dark".into())))
+        );
+    }
+
+    /// 帮助浮层的键位表：分组连续、键名列 ASCII、行宽能装进浮层
+    #[test]
+    fn key_hints_are_safe_to_render() {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        // 四组、顺序固定（声明顺序即展示顺序，组名一变就是漏了整组）
+        let mut sections: Vec<&str> = Vec::new();
+        for h in KEY_HINTS {
+            assert!(!h.desc.is_empty() && !h.keys.is_empty());
+            // 键位列要对齐：中文（宽字符）两边都算 2 列没问题，**歧义宽度字符**才会把行推歪
+            let key_amb = h
+                .keys
+                .chars()
+                .filter(|c| UnicodeWidthChar::width_cjk(*c) != UnicodeWidthChar::width(*c))
+                .count();
+            assert_eq!(key_amb, 0, "{} 的键名列里有歧义宽度字符", h.keys);
+            // 同一分组的行必须**连着**（不然浮层里会出现两个同名分组头）
+            if sections.last() != Some(&h.section) {
+                assert!(
+                    !sections.contains(&h.section),
+                    "分组 {} 不连续",
+                    h.section
+                );
+                sections.push(h.section);
+            }
+            // `view/help.rs` 的键位列宽 18、浮层内宽 64：行越宽就会在浮层里折行
+            let amb = h
+                .desc
+                .chars()
+                .filter(|c| UnicodeWidthChar::width_cjk(*c) != UnicodeWidthChar::width(*c))
+                .count();
+            assert_eq!(amb, 0, "{} 的说明里有歧义宽度字符", h.keys);
+            let width = 2 + 18 + UnicodeWidthStr::width(h.desc);
+            assert!(width <= 62, "{} 那一行太宽（{width}）", h.keys);
+        }
+        assert_eq!(sections, vec!["对话", "输入", "面板", "鼠标"]);
+        // 本轮新增的键位一定要写进浮层（用户就是靠它找到这些键）
+        for k in ["Ctrl+O", "Ctrl+T", "Ctrl+F", "Ctrl+E", "F1"] {
+            assert!(
+                KEY_HINTS.iter().any(|h| h.keys.contains(k)),
+                "帮助浮层里缺少 {k}"
+            );
+        }
+    }
+
+    /// 样本表不能漏变体：`name()` 必须能把每条命令的叫法说对（提示文案靠它，不靠 `Debug`）
+    #[test]
+    fn every_variant_has_a_name() {
+        for c in samples() {
+            let n = c.name();
+            assert!(!n.is_empty(), "{c:?} 没有命令名");
+            // 除了 `Unknown`（名字未知），每条命令名都得到补全表里出现
+            if !matches!(c, Slash::Unknown(_)) {
+                assert!(
+                    COMPLETIONS.iter().any(|x| x.name == n),
+                    "{c:?} 的名字 {n} 不在补全表里"
+                );
+            }
+        }
+    }
+
+    /// `/queue` `/retry` `/edit` 的解析（与帮助 / 补全表保持同名）
+    #[test]
+    fn parses_queue_retry_and_edit() {
+        assert_eq!(parse_slash("/queue"), Some(Slash::Queue));
+        assert_eq!(parse_slash("/queued"), Some(Slash::Queue));
+        assert_eq!(parse_slash("/retry"), Some(Slash::Retry));
+        assert_eq!(parse_slash("/again "), Some(Slash::Retry));
+        assert_eq!(parse_slash("/edit"), Some(Slash::Edit));
+        // 参数不被静默忽略：这三条都不带参数，多写的词归命令自己忽略
+        assert_eq!(parse_slash("/queue 1"), Some(Slash::Queue));
     }
 }

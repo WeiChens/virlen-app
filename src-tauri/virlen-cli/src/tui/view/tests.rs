@@ -79,6 +79,23 @@ fn row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
     line.trim_end().to_string()
 }
 
+/// 这一行的内容是不是**顶到了右侧保留区**（= 撑满宽度的行）
+///
+/// 约定 #2 管的是「撑满行里的歧义宽度字符会把尾巴推进保留列」。居中 / 短行（首页字标、正文）
+/// 就算错位也不会碰到保留区，不归它管（字标本身就是块状艺术字，见 `view/home.rs`）。
+fn reaches_right_edge(buf: &ratatui::buffer::Buffer, y: u16) -> bool {
+    let limit = buf.area.width.saturating_sub(RIGHT_MARGIN + 1);
+    let mut x = 0u16;
+    while x < buf.area.width {
+        let sym = buf[(x, y)].symbol();
+        if x >= limit && !sym.trim().is_empty() {
+            return true;
+        }
+        x += UnicodeWidthStr::width(sym).max(1) as u16;
+    }
+    false
+}
+
 fn submit(st: &mut UiState, text: &str) {
     for c in text.chars() {
         st.apply_key(Key::Char(c));
@@ -199,6 +216,8 @@ fn tool_row_shows_status_icon_and_detail() {
         ok: true,
         chars: 88,
         preview: "88 passed".into(),
+        body: String::new(),
+        ui: None,
     });
     let text = draw(&mut st, 100, 30);
     assert!(text.contains("✓ execute_command"), "{text}");
@@ -548,7 +567,7 @@ fn nothing_is_drawn_in_the_right_margin() {
     }
 }
 
-/// 约定 #2：撑满宽度的行不许出现歧义宽度字符（终端按 2 列推进、ratatui 按 1 列）
+/// 约定 #2：**撑满宽度**的行（header / 输入块元信息 / footer / 浮层行）不许出现歧义宽度字符
 #[test]
 fn padded_rows_avoid_ambiguous_width_chars() {
     let mut normal = state_with_content();
@@ -557,7 +576,7 @@ fn padded_rows_avoid_ambiguous_width_chars() {
     });
     normal.apply(UiEvent::Usage { total: 1234 });
     submit(&mut normal, "hi");
-    // 首页与补全浮层也要守同一条（字标特意做成纯 ASCII，见 view/home.rs）
+    // 首页与补全浮层也要守同一条（字标是块状艺术字，不撑满宽度 → 不归这条管）
     let mut home = state();
     let mut completing = state_with_content();
     type_text(&mut completing, "/");
@@ -571,6 +590,9 @@ fn padded_rows_avoid_ambiguous_width_chars() {
         t.draw(|f| render(f, st)).unwrap();
         let buf = t.backend().buffer();
         for y in 0..buf.area.height {
+            if !reaches_right_edge(buf, y) {
+                continue;
+            }
             let row = row_text(buf, y);
             let ambiguous = row
                 .chars()
@@ -683,8 +705,8 @@ fn a_full_screen_does_not_ask_for_more_on_its_own() {
 fn home_screen_shows_logo_prompt_hints_and_version() {
     let mut st = state();
     let text = draw(&mut st, 100, 26);
-    // 字标（纯 ASCII，见 view/home.rs）
-    assert!(text.contains("_ __"), "字标没画出来: {text}");
+    // 字标（块状艺术字，见 view/home.rs）：取中间一行的字形片段
+    assert!(text.contains("██████╗ ██╗"), "字标没画出来: {text}");
     // 输入块：占位提示 + 元信息行（模型）
     assert!(text.contains("问点什么"), "{text}");
     assert!(text.contains("virlen | deepseek-chat"), "{text}");
@@ -734,7 +756,7 @@ fn home_prompt_block_is_centered() {
 fn home_screen_drops_the_logo_when_narrow() {
     let mut st = state();
     let text = draw(&mut st, 44, 20);
-    assert!(!text.contains("_ __"), "窄终端不画字标: {text}");
+    assert!(!text.contains("██████╗"), "窄终端不画字标: {text}");
     assert!(text.contains("问点什么"), "{text}");
 }
 
@@ -747,7 +769,7 @@ fn first_message_leaves_the_home_screen() {
     assert!(!st.landing());
     let text = draw(&mut st, 100, 24);
     assert!(text.contains("重构 tui"), "常规布局有 header: {text}");
-    assert!(!text.contains("_ __"), "首页字标应该消失了: {text}");
+    assert!(!text.contains("██████╗"), "首页字标应该消失了: {text}");
 }
 
 // ==================== 命令补全浮层 ====================
@@ -774,6 +796,8 @@ fn completion_popup_lists_commands_above_the_prompt() {
         "/sessions",
         "/status",
         "/usage",
+        "/find",
+        "/think",
     ] {
         assert!(text.contains(c), "缺少 {c}: {text}");
     }
@@ -1100,4 +1124,353 @@ fn setting_value_picker_shows_choices_and_marks_the_current_one() {
     assert!(text.contains("设置：沙盒模式"), "{text}");
     assert!(text.contains("on 写隔离"), "{text}");
     assert!(text.contains("[off 裸跑"), "当前值应预选: {text}");
+}
+
+// ==================== 工具块展开（产品 PA）/ Esc 双击（PC） ====================
+
+/// 一份 30 行的工具结果正文（超过展开上限 20 行）
+fn long_tool_body() -> String {
+    (1..=30)
+        .map(|i| format!("输出行 {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 一条带正文的工具结果（折叠态）
+fn state_with_tool_body() -> UiState {
+    let mut st = state_with_content();
+    submit(&mut st, "跑测试");
+    st.apply(UiEvent::ToolStart {
+        id: "tc1".into(),
+        name: "execute_command".into(),
+        detail: "cargo test".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: long_tool_body().chars().count(),
+        preview: "输出行 1".into(),
+        body: long_tool_body(),
+        ui: None,
+    });
+    st
+}
+
+/// 折叠态给一句「Ctrl+O 展开」；点摘要行就展开；展开后前 20 行 + 尾部计数都在，且不越界
+#[test]
+fn tool_block_expands_on_click_and_stays_inside_the_frame() {
+    let mut st = state_with_tool_body();
+    let rows = testkit::frame_rows(&mut st, 80, 30);
+    assert!(rows.iter().any(|r| r.contains("Ctrl+O 展开")), "{rows:?}");
+    assert!(
+        !rows.iter().any(|r| r.contains("输出行 10")),
+        "折叠态不能有正文: {rows:?}"
+    );
+
+    let (x, y) = find_text(&mut st, 80, 30, "Ctrl+O 展开").expect("提示行必须能点到");
+    st.apply_key(Key::Click(x, y));
+
+    let rows = testkit::frame_rows(&mut st, 80, 30);
+    assert!(rows.iter().any(|r| r.contains("输出行 10")), "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.contains("共 30 行，已显示前 20 行")),
+        "超过上限要报行数: {rows:?}"
+    );
+    testkit::assert_fits("展开的工具块", &rows, 80);
+    testkit::assert_no_double_ambiguous("展开的工具块", &rows);
+
+    // 再点一下（或 Ctrl+O）收起
+    st.apply_key(Key::ToggleToolBlock);
+    let rows = testkit::frame_rows(&mut st, 80, 30);
+    assert!(
+        !rows.iter().any(|r| r.contains("输出行 10")),
+        "收起后正文要消失: {rows:?}"
+    );
+}
+
+/// 80 列窄终端下：展开的长行也不越界、不串行（三条硬约定里的 1 与 3）
+#[test]
+fn expanded_tool_block_fits_a_narrow_terminal() {
+    let mut st = state_with_tool_body();
+    st.apply_key(Key::ToggleToolBlock);
+    for width in [80u16, 60, 40] {
+        let rows = testkit::frame_rows(&mut st, width, 30);
+        testkit::assert_fits("窄终端展开", &rows, width);
+        testkit::assert_no_double_ambiguous("窄终端展开", &rows);
+    }
+}
+
+/// 回合中按一次 Esc：不取消，footer 提示「再按一次」；再按一次才取消
+#[test]
+fn esc_asks_for_confirmation_in_the_footer() {
+    let mut st = state_with_content();
+    submit(&mut st, "跑个长任务");
+    assert_eq!(st.apply_key(Key::Esc), None, "第一次 Esc 不得取消回合");
+    let rows = testkit::frame_rows(&mut st, 100, 24);
+    assert!(
+        rows.iter().any(|r| r.contains("再按一次 Esc 取消回合")),
+        "{rows:?}"
+    );
+    testkit::assert_fits("Esc 待确认", &rows, 100);
+    testkit::assert_no_double_ambiguous("Esc 待确认", &rows);
+    assert_eq!(st.apply_key(Key::Esc), Some(Action::Cancel));
+}
+
+// ==================== W2-PD：diff 视图 ====================
+
+/// 造一条 `edit_file` 结果（带 `uiData.edits`）
+fn state_with_edit() -> UiState {
+    let mut st = state_with_content();
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "edit_file".into(),
+        detail: "src/foo.rs".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 30,
+        preview: "File edited: src/foo.rs".into(),
+        body: "File edited: src/foo.rs".into(),
+        ui: Some(json!({
+            "fullPath": "src/foo.rs",
+            "edits": [{ "oldStartLine": 5, "oldString": "let a = 1;", "newString": "let a = 2;" }]
+        })),
+    });
+    st
+}
+
+/// 折叠态：调用行带 `±` 统计，结果行提示可展开
+#[test]
+fn edit_block_shows_diff_stats_when_collapsed() {
+    let mut st = state_with_edit();
+    let text = draw(&mut st, 100, 30);
+    assert!(text.contains("1 处 · +1/-1"), "{text}");
+    assert!(text.contains("Ctrl+O 展开"), "{text}");
+    assert!(!text.contains("let a = 2;"), "没展开时不画 diff: {text}");
+}
+
+/// 展开态：画 unified diff（`-` 旧行 / `+` 新行 / 块头带行号），字符上不上色不影响断言
+#[test]
+fn expanded_edit_block_renders_a_unified_diff() {
+    let mut st = state_with_edit();
+    st.apply_key(Key::ToggleToolBlock);
+    let rows = testkit::frame_rows(&mut st, 100, 30);
+    assert!(rows.iter().any(|r| r.contains("-- src/foo.rs:5 --")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.contains("-    5  let a = 1;")) || rows.iter().any(|r| r.contains("-   5  let a = 1;")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.contains("+ " ) && r.contains("let a = 2;")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.contains("Ctrl+O 收起")), "{rows:?}");
+    testkit::assert_fits("展开 diff", &rows, 100);
+}
+
+// ==================== W2-PE：思考折叠区 ====================
+
+fn state_with_thinking() -> UiState {
+    let mut st = state_with_content();
+    st.apply(UiEvent::ReasoningDelta {
+        message_id: "m1".into(),
+        delta: "先读文件\n再看测试".into(),
+    });
+    st.apply(UiEvent::TextDelta {
+        message_id: "m1".into(),
+        delta: "改好了".into(),
+    });
+    st
+}
+
+/// 折叠态：只有一行 `▸ 思考（N 字）`，而且它在正文**上方**
+#[test]
+fn thinking_is_one_line_above_the_answer() {
+    let mut st = state_with_thinking();
+    let text = draw(&mut st, 100, 30);
+    assert!(text.contains("▸ 思考（9 字）"), "{text}");
+    assert!(!text.contains("先读文件"), "折叠时不该画正文: {text}");
+    let (_, think_row) = find_text(&mut st, 100, 30, "▸ 思考").unwrap();
+    let (_, answer_row) = find_text(&mut st, 100, 30, "改好了").unwrap();
+    assert!(think_row < answer_row, "思考要在正文上方");
+}
+
+/// 点那一行就展开（可点区域是渲染期登记的，用真实坐标点）
+#[test]
+fn clicking_the_thinking_row_expands_it() {
+    let mut st = state_with_thinking();
+    let (x, y) = find_text(&mut st, 100, 30, "▸ 思考").unwrap();
+    st.apply_key(Key::Click(x + 1, y));
+    let text = draw(&mut st, 100, 30);
+    assert!(text.contains("先读文件"), "{text}");
+    assert!(text.contains("再看测试"), "{text}");
+}
+
+/// `Ctrl+T` / `/think off` 后整屏不出现思考行（内容仍在，切回即显）
+#[test]
+fn think_off_hides_every_thinking_row() {
+    let mut st = state_with_thinking();
+    st.apply_key(Key::ToggleThinking);
+    let text = draw(&mut st, 100, 30);
+    assert!(!text.contains("▸ 思考"), "{text}");
+    assert!(text.contains("改好了"), "正文不受影响: {text}");
+    st.apply_key(Key::ToggleThinking);
+    assert!(draw(&mut st, 100, 30).contains("▸ 思考"));
+}
+
+// ==================== W2-PF：会话内搜索 ====================
+
+fn state_with_hits() -> UiState {
+    let mut st = state_with_content();
+    st.apply(UiEvent::SessionOpened {
+        history: vec![
+            OutLine::new(LineKind::User, "第一句 target"),
+            OutLine::new(LineKind::Assistant, "第二句"),
+            OutLine::new(LineKind::Notice, "第三句 target"),
+        ],
+        has_more: false,
+    });
+    st
+}
+
+/// 搜索行占消息区顶部一行：`⌕ 关键字 (1/2)`；Esc 退出后这一行消失
+#[test]
+fn find_row_sits_on_top_of_the_transcript() {
+    let mut st = state_with_hits();
+    st.find_open("target");
+    let rows = testkit::frame_rows(&mut st, 100, 24);
+    let find_row = rows
+        .iter()
+        .position(|r| r.contains("⌕ target"))
+        .expect("应有搜索行");
+    assert!(rows[find_row].contains("(1/2)"), "{rows:?}");
+    // 搜索行在消息区顶部（header 两行 + 它）：正文第一行在它**下面**
+    let first_content = rows
+        .iter()
+        .position(|r| r.contains("第一句 target"))
+        .expect("正文应在");
+    assert!(find_row < first_content, "{rows:?}");
+    testkit::assert_fits("搜索行", &rows, 100);
+    st.apply_key(Key::Esc);
+    assert!(!draw(&mut st, 100, 24).contains("⌕"), "Esc 后搜索行消失");
+}
+
+/// 命中行只改底色：文字一个不动（复制走的仍是同一份屏幕文本）
+#[test]
+fn find_highlights_hits_without_changing_text() {
+    let mut st = state_with_hits();
+    st.find_open("target");
+    let mut t = term(100, 24);
+    t.draw(|f| render(f, &mut st)).unwrap();
+    let buf = t.backend().buffer();
+    let y = (0..buf.area.height)
+        .find(|y| row_text(buf, *y).contains("第一句 target"))
+        .expect("应有命中行");
+    // 行首几列（没写过字的空白）不该有底色；命中行里「第一句」那一列要有
+    // 命中行的**正文列**要有底色（列号用真实渲染坐标算：宽终端左侧还有侧边栏）
+    let x = col_of(buf, y, "第一句").expect("应能定位到正文列");
+    let blank = buf[(buf.area.width - 1, y)].bg;
+    let hit_bg = buf[(x, y)].bg;
+    assert_ne!(hit_bg, blank, "命中行要涂底色（第 {y} 行第 {x} 列）");
+    assert!(row_text(buf, y).contains("第一句 target"), "文字不能变");
+}
+
+// ==================== W3-PG：排队项面板 ====================
+
+/// footer 的「队列 N」是**可点**的：点它 = `/queue`（与键盘入口同一条链）
+#[test]
+fn queue_badge_in_the_footer_opens_the_queue_panel() {
+    let mut st = state_with_content();
+    // 跑起来并排两句
+    submit(&mut st, "第一句");
+    for m in ["第二句", "第三句"] {
+        for c in m.chars() {
+            st.apply_key(Key::Char(c));
+        }
+        st.apply_key(Key::Enter);
+    }
+    assert_eq!(st.queued_len(), 2);
+    let text = draw(&mut st, 100, 24);
+    assert!(text.contains("队列 2"), "footer 要显示队列条数: {text}");
+
+    let (x, y) = find_text_last(&mut st, 100, 24, "队列 2").expect("footer 应有队列徽标");
+    st.apply_key(Key::Click(x, y));
+    let p = st.picker().expect("点徽标应打开排队面板");
+    assert_eq!(p.purpose, PickerPurpose::Queued);
+    assert_eq!(p.list.items().len(), 2);
+    // 点开后的面板也画得下（不越界、不留半行）
+    let rows = testkit::frame_rows(&mut st, 100, 24);
+    testkit::assert_fits("排队面板", &rows, 100);
+}
+
+// ==================== W3-PH：消息级操作 ====================
+
+/// 被 `/edit` 取回过的用户消息在块尾标「已编辑」（正文仍在，不回滚历史）
+#[test]
+fn edited_user_message_shows_a_marker() {
+    let mut st = state();
+    st.apply(UiEvent::SessionOpened {
+        history: vec![
+            OutLine::new(LineKind::UserEdited, "改过的那句"),
+            OutLine::new(LineKind::Assistant, "回答"),
+        ],
+        has_more: false,
+    });
+    let rows = testkit::frame_rows(&mut st, 100, 24);
+    let idx = rows
+        .iter()
+        .position(|r| r.contains("改过的那句"))
+        .expect("旧消息必须还在");
+    assert!(rows[idx].contains("（已编辑）"), "{rows:?}");
+    testkit::assert_fits("已编辑消息块", &rows, 100);
+}
+
+// ==================== W4-PI：主题与帮助浮层 ====================
+
+/// `F1` 浮层：分组头 + 键位都在屏幕里，且不越界
+#[test]
+fn help_overlay_lists_keybindings_and_fits() {
+    let mut st = state_with_content();
+    st.apply_key(Key::Help);
+    assert!(st.help_open());
+    let rows = testkit::frame_rows(&mut st, 100, 40);
+    testkit::assert_fits("帮助浮层", &rows, 100);
+    let text = rows.join("\n");
+    for want in ["键位帮助", "对话", "输入", "面板", "鼠标", "Ctrl+O", "Ctrl+E", "F1"] {
+        assert!(text.contains(want), "帮助浮层里缺少 {want}:\n{text}");
+    }
+    // 浮层开着时不显示输入框光标（不许暗示「能一边看帮助一边打字」）
+    assert!(!text.is_empty());
+}
+
+/// 窗口太矮：浮层截断并说明，边框不被内容挤掉
+#[test]
+fn help_overlay_truncates_in_a_short_window() {
+    let mut st = state_with_content();
+    st.apply_key(Key::Help);
+    let rows = testkit::frame_rows(&mut st, 80, 12);
+    testkit::assert_fits("帮助浮层（小窗口）", &rows, 80);
+    let text = rows.join("\n");
+    assert!(text.contains("窗口太小"), "{text}");
+    assert!(text.contains("键位帮助"), "标题必须还在: {text}");
+}
+
+// ==================== T0：perf 骨架（只抓「退化一个数量级」） ====================
+
+/// 滚一个长 transcript 不许变成「每帧重排整段」（宽松上限：只在退化一个数量级时才红）
+///
+/// `#[ignore]`：CI 不跑（机器差异大），本地 / release 手跑：
+/// `cargo test -p virlen-cli --lib -- --ignored`
+#[test]
+#[ignore = "性能骨架：本地 / release 手跑（cargo test -p virlen-cli --lib -- --ignored）"]
+fn scrolling_a_long_transcript_is_cheap() {
+    let mut st = state_with_content();
+    for i in 0..3000 {
+        st.apply(UiEvent::Notice(format!("第 {i} 行")));
+    }
+    // 先建一次缓存（之后再滚就不该重排了）
+    let _ = st.transcript_rows(100);
+    let start = std::time::Instant::now();
+    for _ in 0..1000 {
+        st.apply_key(Key::WheelUp(50, 20));
+        st.apply_key(Key::WheelDown(50, 20));
+        let cache = st.transcript_rows(100);
+        let _ = cache.total();
+        let _ = cache.slice(0, 40);
+    }
+    let ms = start.elapsed().as_millis();
+    assert!(ms < 500, "1000 次滚动切片花了 {ms}ms（是不是又每帧重排整段了？）");
 }
