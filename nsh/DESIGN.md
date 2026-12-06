@@ -191,7 +191,7 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
    悬停才显形，§3），快捷键只做了四颗（见 §8，不是桌面端全套）；会话列表有搜索与时间分组但**没有右键菜单**
    （重命名 / 删除 / 置顶 / 归档收在侧栏底部），归档的会话默认收起；工具栏是「目录 / 压缩 / 搜索 / 模型 / 设置」五颗
    （模型那颗只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮）；关闭按钮 = 收进托盘
-   （P2-10 起，与桌面端 `closeToTray` 默认一致；托盘没起来时才真退出）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.25。
+   （P2-10 起，与桌面端 `closeToTray` 默认一致；托盘没起来时才真退出）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.26。
 4. **草稿光标只记得住「最后一次上报的位置」**：`Input` 的 `onSelectionChange` 在打字 / 程序设定时会报，
    **方向键挪光标不报**（真窗口实测）。所以用方向键挪完就切走的话，切回来落在上一次上报的位置。
    另：有选区（start ≠ end）时只记起点，切回来给一个光标而不还原选区。
@@ -199,8 +199,9 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
    `selectedRange` 不生效，选区永远报在末尾），只有真窗口验得了（§8.18 记了验法）。
 6. **无头用例的视口要自己给**：`nsh test` 默认 390×844（手机），而本机模式是桌面端本身，
    用例里必须 `open(…, { width: 1200, height: 800 })` —— 否则工具栏会被挤成 0 宽、文本从树上消失。
-7. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
-   `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。
+7. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）、`Virlen.zip` 与
+   `Virlen-setup.exe`（Inno Setup 6.7.4，只认默认安装位置；**未签名**，SmartScreen 会拦一次）；
+   详见 `docs/nsh-client/07` §11.4 与 `08` §8.26。
 8. **检索命中的底色比桌面端深一档**：桌面端 mark 是 `primary` 24% 混合（`#d5d3f9`），而 nsh 里 span 的底色
    只覆盖文字行内、面积小，24% 基本看不出来 —— 取 40%（亮 `#b8b5f4` / 暗 `#3e3b79`）。
    另：span 上自定义 token 的类名不生效（§3），这是框架行为，不是本端的选择。
@@ -217,13 +218,14 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 12. **系统通知在开发宿主里恒不可用**：`nsh test` 与 `nsh test --target windows` 里 `Notifications.permission()`
     都是 `unavailable`、`show()` 恒 `false`（开发宿主不注册 AUMID，与桌面端 `tray/notify.rs` 踩过的是同一条
-    Windows 规则）。所以「通知真的弹了吗」**未验**，要等安装包（P2-11）；本轮验的是判据 / 内容 / 收尾 / 点击路由。
+    Windows 规则）。**装好的本端已验**：Windows 通知历史库里有实体，标题 / 正文 / `launch=run:<sessionId>`
+    三样全对（`08` §8.26）；开发宿主里验的只是判据 / 内容 / 收尾 / 点击路由。
     另：`nsh.json` **不要加 `capabilities` 段** —— nsh 的语义是「不写 = 全放开，写了 = 白名单」。
 
-13. **托盘图标是否真的出现没验**：`Tray.set` 没有返回值，窗口截图拍不到通知区，UI Automation 也枚举不到
-    `Shell_TrayWnd` 里的按钮（Windows 10 新图标默认进溢出区）。所以「关闭 = 藏进托盘」在本机只验到
-    「窗口 `visible=false`、进程还在」；图标本身与「再次启动」的真实链路（`singleInstance` + `reopen`）
-    都要等安装包（P2-11）。兜底：托盘 API 抛错时关闭 = 真退出（见 `docs/nsh-client/08` §8.25）。
+13. **托盘图标只能目视验**：`Tray.set` 没有返回值，窗口截图拍不到通知区，UI Automation 也枚举不到
+    `Shell_TrayWnd` 与溢出区里的按钮。装好的本端已由**用户目视确认**图标在、关闭后能从托盘召回；
+    「再次启动」的真链路（`singleInstance` + `reopen`）也已验成同一 pid / 同一 hwnd 变可见。
+    兜底不变：托盘 API 抛错时关闭 = 真退出（见 `docs/nsh-client/08` §8.25 / §8.26）。
 
 ## 8. 键盘快捷键（唯一源）
 

@@ -213,6 +213,8 @@ M1–M6 全绿。
 
 ### 11.4 打包实测（Windows）
 
+**第一轮（M7，本机没装 Inno Setup）**：只写到 `.iss` 就停，退出码 1 —— 那次 1 是真的「没编译器」。
+
 ```
 nsh package --target windows
 ✓ built the release runner for Windows (5m 34s)
@@ -220,9 +222,22 @@ nsh package --target windows
 warn wrote .nsh\out\Virlen.iss but not the installer: install Inno Setup 6 …
 ```
 
-- 产物：`.nsh/out/Virlen/`（`Virlen.exe` 59MB + 运行时目录）、`.nsh/out/Virlen.zip`（24MB）、`Virlen.iss`。
-- **安装包（.exe）没生成**：本机没有 Inno Setup 6（`winget install JRSoftware.InnoSetup`），
-  退出码因此是 1。这是**交付阻塞项**，不能用「先不签」糊过去。
+**第二轮（P2-11，2026-10）**：把 Inno Setup 6.7.4 装到**默认位置**（`nsh` 按 `PATH` → `ProgramFiles(x86)` /
+`ProgramFiles` / `LOCALAPPDATA` 找 `ISCC.exe`，装到别处等于没装），同一条命令出齐三个产物：
+
+```
+✓ built the release runner for Windows (9m 7s)
+✓ packaged .nsh\out\Virlen and .nsh\out\Virlen.zip (1.1s)
+✓ built the installer .nsh\out\Virlen-setup.exe (20.2s)
+```
+
+- 产物：`.nsh/out/Virlen/`（`Virlen.exe` 94.6 MB + `nsh/bundle.nshc` + `assets/`）· `.nsh/out/Virlen.zip`（38.8 MB）·
+  `.nsh/out/Virlen-setup.exe`（27.7 MB）· `Virlen.iss`。
+- **退出码不等于结果**：后台跑同一条命令时报过 exit 1，而四个 ✓ 全在、产物齐全 —— `nsh` 自己返回 0，
+  是 PowerShell 5.1 的 `-Command` 把「原生命令写 stderr + `*>` 重定向」折成错误记录后报的 1。判成功看 ✓ 与产物。
+- 装机：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` exit 0，per-user 落到 `%LOCALAPPDATA%\Programs\Virlen`，
+  快捷方式带 `AppUserModelID=cn.virlen.remote`（通知 / 托盘的前提）。手验结果见 [`08` §8.26](08-host-spike.md)。
+- **签名**：`Virlen-setup.exe` 未签名（没有代码签名证书），SmartScreen 会拦一次；不属于本项的验收面。
 - Android：本机没有 SDK / keystore，未跑（`--target android` 需要设备与签名）。
 - 链上 `virlen-core` 之后的体积与原生 DLL 口径见 [`08-host-spike.md`](08-host-spike.md) §3.1（exe 59 → 93 MB，且 `DirectML.dll` 不进包）。
 
@@ -240,7 +255,8 @@ warn wrote .nsh\out\Virlen.iss but not the installer: install Inno Setup 6 …
    `TextView` 里中文长命令的折行 —— 全部未看（与 M4 §8 同一条手验项）。
 2. **SVG 图标的 tint 只在无头环境验过**（模板色取自 `token()`）；Windows Direct2D 下的实际
    渲染（尤其深色档）没看过。
-3. **安装包没生成**（§11.4），所以「安装 → 启动即连」这条验收没走过。
+3. **「安装 → 启动即连」这条验收仍没走过**：安装包已出并真装过（§11.4 / 08 §8.26），但「连」要真信令 +
+   真设备（第 5 条）；装好的这一份验的是本机模式（引擎在自己进程里）。
 4. **深色档的取色**：`destructive` 在深色用 `color-mix` 派生（照搬桌面端），nsh 是否支持
    `color-mix` 未单独验证 —— 无头日志里没有对应的告警，但也没有截图。
 5. 真机手验的唯一大风险未变：**真信令 + 真电脑端从未连过**（M2 遗留）。

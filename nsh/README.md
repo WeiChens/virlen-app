@@ -29,9 +29,11 @@ Virlen（未霖）的第二个前端：和手机端一样，是**连到桌面端
 > 会话的工作目录可以选（工具栏「目录」→ 手填绝对路径或点「最近用过」）：它是工具的沙盒根，
 > 也决定系统提示词里的路径与项目规则从哪来 —— 所以只在会话开始前（0 条消息）能改，见 08 §8.23。
 > 窗口不在前台时，一轮跑完或审批卡到达会发一条系统通知（点它切回那个会话）；开发宿主里通知恒不可用，
-> 真弹要等安装包，见 08 §8.24。
+> **装好的本端已验**到 Windows 通知历史库里有实体（标题 / 正文 / `launch=run:<sessionId>`），见 08 §8.24 / §8.26。
 > 托盘常驻（菜单「显示主窗口 / 退出」）：**关闭按钮不再退出，而是藏到托盘**，引擎与正在跑的一轮继续；
-> 再次启动会直接把窗口叫回来。托盘图标本机验不了（`Tray.set` 无返回值），要等安装包，见 08 §8.25。
+> 再次启动会直接把窗口叫回来（同一 pid / 同一 hwnd）；托盘图标已目视确认，见 08 §8.25 / §8.26。
+> 安装包：`nsh package --target windows` 会出 `Virlen-setup.exe`（Inno Setup 6 装在**默认位置**即可；
+> per-user、**未签名**），已静默装过一次并手验，见 08 §8.26。
 
 方案与分步实施计划见 [`docs/nsh-client/`](../docs/nsh-client/README.md)。
 
@@ -64,6 +66,7 @@ nsh/
 │   ├── copied/              从 /src 拷来的逻辑（带来源戳，拷贝即分叉）
 │   ├── domain/              纯函数：行拼装 / delta 对齐 / 窗口运算 / 运行态视图 / Enter 判定 / 交互文案 / 会话入口 / 侧栏分组与搜索 / 文案
 │   ├── state/               应用状态：connection / sessions / chat（含发送与运行态）/ interactions（待应答）/ host（本机模式）/ ui-prefs（侧栏宽度与收起态）/ devices / identity / persist
+│   ├── desktop/             桌面外壳：托盘 / 关闭 = 藏托盘 / 再次启动（`shell.ts`，P2-10）
 │   ├── ui/                  控件层：screen / app-bar / title-bar（窗口标题栏）/ button / icon-button / icon(+svg) / card / badge / banner / empty-state / text-field / motion / tokens
 │   ├── dev/                 无头 UI 用例的入口（不在 App 的模块图里，不打包；带一条内存链路当电脑端）
 │   └── screens/             connect / sessions / chat（composer、runtime-banner、streaming-tail）/ interactions（卡片）/ host（本机模式：sidebar / messages / composer / model-panel / provider-panel / search-panel）/ probe / shell（单列与双栏骨架）
@@ -80,7 +83,7 @@ nsh check        # cargo check + tsc（唯一的类型检查）
 nsh build        # 打包器的错误（check 看不到 View 里的文本）
 nsh test         # 先 cargo test，再 *.test.tsx（无头）
 nsh run          # 真窗口；--target ios / android / web / macos / linux / windows
-nsh package --target windows   # 产物在 .nsh/out（安装包需要 Inno Setup 6，见 docs/nsh-client/07 §11.4）
+nsh package --target windows   # 产物在 .nsh/out（含 Virlen-setup.exe；Inno Setup 6 需在默认位置，见 08 §8.26）
 ```
 
 首次 `check` / `test` 会编译 nsh-core 与宿主，一分钟以上；之后复用。

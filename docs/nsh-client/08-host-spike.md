@@ -79,7 +79,7 @@
 
 ### 3.1 打包实测（release）：包里没有 `DirectML.dll`
 
-`nsh package --target windows` 跑通（exit 0）。产物里只有 `Virlen.exe` + `nsh/bundle.nshc` + `assets/`，**一个 DLL 都没有**；安装包仍未生成（本机没装 Inno Setup 6，只写了 `.iss`）。
+`nsh package --target windows` 跑通（exit 0）。产物里只有 `Virlen.exe` + `nsh/bundle.nshc` + `assets/`，**一个 DLL 都没有**；安装包当时仍未生成（本机没装 Inno Setup 6，只写了 `.iss`）—— 已于 2026-10 补齐并装机手验，见 §8.26。
 
 而 `dumpbin /dependents` 显示 exe 的**静态导入表**里有 `DirectML.dll`（同段还有 `MSVCP140.dll`、`d3d12.dll`；输出只有一段 `Image has the following dependencies`，没有 delay-load 段，所以不是「调用时才找」）：
 
@@ -1148,8 +1148,9 @@ cargo test --lib（nshm） 31 passed（本项未改 Rust）
 - `dev/host-shell-harness.test.tsx` 2 条：窗口不在前台（无头里 `focusedWindow()` 恒 `null`）时一轮跑完 → `{id:'run:s2', title:'会话二', body:'这一行我改一下。'}`；审批卡到达 → `ask:ask-1`，答「允许」后出现 `close`。替身通知出口写进 app storage，用例用 `app.storage()` 读回。
 - 真窗口：`--target windows` 跑完一轮 —— 界面无错误条（`host-error` 不在树上），截图确认对话正常。
 
-**未验（明确）**：**通知真的弹出来了吗** —— 开发宿主恒 `unavailable`（见上表），要等 P2-11 的安装包。
-本轮证明的是「判据 / 内容 / 收尾 / 点击路由」四件事，不是系统 toast 的显示。
+**真弹已验（P2-11 装机之后）**：开发宿主恒 `unavailable`，但装好的本端真的投递了 —— Windows 通知历史库
+（`wpndatabase.db`）里有 `cn.virlen.remote` 的实体：标题 = 会话标题、正文 = 最后一条 assistant 前 120 字、
+`launch = run:<sessionId>`。取证写法与另外两处（AUMID 是运行时注册的、通知设置键）见 §8.26。
 
 **已知边界**
 
@@ -1219,10 +1220,10 @@ cargo test --lib（nshm） 未跑（本项未改 Rust）
 - 真窗口（`--target windows`）：App.tsx 起来后 `pressClose()` → `state().visible === false`、进程仍在
   （测试继续跑、还能读窗口），截图确认界面无错误条。
 
-**未验（明确）**：**托盘图标是否真的出现在通知区** —— 窗口截图拍不到托盘；UI Automation 枚举
-`Shell_TrayWnd` 拿不到按钮（Windows 10 新图标默认进溢出区）；`Tray.set` 没有返回值。要等 P2-11
-的安装包手验。同样，「再次启动」的真实链路（`singleInstance` + `reopen`）也只能在安装包里手验：
-`app.reopen()` 在真宿主不支持（nsh 只在无头提供）。
+**装机后已验（P2-11）**：这两条在安装包里都成立 —— 关闭后主窗口句柄归零而**进程仍在**（同一 pid），
+再次启动后**同一 pid / 同一 hwnd 变可见**（`singleInstance` + `reopen` 的真链路）；**托盘图标由用户目视确认存在**。
+程序化枚举在本机做不到：窗口截图拍不到通知区，UI Automation 枚举不到 `Shell_TrayWnd` 与溢出区里的按钮，
+`Tray.set` 也没有返回值。取证方式见 §8.26。
 
 **已知边界**
 
@@ -1234,5 +1235,67 @@ cargo test --lib（nshm） 未跑（本项未改 Rust）
 
 **不做**：托盘状态文案 / 未读角标（没有跨会话未读）· 启动时自动隐藏 · 系统菜单与 macOS Dock 菜单 ·
 退出前确认（理由见上）。
+
+### 8.26 安装包与装机手验（P2-11，2026-10）
+
+计划只有一行「装 Inno Setup 6 出 `.exe`」。真做下来要定三件事 —— **工具装在哪**、**退出码为什么不等于结果**、
+**装完怎么证明通知 / 托盘 / 再次启动真的成立**。
+
+**工具链（全部实测）**
+
+| 事实 | 实测 |
+|---|---|
+| 本机原本没有 Inno Setup | 注册表与常见路径都没有；winget / choco / scoop 也都没有 |
+| `nsh` 怎么找编译器 | `nsh.exe` 里的查找串是 `ISCC.exe`：`PATH` → `ProgramFiles(x86)` / `ProgramFiles` / `LOCALAPPDATA` —— **必须装默认位置** |
+| 版本 | 官方页当前 7.1.1，而 `nsh` 写的是 Inno Setup 6 → 取 6.7.4（`innosetup-6.7.4.exe`，10,604,576 B） |
+| 可信 | 安装器 Authenticode **Valid**，签名者 `CN=Pyrsys B.V.` |
+| 安装 | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` → exit 0，落在 `C:\Program Files (x86)\Inno Setup 6\ISCC.exe` |
+
+**`.iss` 的关键字段**（`nsh package` 生成，不手改）：`AppId=cn.virlen.remote` · `AppVersion=0.1.0` ·
+`DefaultDirName={autopf}\Virlen` · `PrivilegesRequired=lowest`（per-user，不需要提权）· `MinVersion=10.0.17763` ·
+两个快捷方式都带 `AppUserModelID: "cn.virlen.remote"` · 卸载时清 `HKCU\Software\Classes\AppUserModelId\cn.virlen.remote`
+与 Run 键。
+
+**产物**（release 构建 9m 7s + 打包 21s）：`Virlen/Virlen.exe` 94.6 MB · `Virlen.zip` 38.8 MB ·
+`Virlen-setup.exe` 27.7 MB（**未签名**）。
+
+**装机实测**（per-user，`%LOCALAPPDATA%\Programs\Virlen`）
+
+| 验收项 | 结果 | 取证方式 |
+|---|---|---|
+| 静默安装 | ✅ exit 0 | 装完列目录 + 开始菜单快捷方式带 AUMID |
+| 启动 | ✅ 窗口起来，会话列表 / 欢迎态正常 | 截图 |
+| 关闭 = 藏到托盘 | ✅ `WM_CLOSE` 后主窗口句柄归零、**进程仍在**（同一 pid） | `CloseMainWindow()` + 进程表 |
+| 再次启动 = 召回 | ✅ **同一 pid、同一 hwnd 变可见** | 快捷方式再启一次 + `IsWindowVisible` |
+| 托盘图标真的在 | ✅ **用户目视确认** | 人工（程序化枚举在本机做不到，见 §8.25） |
+| 系统通知真的投递 | ✅ Windows 通知历史库有实体 | 见下 |
+
+**通知的硬证据**：把 `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`（连同 `-wal` / `-shm`）
+复制成只读副本，用 SQLite 联 `Notification` × `NotificationHandler`：
+
+```
+NotificationHandler: (277, 'cn.virlen.remote')
+Notification: ArrivalTime=134410389313552419
+  text: ping
+  text: pong 🏓 I'm here and ready. What would you like to do?
+  <toast launch="run:sess-e3cf6c4d-e6d3-4cdb-80b9-22213c64f5110">
+```
+
+三件事同时对上：标题 = 会话标题 · 正文 = 最后一条 assistant 前 120 字（`previewText`）·
+`launch` = `runNotificationId(sessionId)`（点通知切回那个会话就靠它）。另：
+`HKCU\Software\Classes\AppUserModelId\cn.virlen.remote` 是**运行时**建出来的（装完前 `Test-Path` 为 False，
+之后有 `DisplayName=Virlen` + `CustomActivator={9D69FB4C-…}`）—— 桌面端踩过的「没注册 AUMID 就不弹」
+在装好的本端已不成立。§8.24 的「真弹未验」到此关闭。
+
+**坑：PowerShell 的退出码不等于命令结果**
+
+后台服务用 `powershell -Command "… nsh package … *> log"` 跑打包，报 exit 1，而日志里四个 ✓ 全在。
+复现结论：**`-Command` 模式下原生命令往 stderr 写 + `*>` 重定向 → shell 退出码 1**（`nsh` 自己的
+`$LASTEXITCODE` 是 0；`-File` 模式不复现）。判 nsh / cargo 是否成功，看 ✓ 与产物，别只看退出码。
+
+**未验**：代码签名（无证书，SmartScreen 会拦一次）· 卸载（`unins000.exe` 在，没跑过）·
+客端「安装 → 启动即连」（要真信令 + 真设备）。
+
+**不做**：MSIX / 商店包 · 自动更新 · 安装包多语言 · 桌面快捷方式默认勾选（`.iss` 里是 `unchecked`）。
 
 

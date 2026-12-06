@@ -23,7 +23,7 @@
 | M4 | [消息流（两阶段/分页/行拼装/delta）](04-message-stream.md) | 能读完整的对话 | 18–28（✅ 已落地） |
 | M5 | [发送 + 取消 + 运行态](05-send-and-runtime.md) | 能发、能停、看得见在干什么 | 8–12（✅ 已落地） |
 | M6 | [待应答交互与审批](06-interaction-approval.md) | 不卡住 AI | 8–12（✅ 已落地） |
-| M7 | [UI 系统 + 自适应 + 打包交付](07-ui-system-and-delivery.md) | 可安装包 + 设计验收 | 12–18（✅ 已落地，安装包待装 Inno Setup） |
+| M7 | [UI 系统 + 自适应 + 打包交付](07-ui-system-and-delivery.md) | 可安装包 + 设计验收 | 12–18（✅ 已落地；安装包已出并装过，见 S0 §8.26） |
 | S0 | [宿主可行性 spike（core 链进 nshm）](08-host-spike.md) | 回答「能不能替换 Tauri」的前置问题 | 3–5（✅ 已完成，结论见该文） |
 | | | **合计** | **76–118 人日**（不含替换路线：那条是另一张盘） |
 | S1 | [后续实现计划（本机模式）](09-next-phases.md) | 快捷键 / 手柄 / 光标 / 检索补齐 / 工具卡 diff / 附件 / 压缩 / 工作目录 / 通知 等 12 项：逐项给出落点、已核实的 nsh API、验收与 DoD | 待排（各 0.5–8 天，见该文 §3） |
@@ -122,7 +122,7 @@ virlen-app/
 | M4：消息流（两阶段 / 回补 / 行拼装 / delta） | ✅ | `stream-apply` 11 + `message-rows` 13 + `message-window` 6 + `chat` 8 + UI 1（工具卡折叠态不泄露输出）；见 [M4 §9](04-message-stream.md) |
 | M5：发送 / 停止 / 运行态 | ✅ | `runtime-view` 12 + `composer` 6 + `chat-send` 8 + UI 4（Enter 发出 / 组合不污染草稿 / 离线保留草稿 / 停止态）；见 [M5 §9](05-send-and-runtime.md) |
 | M6：待应答交互与审批 | ✅ | `interaction-view` 10 + `interactions` 13 + UI 4（全局卡片 / 高风险二次确认 / 终端无暂存 / 提问提交）；见 [M6 §9](06-interaction-approval.md) |
-| M7：UI 系统 + 自适应 + 打包 | ✅ | token 补齐 + `ui/` 控件层 + 双栏/单列骨架（`layout` 3 + `ui-probe` 2 + UI 5）；Windows 产物已出，安装包待装 Inno Setup；见 [M7 §11](07-ui-system-and-delivery.md) |
+| M7：UI 系统 + 自适应 + 打包 | ✅ | token 补齐 + `ui/` 控件层 + 双栏/单列骨架（`layout` 3 + `ui-probe` 2 + UI 5）；Windows 产物已出，安装包已出并装过（S1 第 8 步）；见 [M7 §11](07-ui-system-and-delivery.md) |
 | 真机手验（真信令 + 桌面端） | ☐ | 需桌面端开「手机控制」与一台真实设备（唯一剩下的风险） |
 | S0 宿主可行性 spike | ✅ | `virlen-core` 未改一行，在 nsh 进程内跑完「引擎→工具→SQLite→事件回投」；代价（413 个 crate / 需钉 4 个版本 / debug +~90MB）见 [S0](08-host-spike.md) |
 | S0 第 1 步：本机模式（引擎在进程内） | ✅ | `host.rs`（常驻 runtime + 会话库 + 9 个类方法）+ `state/host.ts` + `screens/host`；用例 5 例（store 4 + UI 1）；见 [S0 §8](08-host-spike.md) |
@@ -146,6 +146,7 @@ virlen-app/
 | S1 第 5 步：会话工作目录（P1-8） | ✅ | 宿主 `set_workspace`（展开 `~` / `%USERPROFILE%` → 绝对 → 存在且是目录 → canonical；**0 条消息才能改**，与桌面端 `WorkspaceDisplay` / CLI `resolve_workspace` 同语义）+ `run_turn` 改成按会话目录现建 `NativeToolSecurity`（端级那份只在会话没记目录时兜底）+ 空提示词按会话目录生成、换目录时只重写自动提示词 + 主区第六屏（当前目录 / 手填 / 最近用过 / 已开始则解释 + 新建对话）+ `workspaceExists` 说真话；用例 254 例（新增 Rust 3 + 最近目录 3 + 状态 2 + UI 1）；见 [S0 §8.23](08-host-spike.md) |
 | S1 第 6 步：系统通知（P2-9） | ✅ | 判据 = **窗口不在前台**（`focusedWindow() === null`，与桌面端 `decide_remind` 同口径）+ 一轮结束 / 审批卡到达两种提醒 + 同会话同 id 替换、审批一条一 id 且回答后 `close` + 点通知切回那个会话 + 出口可注入（`NotificationSink`）；**两处前提被推翻**：`capabilities` 不写（不写=全放开，写了=白名单）、开发宿主里通知恒 `unavailable`（真弹只能等安装包）；用例 261 例（新增判据 3 + 通知器 2 + UI 2，状态 1 里加断言）；见 [S0 §8.24](08-host-spike.md) |
 | S1 第 7 步：托盘与「再次启动」（P2-10） | ✅ | `desktop/shell.ts`：`Tray.set` 菜单「显示主窗口 / 退出」+ 左键点图标同显、关闭键**藏到托盘不退出**（`<Window closeOnPress={false}>` + `hide()`）、再次启动走 `Application.on('reopen')` → `show` + `focus`、点通知先叫回窗口；**兜底**：`isAvailable` 且 `Tray.set` 未抛错才拦关闭，否则直退出（`Tray.set` 无返回值，图标是否真的出现验不了）；用例 266 例（新增 shell 4 + App 1）；见 [S0 §8.25](08-host-spike.md) |
+| S1 第 8 步：安装包（P2-11） | ✅ | Inno Setup 6.7.4 装到**默认位置**（`nsh` 只在 `PATH` / `ProgramFiles(x86)` / `ProgramFiles` / `LOCALAPPDATA` 找 `ISCC.exe`）→ `nsh package --target windows` 出 `Virlen-setup.exe`（27.7 MB，**未签名**）+ `Virlen.zip` + 目录；per-user 静默装到 `%LOCALAPPDATA%\Programs\Virlen` 并手验：关闭 = 藏托盘（进程仍在）· 再次启动 = 召回同一窗口 · 托盘图标（用户目视确认）· 系统通知（Windows 通知历史库里有 `cn.virlen.remote` 实体，`launch=run:<sessionId>`）；**无代码改动**（用例仍 266）；见 [S0 §8.26](08-host-spike.md) |
 
 `nsh test` 当前：**`266 tests: 266 passed`**（Rust 32 = `cargo test --lib` 31 + 集成 1；TS/TSX 234）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。
