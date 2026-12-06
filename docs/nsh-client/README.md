@@ -136,6 +136,7 @@ virlen-app/
 | S0 第 7 步：侧栏拖宽 / 收起 | ✅ | `nsh/base` 的 `ResizablePanelGroup`（拖动在核心逐帧做）+ 面板 `visible=false` 收起 + 主区工具栏那颗开关 + `state/ui-prefs.ts` 把宽度 / 收起态存进 nsh `Storage`；用例 200 例（新增 domain 1 + prefs 2 + UI 1）；见 [S0 §8.13](08-host-spike.md) |
 | S0 第 8 步：输入草稿按会话保存 | ✅ | `HostStore.drafts`（键 = 会话 id，欢迎页一格）+ 切会话不串台、删会话清草稿、发送失败还原到当前格；用例 202 例（新增 store 1 + UI 1）；见 [S0 §8.14](08-host-spike.md) |
 | S0 第 9 步：消息检索 | ✅ | `HostEngine.search_messages` 转发 core 的 `SessionRepo::search_messages`（一页 40）+ 主区检索面板（全部会话 / 当前会话）+ 点命中跳到那个会话并高亮那一行；用例 205 例（新增 store 2 + UI 1）；同时把三条 host harness 的视口改成 1200×800；见 [S0 §8.15](08-host-spike.md) |
+| S0 第 10 步：快捷键（P0-1） | ✅ | `keymap.bind` 四颗（`mod+n` 新会话 / `mod+p` 检索 / `mod+b` 侧栏 / `mod+k` 侧栏搜索）+ `escape` 逐级退（面板开着才绑，检索面板先清词再关）+ `TextField.inputRef` 透传 + 输入区提示改成 `keymap.label()` 拼；键位表在 [`nsh/DESIGN.md`](../../nsh/DESIGN.md) §8；用例 208 例（新增 UI 3）；见 [S0 §8.16](08-host-spike.md) |
 
-`nsh test` 当前：**`205 tests: 205 passed`**（Rust 24 unit + 181 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
+`nsh test` 当前：**`208 tests: 208 passed`**（Rust 24 unit + 184 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

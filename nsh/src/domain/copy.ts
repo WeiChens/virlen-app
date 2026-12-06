@@ -173,6 +173,14 @@ export const copy = {
   hostConnectDesktop: '连接电脑',
   /** 输入区下面那行提示（Enter / Shift+Enter 的分工）。 */
   composerHint: 'Enter 发送 · Shift+Enter 换行',
+  /**
+   * 本机模式输入区的那行提示：多带两条最常用的键位。
+   *
+   * 键名不手写，由 `keymap.label()` 按平台拼（Apple 上是 `⌘P`，其余 `Ctrl+P`）；
+   * 键位表本身在 `DESIGN.md` §8（唯一源）。
+   */
+  hostComposerHint: (search: string, fresh: string) =>
+    `Enter 发送 · Shift+Enter 换行 · ${search} 检索 · ${fresh} 新会话`,
   hostDemoShort: '演示模式',
   /** 没有可用模型配置时必须说清「不会出网」，否则用户会以为那是模型回复。 */
   hostDemoNotice: '演示模式：这台机器上没有可用的模型配置，回复由脚本产生，不会出网。',

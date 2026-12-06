@@ -709,3 +709,36 @@ cargo test --lib      24 passed（未新增：检索逻辑在 core，本端只�
 命中关键词在片段里的高亮（现在整段命中片段一样黑）· 快捷键（桌面端是 Ctrl+P，本端只能点工具栏）。
 
 这四项与后续全部待做的排期、落点、验收与 DoD 已整理成 [S1 后续实现计划](09-next-phases.md)（不要在各处另写一份待办）。
+
+### 8.16 快捷键（`mod+n/p/b/k` + Escape 逐级退，2026-10）
+
+本轮把主区面板从 1 个做到 4 个（对话 / 检索 / 模型 / Provider），但进面板全靠点工具栏 ——
+而工具栏在窄窗口会把后面的按钮挤出树（§8.15 坑 1）。快捷键不只为了效率：它是那颗被挤掉的按钮的唯一兑底入口。
+
+键位表在 [`nsh/DESIGN.md`](../../nsh/DESIGN.md) §8（**唯一源**，这里不复制）。落点与判据只说这一轮定的：
+
+| 项 | 做法 |
+|---|---|
+| 绑在哪 | `HostScreen` 的组件体里一次绑完：它比侧栏与各面板活得久，不会随面板切换反复解绑重绑；绑定随组件卸载自动移除 |
+| `when` | 四颗都 `always`（输入框里也生效）。理由见 DESIGN §8：四颗都是非打字键，而 `notEditing` 有个真陷阱 —— 侧栏收起后焦点仍在**已隐藏的搜索框**里（macOS 上按按钮不移焦点），快捷键会一直失效 |
+| `mod+k` | 需要把焦点送进侧栏搜索框：`TextField` 新增了 `inputRef` 透传（`Input` 的 `ref` 有 `focus()` / `setSelection()`），搜索框的 ref 由 `HostSidebar` 的 `searchInputRef` 往上传；**收起时先展开再聚焦**（实测同一轮就能聚焦，不必等下一帧） |
+| `escape` | **面板开着才绑**（`effect` 按 `panel()` 重绑）：对话区不绑，否则输入法组合期的 Esc（取消选字）会被吃掉。检索面板自己绑一条做逐级退（先清关键词、再关），改名条绑一条做取消 |
+| 提示 | 输入区下面那行提示多带两颗键（`copy.hostComposerHint`），键名由 `keymap.label()` 按平台拼（Apple `⌘P`，其余 `Ctrl+P`）—— 文案里不手写键名 |
+
+验证：
+
+```
+nsh test              208 tests: 208 passed（原 205，+3）
+nsh check / nsh build / isolation   全绿（290.5 KB js / 773.4 KB bytecode / 8 assets）
+```
+
+新增用例（`dev/host-shell-harness.test.tsx` 3 条）：输入框里 `mod+b` 也生效且草稿不丢；
+`mod+k` 把焦点送进搜索框（用「接着按的键落在哪儿」验，而不是猜焦点）、收起态先展开再聚焦、
+`mod+p` 开关面板、`mod+n` 回对话区；`escape` 在检索面板里先清词再关、改名条 Esc 取消且标题不变。
+
+**取到的两条 API 修正**（计划文档里写错的两处，已在 [09 §4](09-next-phases.md) 就地改掉）：
+`KeyBindingOptions.when` 只有 `"always" | "notEditing"`（没有 `"editing"`）；测试里的键盘是
+`app.keyboard.press("mod+p")`，`app.press(...)` 是**按视图**（选择器），两者不是一回事。
+
+**仍未做**：`escape` 在检索面板里不判输入法组合期（组合中按 Esc 会直接清词）·
+没有键位自定义 / 帮助浮层 · 模型 / Provider 面板的 Escape 只做到「关」，没有逐级退（它们没有可清的输入）。

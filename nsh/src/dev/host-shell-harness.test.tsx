@@ -188,6 +188,91 @@ test('消息检索：搜得到就跳得过去（并回到对话区）', async ()
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
 }, 60_000)
 
+test('快捷键：输入框里也生效（切侧栏不丢草稿）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const shown = (): boolean => app.layout('id:host-sidebar') !== null
+  expect(shown()).toBe(true)
+
+  // 正在打字时也生效：mod+b 照常收起 / 展开（它不是打字键，输入框没有自己的 Ctrl+B 语义）
+  await app.press('text:会话一')
+  await app.waitFor('id:host-input', { timeout: 10_000 })
+  await app.type('id:host-input', '打字中')
+  await app.keyboard.press('mod+b')
+  await app.waitUntil(() => !shown(), { timeout: 10_000 })
+  // 草稿不因为收起侧栏而丢（切宽度不是切会话）
+  expect(app.value('id:host-input')).toBe('打字中')
+
+  await app.keyboard.press('mod+b')
+  await app.waitUntil(() => shown(), { timeout: 10_000 })
+  expect(app.value('id:host-input')).toBe('打字中')
+}, 60_000)
+
+test('快捷键：mod+k 把焦点送进侧栏搜索，mod+p 开关检索面板，mod+n 回新对话', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  // mod+k：焦点落到侧栏搜索框（用「接着按的键落在哪儿」验，而不是猜焦点）
+  await app.keyboard.press('mod+k')
+  await app.wait(200)
+  await app.keyboard.press('v')
+  await app.waitUntil(() => app.value('id:host-session-search') !== '', { timeout: 10_000 })
+  expect(app.value('id:host-session-search')).toBe('v')
+
+  // 收起状态下 mod+k：先展开再聚焦（焦点不能落在看不见的输入框上）
+  await app.press('id:host-sidebar-toggle')
+  await app.waitUntil(() => app.layout('id:host-sidebar') === null, { timeout: 10_000 })
+  await app.keyboard.press('mod+k')
+  await app.waitUntil(() => app.layout('id:host-sidebar') !== null, { timeout: 10_000 })
+  await app.keyboard.press('w')
+  await app.waitUntil(() => app.value('id:host-session-search') === 'vw', { timeout: 10_000 })
+
+  // mod+p：开关式（再按一次关）——与桌面端 Ctrl+P 同口径（那边也是再按一次关）
+  await app.keyboard.press('mod+p')
+  await app.waitFor('id:host-search-panel', { timeout: 10_000 })
+  await app.keyboard.press('mod+p')
+  await app.waitUntil(() => app.layout('id:host-search-panel') === null, { timeout: 10_000 })
+
+  // mod+n：新建会话 = 回对话区（替身引擎把 null 认成第一条会话，所以钉的是「面板关了、会话换回来了」）
+  await app.keyboard.press('mod+p')
+  await app.waitFor('id:host-search-panel', { timeout: 10_000 })
+  await app.keyboard.press('mod+n')
+  await app.waitUntil(() => app.layout('id:host-search-panel') === null, { timeout: 10_000 })
+  await app.waitFor('text:会话二', { timeout: 10_000 })
+}, 60_000)
+
+test('Escape：检索面板先清关键词再关；改名条 Esc = 取消', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  await app.press('id:host-search')
+  await app.waitFor('id:host-search-input', { timeout: 10_000 })
+  await app.type('id:host-search-input', '时间')
+  expect(app.value('id:host-search-input')).toBe('时间')
+
+  // 第一次 Esc：只清词（面板还在）—— 否则「清空重搜」会变成「关掉重开」
+  await app.keyboard.press('escape')
+  await app.waitUntil(() => app.value('id:host-search-input') === '', { timeout: 10_000 })
+  expect(app.layout('id:host-search-panel')).not.toBeNull()
+
+  // 第二次 Esc：关面板回对话区
+  await app.keyboard.press('escape')
+  await app.waitUntil(() => app.layout('id:host-search-panel') === null, { timeout: 10_000 })
+
+  // 改名条：Esc 取消，标题不变
+  await app.press('text:会话二')
+  await app.waitFor('id:host-session-rename', { timeout: 10_000 })
+  await app.press('id:host-session-rename')
+  await app.waitFor('id:host-rename-input', { timeout: 10_000 })
+  await app.clear('id:host-rename-input')
+  await app.type('id:host-rename-input', '不保存的名字')
+  await app.keyboard.press('escape')
+  await app.waitUntil(() => app.layout('id:host-rename-bar') === null, { timeout: 10_000 })
+  const texts = app.texts().join('\n')
+  expect(texts).toContain('会话二')
+  expect(texts).not.toContain('不保存的名字')
+}, 60_000)
+
 test('输入区：草稿按会话分开（切走再切回来还在，且不串台）', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })

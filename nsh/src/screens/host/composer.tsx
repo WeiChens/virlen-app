@@ -4,7 +4,7 @@
 // 切换会话不丢自己那格字，也不会把上一个会话没发出去的字带到下一个会话里去。
 // 发送失败要把原文放回输入框 —— 用户敲的字不能因为一次失败就没了。
 
-import { Text, View, signal } from 'nsh'
+import { Text, View, keymap, signal } from 'nsh'
 import { copy } from '../../domain/copy'
 import { WELCOME_DRAFT_KEY, type HostStore } from '../../state/host'
 import { Button, TextField } from '../../ui'
@@ -102,7 +102,7 @@ export function HostComposer(props: HostComposerProps) {
           )}
         </View>
         <Text class="text-muted-foreground" style={{ fontSize: 11, textAlign: 'center' }}>
-          {copy.composerHint}
+          {copy.hostComposerHint(keymap.label('mod+p'), keymap.label('mod+n'))}
         </Text>
       </View>
     </View>

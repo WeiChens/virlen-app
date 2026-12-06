@@ -10,6 +10,7 @@
 // `List` 的行 —— 组标题也是一行（同一个 `List` 才有统一的回收与滚动）。
 
 import { List, Text, View, signal } from 'nsh'
+import type { InputRef } from 'nsh'
 import { timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { filterSessions, groupSessions, type SessionBucket } from '../../domain/session-group'
@@ -24,6 +25,8 @@ export interface HostSidebarProps {
   onOpen: (session: HostSession) => void
   onNewSession: () => void
   onRename: (session: HostSession) => void
+  /** 搜索框的 ref：主区要能用快捷键把焦点送进来（`mod+k`，见 `screens/host/index.tsx`）。 */
+  searchInputRef?: (node: InputRef) => void
   /** 回配对 / 客端页。 */
   onOpenConnect: () => void
   onOpenDiagnostics: () => void
@@ -113,6 +116,7 @@ export function HostSidebar(props: HostSidebarProps) {
           testID="host-session-search"
           value={query()}
           placeholder={copy.hostSearchPlaceholder}
+          inputRef={props.searchInputRef}
           onChange={(value) => query.set(value)}
         />
       </View>

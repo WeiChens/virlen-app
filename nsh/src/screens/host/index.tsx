@@ -4,7 +4,8 @@
 // 输入区。与客端的 `Shell` 不是一份东西 —— 那边是「手机连电脑」的两种自适应骨架（单列 / 双栏），
 // 这里就是桌面端本身，侧栏常驻（可拖宽 / 可收起，见 §8.13）。
 
-import { Text, View, signal } from 'nsh'
+import { Text, View, effect, keymap, signal } from 'nsh'
+import type { InputRef } from 'nsh'
 // 拖宽侧栏用的是 base 的布局原语（与 `List` / `Scroll` 同类，不是我们重包一层的那种控件）：
 // 拖动由核心逐帧处理，不复回 JS（§8.13）
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
@@ -50,6 +51,8 @@ export function HostScreen(props: HostScreenProps) {
    */
   const prefs = signal<UiPrefs>(DEFAULT_PREFS)
   void loadPrefs().then((loaded) => prefs.set(loaded))
+  /** 侧栏搜索框的 ref（`mod+k` 把焦点送进去；普通变量：它不参与渲染）。 */
+  let sidebarSearch: InputRef | null = null
 
   /**
    * 写偏好：先改 signal（界面立即跟手）再落盘。
@@ -119,6 +122,42 @@ export function HostScreen(props: HostScreenProps) {
   /** 模型按钮的字：有会话就显示**这个会话**的模型（端级默认在面板里看）。 */
   const modelLabel = (): string => store.current()?.model || store.info()?.model || copy.hostModels
 
+  /**
+   * 快捷键：在 `HostScreen` 的组件体里一次绑完 —— 它比侧栏与各面板活得久，
+   * 不会随面板切换反复解绑重绑。键位表在 `DESIGN.md` §8（唯一源）。
+   *
+   * 四颗都用 `when: "always"`（输入框里也生效）：
+   * - 本端输入框是**纯文本**（没有 Ctrl+B 粗体 / Ctrl+K 行内跳转这类含义），
+   *   而 `mod+n/p/b/k` 也都不是打字、挪光标、删除、剪切复制粘贴类的键 —— 不会抢字；
+   * - 反面：用 `notEditing` 会有个真陷阱 —— 侧栏收起后焦点仍留在**已隐藏的搜索框**里
+   *   （macOS 上按按钮不移焦点），快捷键会一直失效到用户再去点别处。
+   *
+   * 真正需要让路的是 `escape`：**没开面板就不绑**，输入框里的 Esc（取消输入法组合）照旧。
+   */
+  keymap.bind('mod+n', () => newSession(), { when: 'always' })
+  keymap.bind('mod+p', () => showPanel('search'), { when: 'always' })
+  keymap.bind('mod+b', () => toggleSidebar(), { when: 'always' })
+  keymap.bind(
+    'mod+k',
+    () => {
+      // 收起时先展开：焦点要送到看得见的地方（实测同一轮就能聚焦，不必等下一帧）
+      if (prefs().sidebarCollapsed) savePrefsQuietly({ ...prefs(), sidebarCollapsed: false })
+      sidebarSearch?.focus()
+    },
+    { when: 'always' },
+  )
+
+  /**
+   * 面板开着才绑 Escape（检索面板自己处理逐级退，模型 / Provider 只有「关」）。
+   *
+   * 用 `effect` 按 `panel()` 重绑：一直绑着的话，对话区的 Esc 会被吃掉（输入法组合期靠它取消）。
+   */
+  effect(() => {
+    const open = panel()
+    if (open === 'chat' || open === 'search') return
+    return keymap.bind('escape', () => panel.set('chat'), { when: 'always' })
+  })
+
   return (
     <View class="flex-1 bg-background" testID="host-screen">
       <TitleBar title={copy.appName} />
@@ -151,6 +190,9 @@ export function HostScreen(props: HostScreenProps) {
             onOpen={openSession}
             onNewSession={newSession}
             onRename={(session) => renaming.set(session)}
+            searchInputRef={(node) => {
+              sidebarSearch = node
+            }}
             onOpenConnect={props.onOpenConnect}
             onOpenDiagnostics={props.onOpenDiagnostics}
           />
@@ -308,7 +350,7 @@ export function HostScreen(props: HostScreenProps) {
              * 任何使 `store.current()` 变动的事（切会话 / 一轮跑完）都会把输入框连同已输入的关键词重插（§8.9）。
              */}
             {store.status() === 'ready' && panel() === 'search' ? (
-              <HostSearchPanel store={store} onOpen={openHit} />
+              <HostSearchPanel store={store} onOpen={openHit} onClose={() => panel.set('chat')} />
             ) : null}
 
             {/*
@@ -337,6 +379,8 @@ export function HostScreen(props: HostScreenProps) {
 function RenameBar(props: { store: HostStore; session: HostSession; onDone: () => void }) {
   const draft = signal(props.session.title ?? '')
   const busy = signal(false)
+  // Esc = 取消（与页面里的约定一致：Esc 只退「最上一层」，不改数据）
+  keymap.bind('escape', () => props.onDone(), { when: 'always' })
   const submit = async (): Promise<void> => {
     if (busy()) return
     busy.set(true)

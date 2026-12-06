@@ -5,6 +5,7 @@
 // 它不接管任何逻辑（提交、组合期、内容高度仍是页面的事），只统一外观。
 
 import { Input } from 'nsh/base'
+import type { InputRef } from 'nsh'
 import { RADIUS, color } from './tokens'
 
 export interface TextFieldProps {
@@ -28,12 +29,15 @@ export interface TextFieldProps {
   onComposition?: (composing: boolean) => void
   /** 内容变大 / 变小时报高度，页面据此调整 `height`。 */
   onContentHeight?: (height: number) => void
+  /** 原生输入框的 ref（`focus()` / `setSelection()`）：页面要把焦点送进来时用。 */
+  inputRef?: InputRef | ((node: InputRef) => void)
 }
 
 export function TextField(props: TextFieldProps) {
   const plain = (): boolean => props.variant === 'plain'
   return (
     <Input
+      ref={props.inputRef}
       testID={props.testID}
       multiline={props.multiline}
       submitBehavior={props.submitBehavior}

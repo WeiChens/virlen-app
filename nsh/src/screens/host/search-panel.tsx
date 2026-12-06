@@ -6,7 +6,7 @@
 // 数据只从引擎来（`SessionRepo::search_messages`）：本页**不**在已加载的消息里自己找 ——
 // 那样只能搜到当前会话，而「上次在哪个会话里说过这件事」正是检索的主要用途。
 
-import { List, Text, View, signal } from 'nsh'
+import { List, Text, View, keymap, signal } from 'nsh'
 import { timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import type { HostSearchHit, HostStore } from '../../state/host'
@@ -17,6 +17,8 @@ export interface HostSearchPanelProps {
   store: HostStore
   /** 点一条命中：打开它所在的会话并滚过去（由页面接，面板不管跳转细节）。 */
   onOpen: (hit: HostSearchHit) => void
+  /** 关面板（Escape 退到底时用；由页面切回对话区）。 */
+  onClose: () => void
 }
 
 /** 范围：`all` = 跨会话，`session` = 只看当前会话（没有当前会话时这颗按钮不出现）。 */
@@ -26,6 +28,27 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
   const store = props.store
   const query = signal('')
   const scope = signal<Scope>('all')
+  /** 输入法组合期：组合中的 Escape 是取消选字，不是「清空 / 关闭」。 */
+  const composing = signal(false)
+
+  /**
+   * Escape 逐级退：先清关键词，再关面板。
+   *
+   * 一次按下就关面板会把「清空重搜」变成「关掉重开」。绑定写在组件体里（随面板卸载一起没），
+   * 所以对话区里的 Escape 不会落到这里 —— 那边要能取消输入法的组合。
+   */
+  keymap.bind(
+    'escape',
+    () => {
+      if (composing()) return
+      if (query()) {
+        query.set('')
+        return
+      }
+      props.onClose()
+    },
+    { when: 'always' },
+  )
 
   /** 真正的检索：关键词与范围都从当时的取值算，别把 signal 读进闭包里再延后执行。 */
   const run = (): void => {
@@ -61,6 +84,7 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
           placeholder={copy.hostSearchInputPlaceholder}
           submitBehavior="submit"
           onChange={(value) => query.set(value)}
+          onComposition={(active) => composing.set(active)}
           onSubmit={() => run()}
         />
         <View style={{ flexDirection: 'row', gap: 6 }}>

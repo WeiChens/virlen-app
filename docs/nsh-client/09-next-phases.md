@@ -53,7 +53,7 @@
 
 ## 4. P0 — 手感层
 
-### P0-1 快捷键层
+### P0-1 快捷键层（✅ 已落地 2026-10，见 [`08` §8.16](08-host-spike.md)；下方留作口径备忘）
 
 **为什么先做**：本轮把面板从 1 个做到 4 个（模型 / Provider / 检索 / 对话），但进面板全靠点工具栏。
 桌面端是 Ctrl+P / Ctrl+N（**口径以桌面端为准，实施时 grep `src/ui` 的 keydown 分支确认**），
@@ -64,8 +64,9 @@
 - `keymap.bind(keystroke, handler, options?)` 返回解绑函数；**在组件体内绑，随组件卸载自动移除**。
 - 键名：`"mod+k"`（`mod` = Apple 上的 Command，其余平台 Control）、`"ctrl+shift+p"`、`"escape"`、`"f5"`、`"mod+plus"`。
   大写字母等于同一个键（不是 Shift），`"shift+/"` 才是 `?`。
-- `options`：`when`（`"editing"` / `"notEditing"` / 未给 = 都生效）、`overFocused`（`true` | `"pointer"`，用于抢被聚焦控件自己绑的键）、
-  `scope`（`"app"` | `"window"`）、`passThrough`。
+- `options`：`when`（**只有 `"always"` | `"notEditing"`**，没有 `"editing"`；不给时的默认是「输入框自己在用的键让路」：
+  打字 / 挪光标 / 删除 / 全选剪切复制粘贴撤销重做）、`overFocused`（`true` | `"pointer"`，用于抢被聚焦控件自己绑的键）、
+  `scope`（`"app"` | `"window"`）、`passThrough`、`repeat`、`forFocus`。
 - `keymap.label(keystroke)` 给提示文案（Apple 上出 `⇧⌘L`，其余 `Ctrl+Shift+L`）—— 提示里**不要手写键名**。
 - 平台保留键（Ctrl+Q / Alt+F4 / F11 等）`bind` 会**抛错**，不要绑。
 
@@ -74,7 +75,8 @@
 - `src/screens/host/index.tsx`：在 `HostScreen` 组件体里一次绑完（它比 `HostSidebar` / 各面板活得久，
   不会因为面板切换而反复解绑重绑）。
 - `src/domain/copy.ts`：提示文案（`hostShortcutNewSession` 等），用 `keymap.label()` 拼。
-- `nsh/DESIGN.md` §7：加一张**键位表**（唯一源，其他地方只引用不复制）。
+- `nsh/DESIGN.md`：加一张**键位表**（唯一源，其他地方只引用不复制）。落地时放在了**新的 §8**
+  （原文写的 §7 是「已知偏差与未验证」，键位表塞进去反而找不到）。
 
 **建议键位（以「不与输入框抢键」为第一约束）**
 
@@ -93,9 +95,9 @@
 
 **验收**
 
-- 用例（`dev/host-shell-harness.test.tsx`）：`app.press("mod+p")` 开面板、再按一次关；
-  在输入框里输入文字后 `app.press("mod+b")` **不**收起侧栏（`when` 生效）。（`nsh test` 的 `press`
-  按 `nsh/keymap` 的键名走，会把 keystroke 交给绑定 —— 已核实 `test.d.ts`。）
+- 用例（`dev/host-shell-harness.test.tsx`）：`app.keyboard.press("mod+p")` 开面板、再按一次关；
+  在输入框里输入文字后 `app.keyboard.press("mod+b")` 侧栏照常收起（`when` 生效）。**注意**：键盘是
+  `app.keyboard.press(...)`，`app.press(...)` 是按**视图**（选择器）—— 两者不是一回事。
 - 真窗口：`--target windows` 跑一次，手按 5 个键确认不与输入法冲突。
 - 文档：`nsh/DESIGN.md` 键位表 + `08` 新 § + 索引用例数。
 
@@ -291,7 +293,7 @@ UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口必须验一次
 ## 11. 建议顺序
 
 ```
-P0-1 快捷键 ──┐
+P0-1 快捷键（✅ 已做）──┐
 P0-2 手柄     ├─ 一起做也可，但分三个提交
 P0-3 光标     ┘
       │
