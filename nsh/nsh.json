@@ -1,0 +1,12 @@
+{
+  "name": "Virlen NSH",
+  "id": "JianWeichen.virlen.nsh",
+  "version": "0.1.0",
+  "build": 1,
+  "theme": "theme.json",
+  "dependencies": {
+    "virlen-nsh-native": {
+      "path": "ext/virlen-nsh-native"
+    }
+  }
+}

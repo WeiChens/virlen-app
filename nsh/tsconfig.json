@@ -1,0 +1,7 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "include": ["**/*.ts", "**/*.tsx"],
+  // scripts/ 里是 node 脚本（.mjs）与 vendored barrel 的文本模板，都不是 app 的 TS 源码；
+  // ext/ 是 Rust。不收进来，免得 `**/*.ts` 把它们当应用的模块图。
+  "exclude": ["scripts", "ext", ".nsh"]
+}

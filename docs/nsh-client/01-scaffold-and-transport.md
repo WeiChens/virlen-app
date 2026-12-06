@@ -54,36 +54,43 @@
 
 ```text
 virlen-app/nsh/                   # ★ app 根，与仓库根的 src/ 无关
-├── nsh.json                      # capabilities 留空（Rust 侧网络不受 capabilities 约束）
-├── App.tsx                       # mount(<Window id="main"><DebugConnect/></Window>)
-├── tsconfig.json
+├── nsh.json                      # capabilities 留空（Rust native code 不受 capabilities 约束）
+├── App.tsx                       # 入口（M1 阶段是探针页，M2 起换 DebugConnect）
+├── tsconfig.json                 # exclude: scripts / ext / .nsh
+├── theme.json                    # 设计令牌（light/dark，值抄自桌面端 theme.scss）
 ├── scripts/
 │   ├── sync-remote.mjs           # 从 ../../node_modules/virlen-remote/src 同步
+│   ├── remote-index.template.txt # barrel 模板（上游 index.ts 会把 rtc/signaling 一并导出）
 │   └── assert-isolation.mjs      # M0 的隔离护栏
 ├── src/
-│   ├── shared/remote/            # ★ vendored（文件头带版本戳）
-│   │   ├── index.ts
+│   ├── env.d.ts                  # ✅ 补 NSH 缺的全局类型（Crypto）
+│   ├── shared/remote/            # ✅ ★ vendored（VERSION + 每个文件头带版本戳）
+│   │   ├── index.ts              # 手写 barrel（不是上游那份）
 │   │   ├── VERSION
-│   │   ├── protocol/{frame,errors,ids,identity,pairing,answer,hello,
-│   │   │              message-actions,message-files,agents,compress,
-│   │   │              tool-args,api,endpoint,host}.ts
-│   │   └── transport/{types,transfer-tier,ice}.ts
-│   ├── shared/transport/rtc.ts   # ★ Rust 类的 TS 适配（Transport 接口）
-│   ├── shared/endpoint.ts        # openEndpoint(transport) → Endpoint + caller/subscriber
-│   └── ui/debug-connect.tsx      # 临时表单：配对串 + 连接按钮 + 帧日志
-└── ext/virlen-webrtc/
-    ├── Cargo.toml                # webrtc / tokio / reqwest / serde / futures
+│   │   ├── protocol/*.ts         # 16 个，含 files.ts（早期清单漏了它）
+│   │   └── transport/{types,ice,memory}.ts
+│   ├── shared/transport/rtc.ts   # ✅ Rust 类的 TS 适配（Transport 接口）
+│   ├── shared/endpoint.ts        # ✅ openEndpoint(transport) → Endpoint + caller/events
+│   ├── copied/time.ts            # ✅ 从 src/utils/time.ts 拷来的两条时间口径
+│   ├── domain/copy.ts            # ✅ 一期中文文案常量
+│   └── ui/debug-connect.tsx      # ☐ 临时表单：配对串 + 连接按钮 + 帧日志
+├── tests/                         # ✅ endpoint.test.ts + rtc-transport.test.ts
+└── ext/virlen-nsh-native/        # ★ app 自带的 nshm crate
+    ├── Cargo.toml                # nsh-core / nsh-base / webrtc 0.21 / reqwest / tokio
     └── src/
-        ├── lib.rs                # #[native_module] 注册
-        ├── signaling.rs          # ★ join / events(SSE) / signal / status
-        ├── ice.rs                # ★ GET base/ice → IceServer 列表
-        ├── peer.rs               # ★ guest 角色 PeerConnection + DataChannel
-        └── transport.rs          # ★ 对外类：state / buffered / send / close / 回调
+        ├── lib.rs                # ✅ #[native_module] 注册
+        ├── probe.rs              # ✅ 跨线程回投的验证（M1 的未知项）
+        ├── signaling.rs          # ✅ join / events(SSE) / signal / status
+        ├── ice.rs                # ✅ GET base/ice → IceServer 列表
+        ├── peer.rs               # ✅ guest 角色连接 + DataChannel（状态机）
+        └── transport.rs          # ✅ 对外类：state / buffered / send / close / 回调
 ```
+
+✅ = 已落地，☐ = 待做。
 
 ### vendoring 清单
 
-搬：`protocol/*` 全部 15 个文件、`transport/{types,transfer-tier,ice,memory}.ts`。
+搬：`protocol/*` 全部 **16** 个文件（含早期清单漏掉的 `files.ts` —— 它被 `api.ts` / `endpoint.ts` 引用，不搬就编不过）、`transport/{types,ice,memory}.ts`。
 
 **不搬**（并写清理由，避免下次有人“顺手补齐”）：
 
@@ -95,6 +102,7 @@ virlen-app/nsh/                   # ★ app 根，与仓库根的 src/ 无关
 | `transport/broadcast.ts` | 依赖 `BroadcastChannel`（同源跨 tab），NSH 无对应物 |
 | `transport/memory.ts` | **搬**（零依赖，只用 `queueMicrotask`）—— 它就是 M1b 与后续所有用例的假链路；`nsh/` 没有 `package.json`，不能靠 devDependency 拿它 |
 | `transport/link-kind.ts` | 依赖 `getStats()` |
+| `transport/transfer-tier.ts` | 它 `import type { LinkKind } from './link-kind'` —— 少了 link-kind 就编译不过；链路档位是二期，届时把 `LinkKind` 的类型一起搬 |
 | `testing/mock-host.ts` | 依赖 BroadcastTransport；本端用 `MemoryTransport` 自建假 host |
 
 ## 6. 实现要点（M1a：Rust 侧，逐字对齐 TS 版）
@@ -197,3 +205,132 @@ GET {base}ice → 数组，或 {"servers":[...]}     // 元素 {urls: string|str
 | nshm 类导出 API 未知 | 可能卡住 M1b | 先做 20 行样例验证（§6.5） |
 | 移动端后台会断 DataChannel | 掉线频繁 | M2 的重连退避 + 回前台立刻重连（`mobile.event.visibility` 已在协议里） |
 | NSH `capabilities` 与 Rust 网络的关系 | 可能误以为要开 `network.hosts:"*"` | Rust 是 native code，走 app 的信任，**不受 `capabilities.network` 约束**（该门只管 TS 侧 `fetch` / `websocket` / 图片 / `net.connect`）；`nsh.json` 的 `capabilities` 本步留空 |
+
+## 9. 落地偏差（2026-10 实施记录）
+
+### 9.1 前提修正：NSH 的 TSX 环境**有**一套 Web 全局，缺的只有 RTC 与 EventSource
+
+开工前以为「TSX 没有 Web API」，实测（`nsh/.nsh/types/nsh/globals.d.ts`，nsh 0.8.1）**不成立**：
+
+| 有 | 没有 |
+|---|---|
+| `fetch` / `Request` / `Response` / `ReadableStream`、`WebSocket`、`AbortController`、`TextEncoder`/`TextDecoder`、`setTimeout`/`queueMicrotask`、`crypto.randomUUID`/`getRandomValues`、`URL`、`blob:` | **`RTCPeerConnection`**、**`EventSource`** |
+
+三个后果：
+
+1. **门 B 的判断反而更硬**：唯一的硬缺口就是 RTC（以及顺手用不上的 `EventSource`），不是「整个 Web 层」。
+2. 协议层 **vendoring 零改动可编译**（`frame.ts` / `pairing.ts` / `files.ts` 里的 `TextEncoder`、`identity.ts` 里的 `crypto`、`endpoint.ts` 里的 `setTimeout` 全都现成）。
+3. 门 A（局域网 WS）技术上可行（有 `WebSocket`），但**仍按已拍板走门 B** —— 理由是「不引入第二条链路」（§3），不是「做不到」。
+
+### 9.2 命名与模板真实产物（与本文早期的猜测不同）
+
+| 早期写法 | 实际 | 原因 |
+|---|---|---|
+| `nsh init nsh --template ts` | `--template mixed` | 本步就要一个 nshm crate，`mixed` 才是「TSX + `ext/<name>-native`」 |
+| `ext/virlen-webrtc/` | `ext/virlen-nsh-native/` | crate 名由 `--name "Virlen NSH"` 派生（小写 + 连字符 + `-native`），specifier 也是它 |
+| 手写空 `[workspace]` 自保 | 模板**已自带** | 无需额外动作 |
+
+### 9.3 vendoring 的三处实际偏差
+
+1. `protocol/files.ts`（25.1 KB）是早期清单漏掉的第 **16** 个文件，`api.ts` / `endpoint.ts` 引用它，必须搬。
+2. `transfer-tier.ts` **没搬**：它 `import type { LinkKind } from './link-kind'`，而 link-kind 依赖 `getStats()` 的 RTC 类型 ——搬进来就是编译错误。链路档位是二期。
+3. barrel `index.ts` **必须手写**：上游那份会把 `rtc` / `signaling` / `broadcast` / `link-kind` 一并导出，在本端全是编译错误。模板在 `scripts/remote-index.template.txt`。
+   > 2026-10（M5）补：模板与生成物会**各自漂** —— `HelloResult` / `MESSAGES_DETAIL_CAPABILITY` 曾经只加在 `index.ts` 里，下一次 `sync-remote` 会把它们删掉（表现是 `nsh check` 报找不到导出）。加导出时**两份一起改**，改完再看一眼 `git diff` 里是否只有一份动了。
+
+另需一处环境补丁：`nsh/src/env.d.ts` 补 `interface Crypto`。NSH 的 globals 只有 `declare const Crypto: unknown`（**值**），而上游拿 `Crypto` 当**类型**用（`ids.ts:16` / `identity.ts:81`）。运行时两个方法都在，只缺类型；值与类型分属两个命名空间，同名不冲突 —— **不要因此改 vendored 文件**。
+
+### 9.4 M1a 的未知项已解决：跨线程回投
+
+`ext/virlen-nsh-native/src/probe.rs` + `App.test.tsx` 验证了真实形状（WebRTC 的 DataChannel 事件正是它）：
+
+```text
+std::thread（模拟 webrtc-rs 的 tokio 线程）
+  → tokio::sync::mpsc::unbounded_channel   （只搬 String / 字节，Callback 是 Rc，非 Send）
+  → 引擎线程的 async fn 里 await recv
+  → Callback::post(line)                   （post 只允许在引擎线程调用）
+  → TSX 回调 → signal 更新 → 重渲染
+```
+
+两条实现约束（后续 signaling / peer / transport 必须照办）：
+
+- **回调存 `Vec<Option<Callback<..>>>`**：`Option` / `Vec` 实现了 `Trace`，`#[class]` 才会把回调报给 QuickJS 的收集器（捕获了实例也不会泄漏）；换成 `Rc<RefCell<Vec<_>>>` 就没这层保护。
+- **注销用「索引 + `Option` 置 None」**，不重排：`Stop` 在 nsh 里的惯用法是 `id + retain`（见 `nsh-core/src/runtime/storage.rs`），重排会让已发出的句柄错位。
+
+`nsh test` 实测：`5 tests: 5 passed`（2 例探针 + 3 例 endpoint 闭环）。
+
+### 9.5 两条工具链坑
+
+1. **`nsh` 的进度写 stderr**，PowerShell 的 `2>&1` 会把它变成 `RemoteException` 并让整条命令看起来 exit 1 —— 实际是成功。脚本里一律 `cmd /c "nsh test > log 2>&1"`，别用 PowerShell 重定向。
+2. **`nsh test` 不做类型检查**（打包器只转译）：barrel 漏掉 `HostApi` / `HostEvents` 时 `nsh test` 全绿，`nsh check` 才报 `TS2305`。**两个都要跑**，与 SKILL 里「check 与 build 互相证明不了对方」是同一条。
+
+### 9.6 本步已落地 vs 待做
+
+- 已落地：M0 全部（目录/隔离护栏/同步脚本/theme.json/拷贝件）、协议层 vendoring、`shared/endpoint.ts`、探针、
+  **`signaling.rs`（join + SSE + signal + status）、`ice.rs`、`peer.rs`（guest 侧 offer/answer/trickle）、
+  `transport.rs`（对外类）**、`shared/transport/rtc.ts`（TS 适配层）、
+  **`src/e2e/`（本地假信令 + 端到端用例，见 §9.9）**。
+- 验证：`nsh test` → **`22 tests: 22 passed`**（Rust 6 unit + 1 loopback + 15 TSX）。
+- 待做：**真机手验**（需桌面端开启手机控制 + 真实信令服务），以及 M2 之后的功能步（M2 本身已落地，见 02 §9）。
+
+### 9.7 webrtc-rs 0.21.2 的五个坑（本地直连已踩过）
+
+1. **API 换代，网上的 0.11 示例全用不上**：没有 `APIBuilder`，改 `PeerConnectionBuilder`
+   + 实现 `PeerConnectionEventHandler` trait + 注入 `Runtime`。`DataChannel` 是 `poll()` **事件流**
+   （单消费者，必须在 `spawn` 里消费，否则挡住 driver）。
+2. **`RTCIceCandidateInit` 的 serde 是 snake_case**（`sdp_mid` / `username_fragment`），而浏览器/TS 端
+   （`candidate.toJSON()`）是 camelCase（`sdpMid` / `usernameFragment`）。直接对拷会**静默丢字段**，
+   只在多 m-line 的会话里才炸。故 `peer.rs` 自定义 `WireCandidate` 做双向转换 —— 这是本步最容易漏的一处。
+3. **`RTCSessionDescription` 的 serde 恰好就是 `{ type, sdp }`**，与浏览器 `RTCSessionDescriptionInit`
+   一致，可以直接与 TS 端互换，不需要转换层。
+4. **`bufferedAmount` 对应的是 `DataChannel::outstanding_bytes()`**（不是 `buffered_amount`）；
+   `send` 收 `BytesMut`，`Vec<u8>` → `Uint8Array` 的转换由 nshm 自动完成。
+5. **`default_runtime()` 每调一次都新建一个 runtime**，而 `PeerConnection` 的任务只跑在 build 时注入的
+   那一个上 —— 必须进程内单例（`peer::rt()`），否则连接建得起来但不工作。
+
+### 9.8 nsh-core 0.8.1 与源码树的差异
+
+`nsh-core` **0.8.1 没有 `data_dir()` / `cache_dir()`**（那是 `nsh` main 分支新加的 API，见
+`crates/nsh-core/src/app_dirs.rs`）。所以设备 key 的目录由 TSX 的 `process.dataDir` 传入：
+
+```ts
+new RtcTransport(baseUrl, room, process.dataDir) // 第三参可省（=" 不落盘"，每次进程重启换一个 key）
+```
+
+这也更符合 NSH 的设计：路径由 host 给，native 侧不自己猜。
+
+> **2026-10 修正**：设备 key 的**唯一源改到 TSX**（`state/identity.ts` 的 `mk-…`）：同一个 key 既用于信令、
+> 也用于 `host.hello` 的 `mobileKey`。两边各生成一份，电脑端就会把同一台设备记成两台，
+> 「移除这台」也对不上。签名因此变为 `new RtcTransport(base, room, dataDir, deviceKey)` —— 只传前三个/或 `null`
+> 时仍退回本机文件（探针与将来可能有的 host 侧控制台走那条路）。
+
+### 9.9 端到端：本地假信令 + 真 PeerConnection（2026-10）
+
+这一轮的目的是把「`signaling.rs` 只对着 TS 源码写、**从没连过任何服务端**」这条风险降下去。
+做法不是等真机，而是在 `src/e2e/` 里按 **TS 客户端的契约**写一份假信令服务（`fake_signaling.rs`：
+join / SSE(chunked) / signal / status / ice，含「同角色顶号 + kicked 时序 + hostOnline」），
+再用**真实** `SignalingClient` + `run_guest` + 真 `PeerConnection` 跑通三条链路：
+
+| 用例 | 验什么 |
+|---|---|
+| `guest_handshake_through_signaling` | join → offer/answer（trickle）→ DataChannel open → 双向一帧；且确实请求过 `/ice` |
+| `second_guest_kicks_the_first` | 第二台进房 → 第一台收到 `E_REPLACED` **且收敛到 closed**（上层据此不重连） |
+| `guest_without_host_fails_fast` | 房间无 host 时立即失败（不是先占位再等 15 秒） |
+
+**顺带抓出两处镜像偏差**（都已修）：
+
+1. **`peer_id` 只在 `join()` 写一次，SSE 事件里的对端变化没有回写** → host 角色必然踩到：
+   join 时 guest 还不在，之后所有 `send`（包括 offer）静默 no-op。TS 侧 `setPeer` 改的就是字段。
+   已改成共享槽 `Arc<Mutex<Option<String>>>` + 单一更新点 `set_peer()`（改槽与发事件必须同一处）。
+2. **ICE 应答形状**：`ice.ts` 现行是 `{ iceServers: [...] }`，而 `ice.rs` 只认 `{ servers: [...] }`
+   （一个不存在的形状）→ **静默拿到 `None`** → 降级成「仅本机候选」→ 跨网连不上且日志里一句错都没有。
+   已抽成 `ice::parse()`（认 `iceServers` / `servers` / 裸数组），并加 3 个单测区分
+   「没问到」（→ 保留旧缓存）与「服务端答了空」（→ 不用旧缓存）。
+
+**测试基建的三个坑**（写假服务时踩的，值得记）：
+
+1. **Windows 上 `accept()` 返回的 socket 继承 listener 的 nonblocking 模式**：不手动
+   `set_nonblocking(false)` 就会读不到请求体 —— 表现为「join 时灵时不灵」，极难查。
+2. **SSE 必须带 `transfer-encoding: chunked` 并真的按 chunk 写**：HTTP/1.1 下没有 `content-length`
+   的响应默认按 chunked 解析。（我们的解析器会因为跳过非 `data:` 行而**碰巧**能读，但那只是巧合。）
+3. **SSE 断开时只能给「仍在房间里」的人广播 `peer-left`**：被顶号的连接早已被移出房间，
+   多推一条会让 host 拆掉刚为新 guest 建好的 pc，offer 永远发不出去。

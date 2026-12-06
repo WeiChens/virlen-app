@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "virlen-nsh-native",
+      "version": "0.1.0",
+      "path": "ext/virlen-nsh-native",
+      "module": "virlen-nsh-native"
+    }
+  ]
+}

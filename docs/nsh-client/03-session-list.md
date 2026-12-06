@@ -98,3 +98,41 @@ src/
 | 会话很多（>500）时一次性拉全量 | 一期接受（电脑侧本来就是全量给手机端）；超过 2s 再考虑二期分批 |
 | `title` 为空串 | 显示「未命名会话」，不要显示空白行 |
 | 长标题撑坏布局 | 单行截断（`numberOfLines={1}` / `truncate`），不要换行导致行高抖动 |
+
+## 9. 落地情况（2026-10）
+
+### 9.1 文件清单
+
+| 文件 | 内容 |
+|---|---|
+| `nsh/src/domain/session-entry.ts` | `pickEntrySession(sessions, currentId?)`：工作中优先 → `updatedAt` 最大 → 并列取靠前 |
+| `nsh/src/domain/session-view.ts` | `sessionTitle()`（空标题 → 「未命名会话」） |
+| `nsh/src/state/sessions.ts` | `SessionsStore`：`attach/detach/reset/refresh/enterDefault/open/close` + `sessions/currentId/loaded/loading/error` 五个 signal |
+| `nsh/src/screens/sessions/index.tsx` | 顶部一句话 + 断开；`List` 行：标题 / 时间 / 工作圆点 / 置顶 |
+| `nsh/src/screens/chat/index.tsx` | 会话页**壳**（标题 / 时间 / 返回）；M4 替换 |
+| `nsh/src/dev/sessions-harness.tsx` + `.test.tsx` | 无头 UI 用例的入口（不在 `App.tsx` 的模块图里，不打包） |
+| `nsh/App.tsx` | 页面编排：未上线 → 登录页；上线 → 会话列表 → 自动进入会话页 |
+
+### 9.2 与计划的偏差（逐条理由）
+
+1. **`domain/format-time.ts` 没有建，时间直接用 `copied/time.ts` 的 `timeFormat`**。桌面端会话列表用的就是它（`src/ui/pages/chat/components/sidebar/index.tsx` 的 `{timeFormat(session.updatedAt)}`），计划里那句「今天→`HH:mm`」是凭印象写的另一套口径 —— 照它实现，同一个 `updatedAt` 会在电脑端显示「3 小时前」、在本端显示「14:20」，看着像两端时钟不同步。**「只写一份」的要求不变，只是那一份已经存在。**
+2. **`session-view.ts` 是计划外新增**：`title` 为空串的兜底（§8 的风险项）需要两处共用（列表行 + 会话页抬头），内联两遍就会漂。
+3. **`screens/chat/index.tsx` 是壳**：M3 的验收要求「自动进入该进的那一个」，没有会话页就看不出进了；壳里只放标题 / 时间 / 返回，写死一句「消息流在 M4 落地」，M4 整份替换。
+4. **`pickEntrySession` 多一个 `currentId` 参数**：§6.2 的「已有当前会话时不切」必须由它判断 —— 放在调用方判就会在「`currentId` 已失效」时漏掉重选。
+5. **`list.changed` 与在途 RPC 的竞态**：加了一个 `epoch` 计数器，推送一到就把在途的 `host.session.list` 应答作废。不这样做，慢链路上「改个标题又变回去」的抖动无法解释（手验几乎抓不到，用例能抓）。
+6. **登录页的「状态一句话」搬到了 `domain/connection-copy.ts`（`describeConnection`）**：会话列表顶部要显示同一句话，留在 `screens/connect.tsx` 就成了两份文案。
+7. **诊断页加了「返回」**：M3 起它是二级页，之前从登录页进去是死胡同。
+
+### 9.3 验收用例（新增 16 条，`nsh test` 合计 38）
+
+| 文件 | 条数 | 覆盖 |
+|---|---|---|
+| `src/domain/session-entry.test.ts` | 8 | §7 的 6 条 + 「当前会话已删 → 重选」+「`updatedAt` 是坏值不抛错也不抢最近」 |
+| `src/state/sessions.test.ts` | 6 | 拉全量的顺序 / 推送全量替换（改名+新增+删除）/ `detach` 后推送不串台 / 推送盖过在途应答 / 拉取失败保留旧列表 / 重连后 `currentId` 不变且不换会话 |
+| `src/dev/sessions-harness.test.tsx` | 2 | 界面上真的画出来（顺序、空标题兜底、只有一个圆点、置顶）+ 点一行进会话页、返回回列表 |
+
+### 9.4 仍未验证
+
+- **真机**：真信令服务 + 真电脑端仍未连过（M2 遗留的唯一风险）。M3 的列表数据是在内存链路的假宿主上验的 —— 字段名与事件名来自 vendored 协议层，但电脑侧 `listSessions()` 的真实排序、`updatedAt` 的实际刷新时机只能真机看。
+- **手验 §7 的那条反证**（电脑端改标题 → 标题变、顺序不动）需要真机。
+

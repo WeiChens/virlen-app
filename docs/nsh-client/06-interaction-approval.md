@@ -150,3 +150,50 @@ src/
 | 60s 配对 + 授权弹窗叠加，用户以为卡死 | 全局卡片即使不在任何会话里也要可见（`sessionId===''` 分支） |
 | `desc` 很长（脚本正文）撑爆布局 | 展开区内部滚动 + `TOOL_DETAIL_MAX` 同口径截断 |
 | 电脑侧旧版本不支持某动作 | 一律按 `unsupported-by-host` 提示，不做能力探测猜 |
+
+## 9. 落地情况（2026-10）
+
+### 9.1 文件清单
+
+| 文件 | 内容 |
+|---|---|
+| `nsh/src/domain/interaction-view.ts` | 标题行 / 正文优先级 / 按钮文案 / `canShelve` / 风险文案 / 选择切换 / 提交闸 / 拒绝原因文案 / 终态提示；**纯函数** |
+| `nsh/src/domain/answer-value.ts` | `choiceValue`：用共享包 `normalizeChoiceAnswer` 组 `AnswerParams.value` |
+| `nsh/src/domain/markdown.ts` | `fenced()`（从 chat 屏提上来的唯一一份） |
+| `nsh/src/state/interactions.ts` | `InteractionsStore`：快照合并 / `requested` / `resolved` / `answer`（三道本地闸） |
+| `nsh/src/screens/interactions/index.tsx` | 卡片区（按当前会话 + 全局过滤）+ 局部状态表 + 提示行 |
+| `nsh/src/screens/interactions/card-choice.tsx` | 提问：选项 / 多选 / 自定义回复 / 取消 / 提交 |
+| `nsh/src/screens/interactions/card-authorization.tsx` | 授权：折叠原文 / 高风险二次确认 / 允许 / 拒绝 / 暂存 |
+
+接入：`App.tsx`（`onEndpointReady` 里 `attach`、离线时 `reset`）、`screens/chat`（标题下、消息上）、`screens/sessions`（只画全局卡片）。
+
+### 9.2 与计划的偏差
+
+| # | 计划 | 落地 | 理由 |
+|---|---|---|---|
+| 1 | `screens/interactions/global-card.tsx` | **没有这个文件**：全局卡片就是同一张卡 + 「会话未知」限定 | 多一个组件只会多一份渲染逻辑；差别只有一处限定与一个过滤条件 |
+| 2 | 全局卡片「不在任何会话里也要可见」 | 会话列表页画 `visibleFor(null)`（= 只有全局），会话页画本会话 + 全局 | 两个屏幕各取所需，不需要额外页面 |
+| 3 | — | 卡片区 **280pt 封顶 + Scroll** | UI 用例实测：四张卡就把消息列表与输入区挤出屏外（`app.texts()` 只给屏内文本）——那两样恰恰是用户此刻要用的 |
+| 4 | 高风险「展开原文」 | 折叠时**完全不渲染正文**，只一句「原文已折叠」 | 给 2 行预览等于「扫一眼就点允许」，与 §6.2 的意图相反 |
+| 5 | 勾选确认 | 一行可点文字 `☐ / ☑ 我已核对…`（nsh 无 `Checkbox` 控件） | 未勾选时「确认放行」是**普通文本**而不是灰按钮：不给出可点的动作，而不是点了报错 |
+| 6 | `shelve` 只属授权 | 提问型交互的 `shelve` 在协议上合法（共享包只禁 `allow`），但本端**不画** | 桌面 / 手机都只有「取消 / 提交」两颗；多开一个入口就多一条没人验证的路径 |
+| 7 | — | `answer` 里加三道**本地闸**：同 id 串行 / `answerActionError` / `tier='high'` 必须 `confirmed` | 少一次注定被拒的 RPC；更重要的是双击不会被记成两个人答的 |
+| 8 | — | `resolved` 只对「屏幕上真有过的那张卡」提示 | 否则任何终态事件都会冒出一句无关的「电脑已处理」 |
+| 9 | — | 提示行 **6s 自动消失**（新请求到达 / 应答成功也清） | 过程信息不该长期占位 |
+| 10 | — | 风险等级 `safe/install/dangerous` → 安全 / 需安装 / 危险；不认识的取值照原样显示 | 原样显示 `dangerous` 是英文，但不能因为不认识就藏掉一个风险标记 |
+| 11 | — | 卡片局部状态（选中 / 回复 / 展开 / 勾选）放在父组件的 `signal<Map>`，key = `interactionId` | 与消息列表「展开态放行 key 的集合」同一条纪律：卡片被移除后行内状态会继承给下一条（「我没勾它就允许了」） |
+
+### 9.3 用例（27 条新增，总数 134）
+
+| 文件 | 条数 | 验什么 |
+|---|---|---|
+| `domain/interaction-view.test.ts` | 10 | 标题行三个限定 / 正文优先级（空白串不算正文）/ 按钮文案 / 暂存与 `answerActionError` 同口径 / 单选多选切换 / 提交闸 / 五个拒绝原因五种文案 / 终态提示 / 风险文案 / `choose` 规范化 |
+| `state/interactions.test.ts` | 13 | 快照自动拉 / `requested` 不重复且会更新 / `resolved(host)` 提示 / `expired` 与 `by:mobile` / 高风险未勾选不发 RPC / 终端暂存非法 / `choose` 载荷与空回执 / 五个 reason 各一种提示与卡片去留 / 连点只发一次 / 重连重拉不重复 / 未知 id 静默 / **快照竞态**（拉到一半才到的卡片不能被当僵尸）/ 断链应答保卡片 |
+| `src/dev/sessions-harness.test.tsx` | 4 | 会话列表页只有全局卡片 / 高风险：折叠 → 允许 → 勾选 → 确认放行 → 卡片消失 / 终端内确认没有暂存 / 提问选中后提交卡片消失 |
+
+### 9.4 仍未验证（据实）
+
+1. **真电脑端的应答语义**：`accepted:false` 的五个 reason 是按协议文档写的，真实电脑侧在「停用手机控制期间在桌面答掉」那种边界下会不会给 `not-found`，只能真机看（§6.4 已列为**已知且接受**的边界）。
+2. **高风险的实际拦截**：`confirmed` 的独立校验在电脑侧，本端只能保证自己没漏；真机需验「桌面能拦住一个伪造的手机请求」——那属于电脑侧测试。
+3. **多卡片的滚动观感**：280pt 封顶是估算值，真机上要看「两张长授权卡 + 输入区」是否还留着可读的消息区。
+4. **中文长命令的换行**：授权正文走 `TextView` 代码块，Windows 字体下的折行/横向溢出未看过（M4 §8 的同一条手验项）。

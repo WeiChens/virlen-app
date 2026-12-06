@@ -1,0 +1,174 @@
+// 文案（一期中文硬编码；二期接 nsh/i18n 的 locales/ 时整体替换本文件）。
+//
+// 为什么不是 t() / tpl()：桌面端那套 key 即中文、223KB 的 en-US.json 是 Web 侧资产，
+// 且 NSH 端一期只有中文。抄一份 JSON 只会变成第二份翻译源（见 docs/nsh-client/00 §4）。
+
+/** 相对时间分档（口径与桌面端 src/utils/time.ts 一致，见 copied/time.ts） */
+export const copy = {
+  justNow: '刚刚',
+  yesterday: '昨天',
+  minutesAgo: (n: number) => `${n}分钟前`,
+  hoursAgo: (n: number) => `${n}小时前`,
+  daysAgo: (n: number) => `${n}天前`,
+
+  // ── 会话列表（M3）──
+  /** 电脑侧允许空标题（新会话还没起名），空白行会被当成「列表坏了」。 */
+  untitledSession: '未命名会话',
+  noSessions: '这台电脑上还没有会话',
+  /** 拉列表失败时的前缀，后面接电脑端给的具体原因。 */
+  listFailed: '读取会话列表失败',
+  /** 电脑侧权威的 run 状态（本地没有 run 状态，不要推测）。 */
+  working: '工作中',
+  pinned: '置顶',
+  disconnect: '断开',
+  back: '返回',
+  retry: '重试',
+  /** 还没拉到列表 —— 此时说「没有会话」是不成立的结论。 */
+  loadingSessions: '正在读取会话列表…',
+
+  // ── 消息流（M4）──
+  loadingMessages: '正在读取消息…',
+  noMessages: '这个会话还没有消息',
+  /** 拉消息失败时的前缀，后面接电脑端给的具体原因。 */
+  messagesFailed: '读取消息失败',
+  loadOlderFailed: '读取更早的消息失败',
+  /** 列表顶端的「还有更早的消息」提示（点它 / 上滑都触发回补）。 */
+  loadOlder: '加载更早的消息',
+  loadingOlder: '正在加载更早的消息…',
+
+  // ── 工具卡片 ──
+  /** 电脑侧没解析出工具名时的中性文案（**不猜**）。 */
+  toolFallbackName: '工具',
+  toolLines: (n: number) => `${n} 行`,
+  toolMeta: (lines: number, chars: number) => `${lines} 行 · ${chars} 字符`,
+  toolGroupLabel: (n: number) => `${n} 次工具调用`,
+  toolGroupLines: (n: number) => `共 ${n} 行`,
+  /** 折叠态标签：按链路档位省略（**不是**「没有输出」）。 */
+  toolOmitted: '输出已省略',
+  /**
+   * 展开后的省略说明。要同时回答三件事：这是**策略**（省流量）、**何时会这样**
+   * （TURN 中继 / 通道类型未判定）、**怎么拿回全文**（切回直连后重开会话）。
+   */
+  toolOmittedDetail:
+    '工具输出已省略（精简档：TURN 中继 / 通道类型未判定时不下发工具详情，省的是手机流量）。切回直连后重开会话可拉取全文。',
+  /** 两阶段加载：细节马上会补 —— 与「已省略」是两种事实，不能混。 */
+  toolDeferred: '正在加载详细内容…',
+  toolNoOutput: '这次调用没有输出',
+  /** 展开态的两块标题。 */
+  toolArgsTitle: '入参',
+  toolOutputTitle: '输出',
+  expand: '展开',
+  collapse: '收起',
+
+  // ── 系统消息（上下文摘要）──
+  systemFallbackTag: '系统消息',
+
+  // ── 运行态（M5）──
+  /** `working` 且没有更具体的话可说时的兜底。 */
+  thinking: '正在思考…',
+  /** 参数累积期（引擎此时不发任何事件，不说一句就像卡死）。 */
+  toolProgressPrefix: '正在生成工具调用',
+  runningToolPrefix: '正在执行',
+  /** 拿不到工具名（旧电脑端）时的中性话，不编一个名字。 */
+  runningToolFallback: '正在执行工具',
+  /** 并行工具没列全时的计数行。 */
+  runningMore: (n: number) => `等 ${n} 个工具`,
+  /** 暂停态：几乎只在电脑端关窗 / 崩溃恢复后出现，所以要说「去电脑上」。 */
+  runtimePaused: '已暂存，请在电脑上继续',
+  runtimeCompacting: '正在压缩上下文…',
+
+  // ── 输入区（M5）──
+  draftPlaceholder: '说点什么…',
+  send: '发送',
+  stop: '停止',
+  /** 点了停止、电脑侧还没收敛（引擎要先收敛交互、清理 pending）。 */
+  stopping: '正在停止…',
+  sending: '发送中…',
+  /** 失败行：点它重发（不新建行）。 */
+  sendFailedRow: '发送失败 · 点击重试',
+  /** 未连接时的那句话必须同时说「没发出去」与「草稿还在」。 */
+  offlineCannotSend: '未连接：这句没有发出去，草稿已保留',
+  sendBusy: '上一条还在回复，等它结束再发',
+  sendSessionGone: '这个会话在电脑上已经不存在了',
+  sendFailedNotice: '发送失败',
+  stopFailed: '停止失败',
+  /** 断链时点停止：与「这句没发出去」分开说，否则用户会以为自己的话没了。 */
+  stopOffline: '未连接：停止指令没有发出去',
+
+  // ── 待应答交互 / 审批（M6）──
+  interactionChoice: 'AI 提问',
+  interactionAuth: '授权确认',
+  interactionTerminal: '终端内确认',
+  interactionHighRisk: '高风险',
+  /** `sessionId === ''`：终端内确认不带会话信息，卡片得说清它不归属任何会话。 */
+  interactionGlobal: '会话未知',
+  interactionNoBody: '（无内容）',
+  interactionNoQuestion: '（无问题文本）',
+  interactionSandboxBypass: '不使用沙盒',
+  /** 风险等级（`safe` / `install` / `dangerous`，电脑侧 `classify.rs` 的分类）。 */
+  riskSafe: '安全',
+  riskInstall: '需安装',
+  riskDangerous: '危险',
+  /** `presentation:'terminal'` 只能原样放行 —— 想改命令只能回电脑上。 */
+  interactionEditOnDesktop: '需在电脑上编辑请用电脑',
+  choiceReplyPlaceholder: '输入你的回答…',
+  choiceExtraPlaceholder: '补充说明（可选）',
+  multiHint: '可多选',
+  submitChoice: '提交',
+  submitting: '正在提交…',
+  allow: '允许',
+  /** 高风险二次确认后的那颗按钮。 */
+  confirmRun: '确认放行',
+  /** 终端内确认的主按钮：语义是「原样执行这条命令」。 */
+  runAsIs: '原样执行',
+  deny: '拒绝',
+  cancel: '取消',
+  shelve: '暂存',
+  expandBody: '查看原文',
+  collapseBody: '隐藏原文',
+  highRiskTitle: '高风险操作，请再次确认',
+  /** 高风险卡片默认折起原文时的那句话（不能让用户以为「没内容」就点允许）。 */
+  highRiskFoldedHint: '原文已折叠，请展开核对后再决定',
+  /** 勾选框（nsh 没有 Checkbox 控件，用一行可点的文字表达）。 */
+  ackHighRisk: '我已核对上述内容，确认放行',
+  interactionHostHandled: '电脑已处理',
+  interactionExpired: '已过期（电脑侧不再等待）',
+  answerFailed: '应答失败',
+  /** 断链时应答：说清「没发出去」与「卡片还在」（与发送的文案分开，否则像是在说对话）。 */
+  answerOffline: '未连接：应答没有发出去，卡片已保留',
+  /** 五个拒绝原因的人话（`reason` 是协议字段，不直接给人看）——口径照手机端。 */
+  answerNotFound: '该请求已在电脑上处理（或已失效）',
+  answerAlreadySettled: '该请求已在电脑上处理',
+  answerConfirmRequired: '这是高风险操作，需要二次确认后才能批准',
+  answerInvalidValue: '选择内容不能为空',
+  answerUnsupported: '电脑端不支持该操作',
+  answerUnknown: '该请求已失效',
+
+  // ── 登录页（M2 / M7）──
+  appName: 'Virlen',
+  connectTagline: '连接到电脑上的 Virlen',
+  pairingPlaceholder: '粘贴配对串（vrp1:… 或配对链接）',
+  /** 配对串的两种「不能连」：没填 / 不像配对串，动作不同（一个是补上，一个是从电脑复制）。 */
+  pairingMissing: '请先粘贴配对串',
+  pairingInvalid: '这不是 Virlen 的配对串',
+  connect: '连接',
+  savedDevices: '已配对的电脑',
+  diagnostics: '诊断',
+  diagnosticsTitle: '链路诊断',
+  probeLines: (n: number) => `已收到 ${n} 行`,
+  probeEmpty: '（还没有输出）',
+
+  // ── 页面标题与空态（M7）──
+  sessionsTitle: '会话',
+  /** 桌面双栏：右栏没选会话（手机上没有这个屏，列表与对话是两个页面）。 */
+  noSessionSelected: '没有选中的会话',
+  noSessionSelectedHint: '从左侧选一个会话开始',
+
+  // ── 一期只按文本显示的结构化字段（引用条 / 文件条是二期）──
+  quoteCount: (n: number) => `引用了 ${n} 条消息`,
+  fileCount: (n: number) => `附了 ${n} 个文件`,
+  /** 消息卡片左上角的角色标签（最小化区分；设计系统在 M7）。 */
+  roleUser: '我',
+  roleAssistant: 'AI',
+  roleSystem: '系统',
+} as const

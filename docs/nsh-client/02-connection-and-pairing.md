@@ -156,3 +156,69 @@ src/
 | 移动端回前台时 DataChannel 已被回收，但状态还停在 `open` | 订阅 `mobile.event.visibility`（协议已有）：回前台立即探活，探不通直接走 `noteLinkDead()` |
 | `process.dataDir` 在 iOS/Android 上的行为与桌面不同 | 一期只保证桌面 + Android；iOS 上用 `fs/promises` 的沙盒目录，M7 打包时实测 |
 | 重连期间用户点了发送 | 发送统一走 `connection.endpoint`，无 endpoint 时直接回「未连接」并保留输入框草稿（M5 落） |
+
+## 9. 落地情况（2026-10）
+
+已落地，`nsh test` 实测 **7 个用例全绿**（`src/state/connection.test.ts`）：
+
+| # | 用例 | 结论 |
+|---|---|---|
+| 1 | 现场配对 → online | `devices()` 的 `grant` 与 `getLastOptions().token` **同一值**；`pairing` 已置 false |
+| 2 | `ticket-expired` | `error.reason === 'ticket-expired'`，`reconnecting` 未置（硬拒绝不退避） |
+| 3 | `revoked` | 同上（补充用例，覆盖 `data.reason` 的另一种） |
+| 4 | 掉线三次 | `reconnecting.attempt` 走完 3 次 → `error.reason === 'dropped'`，且 `lastOptions` 已清 |
+| 5 | 被顶号 | `replaced`，等 80ms 后仍无 `reconnecting`（一个定时器都没起） |
+| 6 | `protocolVersion + 1` | `version` |
+| 7 | 链路建立失败 | `offline` |
+
+文件（均在 `nsh/src/` 下，与 §5 的计划一致）：
+
+```text
+state/persist.ts            fs/promises（process.dataDir）下的 JSON 读写：先 .tmp 再 rename
+state/identity.ts           设备身份（mk-…）—— 设备 key 的**唯一源**
+state/devices.ts            设备记录（hostKey/name/grant/room/lastConnectedAt…）
+state/connection.ts         ★ 状态机（connect / 断线退避 / 顶号 / failHard）
+state/connection.test.ts    七条分支
+```
+
+### 9.1 与本文的偏差
+
+1. **`ConnectionStore` 用工厂注入链路**（`makeTransport(options, identity, dataDir)`）而不是 `options.transport`。
+   原因：注入的 transport 不能重建，而「掉线三次」必须让每次重连拿到**新**链路。
+   `options.transport` 仍保留（一次性失败用例），但那种情况下 `lastOptions = null`（不重连）—— 与手机端同口径。
+2. **退避与超时可注入**（`timing`），默认值照抄 §4 的表格。不可注入就得在用例里真等 17 秒。
+3. **版本校验放在握手处**：`hello.protocolVersion` 是数字且不等于 `PROTOCOL_VERSION` → 抛 `E_UNSUPPORTED`。
+   缺字段当作旧电脑端（不能凭缺席就拒绝，真正的兜底是后续调用的 `E_UNSUPPORTED`）。手机端没这一步，
+   本文例 5 要求它，所以落在 `handshake()` 里。
+4. **不做 `reverify`**（链路代际更替后的重新授权）：本端 Rust 链路断开时会报 `closed` → 走退避重连，
+   而重连本身会重发 hello。真正需要 `reverify` 的是「同一次 connect 内链路被透明重建」，一期不会发生（M5 再看）。
+5. **错误码用 `E_DENIED` + `data.reason`**（本文 §7 例 2 早期写的是 `E_UNAUTHORIZED`，共享包里没有这个 code）。
+6. `onEndpointReady(endpoint, hello)` 钩子已留（构造参数），M4 在那里接 resync。
+
+### 9.2 设备 key 的唯一源（跨层纠错）
+
+手机端只有一份 key（localStorage）；本端一开始有两份：Rust 侧信令自己生成 `mk-…` 写文件，
+TSX 侧 hello 另生成一份。后果是电脑端把同一台设备记成两台，而且「移除这台」只移除得掉一份。
+现在：**TSX 的 `state/identity.ts` 是唯一源**，经 `new RtcTransport(base, room, dataDir, deviceKey)` 传给 Rust；
+只传 `null` 时 Rust 才退回本机文件（见 01 §9.8 的修正）。
+
+### 9.3 登录页（可手验的最小形态）
+
+`src/screens/connect.tsx`（默认页）+ `src/screens/probe.tsx`（诊断页，M1 的探针搬过来的）。
+登录页只有三件东西：配对串输入框、已配对电脑列表（点一下就用 grant 直连）、状态一句话。
+`App.tsx` 用一个 `signal` 在两页之间切（`nsh build` 与 `App.test.tsx` 均已验）。
+
+两个落地细节：
+
+- **`Input` 在 `nsh/base` 而不是 `nsh`**（Gallery 示例同此）；`onChange` 的载荷是 `{ value }`。
+- 颜色 token 是 `destructive`（不是我一开始写的 `danger`）：`nsh build` 会对未知 class 告警。
+
+于是真机手验只剩：电脑端开「手机控制」→ 复制配对串 → 本端粘进输入框 → 点「连接」。
+看到 `已连接 · 设备名 · 链路正常` 之后再看日志里的 `[remote] recv hello`。
+
+### 9.4 隔离护栏的口径修正
+
+原护栏用正则匹配 import 字面里的 `/src/`，结果 `App.tsx` 引入**自己的** `./src/state/connection`
+就被判成「越界到 Tauri 前端」。已改成**解析后的路径**：以 `dirname(file)` 为基解开相对路径，
+只要离开 `nsh/` 就算越界（与具体目标无关）。并按临时越界文件验证过：
+`import ... from '../../src/utils/time'` 与 `@/services/foo` 都会被拦住。

@@ -112,7 +112,9 @@ export default defineConfig(async () => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ['**/src-tauri/**'],
+      // `nsh/` 是独立的 NSH 客户端工程（不进 WebView 打包，见 docs/nsh-client/00），
+      // 它的 Rust target / 构建产物与 dev 服务器无关，监听只会白烧 CPU
+      ignored: ['**/src-tauri/**', '**/nsh/**'],
     },
   },
   build: {

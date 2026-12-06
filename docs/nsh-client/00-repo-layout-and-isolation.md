@@ -29,15 +29,19 @@ virlen-app/                     ← 仓库根（pnpm + Tauri 工程，行为不�
     ├── README.md               如何跑、如何升级 vendored 协议层
     ├── scripts/
     │   ├── sync-remote.mjs     从 node_modules/virlen-remote 同步协议层
+    │   ├── remote-index.template.txt  vendored 层的 barrel 模板（手写，非上游）
     │   └── assert-isolation.mjs  ★ 隔离护栏（§5）
-    ├── src/                    （M2 起逐步填）
+    ├── src/                    （M1 起逐步填）
+    │   ├── env.d.ts            ★ 补 NSH 缺的全局类型（Crypto），见 M1 §9
     │   ├── shared/remote/      ★ vendored（勿手改，带版本戳）
     │   ├── shared/transport/   自家传输适配
-    │   ├── shared/endpoint.ts
+    │   ├── shared/endpoint.ts  Endpoint + 带类型的 caller/events
     │   ├── domain/  state/  ui/  screens/
     │   └── copied/             ★ 从 /src 拷来的逻辑（带来源戳，见 §4）
+    ├── tests/                  纯逻辑测试（*.test.ts，nsh test 扫）
     ├── theme.json              token 值（从 src/ui/styles/theme.scss 抄数值）
-    └── ext/virlen-webrtc/      M1a 的 nshm crate（Rust）
+    └── ext/virlen-nsh-native/  ★ app 自带的 nshm crate（`nsh init --template mixed` 生成，
+                                不是文档早期写的 ext/virlen-webrtc，见 M1 §9）
 ```
 
 **`nsh/` 里不要出现 `package.json`**：根 `pnpm-workspace.yaml` 存在（虽然只配 `allowBuilds`），放一个 package.json 会让 pnpm 有把它当包解析的机会。NSH 不需要它 —— `tsconfig.json` 足够编辑器工作。
@@ -96,12 +100,16 @@ virlen-app/                     ← 仓库根（pnpm + Tauri 工程，行为不�
 | 规则 | 拦的是 |
 |---|---|
 | `from '@/'`、`require('@/'` | 根 tsconfig 的路径别名（跨到 `src/`） |
-| `from '\.\./\.\./src`、`'\.\./src`、`'/src/` | 相对路径越界到 Tauri 前端 |
+| 相对 import **解析后离开 `nsh/`**（`resolve(dirname(file), spec)` → `relative(nsh/, target)` 以 `..` 开头） | 越界到 `src/` / `src-tauri/` / 仓库根任意位置 |
 | `mobx`、`react`、`react-dom`、`@tauri-apps` | Web 生态依赖（NSH 无 npm UI） |
 | `monaco`、`xterm`、`three`、`pdfjs`、`echarts` | 本期明确不实现的能力 |
 | `nsh/src/shared/remote/` 下缺失版本戳 | 有人手改了 vendored 文件（§M1 §5） |
 | `nsh/package.json` 存在 | 会把 `nsh/` 变成 pnpm 的候选包 |
 | `nsh/src/**` 出现 `document.` / `window.` / `localStorage` | 无 DOM 环境 |
+
+> ⚠️ 相对越界那条最初写成**匹配字面量 `/src/`**，于是 `App.tsx` 引入自己的 `./src/state/connection`
+> 就被判成越界。护栏误报比没有护栏更糟（会被习惯性忽略），所以改成解路径：
+> 只要离开 `nsh/` 就算越界，而 `./src/...` 是 nsh 自己的模块，合法。
 
 接法：`nsh test` 之前跑一遍（`node scripts/assert-isolation.mjs && nsh test`），并作为 CI 的一个 job。它比"约定"贵 60 行，但能在第 3 个月拦住一次「顺手 import 了桌面端的工具函数」。
 

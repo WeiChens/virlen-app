@@ -23,6 +23,10 @@ dist-ssr
 
 # Rust / Tauri build artifacts
 src-tauri/target
+# NSH 客户端（nsh/ 是独立工程，生成物不进版本库；见 docs/nsh-client/00）
+nsh/.nsh/
+nsh/target/
+nsh/dist/
 # MSIX 打包临时产物（脚本生成）
 src-tauri/target/msix-stage
 *.msix

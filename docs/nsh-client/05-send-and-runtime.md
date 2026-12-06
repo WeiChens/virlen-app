@@ -124,3 +124,47 @@ src/
 | 中文 IME 下 Enter 误发 | 必须手验（Windows 微软拼音）；不能只看 headless 测试 |
 | `runtime.changed` 订阅门写错 → 状态永远不更新 | M4 已订阅；本步补一条「未订阅会话的 runtime 事件被忽略」反例用例 |
 | 长文本输入在 QuickJS 下的输入延迟 | 输入框只绑定本地 signal，不触发任何 RPC |
+
+## 9. 落地情况（2026-10）
+
+### 9.1 文件清单
+
+| 文件 | 内容 |
+|---|---|
+| `nsh/src/domain/runtime-view.ts` | `tailView`（矩阵）/ `runtimeBanners` / `runningToolsView`（3 行 + `more`）/ `canStop` / `formatChars`；**纯函数** |
+| `nsh/src/domain/composer.ts` | `decideSubmit`：组合中 → 空文 → 离线 → 在途，四种忽略 |
+| `nsh/src/state/chat.ts` | `runtime` / `runtimeKnown` / `cancelling` / `pending` / `pendingVisible` / `notice`；`send` / `retry` / `cancel`；订阅 `runtime.changed` |
+| `nsh/src/screens/chat/composer.tsx` | `Input`（multiline + `submitBehavior="submit"` + `onCompositionChange` + 自动增高 1–6 行）/ 发送与停止按钮 / 通知与离线提示 |
+| `nsh/src/screens/chat/runtime-banner.tsx` | error（电脑侧原文）/ paused / compacting 三条横条 |
+| `nsh/src/screens/chat/streaming-tail.tsx` | 流式正文 + 乐观行（失败可点重发）+ 运行态一行/几行 |
+
+### 9.2 与计划的偏差
+
+| # | 计划 | 落地 | 理由 |
+|---|---|---|---|
+| 1 | 乐观行插进消息窗口 | **单独一份 `pending`**，渲染在 `List` 的 footer | 窗口是电脑侧的投影：混进本地行会让按 id 去重 / 按 `createdAt` 插位 / 两阶段补细节三处都多一条「没有服务端身份」的数据 |
+| 2 | 替换临时行的判据含「5 秒时间窗」 | 只按「角色 + 同一段文字」，取**最早的一条**未失败行 | `createdAt` 是电脑侧时钟、`Date.now()` 是本机的，不同源；时间窗在时钟偏移的机器上会永远对不上 |
+| 3 | — | 失败行**可点重发**，重发复用同一行（`localId` 不变） | 否则连点几次会在流尾堆出三行一模一样的字 |
+| 4 | — | `runtimeKnown`：没收到过事件时用会话列表的 `working` 打底 | `runtime` 的初值只是 `{working:false}` 的形状，它不携带信息；直接信它，表现是「电脑上在跑，这边却显示可以发送」 |
+| 5 | 「断链时提示未连接」 | 两个来源：渲染层的 `online()`（`status==='online' && link==='open'`）+ 电脑端回 `E_TRANSPORT` 时映射成同一句 | 前者挡在发之前，后者兜住「刚断、状态还没变」的那一瞬 |
+| 6 | 未提停止的兜底 | `CANCEL_SETTLE_MS = 20s`：到点就把「正在停止…」收回来 | 电脑侧不推 `working=false`（旧版本 / 事件丢了）时，按钮不能永久转圈，用户只能退出重连 |
+| 7 | 「都在空 → 正在思考…」 | 照做，**没有**手机端的「AI 正在处理…」第二条文案 | 少一句就要少一个歧义；`working` 且无更具体的话可说时，「正在思考…」已经准确 |
+| 8 | 「未提 `resume`」 | 照计划**不接** `host.session.resume`（协议留着） | 暂停态几乎只在电脑端关窗 / 崩溃恢复后出现，一期只展示 |
+| 9 | — | `pendingVisible` 按当前会话过滤 | 换会话时不能把上一个会话的「发送中」贴到这边（dev harness 直接改 `sessionId`，没有 `open()` 那一层过滤） |
+| 10 | — | 空窗口也渲染 `List`（只要有乐观行 / 流式行） | 否则「空会话里发第一句」时乐观行无处可画，要等推送到了才看得见 |
+
+### 9.3 用例（30 条新增，总数 107）
+
+| 文件 | 条数 | 验什么 |
+|---|---|---|
+| `domain/runtime-view.test.ts` | 12 | 矩阵逐格：paused 不出「正在思考…」/ 不出 runningTools、`working:false` 时残留 runningTools 不算数、toolProgress 文案与 0 字符、3 行 + 「等 N 个工具」、与 toolProgress 并存时只显示一组、横条可并存且空白 error 不渲染、`canStop`、字符数格式 |
+| `domain/composer.test.ts` | 6 | 组合优先于离线、空文、离线、在途、去首尾空白 |
+| `state/chat-send.test.ts` | 8 | 乐观行 → 推送 → 只剩一条；失败行 + 重试复用；E_BUSY；E_TRANSPORT 说「未连接」；无端点不发 RPC；`cancel` 只发一次且 `working:false` 复位；别的会话的 runtime 忽略；字段原样落 state |
+| `src/dev/sessions-harness.test.tsx` | 4 | Enter 发出 + 输入框清空 + 流尾只有一条；组合中的拼音不进草稿；离线提示常驻且草稿不动；运行中按钮变「停止」→ 点击后「正在停止…」 |
+
+### 9.4 仍未验证（据实）
+
+1. **中文 IME 的 Enter**：无头环境证不了 —— `app.submit()` 会**先结束组合再交付回车**，所以抓不到「组合中」那一刻。闸在 `domain/composer.ts`（纯函数用例钉住），真机上那一下由输入法自己吃掉；**Windows 微软拼音必验**（§8 已列为手验项）。
+2. **真电脑端的运行态时序**：`toolProgress` / `runningTools` 的刷新频率、结果到达后按 `toolCallId` 收行，都只在内存链路上验过。
+3. **`working` 反向同步**：本端发出去后，会话列表的「工作中」圆点靠电脑侧推 `list.changed`；本端没有自己改列表（单一源，但真机才知道它推得够不够快）。
+4. **停止的实际收敛时间**：`cancel` 之后到 `working:false` 的间隔决定「正在停止…」停留多久，只能真机看。

@@ -1,0 +1,15 @@
+// 控件层的唯一入口（M7 §5）：页面只 import `ui/`，不直接用 `nsh/base`。
+//
+// 缺一个外观 → 先在对应控件里加变体，不要在页面里重设样式。
+
+export { AppBar } from './app-bar'
+export { Badge, type BadgeVariant } from './badge'
+export { Banner } from './banner'
+export { Button, type ButtonSize, type ButtonVariant } from './button'
+export { Card, type CardVariant } from './card'
+export { EmptyState } from './empty-state'
+export { Icon, type IconName } from './icon'
+export { IconButton } from './icon-button'
+export { Screen } from './screen'
+export { TextField } from './text-field'
+export { CONTENT_MAX_WIDTH, RADIUS, RADIUS_INNER, SIDEBAR_WIDTH } from './tokens'
