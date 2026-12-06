@@ -30,6 +30,15 @@ export interface HostSession {
   workspace?: string | null
   model?: string
   working?: boolean
+  /** 这个会话自己的 Provider（桌面端模型是**会话级**的；端级默认只决定新会话） */
+  providerId?: string
+  providerName?: string
+  /** 会话级推理强度（空串 = 跟随 Provider 默认） */
+  effort?: string
+  /** 这一轮真的会下发的强度（上者回退到 Provider 默认之后的值） */
+  effortEffective?: string
+  /** 这家能选的档位（空 = 没有这个控件，anthropic 一类） */
+  effortOptions?: string[]
 }
 
 /** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
@@ -319,8 +328,49 @@ export class HostStore {
   }
 
   /**
-   * 拉编辑用的 Provider 清单（密钥只回掩码）。
+   * 给**当前会话**换模型（桌面端的模型是会话级的：不影响别的会话与新会话）。
    *
+   * 没有当前会话时退化成换端级默认：欢迎态选模型 = 选新会话用哪一对。
+   */
+  async setSessionModel(providerId: string, modelId: string): Promise<void> {
+    const session = this.current()
+    if (!session) {
+      await this.useModel(providerId, modelId)
+      return
+    }
+    const reply = parse(await this.engine.setSessionModel(session.id, providerId, modelId))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostSessionModelFailed)
+      return
+    }
+    this.error.set(null)
+    this.applySummary(reply)
+    this.applySession(reply)
+    const name =
+      this.catalog().find((provider) => provider.id === providerId)?.name ??
+      this.current()?.providerName ??
+      providerId
+    this.notice.set(copy.hostSessionSwitched(name, this.current()?.model ?? modelId))
+    await this.refreshSessions()
+  }
+
+  /** 给当前会话设推理强度（`''` = 跟随 Provider 默认）。 */
+  async setSessionEffort(effort: string): Promise<void> {
+    const session = this.current()
+    if (!session) return
+    const reply = parse(await this.engine.setSessionEffort(session.id, effort))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostUseModelFailed)
+      return
+    }
+    this.error.set(null)
+    this.applySession(reply)
+    this.notice.set(copy.hostEffortSwitched(effort))
+    await this.refreshSessions()
+  }
+
+  /**
+   * 拉编辑用的 Provider 清单（密钥只回掩码）。   *
    * 同时刷 `info` / `selected`：删掉 / 停用一家之后「当前生效的连接」会变，侧栏那行模型名
    * 要跟着变，否则界面上会继续显示一个已经不在清单里的模型。
    */
@@ -480,6 +530,19 @@ export class HostStore {
   private applyProviders(reply: HostReply): void {
     this.providers.set((reply.providers ?? []) as HostProviderDetail[])
     if ('current' in reply) this.applySelected(reply)
+  }
+
+  /**
+   * 会话写操作的回包带最新的 `session`：模型行 / 强度行都从这里换。
+   *
+   * 不用 `openSession` 重拉：那会把整个消息列表也拉一遗（选个模型不该重画一遍对话）。
+   */
+  private applySession(reply: HostReply): void {
+    const session = reply.session as HostSession | undefined
+    if (!session || !session.id) return
+    this.currentId = session.id
+    this.current.set(session)
+    if (typeof session.working === 'boolean') this.working.set(session.working)
   }
 
   // ==================== 事件 ====================

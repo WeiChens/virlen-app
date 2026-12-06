@@ -231,6 +231,12 @@ struct RawProvider {
     models: Vec<String>,
     #[serde(default = "default_true")]
     enabled: bool,
+    /// 这家允许的推理强度档位（桌面端设置页勾的；空 = 没配过，按协议兜底）
+    #[serde(default)]
+    reasoning_effort_list: Vec<String>,
+    /// 这家的默认强度（会话没选时下发的就是它）
+    #[serde(default)]
+    reasoning_effort: String,
 }
 
 fn default_true() -> bool {
@@ -247,6 +253,7 @@ struct DefaultModel {
 }
 
 /// 一次运行要用的连接信息（`None` = 没配置 → 演示模式）
+#[derive(Clone)]
 struct Resolved {
     conn: Option<ProviderConnection>,
     model_id: String,
@@ -303,6 +310,142 @@ fn resolve_provider(settings: &Map<String, Value>) -> Resolved {
         model_id,
         provider_name: p.name.clone(),
     }
+}
+
+/// 会话自己记的连接：桌面端的模型是**会话级**的（`session.providerConfigId/modelId`），
+/// 端级默认只决定新会话。
+///
+/// 对不上（Provider 被删 / 停用 / 演示期建的会话还写着 "demo"）返回 `None` —— 调用方回退端级默认
+/// 并**回写**会话，否则下一轮还会拿着一个不存在的连接去发请求。
+fn resolve_for_session(
+    settings: &Map<String, Value>,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<Resolved> {
+    let list = providers_from_settings(settings);
+    let p = list.iter().find(|p| p.enabled && p.id == provider_id)?;
+    // 模型名原样用：理由同 `resolve_provider`（`provider.models` 是配置时的目录，会落后于实际选中的）
+    let model_id = if model_id.trim().is_empty() {
+        p.models.first().cloned().unwrap_or_default()
+    } else {
+        model_id.trim().to_owned()
+    };
+    Some(Resolved {
+        conn: Some(ProviderConnection {
+            provider_type: p.type_.clone(),
+            provider_id: p.id.clone(),
+            api_key: p.api_key.clone(),
+            base_url: p.base_url.clone(),
+            provider_name: p.name.clone(),
+        }),
+        model_id,
+        provider_name: p.name.clone(),
+    })
+}
+
+/// 这家能选的推理强度（照桌面端 `reasoning-effort-slider` 口径）：设置页勾过的为准；
+/// 没勾过时只有 openai 兼容 / responses 用目录的基础档兜底，其余协议没有这个控件。
+fn effort_options(settings: &Map<String, Value>, provider_id: &str) -> Vec<String> {
+    let list = providers_from_settings(settings);
+    let Some(p) = list.iter().find(|p| p.id == provider_id) else {
+        return Vec::new();
+    };
+    let Ok(catalog) = virlen_core::agent::provider::catalog::provider_catalog() else {
+        return Vec::new();
+    };
+    let mut candidates = if p.reasoning_effort_list.is_empty() {
+        if p.type_ == "openai" || p.type_ == "responses" {
+            catalog.default_reasoning_effort_list.clone()
+        } else {
+            return Vec::new();
+        }
+    } else {
+        p.reasoning_effort_list.clone()
+    };
+    // 顺序即语义（展示与拖动都要单调）：按目录并集排序，未知档排末尾
+    candidates.sort_by_key(|v| catalog.effort_rank(v));
+    candidates.dedup();
+    candidates
+}
+
+/// 本次请求实际下发的强度：会话级 > Provider 默认；**不在候选集里的值不下发**。
+///
+/// 这里比桌面端多一道过滤：桌面端的控件把这类历史值显示成「默认」，但 `resolveReasoningEffort`
+/// 仍会把原值带走（显示与实际不一致）—— 本端不照抄：带一个服务端不认识的档位只能换来 400。
+fn effective_effort(
+    settings: &Map<String, Value>,
+    provider_id: &str,
+    session_effort: &str,
+) -> Option<String> {
+    let options = effort_options(settings, provider_id);
+    if options.is_empty() {
+        return None;
+    }
+    let provider_default = providers_from_settings(settings)
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .map(|p| p.reasoning_effort)
+        .unwrap_or_default();
+    let picked = if !session_effort.trim().is_empty()
+        && options.iter().any(|v| v == session_effort.trim())
+    {
+        session_effort.trim().to_owned()
+    } else {
+        // 会话级值不在候选集里（换了模型 / 历史遗留）→ 按「未设置」处理，走 Provider 默认
+        provider_default.trim().to_owned()
+    };
+    if picked.is_empty() || !options.iter().any(|v| v == &picked) {
+        return None;
+    }
+    Some(picked)
+}
+
+/// 会话视图（界面用的那一份）：模型取**会话自己的**，不是端级默认。
+///
+/// `effort` 是会话级原值（空串 = 「默认」，界面据此高亮第 0 档）；`effortEffective` 才是这一轮
+/// 真的会下发的那个（回退到 Provider 默认），两者不同时不能只给一个 —— 否则界面会把「默认」
+/// 显示成一个用户没选过的具体档位。
+fn session_view(state: &HostState, session: &Session) -> Value {
+    let resolved = if state.demo {
+        None
+    } else {
+        resolve_for_session(&state.settings, &session.provider_config_id, &session.model_id)
+    };
+    let provider_id = resolved
+        .as_ref()
+        .and_then(|r| r.conn.as_ref().map(|c| c.provider_id.clone()))
+        .unwrap_or_else(|| session.provider_config_id.clone());
+    let model = if state.demo {
+        "demo".to_owned()
+    } else {
+        resolved
+            .as_ref()
+            .map(|r| r.model_id.clone())
+            .unwrap_or_else(|| session.model_id.clone())
+    };
+    let effort = session.params.reasoning_effort.clone().unwrap_or_default();
+    let effective = effective_effort(&state.settings, &provider_id, &effort).unwrap_or_default();
+    serde_json::json!({
+        "id": session.id,
+        "title": session.title,
+        "workspace": session.workspace,
+        "model": model,
+        "providerId": provider_id,
+        "providerName": resolved.as_ref().map(|r| r.provider_name.clone()).unwrap_or_default(),
+        "effort": effort,
+        "effortEffective": effective,
+        "effortOptions": effort_options(&state.settings, &provider_id),
+        "updatedAt": session.updated_at,
+        "working": running_ids(state).contains(&session.id),
+    })
+}
+
+/// 会话写操作的回包：`summary` 那份端级字段 + 会话视图（界面刷一次到位）。
+fn session_reply(state: &HostState, session: &Session) -> String {
+    let summary: Value = serde_json::from_str(&summary(state)).unwrap_or(Value::Null);
+    let mut map = summary.as_object().cloned().unwrap_or_default();
+    map.insert("session".to_owned(), session_view(state, session));
+    Value::Object(map).to_string()
 }
 
 // ==================== 模型清单 ====================
@@ -1477,10 +1620,10 @@ impl HostEngine {
         }
     }
 
-    /// 换默认连接与模型（写 `app_settings.defaultSelectModel`）→ 立刻重建引擎。
+    /// 换**端级默认**连接与模型（写 `app_settings.defaultSelectModel`）→ 立刻重建引擎。
     ///
-    /// 不写会话：本机这一端没有会话级选模型，`run_turn` 每轮按当前解析出的连接覆盖，
-    /// 所以换完对旧会话同样生效。
+    /// 只影响新会话：已有会话按自己记的 `(provider, model)` 跑（`resolve_for_session`），要改当前
+    /// 会话用 `set_session_model`。没有会话时界面调这里（欢迎态选模型 = 选新会话的默认）。
     pub async fn use_model(this: Instance<Self>, provider_id: String, model_id: String) -> String {
         let state = match this.with(|h| h.state_of()) {
             Ok(state) => state,
@@ -1519,6 +1662,88 @@ impl HostEngine {
         let reply = reloaded.clone();
         this.with_mut(|h| h.state = Some(reloaded));
         summary(&reply)
+    }
+
+    /// 给**当前会话**换模型（桌面端的模型是会话级的：不影响别的会话与新会话）。
+    ///
+    /// 换到另一家时旧强度可能不在新家的候选集里 → 一并清掉：留着一个无效档位会让下一次请求
+    /// 带上服务端不认识的 `reasoning_effort`（400，且界面上看不出原因）。
+    pub async fn set_session_model(
+        this: Instance<Self>,
+        session_id: String,
+        provider_id: String,
+        model_id: String,
+    ) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if running_ids(&state).contains(&session_id) {
+            return error_json("这个会话正在回复，先停止再换模型");
+        }
+        if let Err(e) = validate_choice(&state.settings, &provider_id, &model_id) {
+            return error_json(&e);
+        }
+        let mut session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        session.provider_config_id = provider_id;
+        session.model_id = model_id.trim().to_owned();
+        let effort = session.params.reasoning_effort.clone().unwrap_or_default();
+        if effective_effort(&state.settings, &session.provider_config_id, &effort).is_none() {
+            session.params.reasoning_effort = None;
+        }
+        session.updated_at = now_ms();
+        if let Err(e) = save_session(&state, &session).await {
+            return error_json(&e);
+        }
+        session_reply(&state, &session)
+    }
+
+    /// 给**当前会话**设推理强度（`""` = 跟随 Provider 默认）。
+    ///
+    /// 不在该家候选集里的值直接拒：它会被原样下发成 `reasoning_effort`，服务端回 400 时界面
+    /// 只能看到一句莫名其妙的话。
+    pub async fn set_session_effort(
+        this: Instance<Self>,
+        session_id: String,
+        effort: String,
+    ) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if running_ids(&state).contains(&session_id) {
+            return error_json("这个会话正在回复，先停止再改推理强度");
+        }
+        let mut session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        let provider_id = resolve_for_session(
+            &state.settings,
+            &session.provider_config_id,
+            &session.model_id,
+        )
+        .and_then(|r| r.conn.map(|c| c.provider_id))
+        .unwrap_or_else(|| session.provider_config_id.clone());
+        let options = effort_options(&state.settings, &provider_id);
+        let effort = effort.trim().to_owned();
+        if !effort.is_empty() && !options.iter().any(|v| v == &effort) {
+            let list = if options.is_empty() {
+                "无".to_owned()
+            } else {
+                options.join(" / ")
+            };
+            return error_json(&format!("这个模型服务不支持这个推理强度：{}（可选：{}）", effort, list));
+        }
+        session.params.reasoning_effort = if effort.is_empty() { None } else { Some(effort) };
+        session.updated_at = now_ms();
+        if let Err(e) = save_session(&state, &session).await {
+            return error_json(&e);
+        }
+        session_reply(&state, &session)
     }
 
     /// 会话列表（库里已有的，按 `updated_at` 降序；`working` 是本进程的实时标记）。
@@ -1615,20 +1840,12 @@ impl HostEngine {
             Err(e) => return error_json(&format!("读取消息失败: {}", e)),
         };
 
-        let working = running_ids(&state).contains(&session.id);
         serde_json::json!({
             "ok": true,
             "demo": state.demo,
-            "session": {
-                "id": session.id,
-                "title": session.title,
-                "workspace": session.workspace,
-                "model": session.model_id,
-                "providerName": state.provider.provider_name,
-                "updatedAt": session.updated_at,
-            },
+            "session": session_view(&state, &session),
             "messages": messages,
-            "working": working,
+            "working": running_ids(&state).contains(&session.id),
         })
         .to_string()
     }
@@ -1742,21 +1959,32 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
     if session.system_prompt.trim().is_empty() {
         session.system_prompt = state.system_prompt.clone();
     }
-    // 请求里的模型名取自 `session.model_id`（core `llm_loop.rs`）。本机这一端没有会话级选模型，
-    // 所以每次都按**当前解析出的**连接覆盖：否则「导入配置后接着用演示期建的会话」会拿 "demo"
-    // 去发请求（400），「换了模型继续用旧会话」也还是老模型 —— 两处都是界面上看不出原因的静默错。
-    if let Some(conn) = &state.provider.conn {
-        if state.provider.model_id.trim().is_empty() {
+    // 连接取自**会话自己**记的 `(provider, model)`（桌面端的模型就是会话级的）；对不上（Provider 被删
+    // / 停用 / 演示期建的会话还写着 "demo"）才回退端级默认，并把对齐结果回写会话 —— 否则下一轮
+    // 还会拿着一个不存在的连接去发请求，而界面上看不出任何原因。
+    let resolved = if state.demo {
+        state.provider.clone()
+    } else {
+        resolve_for_session(&state.settings, &session.provider_config_id, &session.model_id)
+            .unwrap_or_else(|| state.provider.clone())
+    };
+    if let Some(conn) = &resolved.conn {
+        if resolved.model_id.trim().is_empty() {
             return Err("没有可选模型：这个 Provider 没配模型，也没有默认模型".to_owned());
         }
         session.provider_config_id = conn.provider_id.clone();
-        session.model_id = state.provider.model_id.clone();
+        session.model_id = resolved.model_id.clone();
     }
+    let effort = effective_effort(
+        &state.settings,
+        &session.provider_config_id,
+        session.params.reasoning_effort.as_deref().unwrap_or(""),
+    );
 
     let mut messages = history;
     messages.push(user);
 
-    let conn = match &state.provider.conn {
+    let conn = match &resolved.conn {
         Some(conn) => conn.clone(),
         None => ProviderConnection {
             provider_type: "demo".to_owned(),
@@ -1791,7 +2019,7 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
         enable_tools: true,
         max_tokens: Some(max_tokens),
         resume_from_snapshot: None,
-        reasoning_effort: None,
+        reasoning_effort: effort,
         max_tool_rounds,
         iteration_goal: None,
         max_iterations,
@@ -1804,8 +2032,29 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
     state.engine.send_message(options).await
 }
 
-fn running_ids(state: &HostState) -> HashSet<String> {
-    state
+/// 读一条会话（给写会话的两个方法共用；错误文案直接拿去回给界面）。
+async fn load_session(state: &Arc<HostState>, session_id: &str) -> Result<Session, String> {
+    let repo = state.db.repo.clone();
+    let sid = session_id.to_owned();
+    match state.rt.spawn(async move { repo.get_session(&sid).await }).await {
+        Ok(Ok(Some(session))) => Ok(session),
+        Ok(Ok(None)) => Err("会话不存在（可能已被删除）".to_owned()),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(format!("读取会话失败：{}", e)),
+    }
+}
+
+async fn save_session(state: &Arc<HostState>, session: &Session) -> Result<(), String> {
+    let repo = state.db.repo.clone();
+    let row = session.clone();
+    match state.rt.spawn(async move { repo.upsert_session(&row).await }).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(format!("保存会话失败：{}", e)),
+    }
+}
+
+fn running_ids(state: &HostState) -> HashSet<String> {    state
         .running
         .lock()
         .map(|running| running.clone())
@@ -2195,5 +2444,61 @@ mod tests {
         assert!(validate_choice(&settings, "p2", "m2")
             .unwrap_err()
             .contains("已停用"));
+    }
+
+    // ==================== 会话级选模型 + 推理强度 ====================
+
+    fn session_settings() -> Map<String, Value> {
+        serde_json::from_str(
+            r#"{
+                "providers": [
+                  {"id":"p1","name":"DeepSeek","type":"openai","apiKey":"k1","models":["a","b"],"enabled":true,
+                   "reasoningEffortList":["high","low"],"reasoningEffort":"low"},
+                  {"id":"p2","name":"Claude","type":"anthropic","apiKey":"k2","models":["c"],"enabled":true}
+                ]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    /// 会话记的模型优先于端级默认：桌面端的模型就是会话级的，拿默认去覆盖它等于悄悄换了模型。
+    #[test]
+    fn resolve_for_session_prefers_the_sessions_own_choice() {
+        let settings = session_settings();
+        let resolved = resolve_for_session(&settings, "p2", "c").expect("p2 启用着");
+        assert_eq!(resolved.model_id, "c");
+        let conn = resolved.conn.unwrap();
+        assert_eq!(conn.provider_id, "p2");
+        assert_eq!(conn.provider_type, "anthropic");
+
+        // 模型名为空 → 该家第一个（新会话刚建出来时就是空的）
+        assert_eq!(resolve_for_session(&settings, "p1", "").unwrap().model_id, "a");
+        // 不存在 / 停用 → 调用方回退端级默认
+        assert!(resolve_for_session(&settings, "nope", "a").is_none());
+    }
+
+    /// 候选集 = 设置页勾的（按目录顺序，不是勾选顺序）；没勾过的只有 openai 兼容 / responses 有基础档。
+    #[test]
+    fn effort_options_follow_config_then_protocol_default() {
+        let settings = session_settings();
+        assert_eq!(effort_options(&settings, "p1"), vec!["low", "high"]);
+        // anthropic 没勾过 → 没有这个控件（与桌面端同一句「其余类型不显示」）
+        assert!(effort_options(&settings, "p2").is_empty());
+
+        let fallback: Map<String, Value> = serde_json::from_str(
+            r#"{"providers":[{"id":"p3","type":"openai","apiKey":"k","models":["m"],"enabled":true}]}"#,
+        )
+        .unwrap();
+        assert!(!effort_options(&fallback, "p3").is_empty());
+    }
+
+    /// 会话级 > Provider 默认；值不在候选集里 → 不下发（历史值不能带去一个服务端不认识的档位）。
+    #[test]
+    fn effective_effort_prefers_session_then_provider_then_none() {
+        let settings = session_settings();
+        assert_eq!(effective_effort(&settings, "p1", "high"), Some("high".to_owned()));
+        assert_eq!(effective_effort(&settings, "p1", ""), Some("low".to_owned()));
+        assert_eq!(effective_effort(&settings, "p1", "max"), Some("low".to_owned()));
+        assert_eq!(effective_effort(&settings, "p2", "low"), None);
     }
 }

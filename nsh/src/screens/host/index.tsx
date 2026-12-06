@@ -79,6 +79,9 @@ export function HostScreen(props: HostScreenProps) {
     return current.title || copy.untitledSession
   }
 
+  /** 模型按钮的字：有会话就显示**这个会话**的模型（端级默认在面板里看）。 */
+  const modelLabel = (): string => store.current()?.model || store.info()?.model || copy.hostModels
+
   return (
     <View class="flex-1 bg-background" testID="host-screen">
       <TitleBar title={copy.appName} />
@@ -115,7 +118,7 @@ export function HostScreen(props: HostScreenProps) {
             </Text>
             <Button
               testID="host-models"
-              label={copy.hostModels}
+              label={modelLabel()}
               size="sm"
               variant={panel() === 'models' ? 'secondary' : 'ghost'}
               onPress={() => showPanel('models')}

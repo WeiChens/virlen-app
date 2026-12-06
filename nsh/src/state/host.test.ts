@@ -81,6 +81,8 @@ interface FakeReplies {
   deleteProvider?: string
   fetchModels?: string
   verifyProvider?: string
+  setSessionModel?: string
+  setSessionEffort?: string
 }
 
 /** 替身里的一份 Provider 清单（形状与本机接口一致：有 `keyHint`、没有密钥原文）。 */
@@ -140,6 +142,26 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
       ...extra,
     })
   }
+  /** 会话视图（与 Rust 侧 `session_view` 同形）：模型与强度都是**会话级**的 */
+  let session: Record<string, unknown> = {
+    id: 's1',
+    title: '新会话',
+    createdAt: 1,
+    updatedAt: 2,
+    workspace: '/w',
+    model: 'm1',
+    providerId: 'p1',
+    providerName: 'DeepSeek',
+    effort: '',
+    effortEffective: 'low',
+    effortOptions: ['low', 'high'],
+    working: false,
+  }
+  const sessionReply = (patch: Record<string, unknown>): string => {
+    session = { ...session, ...patch }
+    const base = JSON.parse(summary()) as Record<string, unknown>
+    return JSON.stringify({ ...base, session })
+  }
   const engine = {
     ready: true,
     onEvent: () => 1,
@@ -154,7 +176,7 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
         model: 'demo',
       }),
     sessions: async () => JSON.stringify({ ok: true, sessions: [] }),
-    openSession: async () => JSON.stringify({ ok: true, session: { id: 's1' }, messages: [] }),
+    openSession: async () => JSON.stringify({ ok: true, session, messages: [] }),
     send: async () => replies.send ?? JSON.stringify({ ok: true }),
     cancel: () => JSON.stringify({ ok: true }),
     answer: async () => JSON.stringify({ ok: true }),
@@ -243,6 +265,15 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
       replies.fetchModels ?? JSON.stringify({ ok: true, models: ['m9', 'm10'] }),
     verifyProvider: async () =>
       replies.verifyProvider ?? JSON.stringify({ ok: true, text: 'pong' }),
+    setSessionModel: async (_sessionId: string, providerId: string, modelId: string) =>
+      replies.setSessionModel ??
+      sessionReply({
+        providerId,
+        model: modelId,
+        providerName: providers.find((provider) => provider.id === providerId)?.name ?? '',
+      }),
+    setSessionEffort: async (_sessionId: string, effort: string) =>
+      replies.setSessionEffort ?? sessionReply({ effort }),
   }
   return engine as unknown as HostEngine
 }
@@ -482,4 +513,65 @@ test('本机模式：拉模型列表 / 验证连接 → 提示条说事实，失
   expect((failing.error() ?? '').includes('invalid api key')).toBe(true)
 
   failing.dispose()
+})
+
+test('本机模式：换模型与推理强度是会话级的（不写端级默认）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadCatalog()
+  await store.openSession(null)
+  expect(store.current()?.model).toBe('m1')
+
+  await store.setSessionModel('p1', 'm2')
+  expect(store.current()?.model).toBe('m2')
+  expect((store.notice() ?? '').includes('m2')).toBe(true)
+  // 端级默认没被改：别的会话与新会话还是 m1
+  expect(store.info()?.model).toBe('m1')
+
+  await store.setSessionEffort('high')
+  expect(store.current()?.effort).toBe('high')
+  expect((store.notice() ?? '').includes('high')).toBe(true)
+
+  await store.setSessionEffort('')
+  expect(store.current()?.effort).toBe('')
+
+  store.dispose()
+})
+
+test('本机模式：没有会话时选模型 = 换端级默认（新会话用它）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadCatalog()
+
+  // 欢迎态：`setSessionModel` 退化成 `useModel`，否则这个选择会默默丢掉
+  await store.setSessionModel('p1', 'm9')
+
+  expect(store.current()).toBe(null)
+  expect(store.info()?.model).toBe('m9')
+  expect(store.selected()?.modelId).toBe('m9')
+
+  store.dispose()
+})
+
+test('本机模式：会话模型 / 强度被拒 → 报错且不动当前值', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({
+      setSessionModel: JSON.stringify({ ok: false, error: '这个会话正在回复，先停止再换模型' }),
+      setSessionEffort: JSON.stringify({ ok: false, error: '这个模型服务不支持这个推理强度：xhigh' }),
+    }),
+  })
+  await store.open()
+  await store.openSession(null)
+  const before = store.current()?.model
+
+  await store.setSessionModel('p1', 'm2')
+  expect(store.current()?.model).toBe(before)
+  expect((store.error() ?? '').includes('正在回复')).toBe(true)
+
+  store.clearError()
+  await store.setSessionEffort('xhigh')
+  expect(store.current()?.effort).toBe('')
+  expect((store.error() ?? '').includes('xhigh')).toBe(true)
+
+  store.dispose()
 })

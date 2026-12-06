@@ -208,6 +208,18 @@ export const copy = {
   hostModelSwitched: (provider: string, model: string) => `已切换到 ${provider} · ${model}`,
   hostModelsFailed: '读取模型清单失败',
   hostUseModelFailed: '切换模型失败',
+  /** 面板的说明：桌面端模型是会话级的，换完不影响别的会话与新会话。 */
+  hostModelScope: (scope: string) =>
+    scope ? `当前会话：${scope}（新会话仍用默认）` : '还没有会话：选中的模型会成为新会话的默认',
+  hostSessionSwitched: (provider: string, model: string) => `这个会话已切换到 ${provider} · ${model}`,
+  hostSessionModelFailed: '切换会话模型失败',
+  // ── 推理强度（会话级，跟随 Provider 默认）──
+  hostEffort: '推理强度',
+  hostEffortDefault: '默认',
+  hostEffortSwitched: (level: string) => (level ? `推理强度：${level}` : '推理强度：跟随模型服务默认'),
+  /** 「默认」不是一个具体档位：把实际会下发的那个值说出来，否则用户以为没生效。 */
+  hostEffortEffective: (level: string) => `跟随模型服务默认（实际下发：${level}）`,
+  hostEffortNone: '这家模型服务没有可选的推理强度',
 
   // ── Provider 面板（改 key / 加 Provider）──
   /** 顶栏那颗入口：桌面端是「设置」里的模型服务。 */

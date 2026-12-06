@@ -121,6 +121,7 @@
    要淡出就得让「电脑已处理」的卡片在屏幕上多留 160ms（还要防重连时复活）。收益不抵复杂度，一期不做。
 2. **工具卡展开没有高度动画**：`Collapsible` 的高度动画需要固定高度，而这里是任意长度的 Markdown。
 3. **本机模式的桌面骨架是简化版**：侧栏不能拖宽 / 收起，会话列表没有搜索与时间分组，工具栏只有「模型」与「设置」
-   （后者只管 Provider）；关闭按钮 = 退出（桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8 / §8.9。
+   （后者只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮）；关闭按钮 = 退出
+   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8 / §8.9 / §8.10。
 4. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
    `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。

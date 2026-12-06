@@ -195,7 +195,9 @@ cancel(id: string): string
 answer(requestId: string, value: string): Promise<string>
 importSettings(sourceDir?: string | null): Promise<string>   // 从桌面端数据根导入配置（见 §8.6）
 models(): Promise<string>        // Provider / 模型清单（不含密钥，见 §8.7）
-useModel(providerId: string, modelId: string): Promise<string>   // 换默认模型（§8.7）
+useModel(providerId: string, modelId: string): Promise<string>   // 换**端级默认**模型（§8.7）
+setSessionModel(sessionId: string, providerId: string, modelId: string): Promise<string>  // 换会话模型（§8.10）
+setSessionEffort(sessionId: string, effort: string): Promise<string>  // 会话级推理强度（"" = 默认，§8.10）
 providerCatalog(): string        // 新建 Provider 的目录：协议白名单 + 模板（§8.9）
 providers(): Promise<string>     // 编辑用的清单（密钥只给 keyHint 掩码，§8.9）
 saveProvider(provider: string): Promise<string>     // 加 / 改一家（apiKey 传 null = 不修改，§8.9）
@@ -289,7 +291,8 @@ UI 用例抓到的真问题：第一版把单条工具调用当成普通消息�
    默认选中的却是 `deepseek-v4-flash`。桌面端本来就是把它直接下发的，绕过去只会静默换成另一个模型。
 2. **旧会话对齐 Provider**。请求里的模型名取自 `session.model_id`（core `llm_loop.rs`），而演示期建的会话
    `model_id = "demo"`、`provider_config_id` 为空 —— 导入后不对齐就直接拿 `"demo"` 去发请求。`run_turn`
-   现在在 Provider 变更时同步这两个字段（一期没有会话级选模型）。
+   现在只在对不上（Provider 被删 / 停用 / 演示期建的会话写着 `"demo"`）时回写会话，会话自己记的优先
+   —— 会话级选模型在 §8.10 补上。
 
 **真模型实测**（这台机器，桌面端已配 DeepSeek）：
 
@@ -314,9 +317,9 @@ UI 用例抓到的真问题：第一版把单条工具调用当成普通消息�
 → `open()` → `importSettings(<桌面端数据根>)` → `openSession(null)` → `send(...)` → 等 `kind === 'run-end'`。
 注意临时目录要**专用**：`''` 会落到 `host.test.ts` 共用的临时目录，把「演示模式」那条用例弄红。
 
-**仍未做**：端级换模型已做（§8.7）；仍缺的是会话级选模型 · 二次导入（要清空本机 `app_settings`）·
-`reasoningEffort` 与 Provider 级默认值（导入后按 `SessionParams` 的固定值跑）· 桌面的 `skipDirs` / 黑名单 / 白名单
+**仍未做**：二次导入（要清空本机 `app_settings`）· 桌面的 `skipDirs` / 黑名单 / 白名单
 （存在 localStorage，读不到）· MCP / hooks / agent 预设 / 搜索源的本机管理界面（配置已搬过来，但没有 UI）。
+（会话级选模型与推理强度在 §8.10 落地。）
 
 ### 8.7 模型面板：导入之后还能换（2026-10）
 
@@ -328,7 +331,7 @@ UI 用例抓到的真问题：第一版把单条工具调用当成普通消息�
 |---|---|
 | 清单 | `HostEngine.models()`：`providers[]` 只报 `{id,name,type,enabled,hasKey,models}` —— **不回传密钥**（界面不需要知道它是什么） |
 | 当前值 | 回包的 `current` 是**引擎真会拿去发请求**的那一对（`resolve_provider` 的结果），不是设置里 `defaultSelectModel` 的原值：选中的 Provider 被停用时两者不同，界面标错就会让人以为自己在用另一个模型 |
-| 切换 | `HostEngine.use_model(providerId, modelId)`：写 `app_settings.defaultSelectModel` → `reload_state`；有会话在跑时拒绝 |
+| 切换 | `HostEngine.use_model(providerId, modelId)`：写 `app_settings.defaultSelectModel` → `reload_state`；有会话在跑时拒绝。**只影响新会话**（会话级切换见 §8.10） |
 | 校验 | Provider 必须存在且启用、模型名非空（拼错的名字会在下一次请求时变成一条服务端 400，界面上看不出原因） |
 | UI | 顶栏「模型」→ 面板覆盖消息区（没有弹出层控件，就在同一屏内切）：按家分组、模型横排换行、当前那个用主按钮高亮、停用 / 没密钥的那家逐个标警告 |
 
@@ -338,16 +341,17 @@ UI 用例抓到的真问题：第一版把单条工具调用当成普通消息�
 
 - 选中的 Provider 仍启用 → 模型名**原样**用它（桌面端就是这么下发的，允许跨供应商的模型名）；
 - 选中的 Provider 不存在 / 被停用 → 退到第一家启用的，模型名取**那一家**的第一个；
-- `run_turn` 每轮按当前解析结果覆盖会话的 `provider_config_id` / `model_id`：本机这一端没有会话级选模型，
-  所以换模型对旧会话同样生效（否则「换了模型继续用旧会话」还是老模型，界面上看不出原因）。
+- `run_turn` 每轮重新解析连接，但**会话自己记的那一对优先**（§8.10）：回写到会话只是「对不上时的对齐」，
+  不再是无条件覆盖 —— 否则换一次端级默认就把所有旧会话悄悄换了模型。
 
 验证：`cargo test --lib` 14 条（新增 `catalog_hides_keys_and_reports_the_effective_current` /
 `validate_choice_rejects_unknown_provider_and_empty_model`）；`nsh test` 162 条，含 `state/host.test.ts`
 4 条（清单 / 切换 / 切换失败 / 导入 2 条）与 `dev/host-models-harness.test.tsx`（面板画得出来、停用的那家
 标明、点一下标题行与提示条都换）。
 
-**仍未做**：会话级选模型（本机还没有「一个会话一个模型」的入口）· 二次导入 · Provider 级 `reasoningEffort`。
-（「改 key / 加 Provider」已在 §8.9 落地。）
+**仍未做**：二次导入 · Provider 级 `reasoningEffort` 的编辑入口（导入的会生效）·
+模型顺序拖拽。
+（「改 key / 加 Provider」在 §8.9；会话级选模型 + 推理强度在 §8.10。）
 
 ### 8.8 桌面骨架：与 Tauri 客户端同形（2026-10）
 
@@ -469,4 +473,43 @@ delete  → providers:[]、demo:true
 （真窗口从 `nsh.json` 来，最小 1000×600）。
 
 **仍未做**：跨供应商模型表的「一键选模型」（现在要自己填或点「获取模型列表」）· 模型顺序拖拽 /
-推理强度档位编辑 · 会话级选模型 · 图片 / 搜索源 / 记忆等其余设置项（那些搬进来了但没有 UI）。
+推理强度档位编辑（会话级选强度已做，见 §8.10）· 图片 / 搜索源 / 记忆等其余设置项（那些搬进来了但没有 UI）。
+
+### 8.10 会话级选模型 + 推理强度（2026-10）
+
+§8.7 / §8.9 做的都是**端级**：换一次默认，所有会话都跟着换 —— 而桌面端的模型与强度都是**会话级**的
+（`session.providerConfigId/modelId` + `session.params.reasoningEffort`），端级默认只决定新会话。
+这一步把口径对齐，顺带修掉「换一次默认就悄悄改写了全部旧会话」这个行为。
+
+| 项 | 做法（与桌面端的对应关系） |
+|---|---|
+| 连接解析 | `resolve_for_session(settings, providerId, modelId)`：会话记的那对只要那家仍启用且存在就用它；对不上才回退端级默认**并回写会话**（`run_turn`）。桌面端：`session.providerConfigId` 为权威 |
+| 切换 | `HostEngine.set_session_model(sessionId, providerId, modelId)` / `set_session_effort(sessionId, effort)`：校验后写**会话那一行**，不影响端级默认与别的会话；该会话在跑时拒绝 |
+| 强度候选集 | `effort_options`：设置页勾的 `reasoningEffortList` 为准；没勾过时只有 openai 兼容 / responses 用目录的 `defaultReasoningEffortList` 兜底，其余协议（anthropic 一类）**不显示这个控件** —— 与 `reasoning-effort-slider.tsx` 同一句 |
+| 顺序 | 按目录 `reasoningEffortUnion` 排序（顺序即语义：展示与拖动都要单调），不是按勾选顺序 |
+| 下发值 | `effective_effort`：会话级 > Provider 默认（`ProviderConfig.reasoningEffort`）；空 = 不传，交给服务端默认 |
+| 换家时 | 旧强度不在新家候选集里 → **清掉会话级值**（否则下一次请求带着一个服务端不认识的档位 = 400，界面上看不出原因） |
+| UI | 模型面板新增一段「推理强度」：第 0 档「默认」，其余是候选档；「默认」下面把**实际会下发的值**写出来（否则用户以为没生效）。模型按钮的字改成**当前会话**的模型；没会话时面板提示「选中的模型会成为新会话的默认」 |
+
+**一处有意与桌面端不同**：桌面端的滑块把「不在候选集里的历史值」显示成「默认」，但 `resolveReasoningEffort`
+仍会把那个原值下发（显示与实际不一致）。本端多一道过滤：会话级值不在候选集里就按「未设置」处理，
+回退到 Provider 默认再下发 —— 带一个服务端不认识的档位只能换来 400。
+
+验证：
+
+```
+cargo test --lib（nsh/ext/virlen-nsh-native）  23 passed（+3：resolve_for_session / effort_options / effective_effort）
+nsh test                            183 tests: 183 passed（原 176，+7）
+nsh check / nsh build / isolation   全绿（260.5 KB js / 673.9 KB bytecode）
+```
+
+新增 TS 用例：`state/host.test.ts` 3 条（会话级换模型与强度不改端级默认 / 无会话时退化成换默认 /
+被拒时报错且不动当前值）与 `dev/host-models-harness.test.tsx` 新增一条（有会话时换模型与强度只改这个会话，
+侧栏底部那行端级模型不动）。
+
+真库探针（一次性，跑完即删）：建会话 → 存两家 Provider → `setSessionModel(p2, x1)` → `setSessionEffort(high)`
+→ **重开同一会话**仍是 `Local2 · x1 · high`，而 `models().current` 还是第一家的 `m1`；`setSessionEffort("xhigh")`
+被拒并列出可选档位 `low / medium / high`。
+
+**仍未做**：强度档位在设置页里勾选（现在只能用 Provider 配置里已有的集合）· 模型顺序拖拽 ·
+「新会话默认强度」的单独入口（目前新会话的强度就是 Provider 默认）。

@@ -1,5 +1,7 @@
-// 模型面板（本机模式的第二屏）：按家分组的模型清单，点一下即切换默认模型。
+// 模型面板（本机模式的第二屏）：按家分组的模型清单 + 这家能选的推理强度。
 //
+// 口径与桌面端一致：模型与强度都是**会话级**的 —— 换完只影响当前会话；没有会话（欢迎态）
+// 时选中的是**新会话的默认**（`setSessionModel` 在没有会话时就退化成 `useModel`）。
 // 清单来自引擎（`models()`），**不含密钥**（只报有没有）。当前值取引擎解析出来的实效值，
 // 不是设置里的 `defaultSelectModel`：选中的 Provider 被停用时两者会不同。
 //
@@ -19,10 +21,25 @@ export interface HostModelPanelProps {
 
 export function HostModelPanel(props: HostModelPanelProps) {
   const store = props.store
+  // 有会话时按会话自己那一对高亮（端级 `selected` 是「新会话的默认」，两者会不同）
   const isCurrent = (providerId: string, modelId: string): boolean => {
-    const current = store.selected()
-    return current !== null && current.providerId === providerId && current.modelId === modelId
+    const session = store.current()
+    if (session?.providerId) {
+      return session.providerId === providerId && session.model === modelId
+    }
+    const selected = store.selected()
+    return selected !== null && selected.providerId === providerId && selected.modelId === modelId
   }
+  // 组件体只跑一次 → 画面上的这些都写成函数，让绑定重算时现读 signal
+  const scope = (): string => {
+    const session = store.current()
+    if (!session?.model) return ''
+    return session.providerName ? `${session.providerName} · ${session.model}` : session.model
+  }
+  const effortOptions = (): string[] => store.current()?.effortOptions ?? []
+  const effort = (): string => store.current()?.effort ?? ''
+  const effortEffective = (): string => store.current()?.effortEffective ?? ''
+  const hasSession = (): boolean => store.current() !== null
 
   return (
     <Scroll class="flex-1" testID="host-model-panel">
@@ -39,6 +56,13 @@ export function HostModelPanel(props: HostModelPanelProps) {
             onPress={props.onOpenProviders}
           />
         </View>
+        <Text
+          testID="host-model-scope"
+          class="text-muted-foreground"
+          style={{ fontSize: 12 }}
+        >
+          {copy.hostModelScope(scope())}
+        </Text>
         {store.catalog().length === 0 ? (
           <EmptyState title={copy.hostModelsEmpty} hint={copy.hostModelsEmptyHint} />
         ) : null}
@@ -69,13 +93,50 @@ export function HostModelPanel(props: HostModelPanelProps) {
                     testID={`host-model-${provider.id}-${model}`}
                     variant={isCurrent(provider.id, model) ? 'primary' : 'secondary'}
                     disabled={!provider.enabled || !provider.hasKey}
-                    onPress={() => void store.useModel(provider.id, model)}
+                    onPress={() => void store.setSessionModel(provider.id, model)}
                   />
                 ))}
               </View>
             </View>
           </Card>
         ))}
+
+        {/* 推理强度与模型同一屏：换完模型紧接着就是「要多想」；没有这个控件的协议不画 */}
+        {effortOptions().length > 0 ? (
+          <Card variant="flat" padding="sm">
+            <View style={{ gap: 6 }}>
+              <Text class="text-foreground" style={{ fontSize: 14, fontWeight: 600 }}>
+                {copy.hostEffort}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Button
+                  label={copy.hostEffortDefault}
+                  size="sm"
+                  testID="host-effort-default"
+                  variant={effort() ? 'secondary' : 'primary'}
+                  disabled={!hasSession()}
+                  onPress={() => void store.setSessionEffort('')}
+                />
+                {effortOptions().map((level) => (
+                  <Button
+                    label={level}
+                    size="sm"
+                    testID={`host-effort-${level}`}
+                    variant={effort() === level ? 'primary' : 'secondary'}
+                    disabled={!hasSession()}
+                    onPress={() => void store.setSessionEffort(level)}
+                  />
+                ))}
+              </View>
+              {/* 「默认」不是一个具体档位：把实际会下发的那个值说出来，否则用户以为没生效 */}
+              {!effort() && effortEffective() ? (
+                <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                  {copy.hostEffortEffective(effortEffective())}
+                </Text>
+              ) : null}
+            </View>
+          </Card>
+        ) : null}
       </View>
     </Scroll>
   )

@@ -11,7 +11,35 @@ import { HostStore } from '../state/host'
 import type { HostEngine } from 'virlen-nsh-native'
 
 // 替身是**有状态的**：`useModel` 之后 `models()` 的 `current` 跟着变（否则切完重新拉清单会把高亮退回去）。
+// 会话也是：`setSessionModel` / `setSessionEffort` 写的是**会话自己**那一行，端级默认不动。
 let currentModel = 'm1'
+let sessionModel = 'm1'
+let sessionEffort = ''
+
+const summary = (): Record<string, unknown> => ({
+  ok: true,
+  dbPath: 'x.db',
+  demo: false,
+  workspace: '/w',
+  providerName: 'DeepSeek',
+  model: currentModel,
+})
+
+/** 与 Rust 侧 `session_view` 同形：`effort` 是会话级原值，`effortEffective` 才是实际下发的。 */
+const sessionView = (): Record<string, unknown> => ({
+  id: 's1',
+  title: '会话一',
+  createdAt: 1,
+  updatedAt: 2,
+  workspace: '/w',
+  model: sessionModel,
+  providerId: 'p1',
+  providerName: 'DeepSeek',
+  effort: sessionEffort,
+  effortEffective: sessionEffort || 'low',
+  effortOptions: ['low', 'high'],
+  working: false,
+})
 
 const engine = {
   ready: true,
@@ -26,8 +54,14 @@ const engine = {
       providerName: 'DeepSeek',
       model: 'm1',
     }),
-  sessions: async () => JSON.stringify({ ok: true, sessions: [] }),
-  openSession: async () => JSON.stringify({ ok: true, session: { id: 's1' }, messages: [] }),
+  sessions: async () =>
+    JSON.stringify({
+      ok: true,
+      sessions: [
+        { id: 's1', title: '会话一', createdAt: 1, updatedAt: 2, workspace: '/w', model: sessionModel },
+      ],
+    }),
+  openSession: async () => JSON.stringify({ ok: true, session: sessionView(), messages: [] }),
   send: async () => JSON.stringify({ ok: true }),
   cancel: () => JSON.stringify({ ok: true }),
   answer: async () => JSON.stringify({ ok: true }),
@@ -44,15 +78,19 @@ const engine = {
     }),
   useModel: async (_providerId: string, modelId: string) => {
     currentModel = modelId
-    return JSON.stringify({
-      ok: true,
-      dbPath: 'x.db',
-      demo: false,
-      workspace: '/w',
-      providerName: 'DeepSeek',
-      model: modelId,
-    })
+    return JSON.stringify(summary())
   },
+  setSessionModel: async (_sessionId: string, _providerId: string, modelId: string) => {
+    sessionModel = modelId
+    return JSON.stringify({ ...summary(), session: sessionView() })
+  },
+  setSessionEffort: async (_sessionId: string, effort: string) => {
+    sessionEffort = effort
+    return JSON.stringify({ ...summary(), session: sessionView() })
+  },
+  providers: async () => JSON.stringify({ ok: true, providers: [] }),
+  providerCatalog: () =>
+    JSON.stringify({ ok: true, types: [], templates: [] }),
 } as unknown as HostEngine
 
 const store = new HostStore({ engine })
