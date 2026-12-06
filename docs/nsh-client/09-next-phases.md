@@ -1,0 +1,335 @@
+# S1 — 后续实现计划（本机模式）
+
+> 对象：`nsh` 的**本机模式**（引擎在进程内，`docs/nsh-client/08-host-spike.md` §8 系列）。
+> 现状基线：2026-10，`nsh test` **205** 例、`cargo test --lib` **24** 例、`assert-isolation` 通过，
+> 分支 `dev-nsh`（`c9c9c08` 之后）。
+>
+> 这份文档回答三件事：**还差什么**、**每件怎么落地（落点与 API 事实）**、**什么算做完**。
+> 排序依据是「单位成本换来的手感」而不是「桌面端有什么」—— 桌面端的某些面板在本端没有对应后端，
+> 抄一个点不动的按钮比不做更糟。
+>
+> **本文引用的 nsh API 都在 2026-10 的 `.nsh/types` 里逐条核对过**（nsh 0.8.1）。
+> 实施时仍要以 `.nsh/types` 为准：那里没有的属性就是不存在，不要照抄本文的名字硬写。
+
+## 1. 不变的四条红线
+
+1. **引擎语义只在 Rust**（主仓库铁律 1）：本端不实现轮次、工具、压缩、检索的任何判据，
+   一律调用 `virlen-core`。本文里凡是「调 core 的 X」，都不许在 `nsh/` 里另写一份。
+2. **`nsh/` 与 `src/`、`src-tauri/` 零引用**（铁律③的隔离要求，`nsh/scripts/assert-isolation.mjs` 会拦）。
+   相同逻辑拷进 `nsh/src/copied/` 并标来源。
+3. **外观只在 `src/ui/` 定义**（`nsh/DESIGN.md`）：页面不拼颜色 / 圆角 / 字号，颜色只写 token 类。
+4. **一次只做一件事**：一个提交一件事；文档与代码同一次提交更新。
+
+## 2. 已经具备的（不要重做）
+
+| 能力 | 落点 | 状态 |
+|---|---|---|
+| 引擎常驻 + 会话库 + 事件回投 | `ext/virlen-nsh-native/src/host.rs` | ✅ |
+| 会话增删改 / 置顶 / 归档 / 改名 | 同上 `sessions` / `open_session` / `rename_session` / `delete_session` / `update_session_flags` | ✅ |
+| Provider 增删改 / 拉模型 / 验证 / 导入桌面端配置 | 同上 `provider*` / `save_provider` / `fetch_models` / `verify_provider` / `import_settings` | ✅ |
+| 会话级模型 + 推理强度 | 同上 `set_session_model` / `set_session_effort` / `effort_options` | ✅ |
+| 消息检索（跨会话 / 会话内） | 同上 `search_messages` → core `SessionRepo::search_messages` | ✅ |
+| 消息流 / 工具卡 / 审批卡 / 运行态 | `src/screens/host/messages.tsx`、`src/domain/host-messages.ts` | ✅ |
+| 草稿按会话隔离 | `HostStore.drafts`（`src/state/host.ts`） | ✅ |
+| 侧栏拖宽 / 收起 / 搜索 / 分组 | `src/screens/host/sidebar.tsx` + `state/ui-prefs.ts` | ✅ |
+
+## 3. 待做总表
+
+| # | 项 | 层 | 成本 | 依赖 | 前置 |
+|---|---|---|---|---|---|
+| P0-1 | 快捷键层 | 手感 | 1–2 天 | — | 无 |
+| P0-2 | 侧栏手柄可见性 | 手感 | 0.5 天 | — | 无 |
+| P0-3 | 草稿光标位置 | 手感 | 1–1.5 天 | — | 无 |
+| P1-4 | 检索三项补齐（翻页 / 角色过滤 / 片段高亮） | 能力 | 2–3 天 | Rust + TS | 无 |
+| P1-5 | 工具卡 diff 视图 | 能力 | 2–3 天 | 纯前端 | 无 |
+| P1-6 | 图片 / 附件发送 | 能力 | 5–8 天 | Rust + 消息结构 | **侦察先行** |
+| P1-7 | 手动压缩 | 能力 | 2–3 天 | Rust | **侦察先行** |
+| P1-8 | 会话工作目录选择 | 能力 | 1–2 天 | — | 已核实：无目录选择 API（走手填方案） |
+| P2-9 | 系统通知（跑完 / 待审批） | 平台 | 1–2 天 | capabilities | 无 |
+| P2-10 | 托盘（单实例已有） | 平台 | 2–4 天 | `nsh/desktop` | **侦察先行** |
+| P2-11 | 安装包（Inno Setup） | 交付 | 0.5–1 天 | — | 装工具 |
+| P2-12 | 二期 i18n（`nsh/i18n`） | 交付 | 2–3 天 | — | 无 |
+| — | Agent 选择 | — | ? | ? | **未核实，不排期**（见 §9） |
+
+## 4. P0 — 手感层
+
+### P0-1 快捷键层
+
+**为什么先做**：本轮把面板从 1 个做到 4 个（模型 / Provider / 检索 / 对话），但进面板全靠点工具栏。
+桌面端是 Ctrl+P / Ctrl+N（**口径以桌面端为准，实施时 grep `src/ui` 的 keydown 分支确认**），
+本端点了才到 —— 这不只是效率问题：工具栏在窄窗口会挤掉按钮（§8.15 踩过），快捷键是唯一的兜底入口。
+
+**API 事实（已核实，`nsh/types` `Keymap`）**
+
+- `keymap.bind(keystroke, handler, options?)` 返回解绑函数；**在组件体内绑，随组件卸载自动移除**。
+- 键名：`"mod+k"`（`mod` = Apple 上的 Command，其余平台 Control）、`"ctrl+shift+p"`、`"escape"`、`"f5"`、`"mod+plus"`。
+  大写字母等于同一个键（不是 Shift），`"shift+/"` 才是 `?`。
+- `options`：`when`（`"editing"` / `"notEditing"` / 未给 = 都生效）、`overFocused`（`true` | `"pointer"`，用于抢被聚焦控件自己绑的键）、
+  `scope`（`"app"` | `"window"`）、`passThrough`。
+- `keymap.label(keystroke)` 给提示文案（Apple 上出 `⇧⌘L`，其余 `Ctrl+Shift+L`）—— 提示里**不要手写键名**。
+- 平台保留键（Ctrl+Q / Alt+F4 / F11 等）`bind` 会**抛错**，不要绑。
+
+**落点**
+
+- `src/screens/host/index.tsx`：在 `HostScreen` 组件体里一次绑完（它比 `HostSidebar` / 各面板活得久，
+  不会因为面板切换而反复解绑重绑）。
+- `src/domain/copy.ts`：提示文案（`hostShortcutNewSession` 等），用 `keymap.label()` 拼。
+- `nsh/DESIGN.md` §7：加一张**键位表**（唯一源，其他地方只引用不复制）。
+
+**建议键位（以「不与输入框抢键」为第一约束）**
+
+| 键 | 动作 | `when` |
+|---|---|---|
+| `mod+n` | 新建会话 | 无 |
+| `mod+p` | 打开 / 关闭检索面板 | `notEditing` |
+| `mod+b` | 收起 / 展开侧栏 | `notEditing` |
+| `mod+k` | 聚焦侧栏搜索框 | `notEditing` |
+| `escape` | 关面板 → 清搜索词 → 回对话（逐级退） | 无（面板内自己判） |
+
+**两个必须写进代码注释的坑**
+
+- `mod+b` 若不给 `when: "notEditing"`，在输入框里按它会被绑定吃掉（用户以为打不出字）。
+- `escape` 在检索面板里**先清关键词、再关面板**：一次按下就退出面板会让「清空重搜」变成「关掉重开」。
+
+**验收**
+
+- 用例（`dev/host-shell-harness.test.tsx`）：`app.press("mod+p")` 开面板、再按一次关；
+  在输入框里输入文字后 `app.press("mod+b")` **不**收起侧栏（`when` 生效）。（`nsh test` 的 `press`
+  按 `nsh/keymap` 的键名走，会把 keystroke 交给绑定 —— 已核实 `test.d.ts`。）
+- 真窗口：`--target windows` 跑一次，手按 5 个键确认不与输入法冲突。
+- 文档：`nsh/DESIGN.md` 键位表 + `08` 新 § + 索引用例数。
+
+**风险**：`escape` 与输入法的组合期可能互相干扰；组合中（`onCompositionChange({composing:true})`）不响应 `escape`。
+
+### P0-2 侧栏手柄可见性
+
+**为什么**：§8.13 落地时只画了 1pt 的 `bg-border` 细线，用户没有理由知道那里能拖。
+这是一行配置的事，但它决定「拖宽」这个功能是否被发现。
+
+**API 事实（已核实，`ResizablePanelGroupProps`）**
+
+- `handleClass` / `handleStyle`：手柄**指示线**的类与样式（1pt 细线区）。
+- `handleThumbClass` / `handleThumbStyle`：手柄**拇指**（居中的抓握条）；不给就没有。
+  类型文档明说它「在状态变化时是同一个视图」，所以 `group-hover:` / `group-active:` 的过渡会生效。
+- `handleAccessibilityLabel`：给屏幕阅读器的说明（`copy.hostSidebarResize` 已存在，§8.13 加的）。
+
+**做法**：给 `handleThumbClass` 一套 token 类（`opacity-0` → `group-hover:opacity-40`，`transition`），
+指示线保持 1pt。**颜色一律 token 类**（`bg-border` / `bg-muted-foreground`），不写 `var(--x)`（DESIGN §1）。
+
+**验收**：真窗口截图两张（hover 前 / hover 后）。**诚实标注**：无头用例测不了这一项 ——
+`app.hover(selector)` 是有的，但手柄是 `ResizablePanelGroup` 的**内部视图**，没有 testID 也挂不上，
+选不中它就 hover 不到。所以这一项写「仅手验」，不要写「已验证」。
+
+### P0-3 草稿光标位置
+
+**为什么**：§8.14 让草稿按会话存了，但只存文字。用户在会话 A 的正文中间改了一半，切去 B 再回来，
+光标落在末尾 —— 接着打字就打到错的地方。
+
+**API 事实（已核实，`InputHostProps`）**
+
+- 受控选区：`selectedRange?: { start: number; end?: number }`（UTF-16 单位，`end` 省略 = 光标）。
+- 上报选区：`onSelectionChange?: (e: { start: number; end: number }) => void`。
+- 命令式兜底：`InputRef.setSelection(start, end?)`。
+- 组合期：`onCompositionChange`（组合中不覆盖选区，否则中文输入会被打断）。
+
+**做法**
+
+- `HostStore.drafts` 的值从 `string` 扩成 `{ text: string; cursor: number }`（或并列一个 `cursors` 映射；
+  前者更不容易漏改 —— **两个字段必须一起写，否则切会话时文字与光标会来自不同会话**）。
+- `src/ui/text-field.tsx` 透出 `selectedRange` 与 `onSelectionChange`（它现在只管外观，加这两个是纯透传）。
+- 恢复时 `cursor` 夹到 `[0, text.length]`（历史脏数据 / 外部改了文本）。
+
+**验收**：`state/host.test.ts` 1 条（切回恢复光标、越界夹取）+ UI 1 条（在 A 的第 3 个字处切走，
+切回后 `app.press` 再输入，字落在第 3 个字后）。**这条 UI 用例同时钉住「`Input` 认受控选区」这个前提**。
+
+## 5. P1 — 能力层
+
+### P1-4 检索三项补齐
+
+**现状**：`search_messages` 固定 `SEARCH_LIMIT = 40`、`cursor: None`、`role: None`，`hasMore` 只在界面上说一句。
+
+1. **翻页**：core 已有游标 —— `SearchCursor { timestamp, rowid }` 与 `MessageSearchPage.next_cursor`。
+   Rust 侧给 `search_messages` 加 `cursor: Option<{ timestamp, rowid }>` 入参与 `nextCursor` 回包；
+   TS 侧 `loadMoreSearch()` 追加而非替换（`searching` 复用）。UI：列表底部一行「加载更多（还有 N 条以上）」。
+   **注意**：翻页要沿用同一个关键词与范围 —— 换词必须重置游标，否则会拿到上一批的续页。
+2. **角色过滤**：core 已支持 `role`（`user` / `assistant` / `tool` / `system`）——
+   本端只是没往界面给。面板加分段（全部 / 我 / AI / 工具），换分段即重查。
+3. **片段高亮**：纯前端，在引擎给的 `text` 片段里定位关键词（大小写不敏感）。
+   **不要在 nsh 里重截片段**（截法一差，用户看到的上下文就跟库里对不上）。
+
+**验收**：`state/host.test.ts` 2 条（游标续页不重复、`role` 生效）+ UI 1 条（分段切换后结果变化）。
+
+### P1-5 工具卡 diff 视图
+
+**为什么能做**：数据**不缺**。`src/domain/host-messages.ts` 已经把 `toolArgs`（摘要）与 `toolArgsFull`（全文）
+从工具调用输入里投影出来；`edit_file` / `write_file` 的 `old_string` / `new_string` 就在输入里。
+桌面端 `EditFileMessage.tsx` 也是从同一处取（`props.useContent?.input`），可作为**口径参照**（不 import）。
+
+**做法**
+
+- 新增 `src/domain/tool-diff.ts`：纯函数。**只做「公共前后缀折叠 + 中间逐行标记」**，不做完整 LCS
+  （成本不值，且结果差异很难向用户解释）。输出 `{ kind: 'keep'|'add'|'del', text, oldLine?, newLine? }[]`。
+- `messages.tsx`：工具卡**展开时**，若工具名 ∈ {`edit_file`, `write_file`} 且有 old/new → 画单栏 unified 块
+  （等宽字体，字体族取 DESIGN 的 token，不写裸字体名；加/删两档底色 token）。收起态不变（保持摘要，与 §8.8 一致）。
+- **口径要写进文档**：中间段落里未变的行也标 `keep` 但**不折叠**（只折叠首尾公共部分），
+  否则「改了 3 处」看起来像「改了 30 行」。
+
+**验收**：`domain/tool-diff.test.ts` 4–5 条（纯新增 / 纯删除 / 中间改 / 无公共前后缀 / 空 old（新建文件））
++ UI 1 条（展开后出现加删两类行，收起后不出现）。
+
+### P1-6 图片 / 附件发送（唯一要动消息结构的一项）
+
+**API 事实**
+
+- 选图：`Picker.pickImages({ format?, maxDimension? })` → `PickedImage[]`（name / type / size / bytes）。
+- 选文件：`Picker.pickFiles({ filters?, maxSize? })` → `PickedFile[]`；超过 `maxSize`（默认 512MiB）只给名字与大小。
+- 粘贴：`Input` 的 `onPaste` 会把粘贴的图片给成 `File`（`pasteBehavior` 只管文本）。
+- core 侧**已有附件存储**：`virlen-core::attachment::AttachmentStore`（字节落 `<库目录>/attachments/`，
+  与 `virlen.db` 一起搬迁；`session_db` 有对应测试与 GC）。
+
+**缺口**：`HostEngine.send(session_id, text)` 只收 `text: String`；`run_turn` 组装的 `Message` 也没有图片。
+
+**实施顺序（必须分两个提交）**
+
+1. **Rust**：`attach_image(sessionId, name, mime, bytesB64)` → 走 `AttachmentStore` 落盘并回引用；
+   `send` 增加 `attachments` 入参；`run_turn` 把附件拼进用户消息的 content。
+   ⚠️ **这一步的前置是读代码，不是读本文**：`virlen-core` 的用户消息 content 结构（桌面端
+   `buildUserContent` 组装的那份）必须逐项对齐，否则落库的消息桌面端读不出来。
+2. **UI**：输入区下方一排缩略图（`URL.createObjectURL` 或 base64 预览）+ 单张删除；发送成功后清空；
+   失败保留（与草稿同一约定）。
+
+**明确不做**：目录上传、大图（上限自定，建议 8MB，超过就提示而不是静默拒），
+以及远端文件浏览（那是「工作目录文件域」，S0 一期已列不做）。
+
+**验收**：Rust 单测（落盘路径 + 引用可读回 + 超限拒绝）+ `state/host.test.ts` 1 条 +
+UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口必须验一次真图**（缩略图渲染是最容易只写不测的地方）。
+
+### P1-7 手动压缩
+
+**事实**：core `agent::compress::compress(...)`（另有纯函数 `compress_slice`）与 `COMPRESS_MIN_RATIO` 判据；
+桌面端与 CLI 都有入口。
+
+**做法**：`HostEngine.compress(sessionId)` → 二次确认（**不可逆**）→ 结果提示（压掉几条 / 省多少 tokens）。
+该会话正在回复时**拒绝**（与 `rename_session` / `delete_session` 同一套闸）。
+
+**前置侦察（写进实施第一步）**：`compress` 的签名需要哪些入参（是否要 provider/model、是否有进度回调）、
+`run_turn` 里是怎么调它的。**在读到它的签名之前不要写界面**——这一步的界面形状由签名决定。
+
+### P1-8 会话工作目录选择
+
+**现状**：`sessions.workspace` 列已存在，侧栏行已在显示，`run_turn` 用它做沙盒根；缺的是「选一个目录」。
+
+**已核实**：`PickFilesOptions` 只有 `multiple` / `limit` / `filters` / `maxSize` —— **没有目录选项**；
+`nsh/desktop` 也没有目录对话框（grep `directory|folder` 只命中 `startup directory` 一类）。
+所以**手填方案就是主方案**（不是退化方案）：输入框 + 「最近用过的目录」下拉（数据来自 `sessions()`
+的 distinct workspace）。路径校验仍在 Rust（`host.rs` 的 `expand_user_path` / 沙盒根判据），界面只负责填。
+
+备选（另议，不要顺手做）：在 nshm 里引一个原生目录对话框 crate。它会增加一个新依赖，
+而本项的全部收益只是「少敲一段路径」。
+
+## 6. P2 — 平台与交付
+
+- **P2-9 系统通知**：`Notifications` 模块（`permission()` / `requestPermission()` / `show()` / `on("press")`）
+  + `nsh.json` 的 capabilities 里对应项（**字段名待核实**，见 §9）。场景只有一个：**窗口不在前台时**
+  一轮跑完 / 需要审批。每轮都弹就是噪音 —— 判据是「窗口失焦」，不是「每轮结束」。
+- **P2-10 托盘与「再次启动」**：**单实例已经有了**（`nsh.json` 的 `singleInstance: true`），
+  `nsh/desktop` 还有 `secondInstance` 事件 —— 那是「用户又双击了一次图标」时把已有窗口提到前台的钩子
+  （与桌面端口径要对齐：桌面端是聚焦窗口）。托盘未核实是否提供，先侦察再定；托盘本身不是刚需
+  （本端是桌面应用，不是常驻服务）。
+- **P2-11 安装包**：`nsh package --target windows` 出 `.zip` 与目录，安装包需 Inno Setup 6（本机没有，见 `07` §11.4）。
+- **P2-12 i18n**：`nsh/i18n` + 把 `copy.ts` 换成数据源。**调用点不动**（这是 §8 系列一直守的约定：
+  文案集中在一个文件，二期只换数据源）。
+
+## 7. 明确不做（S1 全期）
+
+| 域 | 理由 |
+|---|---|
+| 远端工作目录文件（浏览 / 下载 / 上传 / 编辑） | 那是**客端**的能力；本机模式的对话对象是本机引擎，不是远端的 `host.file.*` |
+| 终端镜像 / 用户终端 | 无终端控件，自研 VT 渲染是另一个子系统 |
+| 3D 模型查看器 | 无 WebGL 替代 |
+| 图形化 Git / 变更列表 | 桌面端是独立子系统（`docs/agents/14`），本端抄不出价值 |
+| MCP / hooks 管理面板 | 配置层面可以做，但「本机模式要先能自己跑起来」优先级更高；且两者都需要各自的编辑界面 |
+| 埋点面板 | 协议与本机都没有下行 |
+| Agent 选择 | 见下节（未核实） |
+
+## 8. 每项的完成定义（DoD）
+
+一项算完成，必须同时满足：
+
+1. `nsh check` 退出 0；`nsh test` 全绿且**条数只增**（提交信息里写清新增了哪几条、加在哪一层）；
+2. `nsh build` 无新警告（`nsh check` 看不到 `View` 里的文本错误，两个都要跑）；
+3. `cargo test --lib` 通过（动了 `host.rs` 时）；`node nsh/scripts/assert-isolation.mjs` 通过；
+4. **真窗口**至少一张截图（`nsh test <file> --target windows` + `app.screenshot()`），
+   或者文档里明确写「本项无可见面 / 无头测不了，未覆盖」——**不许含糊成"已验证"**；
+5. 文档同提交：`08-host-spike.md` 新 §、索引 `README.md` 状态行与用例数、必要时 `nsh/README.md` / `nsh/DESIGN.md`；
+6. 临时探针、截图、日志全部删除（`git status` 干净）。
+
+## 9. 待侦察（未核实，不要当计划写）
+
+| 项 | 未知 | 怎么核实 |
+|---|---|---|
+| Agent 选择 | core 里**没有** `agents` 表（本轮 grep `CREATE TABLE ... agents` / `FROM agents` 均无命中）；桌面端的 Agent 定义来源未查 | grep 桌面端 agent 的读写路径 → 若在 settings 的 JSON 里，本端要新增一份读写；若是文件（`.virlen/agents/*.md`），另有口径 |
+| 托盘 / 单实例 | 托盘在 `nsh/desktop` 里是否提供（**单实例已有**：`nsh.json` `singleInstance: true`） | 读 `.nsh/types/nsh/desktop.d.ts`；没有就退回「窗口关闭即退出」 |
+| `compress` 签名 | 入参 / 回调 / 与轮次的关系 | 读 `virlen-core/src/agent/compress/mod.rs` 与 `run_turn` 的调用点 |
+| 桌面端快捷键口径 | Ctrl+P / Ctrl+N 是否就是这两个 | grep `src/ui` 的 keydown 分支 |
+| notifications 的 capability 名 | `nsh.json` 里的确切字段名 | 读 `nsh/desktop` 文档或 `nsh check` 的报错；现在 `nsh.json` 没有 `capabilities` 段 |
+
+## 10. 横切纪律（都来自这几轮真踩到的坑）
+
+1. **主机屏用例必须自己声明桌面视口**：无头默认 390×844，侧栏 260 一占，工具栏标题被挤成 0 宽直接消失在树里
+   （§8.13 / §8.15 各踩一次）。在 `open()` 时给 `{ width: 1200, height: 800 }`。
+2. **含输入的面板要独立绑定 + 真组件**：`{cond() ? <子树/> : null}` 重算是**整块重插**，原生 `Input` 会被换掉
+   （表现：只有第一个字符落上）。父组件的绑定也不能依赖输入自身的 signal。
+3. **判「面板可见」用 `app.layout(id) !== null`**：`visible={false}` 时子视图仍在树上（`shows` 恒真），
+   `texts()` 还会滞后一帧 —— 用它们会得到随机假阳。
+4. **`List` 单元格不放状态**：展开态按行 key 存在外面。
+5. **文案键名先 grep 再加**：`copy.ts` 重复键由 TS 挡住（§8.15 撞过一次），但同一个中文被两个用途复用不会报错。
+6. **护栏是硬的**：`localStorage` 与 `import '../../src'` 一律被 `assert-isolation.mjs` 拦（§8.13 撞过一次）。
+7. **`--filter` 不能当"全量绿"用**：它可能根本没选中新用例（§8.14 踩过）。收尾一律全量跑一次。
+8. **别把两件事塞进一个提交**：Rust 改动 + 界面改动尤其如此 —— 出问题时无法二分。
+
+## 11. 建议顺序
+
+```
+P0-1 快捷键 ──┐
+P0-2 手柄     ├─ 一起做也可，但分三个提交
+P0-3 光标     ┘
+      │
+      ├→ P1-4 检索补齐（只动检索面板 + Rust 一个入参）
+      ├→ P1-5 工具卡 diff（纯前端，风险最低、可见收益最高）
+      │
+      └→ 侦察 → P1-6 附件 / P1-7 压缩（各自独立排期，不要合并）
+P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
+```
+
+**若只能做一件**：做 P1-5（工具卡 diff）。它是纯前端、无新后端、每天都被看见，
+而且它验证的是「本端能不能自己把引擎的原始数据渲染好」这条主线。
+
+**若目标是「能长期用下去」**：先做 P0-1（快捷键）+ P0-3（光标），这两项决定了「顺手」——功能再多，
+输入体验不好也不会被日常使用。
+
+## 12. 附录 A：改动面索引（排期时看冲突）
+
+| 文件 | 会被哪些项改 |
+|---|---|
+| `nsh/ext/virlen-nsh-native/src/host.rs` | P1-4（游标入参）、P1-6（`attach_image` + `send` 入参）、P1-7（`compress`）、P1-8（workspace 写入） |
+| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（compress）、P1-8（setWorkspace） |
+| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7 / P1-8 的入口、P2-9（失焦判断） |
+| `nsh/src/screens/host/messages.tsx` | P1-5（diff 块）、P1-6（气泡里的图） |
+| `nsh/src/screens/host/search-panel.tsx` | P1-4（翻页 / 分段 / 高亮） |
+| `nsh/src/screens/host/composer.tsx` | P0-3（光标）、P1-6（附件缩略图） |
+| `nsh/src/ui/text-field.tsx` | P0-3（selectedRange 透传） |
+| `nsh/src/domain/tool-diff.ts`（新） | P1-5 |
+| `nsh/src/domain/copy.ts` | 全部新增文案都会落到这里（先 grep 键名） |
+| `nsh/DESIGN.md` | P0-1（键位表）、P0-2（手柄外观） |
+
+**冲突提示**：`host.rs` / `state/host.ts` / `index.tsx` 是三份热点文件。如果两个人并行，
+按「一个文件一个人」切分（例如 A 拿 P0 三项 + P1-5，B 拿 Rust 两项 + P1-4）比按特性切更安全。
+
+## 13. 附录 B：本文没有做的事
+
+这是一份**计划**，不是实现。它没有：
+
+- 新增任何代码（`git status` 应当只有文档）；
+- 修任何现存缺陷（现存偏差都在 `08-host-spike.md` 各自的 § 里，本文只在 §10 引用它们的结论）；
+- 确认 §9 那五项待侦察项（未核实的就是未核实，不要当计划）。
