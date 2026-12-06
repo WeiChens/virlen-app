@@ -128,6 +128,13 @@ export interface HostProviderProbe {
 
 export type HostStatus = 'idle' | 'opening' | 'ready' | 'error'
 
+/**
+ * 欢迎页（还没建会话）那格草稿的键。
+ *
+ * 用空串而不是 `'new'`：会话 id 不会为空串，两者永不撞。
+ */
+export const WELCOME_DRAFT_KEY = ''
+
 export interface HostStoreOptions {
   /** 数据根；不传用 `process.dataDir`（无头用例里是 null → Rust 侧用临时目录） */
   dataDir?: string | null
@@ -169,6 +176,13 @@ export class HostStore {
   readonly providers = signal<HostProviderDetail[]>([])
   /** 供应商目录：协议白名单 + 模板（只拉一次） */
   readonly providerCatalog = signal<HostProviderCatalog | null>(null)
+  /**
+   * 输入草稿：按会话 id 存（`WELCOME_DRAFT_KEY` = 欢迎页那一格）。
+   *
+   * 与桌面端同口径（那边是 `getSessionInput(sessionId)`）：切走再切回来字还在，
+   * 切到别的会话时不该看见上一个会话没发出去的字。不落盘（桌面端也只放内存）。
+   */
+  readonly drafts = signal<Readonly<Record<string, string>>>({})
 
   private readonly engine: HostEngine
   private listener: number
@@ -200,6 +214,25 @@ export class HostStore {
     })
     this.status.set('ready')
     await this.refreshSessions()
+  }
+
+  /** 某个会话的输入草稿（没有就是空串）。 */
+  draftFor(key: string): string {
+    return this.drafts()[key] ?? ''
+  }
+
+  /** 记一格草稿；空串即删掉这一格（不留一堆空键）。 */
+  setDraft(key: string, text: string): void {
+    const current = this.drafts()
+    if (!text) {
+      if (!(key in current)) return
+      const next = { ...current }
+      delete next[key]
+      this.drafts.set(next)
+      return
+    }
+    if (current[key] === text) return
+    this.drafts.set({ ...current, [key]: text })
   }
 
   async refreshSessions(): Promise<void> {
@@ -441,6 +474,8 @@ export class HostStore {
       this.working.set(false)
       this.interactions.set([])
     }
+    // 被删的会话不该在内存里留一份草稿（列表里已经看不到它，再也不会被填回去）
+    this.setDraft(sessionId, '')
     return true
   }
 

@@ -7,7 +7,7 @@
 
 import { expect, test } from 'nsh/test'
 import type { HostEngine } from 'virlen-nsh-native'
-import { HostStore } from './host'
+import { HostStore, WELCOME_DRAFT_KEY } from './host'
 import { textOf } from '../domain/host-messages'
 
 async function waitUntil(check: () => boolean, timeoutMs = 60_000): Promise<void> {
@@ -640,6 +640,33 @@ test('本机模式：改名只换标题（不动 updatedAt，也不换模型）'
   // 重命名不是对话活动：跟着改 updatedAt 会让侧栏跳位、时间分组也跟着错
   expect(store.current()?.updatedAt).toBe(before.updatedAt)
   expect(store.current()?.model).toBe(before.model)
+
+  store.dispose()
+})
+
+test('本机模式：草稿按会话分开（各是各的，删会话时清掉）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+  const id = store.current()!.id
+
+  store.setDraft(WELCOME_DRAFT_KEY, '欢迎页那格')
+  store.setDraft(id, '写一半的字')
+
+  // 三个键是两个世界：会话自己的、欢迎页的、别的会话的
+  expect(store.draftFor(id)).toBe('写一半的字')
+  expect(store.draftFor(WELCOME_DRAFT_KEY)).toBe('欢迎页那格')
+  expect(store.draftFor('s2')).toBe('')
+
+  // 空串 = 删掉这一格（不留一堆空键）
+  store.setDraft(id, '')
+  expect(store.draftFor(id)).toBe('')
+  expect(Object.keys(store.drafts()).includes(id)).toBe(false)
+
+  // 删会话时一并丢掉它的草稿（列表里已经看不到它，再也不会被填回去）
+  store.setDraft(id, '还在写')
+  expect(await store.deleteSession(id)).toBe(true)
+  expect(store.draftFor(id)).toBe('')
 
   store.dispose()
 })

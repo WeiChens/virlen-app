@@ -163,3 +163,24 @@ test('侧栏：置顶进最上面一组；归档行消失，可被「显示已�
   expect(texts()).toContain('会话一')
   expect(texts()).toContain('已归档')
 }, 60_000)
+
+test('输入区：草稿按会话分开（切走再切回来还在，且不串台）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  await app.press('text:会话一')
+  await app.waitFor('text:这是会话一的消息', { timeout: 10_000 })
+  await app.type('id:host-input', '会话一的草稿')
+  expect(app.value('id:host-input')).toBe('会话一的草稿')
+
+  // 切到别的会话：不该看见上一个会话没发出去的字
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  expect(app.value('id:host-input')).toBe('')
+  await app.type('id:host-input', '会话二的')
+
+  // 切回来：自己那格字还在
+  await app.press('text:会话一')
+  await app.waitFor('text:这是会话一的消息', { timeout: 10_000 })
+  expect(app.value('id:host-input')).toBe('会话一的草稿')
+}, 60_000)

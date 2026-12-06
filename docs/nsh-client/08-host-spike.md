@@ -632,3 +632,34 @@ cargo test --lib      24 passed（未新增）
 
 **仍未做**：手柄只有 1pt 的 `bg-border` 细线（`handleThumbClass` 的悬停拇指留着没配）·
 收起 / 展开没有键盘快捷键。
+
+### 8.14 输入草稿按会话保存（2026-10）
+
+问题：`HostComposer` 把草稿放在自己的 signal 里，而输入区在整个 `HostScreen` 期间**不卸载** —— 所以在
+会话 A 里写了一半、点开会话 B，B 的输入框里躺的是 A 的字；这一下按发送，这段话就发给了 B。
+桌面端不是这个行为（`ChatInput` 按 `getSessionInput(sessionId)` 取草稿）。
+
+| 项 | 做法 |
+|---|---|
+| 存哪 | `HostStore.drafts`（`Record<key, string>` signal）+ `draftFor` / `setDraft`。键 = 会话 id；欢迎页（还没建会话）用 `WELCOME_DRAFT_KEY = ''` —— 会话 id 不会为空串，两者永不撞 |
+| 不落盘 | 与桌面端一致：那边也只放内存（重启即丢）。草稿不是需要跨启动的事实，而落盘还要替「删会话 / 新建会话」做清理 |
+| 空串即删键 | `setDraft(key, '')` 删掉那一格，不留一堆空键 |
+| 删除会话 | `deleteSession` 成功后顺手丢掉它的草稿（列表里已经看不到它，再也不会被填回去） |
+| 发送 | 先清**那一格**再发；失败时还原到**当前**那一格（发送可能顺手建了新会话，键已经变了），且用户在此之后又敲了字就不覆盖 |
+| 内容高度 | 仍留在组件里（由内容算出来，切会话时按新内容重算） |
+
+验证：
+
+```
+nsh test              202 tests: 202 passed（原 200，+2）
+nsh check / nsh build / isolation   全绿（278.4 KB js / 741.8 KB bytecode / 8 assets）
+cargo test --lib      24 passed（未新增）
+```
+
+新增用例：`state/host.test.ts` 1 条（三格互不串 + 空串删键 + 删会话时清草稿）、
+`dev/host-shell-harness.test.tsx` 1 条（在会话一敲字 → 切到会话二为空 → 切回一里字还在）。
+
+这条用例顺带钉住了一个前提：**`Input` 是受控的** —— 外部把 `value` 换成另一格草稿时，原生输入框
+会跟着换（若它只认第一次的值，切会话就会看到上一个会话的旧字）。
+
+**仍未做**：草稿不带光标位置（桌面端连 `cursorPos` 一起存）· 切走时没有「这边还有草稿」的提示。
