@@ -39,13 +39,13 @@ use virlen_core::agent::{
         Session, SessionParams, StreamEvent, ToolUseContent,
     },
 };
-use virlen_core::session_db::{open_session_db, SessionDb};
+use virlen_core::session_db::{open_session_db, SearchCursor, SessionDb};
 
 /// 项目规则文件（与 CLI `PROJECT_RULES_FILE` / 桌面端 `DEFAULT_PROJECT_RULES_FILE` 同名）
 const PROJECT_RULES_FILE: &str = "AGENTS.md";
 /// 超限**不注入**而非截断（与 CLI / TS 同一口径）
 const MAX_PROJECT_RULES_BYTES: u64 = 64 * 1024;
-/// 消息检索一页多少条（桌面端默认 40，上限 200；本端不支持翻页，所以只给一页）
+/// 消息检索一页多少条（桌面端默认 40、上限 200）：翻页走 `search_messages` 的 keyset 游标
 const SEARCH_LIMIT: usize = 40;
 
 /// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：主题 / 编辑器 / MCP / 小组件那一类
@@ -1783,17 +1783,22 @@ impl HostEngine {
         session_reply(&state, &session)
     }
 
-    /// 检索消息（会话内 / 跨会话）。
+    /// 检索消息（会话内 / 跨会话，keyset 游标翻页）。
     ///
     /// 直接调 core 的 `SessionRepo::search_messages`（桌面端 `cmd_search_messages` 用的也是它）：
     /// 不在这边另写一份 LIKE / FTS 查询 —— 命中片段怎么截、哪些消息算可见，那是 core 的口径。
     ///
-    /// 一页 40 条、不支持翻页（`hasMore` 只说「还有更多」）：搜索框边打边查，把翻页交互留到有需求时。
+    /// `cursor` 是上一页回包的 `nextCursor`（`{ timestamp, rowid }`）：TS 侧只能给标量，所以用
+    /// JSON 字符串传。坏游标一律报错、不静默从头查 —— 那会把第一页当成下一页，用户只看到重复结果。
+    /// 换关键词 / 范围 / 角色必须从首页重查（游标是「上一页最后一条」的位置，条件一变就指到别处）。
+    ///
+    /// `role` 的口径照 core：`None` 只含 `user` / `assistant`（工具行要显式传 `tool`）。
     pub async fn search_messages(
         this: Instance<Self>,
         query: String,
         session_id: Option<String>,
         role: Option<String>,
+        cursor: Option<String>,
     ) -> String {
         let state = match this.with(|h| h.state_of()) {
             Ok(state) => state,
@@ -1801,14 +1806,25 @@ impl HostEngine {
         };
         // 空关键词不是「没结果」而是没意义的检索：回空表，不报错也不查库
         if query.trim().is_empty() {
-            return serde_json::json!({ "ok": true, "items": [], "hasMore": false }).to_string();
+            return serde_json::json!({ "ok": true, "items": [], "hasMore": false, "nextCursor": null })
+                .to_string();
         }
+        let cursor = match parse_search_cursor(cursor.as_deref()) {
+            Ok(cursor) => cursor,
+            Err(e) => return error_json(&e),
+        };
         let repo = state.db.repo.clone();
         match state
             .rt
             .spawn(async move {
-                repo.search_messages(&query, session_id.as_deref(), role.as_deref(), SEARCH_LIMIT, None)
-                    .await
+                repo.search_messages(
+                    &query,
+                    session_id.as_deref(),
+                    role.as_deref(),
+                    SEARCH_LIMIT,
+                    cursor,
+                )
+                .await
             })
             .await
         {
@@ -1829,6 +1845,7 @@ impl HostEngine {
                     }))
                     .collect::<Vec<_>>(),
                 "hasMore": page.has_more,
+                "nextCursor": page.next_cursor,
             })
             .to_string(),
             Ok(Err(e)) => error_json(&e),
@@ -2208,6 +2225,16 @@ fn normalize_title(raw: &str) -> Result<String, String> {
         return Err(format!("标题太长（最多 {} 字）", MAX_TITLE_CHARS));
     }
     Ok(title.to_owned())
+}
+
+/// 翻页游标：缺省 / 空串 = 首页；坏 JSON 报错 —— 静默当成首页会把第一页当成下一页，只看到重复结果。
+fn parse_search_cursor(raw: Option<&str>) -> Result<Option<SearchCursor>, String> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => serde_json::from_str::<SearchCursor>(raw)
+            .map(Some)
+            .map_err(|e| format!("翻页游标无法解析: {}", e)),
+        None => Ok(None),
+    }
 }
 
 fn running_ids(state: &HostState) -> HashSet<String> {    state
@@ -2666,5 +2693,20 @@ mod tests {
         let long = "汉".repeat(MAX_TITLE_CHARS + 1);
         assert!(normalize_title(&long).unwrap_err().contains("太长"));
         assert!(normalize_title(&"汉".repeat(MAX_TITLE_CHARS)).is_ok());
+    }
+
+    /// 游标：缺省 / 空串是首页；坏 JSON 报错（静默退化成首页只会给出重复结果）。
+    #[test]
+    fn parse_search_cursor_treats_blank_as_first_page() {
+        assert!(parse_search_cursor(None).unwrap().is_none());
+        assert!(parse_search_cursor(Some("  ")).unwrap().is_none());
+
+        let cursor = parse_search_cursor(Some(r#"{"timestamp":1700,"rowid":42}"#))
+            .unwrap()
+            .unwrap();
+        assert_eq!((cursor.timestamp, cursor.rowid), (1700, 42));
+
+        assert!(parse_search_cursor(Some(r#"{"timestamp":1}"#)).is_err());
+        assert!(parse_search_cursor(Some("nope")).is_err());
     }
 }
