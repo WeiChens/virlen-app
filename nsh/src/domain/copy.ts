@@ -455,6 +455,12 @@ export const copy = {
   windowMaximize: '最大化',
   windowClose: '关闭',
 
+  // ── 托盘（P2-10）──
+  /** 托盘菜单第一项（左键点图标同效）：把被隐藏的窗口叫回来。 */
+  trayShow: '显示主窗口',
+  /** 托盘菜单的退出项：唯一一个「真的结束进程」的入口。 */
+  trayQuit: '退出 Virlen',
+
   // ── 一期只按文本显示的结构化字段（引用条 / 文件条是二期）──
   quoteCount: (n: number) => `引用了 ${n} 条消息`,
   fileCount: (n: number) => `附了 ${n} 个文件`,

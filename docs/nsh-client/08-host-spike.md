@@ -391,7 +391,7 @@ UI 用例抓到的真问题：第一版把单条工具调用当成普通消息�
 | 无侧栏拖宽 / 收起 | 要新的状态与命中区，先把形态立起来 |
 | 会话列表没有搜索 / 时间分组 / 右键菜单 | 与客端 M3 的列表合并之前不做第二套 |
 | 工具栏只有「模型」+「设置」 | 搜索 / 任务 / 服务 / Git / 右侧面板都还没有对应功能；「设置」目前只管 Provider（§8.9） |
-| 关闭 = 退出 | Tauri 关了是收进托盘；nsh 没有托盘 |
+| 关闭 = 退出 | Tauri 关了是收进托盘；nsh 没有托盘（P2-10 已补齐，见 §8.25） |
 | 消息不折长、无引用条 / 文件条 | 与 §8.3 同一条：一期不做 |
 
 真窗口核对（`nsh run`，125% DPI，1200×800 点）：标题栏品牌底与三颗按钮、侧栏选中态、
@@ -1162,5 +1162,77 @@ cargo test --lib（nshm） 31 passed（本项未改 Rust）
 **不做**：图标角标（`setBadge`，本端没有跨会话未读概念）· 通知里的动作按钮（nsh 只给 `press`）·
 按设置开关（本端没有设置页；桌面端的 `notifyOnComplete` 默认就是 true）· 用户点「停止」时区别对待
 （桌面端也不分：取消算一次正常结束）。
+
+### 8.25 托盘与「再次启动」（P2-10，2026-10）
+
+计划里写的是「单实例已有，托盘未核实是否提供，先侦察再定」。侦察后：**托盘有，且真正要定的是关闭语义**。
+
+**API 事实（`.nsh/types/nsh/desktop.d.ts`，nsh 0.8.1）**
+
+| API | 事实 |
+|---|---|
+| `Tray.set(options \| null)` | `icon?` / `tooltip?` / `title?` / `menu?` / `onClick?`；`null` 移除，一个应用只有一个。**返回 `void`** |
+| `Application.on('reopen')` | 后续启动 / Dock 点开：「请应用自己把窗口叫回来」；文档写明 `secondInstance` **之前**必先报 `reopen` |
+| `Application.on('secondInstance')` | 带 `{ args, cwd }`，只对「这次启动要干什么」有用 |
+| `Application.quit()` | 真退出（有 `quitRequest` 监听也照样退） |
+| `<Window closeOnPress={false} onClosePress>` | 关闭键先问应用；`reason` 是 `closeButton` / `shortcut` / `menu` / `taskbar` / `system` |
+| `<Window ref>` | 拿到 `WindowRef`（`show` / `focus` / `hide`）；**`currentWindow()` 在渲染期外调用会抛**（实测） |
+
+**语义（与用户确认：B —— 对齐桌面端）**：关闭 = 藏到托盘，进程 / 引擎 / 正在跑的一轮都继续；
+托盘菜单「显示主窗口 / 退出」，左键点图标同「显示」；再次启动把窗口叫回来。
+
+| 项 | 桌面端 | 本端 |
+|---|---|---|
+| 关闭窗口 | 托盘可用 + `closeToTray`（默认 true）→ 隐藏，否则退出 | 托盘设置成功（`isAvailable` 且 `Tray.set` 未抛）→ 隐藏，否则退出 |
+| 托盘左键 | 显示主窗口 | 同（`show` + `focus`） |
+| 托盘菜单 | 显示 / 状态（禁用）/ 退出 | 显示 / 分隔 / 退出（没有「状态」：本端没有跨会话未读） |
+| 再次启动 | 单实例 → 聚焦窗口 | `Application.on('reopen')` → `show` + `focus`（不另接 `secondInstance`） |
+| 退出确认 | 有会话在跑时二次确认 | 不做（见下方已知边界） |
+
+**兜底判据**：`closeRequested()` = `trayUp ? hide() : quit()`。`trayUp` = 平台 `isAvailable` 且 `Tray.set` 没抛错。
+**为什么不无条件隐藏**：`Tray.set` 没有返回值，「图标真的出现了吗」运行时问不到；托盘失败还隐藏，
+用户就只剩任务管理器。残余风险（API 成功但图标没显示）的兜底是再次启动 —— 所以 `reopen` 与关闭语义
+必须在同一轮落地。
+
+**落点**
+
+| 文件 | 职责 |
+|---|---|
+| `desktop/shell.ts`（新） | 三个可注入出口（`TraySink` / `DesktopEvents` / `MainWindowActions`）· 主窗口句柄（`attachMainWindow` / `showMainWindow` / `hideMainWindow`）· `trayOptions()` · `DesktopShell`（起托盘、关闭语义、`reopen`、收尾）· `systemDesktopShell()` |
+| `App.tsx` | 模块级 `shell` · `effect(() => shell.start())` · `<Window closeOnPress={false} onClosePress={() => shell.closeRequested()} ref={...}>` |
+| `screens/host/index.tsx` | 点通知 → 先 `showMainWindow()` 再开会话（窗口可能正藏在托盘里，否则点了像没反应） |
+| `domain/copy.ts` | `trayShow`（显示主窗口）/ `trayQuit`（退出 Virlen） |
+| `ui/title-bar.tsx` | 关闭键的注释改成新语义（点击行为仍由平台 `windowControl` 执行，不挂 `onPress`） |
+
+**验证**
+
+```
+nsh test                 266 tests: 266 passed（原 261，+5）
+nsh check / build        exit 0（358.7 KB js / 947.9 KB bytecode，原 355.1 / 942.1）；isolation 通过
+cargo test --lib（nshm） 未跑（本项未改 Rust）
+```
+
+- `desktop/shell.test.ts` 4 条：托盘菜单 / 左键图标 / 退出项 · 关闭（托盘在 → 藏；托盘抛错 → 退出）·
+  `reopen` 把窗口叫回 · 平台无托盘能力时不设托盘且关闭 = 退出。
+- `App.test.tsx` +1（无头 + `platform:'windows'`）：关窗 → `app.quit() === false`、窗口还在；
+  `app.reopen()` → `visible === true` 且 `focused === true`。
+- 真窗口（`--target windows`）：App.tsx 起来后 `pressClose()` → `state().visible === false`、进程仍在
+  （测试继续跑、还能读窗口），截图确认界面无错误条。
+
+**未验（明确）**：**托盘图标是否真的出现在通知区** —— 窗口截图拍不到托盘；UI Automation 枚举
+`Shell_TrayWnd` 拿不到按钮（Windows 10 新图标默认进溢出区）；`Tray.set` 没有返回值。要等 P2-11
+的安装包手验。同样，「再次启动」的真实链路（`singleInstance` + `reopen`）也只能在安装包里手验：
+`app.reopen()` 在真宿主不支持（nsh 只在无头提供）。
+
+**已知边界**
+
+1. **托盘没起来（API 抛错）时关闭就是退出** —— 藏起来的窗口无处召回，这是刻意的 fail-closed。
+2. **`quitRequest` 不拦**：系统的退出键（Ctrl+Q / Command+Q）直接退出，正在跑的一轮会中断；
+   桌面端会先二次确认，本端没有那套弹窗体系，留到有设置页时再说。
+3. **`closeOnPress: false` 只拦「用户按关闭」**：`WindowRef.close()`（本端没有调用点）会直接关窗，
+   不经过 `closeRequested()`。
+
+**不做**：托盘状态文案 / 未读角标（没有跨会话未读）· 启动时自动隐藏 · 系统菜单与 macOS Dock 菜单 ·
+退出前确认（理由见上）。
 
 

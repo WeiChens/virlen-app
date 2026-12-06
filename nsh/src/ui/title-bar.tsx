@@ -98,7 +98,7 @@ interface WindowButtonProps {
   control: 'minimize' | 'maximize' | 'close'
   label: string
   glyph: JSX.Element
-  /** 关闭键：悬停是系统的红（单击即退出，没有二次确认 —— 与桌面端一致）。 */
+  /** 关闭键：悬停是系统的红。单击先交给应用（P2-10）：托盘在时藏到托盘，不在时才退出。 */
   danger?: boolean
 }
 

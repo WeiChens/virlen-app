@@ -12,6 +12,7 @@ import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 // 窗口有没有拿到键盘焦点是做「要不要弹系统通知」的唯一判据（`windowState()` 在组件外读不到）
 import { focusedWindow } from 'nsh/desktop'
 import { copy } from '../../domain/copy'
+import { showMainWindow } from '../../desktop/shell'
 import { shouldNotify } from '../../domain/host-notify'
 import {
   HOST_SIDEBAR_MAX_WIDTH,
@@ -120,8 +121,9 @@ export function HostScreen(props: HostScreenProps) {
     foreground = focusedWindow() !== null
   })
 
-  /** 按 id 开会话（从通知进来）：列表里已经没有（已删）就什么都不做。 */
+  /** 按 id 开会话（从通知进来）：窗口可能正藏在托盘里，先叫回来；列表里已删就什么都不做。 */
   const openSessionById = (sessionId: string): void => {
+    showMainWindow()
     const session = store.sessions().find((item) => item.id === sessionId)
     if (session) openSession(session)
   }

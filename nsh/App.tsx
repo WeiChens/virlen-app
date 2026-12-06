@@ -11,6 +11,7 @@ import { ProbeScreen } from "./src/screens/probe";
 import { HostScreen } from "./src/screens/host";
 import { HostStore } from "./src/state/host";
 import { Shell } from "./src/screens/shell";
+import { attachMainWindow, systemDesktopShell } from "./src/desktop/shell";
 import { describeConnection } from "./src/domain/connection-copy";
 import { layoutFor, sidebarWidthFor } from "./src/domain/layout";
 import { TITLE_BAR_HEIGHT } from "./src/ui";
@@ -20,6 +21,9 @@ import type { SessionSummaryDTO } from "./src/shared/remote/index";
 // 不懒建 —— 懒建的话首屏会先闪一下空白再变成「正在打开本机引擎」。
 const host = new HostStore();
 void host.open();
+
+// 托盘 / 关闭按钮 / 「再次启动」的宿主层（P2-10）：模块级，窗口重开也不重建
+const shell = systemDesktopShell();
 
 // 客端（连电脑）的三份状态仍放模块级：页面挂载/卸载不该丢链路、会话列表或已加载的消息窗口。
 // `process.dataDir` 是设备记录与凭证的落点（nsh 没有 data_dir()，由 host 给，见 docs/nsh-client/01 §9.8）。
@@ -44,6 +48,8 @@ const chat = new ChatStore({
 
 function App() {
   const page = signal<"host" | "sessions" | "chat" | "diagnostics">("host");
+  // 托盘只需起一次；effect 的返回值是卸载时的收尾（收掉图标与订阅）
+  effect(() => shell.start());
   /**
    * 诊断页的返回落点：它有两个入口（本机模式的侧栏 / 登录页），
    * 固定回某一页会让另一处的用户多跳一次。
@@ -168,9 +174,18 @@ function App() {
   );
 }
 
-// 自绘标题栏（与桌面端一致）：系统标题栏不再画，右上角三颗按钮由 `ui/title-bar` 提供
+// 自绘标题栏（与桌面端一致）：系统标题栏不再画，右上角三颗按钮由 `ui/title-bar` 提供。
+//
+// `closeOnPress: false`：关闭按钮先问应用（P2-10）。托盘在时藏到托盘、进程与运行继续；
+// 托盘没起来时 `closeRequested` 直接退出 —— 绝不让窗口隐身后无处可召回。
 mount(() => (
-  <Window id="main" titleBar={{ style: "hidden", height: TITLE_BAR_HEIGHT }}>
+  <Window
+    id="main"
+    titleBar={{ style: "hidden", height: TITLE_BAR_HEIGHT }}
+    closeOnPress={false}
+    onClosePress={() => shell.closeRequested()}
+    ref={(node) => attachMainWindow(node)}
+  >
     {App}
   </Window>
 ));

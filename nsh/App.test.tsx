@@ -35,3 +35,20 @@ test("重复点按不会起两条线程", async () => {
   // 仍然是 5 行 —— 第二次 start 被 `stop_flag.replace` 挡掉了
   expect(app.texts()).not.toContain("已收到 10 行");
 });
+
+// P2-10：关闭按钮不再直接结束进程，而是藏到托盘；再次启动把窗口叫回来。
+// 无头里托盘图标观察不到（`Tray.set` 没有返回值），但那两件事（不退出 / 能回来）就是它的全部。
+test("关闭 → 藏到托盘不退出；再次启动 → 窗口回来", async () => {
+  const app = await open("./App.tsx", { platform: "windows", width: 1200, height: 800 });
+  await app.waitFor("id:host-new-session", { timeout: 30_000 });
+
+  await app.window("main").pressClose();
+  // 没有退出，窗口也没关：只是藏起来了（否则进程里就剩一个看不见的窗口）
+  expect(app.quit()).toBe(false);
+  expect(app.windowIds()).toContain("main");
+
+  // 用户又启动了一次：窗口回到前台并拿到焦点
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(app.window("main").state()?.focused).toBe(true);
+}, 60_000);
