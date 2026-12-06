@@ -140,6 +140,7 @@ virlen-app/
 | S0 第 11 步：侧栏握柄（P0-2） | ✅ | 拖宽带静止透明、悬停才显形（`handleThumbClass` + `handleClass` 上的 `group`）；真窗口两张截图验过，**无新增用例**（握柄是 class 不是元素，取不到 testID）；见 [S0 §8.17](08-host-spike.md) |
 | S0 第 12 步：草稿光标（P0-3） | ✅ | `HostStore.drafts` 的值长成 `HostDraft { text, cursor }`（同一格，越界夹取、清字即清光标）+ `TextField.onSelectionChange` 透传 + 切到另一格草稿时 `InputRef.setSelection` **只下一次**并把焦点送回输入区（主区在面板上时不抢）；用例 210 例（新增 store 1 + UI 焦点 1）；光标位置本身无头环境测不了，真窗口验的（见 [S0 §8.18](08-host-spike.md)） |
 | S1 第 1 步：工具卡 diff（P1-5） | ✅ | `domain/tool-diff.ts`（首尾折叠 + 中间逐行配对，不做 LCS）+ 展开态单栏 unified 块（`bg-diff-add` / `bg-diff-del` 行底 + `MONO_FONT` 等宽 + 行号）+ 有 diff 时不再摊入参 JSON；数据走本端 `HostMessageDTO.toolInput`（共享包不动）；用例 221 例（新增纯函数 10 + UI 1），真窗口截图核过配色；见 [S0 §8.19](08-host-spike.md) |
+| S1 第 2 步：检索三项补齐（P1-4） | ✅ | `search_messages` 加 `cursor`（JSON，`{ timestamp, rowid }`）与 `nextCursor` 回包 + `HostStore.loadMoreSearch()`（沿用条件快照，换词即作废游标）+ 角色四段（全部 / 我 / AI / 工具）+ `domain/search-highlight.ts` 片段高亮（span 底色用 `color('search-hit')`）；用例 233 例（新增高亮 8 + 状态 2 + UI 1 + Rust 1）；Rust 与 TS 分两个提交（`eee3d41` + 界面）；见 [S0 §8.20](08-host-spike.md) |
 
-`nsh test` 当前：**`221 tests: 221 passed`**（Rust 24 unit + 197 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
+`nsh test` 当前：**`233 tests: 233 passed`**（Rust 25 unit + 208 TS/TSX）—— 其中含 `cargo test` 的 25 条（native 链路 6 + 本机模式 19）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

@@ -152,14 +152,15 @@ const engine = {
     const session = sessions.find((item) => item.id === sessionId)!
     return JSON.stringify({ ...summary(), session })
   },
-  // 检索：真引擎查的是库，替身给定两条固定命中（一条属于会话二、一条属于会话一），
-  // UI 要钉的是「范围切了没切、点一条会去哪儿」，不是它怎么命中。
-  searchMessages: async (query: string, sessionId?: string) => {
-    const hits = [
+  // 检索：真引擎查的是库，替身给定三条固定命中（跨两个会话，工具那条在第二页），
+  // UI 要钉的是「范围 / 角色切了没切、翻页是不是追加、点一条会去哪儿」，不是它怎么命中。
+  searchMessages: async (query: string, sessionId?: string, role?: string, cursor?: string) => {
+    const all = [
       {
         id: 'u2',
         sessionId: 's2',
         role: 'user',
+        // 首条不带后缀：老用例按「精确等于 `命中：时间`」点它（`text:` 选择器按文本取）
         text: `命中：${query}`,
         timestamp: NOW,
         sessionTitle: '会话二',
@@ -168,14 +169,34 @@ const engine = {
       {
         id: 'm-s1',
         sessionId: 's1',
-        role: 'user',
-        text: `命中：${query}`,
+        role: 'assistant',
+        text: `命中：${query}（会话一）`,
         timestamp: NOW - 30 * DAY,
         sessionTitle: '会话一',
         workspace: 'E:\\notes',
       },
-    ].filter((hit) => !sessionId || hit.sessionId === sessionId)
-    return JSON.stringify({ ok: true, items: hits, hasMore: false })
+      {
+        id: 't-s1',
+        sessionId: 's1',
+        role: 'tool',
+        text: `命中：${query}（工具）`,
+        timestamp: NOW - 30 * DAY - 1,
+        sessionTitle: '会话一',
+        workspace: 'E:\\notes',
+        toolName: 'read_file',
+      },
+    ]
+      .filter((hit) => !sessionId || hit.sessionId === sessionId)
+      .filter((hit) => !role || hit.role === role)
+    // 一页两条：带游标才是第二页（真引擎是 keyset，这里只要回包形状一致）
+    const items = cursor ? all.slice(2) : all.slice(0, 2)
+    const hasMore = !cursor && all.length > 2
+    return JSON.stringify({
+      ok: true,
+      items,
+      hasMore,
+      nextCursor: hasMore ? { timestamp: items[items.length - 1].timestamp, rowid: 2 } : null,
+    })
   },
 } as unknown as HostEngine
 

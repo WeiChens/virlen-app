@@ -852,3 +852,48 @@ nsh check / nsh build / isolation   全绿（303.7 KB js / 800.1 KB bytecode / 8
 **不做**：不做完整 LCS（中间插行 + 另一处改动会成对显示成删/增，这是有意的取舍）·
 不做词级（行内）高亮 · 不折叠中间大段未改动行（只限制每块 200 行）· 不做左右对比 / 点行跳文件
 （桌面端那套靠 Monaco，本端一期不引）。
+
+### 8.20 检索三项补齐（翻页 / 角色 / 片段高亮，2026-10）
+
+检索面板原来只有「一页 40 条 + 一句『还有更多』」。P1-4 把三件事补齐：翻页与角色是**数据没打通**
+（core 早就支持），高亮是纯前端。按计划**分两个提交**：`eee3d41` 只动 Rust，界面另一次。
+
+| 项 | 做法 |
+|---|---|
+| 翻页 | `search_messages` 加 `cursor: Option<String>`（上一页回包的 `nextCursor`）与回包 `nextCursor`；本端 `loadMoreSearch()` **追加**而不是替换 |
+| 游标为什么要 JSON 字符串 | TS 侧只能给标量（`Option<String>` → `cursor?: string \| null`）。坏游标**报错**、不静默当首页 —— 那只会给出重复结果 |
+| 续页用哪份条件 | store 存一份「这批结果的条件」快照（`query` / `sessionId` / `role`）。面板此刻的输入可能已经改了词 |
+| 换条件 | 换关键词 / 范围 / 角色都从首页重查：store 直接把游标置空，面板只管调 `searchMessages` |
+| 角色 | 四段（全部 / 我 / AI / 工具）。`all` 交给引擎是「不指定」，而 core 的 `role None` **只含 `user` / `assistant`** —— 要工具行必须显式选「工具」 |
+| 续页失败 | 只停掉翻页（按钮收起 + 错误条），**不抹掉**已经看到的那些：续页失败不等于这次检索失败 |
+| 高亮 | `src/domain/search-highlight.ts` 纯函数切段，命中段是 `<Text>` 的嵌套 span（同一段话），底色 `color('search-hit')` + `fontWeight: 600` |
+| 高亮用哪个词 | `store.searchQuery()`（这批结果的生效关键词），不是输入框里的字 —— 边打边查时那一格可能已经换了词，用新词去标旧片段会一处都标不出来 |
+| 翻页按钮的文案 | 只说「还有更多命中未显示」：引擎只报「还有 / 没了」，没有总数，**不编数字** |
+
+**框架上的两条实测**（都只表现为「没上色 / 看不见」，不报错）：
+
+1. **span 上的自定义 token 类名不生效**：`<Text class="bg-search-hit">` 在真窗口里不上色，
+   同一个类名放在 `<View>` 上是好的；必须写 `style={{ backgroundColor: color('search-hit') }}`
+   （`bg-primary` 这类基础色名在 span 上是正常的 —— 所以这不是「span 不支持底色」）。
+2. **淡色在 span 上等同看不见**：桌面端 mark 是 `primary` 24% 混合（`#d5d3f9`），13pt 的字上几乎无法辨认。
+   `search-hit` 取 40%（亮 `#b8b5f4` / 暗 `#3e3b79`），见 DESIGN §7 偏差 8。
+   核对时要把截图**裁出来放大 4 倍**看：整屏缩略 + webp 压缩会把这块吃掉。
+
+验证：
+
+```
+cargo test --lib       25 passed（+1：游标解析的空 / 坏 / 正常）
+nsh test              233 tests: 233 passed（原 221，+12：高亮纯函数 8 / 状态 2 / UI 1 / Rust 1）
+nsh check / build / isolation   全绿
+```
+
+- `domain/search-highlight.test.ts` 8 条：中间命中 / 多次命中 / 大小写不敏感 / 首尾不留空段 /
+  不重叠（`aaa` 搜 `aa`）/ 关键词 trim / 没命中与空词 / emoji 不劈半。
+- `state/host.test.ts` 2 条：翻页（首页不带游标、续页带 JSON 游标且沿用同一条件、没有下一页后连点为空操作、
+  换词不带游标）、角色过滤（真引擎：`user` 命中、`assistant` / `tool` 各 0 条）。
+- `dev/host-shell-harness.test.tsx` 1 条：第一页两条 + 「加载更多」在位 → 点一下变三条（前两条还在）→ 按钮收起 →
+  切「工具」只剩工具那条。
+
+**不做**：不在本端重截片段（`search_snippet_text` 才是口径）· 不做「还有约 N 条」（引擎不给总数）·
+不做检索历史和最近关键词。
+

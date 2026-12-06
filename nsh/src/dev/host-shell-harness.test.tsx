@@ -188,6 +188,37 @@ test('消息检索：搜得到就跳得过去（并回到对话区）', async ()
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
 }, 60_000)
 
+test('消息检索：角色分段换结果、加载更多是追加而不是替换', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const lines = (): string[] => app.texts()
+
+  await app.press('id:host-search')
+  await app.waitFor('id:host-search-input', { timeout: 10_000 })
+  await app.type('id:host-search-input', '时间')
+  await app.submit('id:host-search-input')
+  await app.waitFor('id:host-search-list', { timeout: 10_000 })
+
+  // 第一页两条（我 / AI）；引擎说还有 → 底部那颗按钮在位
+  expect(lines()).toContain('命中：时间')
+  expect(lines()).toContain('命中：时间（会话一）')
+  await app.waitFor('id:host-search-more', { timeout: 10_000 })
+
+  // 加载更多：工具那条进来，前两条还在（替换而不是追加就会只剩一条）
+  await app.press('id:host-search-more-button')
+  await app.waitFor('text:命中：时间（工具）', { timeout: 10_000 })
+  expect(lines()).toContain('命中：时间')
+  expect(lines()).toContain('命中：时间（会话一）')
+  // 第二页没有更多 → 按钮收起（不是永远显示「还有更多」）
+  await app.waitUntil(() => app.layout('id:host-search-more') === null, { timeout: 10_000 })
+
+  // 换角色即重查：只剩工具那条
+  await app.press('id:host-search-role-tool')
+  await app.waitUntil(() => !lines().includes('命中：时间（会话一）'), { timeout: 10_000 })
+  expect(lines()).toContain('命中：时间（工具）')
+  expect(lines()).not.toContain('命中：时间')
+}, 60_000)
+
 test('快捷键：输入框里也生效（切侧栏不丢草稿）', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })

@@ -272,11 +272,18 @@ export const copy = {
   hostSearchInputPlaceholder: '搜索消息…（回车检索）',
   hostSearchScopeAll: '全部会话',
   hostSearchScopeSession: '当前会话',
+  // 角色分段。「全部」交给引擎时是「不指定角色」，core 的口径只含 user / assistant（工具行看第三段）。
+  hostSearchRoleAll: '全部',
+  hostSearchRoleUser: '我',
+  hostSearchRoleAssistant: 'AI',
+  hostSearchRoleTool: '工具',
   hostSearching: '正在检索…',
   hostSearchNoHits: '没有匹配的消息',
   /** 没输入关键词时的空态：与「没命中」是两件事。 */
   hostSearchIdle: '输入关键词后按回车',
-  hostSearchMore: '还有更多命中（只显示最新 40 条）',
+  /** 底部那颗按钮：引擎只报「还有 / 没了」，不给总数，所以不编数字。 */
+  hostSearchMore: '加载更多',
+  hostSearchMoreHint: '还有更多命中未显示',
   hostSearchFailed: '检索消息失败',
   /** 结果行的元信息：「会话标题 · 时间」，角色用单独一枚短标。 */
   hostSearchMeta: (title: string, time: string) => `${title || '未命名会话'} · ${time}`,

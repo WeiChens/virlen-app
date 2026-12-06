@@ -670,7 +670,90 @@ test('本机模式：消息检索（跨会话命中 / 会话内范围 / 空关�
   // 空关键词：清空结果且不报错（它不是一次「失败」）
   await store.searchMessages('   ', null)
   expect(store.searchHits().length).toBe(0)
+  expect(store.searchQuery()).toBe('')
   expect(store.error()).toBe(null)
+
+  store.dispose()
+}, 90_000)
+
+test('本机模式：检索翻页 —— 沿同一条件续页、追加不重复；换词即作废游标', async () => {
+  type Call = { query: string; sessionId?: string; role?: string; cursor?: string }
+  const calls: Call[] = []
+  const hit = (id: string): Record<string, unknown> => ({
+    id,
+    sessionId: 's1',
+    role: 'user',
+    text: `命中 ${id}`,
+    timestamp: 10,
+    sessionTitle: '新会话',
+  })
+  // 两页：首页两条 + 游标，续页一条 + 没有更多（与 core 的回包同形）
+  const pages = [
+    { ok: true, items: [hit('a'), hit('b')], hasMore: true, nextCursor: { timestamp: 20, rowid: 2 } },
+    { ok: true, items: [hit('c')], hasMore: false, nextCursor: null },
+  ]
+  const engine = {
+    ready: true,
+    onEvent: () => 1,
+    removeListener: () => {},
+    open: async () => JSON.stringify({ ok: true, dbPath: 'x.db', workspace: '/w' }),
+    sessions: async () => JSON.stringify({ ok: true, sessions: [] }),
+    searchMessages: async (query: string, sessionId?: string, role?: string, cursor?: string) => {
+      calls.push({ query, sessionId, role, cursor })
+      return JSON.stringify(cursor ? pages[1] : pages[0])
+    },
+  } as unknown as HostEngine
+
+  const store = new HostStore({ engine })
+  await store.open()
+
+  await store.searchMessages('甲词', null, 'user')
+  expect(store.searchHits().map((item) => item.id)).toEqual(['a', 'b'])
+  expect(store.searchMore()).toBe(true)
+  // 高亮用的是「这批结果的关键词」，不是输入框里正在打的字
+  expect(store.searchQuery()).toBe('甲词')
+  expect(calls[0]).toEqual({ query: '甲词', sessionId: undefined, role: 'user', cursor: undefined })
+
+  // 续页：带上游标，条件仍是首页那份（不是面板此刻的输入）
+  await store.loadMoreSearch()
+  expect(store.searchHits().map((item) => item.id)).toEqual(['a', 'b', 'c'])
+  expect(store.searchMore()).toBe(false)
+  expect(calls[1].query).toBe('甲词')
+  expect(calls[1].role).toBe('user')
+  expect(calls[1].cursor).toBe(JSON.stringify({ timestamp: 20, rowid: 2 }))
+
+  // 没有下一页之后再点：空操作（不会再发一次请求）
+  await store.loadMoreSearch()
+  expect(calls.length).toBe(2)
+
+  // 换词 = 从头查：不带游标、结果整批替换；`all` 交给引擎是「不指定角色」
+  await store.searchMessages('乙词', null)
+  expect(calls[2].query).toBe('乙词')
+  expect(calls[2].cursor).toBe(undefined)
+  expect(calls[2].role).toBe(undefined)
+  expect(store.searchHits().map((item) => item.id)).toEqual(['a', 'b'])
+
+  store.dispose()
+})
+
+test('本机模式：角色过滤贯通到 core（我 / AI / 工具各查各的）', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+  await store.openSession(null)
+  await store.send('角色筛选用到的关键词丙丁戊')
+  await waitUntil(() => !store.working())
+
+  await store.searchMessages('关键词丙丁戊', null, 'user')
+  expect(store.searchHits().length > 0).toBe(true)
+  expect(store.searchHits().every((item) => item.role === 'user')).toBe(true)
+
+  // 演示 Provider 的助手正文不含这个词 → 0 条不是「过滤坏了」
+  await store.searchMessages('关键词丙丁戊', null, 'assistant')
+  expect(store.searchHits().length).toBe(0)
+
+  // 工具行要显式选 `tool` 才查（core 的 None 只含 user / assistant）
+  await store.searchMessages('关键词丙丁戊', null, 'tool')
+  expect(store.searchHits().length).toBe(0)
 
   store.dispose()
 }, 90_000)

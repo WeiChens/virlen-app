@@ -27,6 +27,7 @@
 | `warning` / `warning-strong` / `warning-soft` | `#f59e0b` / `#b45309` / `#fffbeb` | `#f9e2af` / `#f9e2af` / `#3a3a1a` | 风险等级、压缩中 |
 | `tool` / `tool-foreground` | `#fef9c3` / 跟随正文 | `#2a2a2a` / 跟随正文 | 工具卡（语义沿用桌面端 `--tool-bubble-bg`） |
 | `diff-add` / `diff-del` | `#f0fdf4` / `#fef2f2` | `#152a15` / `#2a1515` | 工具卡 diff 的行底（值取桌面端 `--diff-new-line-bg` / `--diff-old-line-bg`） |
+| `search-hit` | `#b8b5f4` | `#3e3b79` | 检索命中的片段底（`primary` 40% 混合；比桌面端 mark 的 24% 深一档，原因见 §7 偏差 8） |
 | `code` / `code-foreground` | `#e8e8ed` / `#642dd1` | `#45475a` / `#cba6f7` | 行内代码（`TextView` 内） |
 | `bar-hover` / `bar-close-hover` | `#ffffff26` / `#e81123` | 同左 | 标题栏按钮悬停（品牌底上只这两个例外） |
 | `radius` | `0.625rem` | 同 | 圆角唯一源（`token('radius')`） |
@@ -90,6 +91,12 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 + `text-success` / `text-destructive` 文字，行号用 `text-muted-foreground`。
 行算法（不做 LCS）与「有 diff 就不画入参 JSON」两条口径在 [`docs/nsh-client/08-host-spike.md`](../docs/nsh-client/08-host-spike.md) §8.19。
 
+检索命中的**片段高亮**也不是控件（就在 `screens/host/search-panel.tsx`）：命中段是 `<Text>` 的嵌套 span
+（框架口径：同一段话里的 span），底色 `color('search-hit')` + `fontWeight: 600`；切段由
+`domain/search-highlight.ts` 算（只定位，不改字）。
+⚠️ span 上**不要**写 `class="bg-search-hit"`：自定义 token 的类名在 span 上不上色（同一个类名放 `View` 上有效），
+必须走 `color()`（实测见 `docs/nsh-client/08-host-spike.md` §8.20）。
+
 ## 4. 自适应
 
 | 窗口 | 骨架 | 判据 |
@@ -152,6 +159,9 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
    用例里必须 `open(…, { width: 1200, height: 800 })` —— 否则工具栏会被挤成 0 宽、文本从树上消失。
 7. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
    `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。
+8. **检索命中的底色比桌面端深一档**：桌面端 mark 是 `primary` 24% 混合（`#d5d3f9`），而 nsh 里 span 的底色
+   只覆盖文字行内、面积小，24% 基本看不出来 —— 取 40%（亮 `#b8b5f4` / 暗 `#3e3b79`）。
+   另：span 上自定义 token 的类名不生效（§3），这是框架行为，不是本端的选择。
 
 ## 8. 键盘快捷键（唯一源）
 

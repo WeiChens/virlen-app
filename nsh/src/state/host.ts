@@ -63,6 +63,14 @@ export interface HostSearchHit {
   toolName?: string | null
 }
 
+/**
+ * 检索的角色过滤。
+ *
+ * `all` 交给引擎时是「不指定」（`None`）—— core 的口径只含 `user` / `assistant`，
+ * 工具行要显式选 `tool`（与桌面端检索弹窗的四段同口径）。
+ */
+export type HostSearchRole = 'all' | 'user' | 'assistant' | 'tool'
+
 /** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
 export interface HostInteraction {
   requestId: string
@@ -214,10 +222,18 @@ export class HostStore {
    * 文字与光标在同一格里（见 `HostDraft`）。
    */
   readonly drafts = signal<Readonly<Record<string, HostDraft>>>({})
-  /** 当前这批检索命中（空 = 没搜过 / 没命中）；`searchMore` 说明只给了一页 */
+  /** 当前这批检索命中（空 = 没搜过 / 没命中）；`searchMore` 说明引擎还有下一页 */
   readonly searchHits = signal<HostSearchHit[]>([])
+  /** 还有下一页（面板底部「加载更多」是否出现） */
   readonly searchMore = signal(false)
   readonly searching = signal(false)
+  /**
+   * 这批结果对应的**生效关键词**（trim 后的），片段高亮只能用它。
+   *
+   * 不读输入框里正在打的字：边打边查时那一格可能已经换了词，而屏上的结果还是上一批的 ——
+   * 拿新词去高亮旧片段会一处都标不出来，看起来就是「高亮坏了」。
+   */
+  readonly searchQuery = signal('')
   /**
    * 从检索结果跳过去要滚到的那条消息。
    *
@@ -231,6 +247,14 @@ export class HostStore {
   private currentId: string | null = null
   /** 检索的序号：边打边查时，旧的回包不许盖掉新的 */
   private searchSeq = 0
+  /** 下一页游标（引擎回的 `nextCursor` 原样存成 JSON；`null` = 没有下一页） */
+  private searchCursor: string | null = null
+  /** 这批结果的条件：续页必须沿用同一份（换词 / 范围 / 角色后游标就指到别处） */
+  private searchConditions: {
+    query: string
+    sessionId: string | null
+    role: HostSearchRole
+  } | null = null
 
   constructor(options: HostStoreOptions = {}) {
     this.engine = options.engine ?? new HostEngine(options.dataDir ?? process.dataDir ?? '')
@@ -260,32 +284,87 @@ export class HostStore {
   }
 
   /**
-   * 检索消息（`sessionId` = `null` 时跨会话）。
+   * 检索消息（`sessionId` = `null` 时跨会话，`role` = `all` 时不指定角色）。
    *
    * 空关键词不查库（清空结果就好）；回包按序号丢弃过期的 —— 面板是边打边查的用法，
    * 慢的那次不能盖掉快的那次（否则看到的是上一个关键词的结果）。
    */
-  async searchMessages(query: string, sessionId: string | null): Promise<void> {
+  async searchMessages(
+    query: string,
+    sessionId: string | null,
+    role: HostSearchRole = 'all',
+  ): Promise<void> {
     const body = query.trim()
     const seq = ++this.searchSeq
+    // 换条件即重置游标：续页拿的是「上一页最后一条」的位置，条件一变就指到别处
+    this.searchCursor = null
+    this.searchConditions = null
     if (!body) {
-      this.searchHits.set([])
-      this.searchMore.set(false)
-      this.searching.set(false)
+      this.clearSearch()
       return
     }
     this.searching.set(true)
-    const reply = parse(await this.engine.searchMessages(body, sessionId ?? undefined))
+    const reply = parse(
+      await this.engine.searchMessages(body, sessionId ?? undefined, roleArg(role)),
+    )
     if (seq !== this.searchSeq) return
     this.searching.set(false)
     if (!reply.ok) {
-      this.searchHits.set([])
+      this.clearSearch()
+      this.error.set(reply.error ?? copy.hostSearchFailed)
+      return
+    }
+    this.searchConditions = { query: body, sessionId, role }
+    this.searchQuery.set(body)
+    this.searchHits.set((reply.items ?? []) as HostSearchHit[])
+    this.searchMore.set(reply.hasMore === true)
+    this.searchCursor = cursorArg(reply.nextCursor)
+  }
+
+  /**
+   * 取下一页并**追加**（P1-4）。
+   *
+   * 条件用这批结果的快照，不是面板此刻的输入：翻页途中用户可能正在改词（还没按回车），
+   * 拿新词去翻旧游标取回的就是「另一个查询的第二页」。
+   */
+  async loadMoreSearch(): Promise<void> {
+    const conditions = this.searchConditions
+    const cursor = this.searchCursor
+    // 没搜过 / 没有下一页 / 上一页还在路上：空操作（连点按钮不该追加两遍）
+    if (!conditions || !cursor || this.searching()) return
+    const seq = this.searchSeq
+    this.searching.set(true)
+    const reply = parse(
+      await this.engine.searchMessages(
+        conditions.query,
+        conditions.sessionId ?? undefined,
+        roleArg(conditions.role),
+        cursor,
+      ),
+    )
+    // 期间换过词 / 范围 / 角色：这一页属于上一批，丢掉
+    if (seq !== this.searchSeq) return
+    this.searching.set(false)
+    if (!reply.ok) {
+      // 只停掉翻页，不抹掉已经看到的那些（续页失败不等于这次检索失败）
+      this.searchCursor = null
       this.searchMore.set(false)
       this.error.set(reply.error ?? copy.hostSearchFailed)
       return
     }
-    this.searchHits.set((reply.items ?? []) as HostSearchHit[])
+    this.searchHits.set([...this.searchHits(), ...((reply.items ?? []) as HostSearchHit[])])
     this.searchMore.set(reply.hasMore === true)
+    this.searchCursor = cursorArg(reply.nextCursor)
+  }
+
+  /** 清空结果与翻页状态（空词 / 失败时，不留上一批让人误以为是这次的）。 */
+  private clearSearch(): void {
+    this.searchHits.set([])
+    this.searchMore.set(false)
+    this.searching.set(false)
+    this.searchQuery.set('')
+    this.searchCursor = null
+    this.searchConditions = null
   }
 
   /**
@@ -871,4 +950,21 @@ function parse(text: string): HostReply {
   } catch {
     return {}
   }
+}
+
+/** `all` 交给引擎是「不指定」（core 只给 user / assistant），其余原样传。 */
+function roleArg(role: HostSearchRole): string | undefined {
+  return role === 'all' ? undefined : role
+}
+
+/**
+ * 引擎回的 `nextCursor` 是 `{ timestamp, rowid }` 对象，本端只原样转交，所以存 JSON 字符串。
+ *
+ * 形状不对就当「没有下一页」：拿半截游标去查，core 会从更旧的地方开始，静默回到第一页。
+ */
+function cursorArg(next: unknown): string | null {
+  if (!next || typeof next !== 'object') return null
+  const cursor = next as { timestamp?: unknown; rowid?: unknown }
+  if (typeof cursor.timestamp !== 'number' || typeof cursor.rowid !== 'number') return null
+  return JSON.stringify({ timestamp: cursor.timestamp, rowid: cursor.rowid })
 }

@@ -9,7 +9,8 @@
 import { List, Text, View, keymap, signal } from 'nsh'
 import { timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
-import type { HostSearchHit, HostStore } from '../../state/host'
+import { highlightSegments } from '../../domain/search-highlight'
+import type { HostSearchHit, HostSearchRole, HostStore } from '../../state/host'
 import { Badge, Button, EmptyState, TextField } from '../../ui'
 import { RADIUS, color } from '../../ui/tokens'
 
@@ -24,10 +25,19 @@ export interface HostSearchPanelProps {
 /** 范围：`all` = 跨会话，`session` = 只看当前会话（没有当前会话时这颗按钮不出现）。 */
 type Scope = 'all' | 'session'
 
+/** 角色分段（顺序照桌面端检索弹窗）。`all` 不传角色，其余原样交给引擎。 */
+const ROLES: { key: HostSearchRole; label: string; testID: string }[] = [
+  { key: 'all', label: copy.hostSearchRoleAll, testID: 'host-search-role-all' },
+  { key: 'user', label: copy.hostSearchRoleUser, testID: 'host-search-role-user' },
+  { key: 'assistant', label: copy.hostSearchRoleAssistant, testID: 'host-search-role-assistant' },
+  { key: 'tool', label: copy.hostSearchRoleTool, testID: 'host-search-role-tool' },
+]
+
 export function HostSearchPanel(props: HostSearchPanelProps) {
   const store = props.store
   const query = signal('')
   const scope = signal<Scope>('all')
+  const role = signal<HostSearchRole>('all')
   /** 输入法组合期：组合中的 Escape 是取消选字，不是「清空 / 关闭」。 */
   const composing = signal(false)
 
@@ -50,15 +60,26 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
     { when: 'always' },
   )
 
-  /** 真正的检索：关键词与范围都从当时的取值算，别把 signal 读进闭包里再延后执行。 */
+  /** 真正的检索：关键词 / 范围 / 角色都从当时的取值算，别把 signal 读进闭包里再延后执行。 */
   const run = (): void => {
-    void store.searchMessages(query(), scope() === 'session' ? (store.current()?.id ?? null) : null)
+    void store.searchMessages(
+      query(),
+      scope() === 'session' ? (store.current()?.id ?? null) : null,
+      role(),
+    )
   }
 
   const switchScope = (next: Scope): void => {
     if (scope() === next) return
     scope.set(next)
     // 换了范围就重算（同一关键词下两种范围的答案不同，等用户再敲一次回车是多余动作）
+    if (query().trim()) run()
+  }
+
+  const switchRole = (next: HostSearchRole): void => {
+    if (role() === next) return
+    role.set(next)
+    // 同理：换角色必重查（且旧游标要作废 —— 这一点由 store 重置，面板不管）
     if (query().trim()) run()
   }
 
@@ -105,6 +126,17 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
             />
           ) : null}
         </View>
+        <View style={{ flexDirection: 'row', gap: 6 }} testID="host-search-roles">
+          {ROLES.map((item) => (
+            <Button
+              testID={item.testID}
+              label={item.label}
+              size="sm"
+              variant={role() === item.key ? 'secondary' : 'ghost'}
+              onPress={() => switchRole(item.key)}
+            />
+          ))}
+        </View>
       </View>
 
       {store.searchHits().length === 0 ? (
@@ -118,18 +150,26 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
           testID="host-search-list"
           each={store.searchHits()}
           keyExtractor={(hit) => `${hit.sessionId}:${hit.id}`}
-          children={(hit) => <HitRow hit={hit} roleLabel={roleLabel} onOpen={props.onOpen} />}
+          children={(hit) => (
+            <HitRow hit={hit} roleLabel={roleLabel} query={() => store.searchQuery()} onOpen={props.onOpen} />
+          )}
         />
       )}
 
       {store.searchMore() ? (
-        <Text
-          testID="host-search-more"
-          class="text-muted-foreground"
-          style={{ fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 }}
-        >
-          {copy.hostSearchMore}
-        </Text>
+        <View style={{ paddingHorizontal: 16, paddingBottom: 10, gap: 6 }} testID="host-search-more">
+          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            {copy.hostSearchMoreHint}
+          </Text>
+          <Button
+            testID="host-search-more-button"
+            label={store.searching() ? copy.hostSearching : copy.hostSearchMore}
+            size="sm"
+            stretch
+            disabled={store.searching()}
+            onPress={() => void store.loadMoreSearch()}
+          />
+        </View>
       ) : null}
     </View>
   )
@@ -143,6 +183,8 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
 function HitRow(props: {
   hit: () => HostSearchHit
   roleLabel: (role: string) => string
+  /** 高亮用的**生效关键词**（取 store 的，不是输入框里的） */
+  query: () => string
   onOpen: (hit: HostSearchHit) => void
 }) {
   return (
@@ -162,7 +204,18 @@ function HitRow(props: {
         </Text>
       </View>
       <Text class="text-foreground" style={{ fontSize: 13, numberOfLines: 2 }}>
-        {props.hit().text}
+        {/* 命中段是同一段话里的 span（框架的口径）：只上底色 + 加粗，不改字。
+            ⚠️ 底色**必须**用 `color('search-hit')`：span 上 `class="bg-<自定义 token>"` 实测不上色
+            （同一个类名放在 View 上有效），见 DESIGN §3。 */}
+        {highlightSegments(props.hit().text, props.query()).map((segment) =>
+          segment.hit ? (
+            <Text style={{ backgroundColor: color('search-hit'), fontWeight: 600 }}>
+              {segment.text}
+            </Text>
+          ) : (
+            segment.text
+          ),
+        )}
       </Text>
     </View>
   )
