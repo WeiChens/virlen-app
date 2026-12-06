@@ -34,10 +34,28 @@ const TEXTS: Record<string, string> = {
   s2: '这是会话二的消息',
 }
 
+/** 一条图片引用（形状合法：64 位小写 hex + 扩展名，与 `attachment::parse_ref` 同一套判据）。 */
+const IMAGE_REF = `attachment://${'a'.repeat(64)}.png`
+/** 16×16 纯红 PNG（真 PNG 字节）：真窗口里一眼能看出图到底画没画出来。 */
+const PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR42mP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QisZM5QAAAABJRU5ErkJggg=='
+
 /** 会话二的正文：用户 / 助手 / 工具 / 助手，用来在真窗口前看清三类气泡与工具卡。 */
 function messagesOf(sessionId: string): unknown[] {
   if (sessionId !== 's2') {
-    return [{ id: 'm-s1', role: 'user', content: TEXTS.s1, timestamp: NOW }]
+    return [
+      { id: 'm-s1', role: 'user', content: TEXTS.s1, timestamp: NOW },
+      // 带图的消息：气泡里要真的出一张图（`readAttachment` 给出 data URL 后）
+      {
+        id: 'img-s1',
+        role: 'user',
+        content: [
+          { type: 'text', text: '这张图是什么' },
+          { type: 'image_url', image_url: { url: IMAGE_REF, detail: 'auto' } },
+        ],
+        timestamp: NOW + 1,
+      },
+    ]
   }
   return [
     { id: 'u2', role: 'user', content: TEXTS.s2, timestamp: NOW },
@@ -122,6 +140,9 @@ const engine = {
     })
   },
   send: async () => JSON.stringify({ ok: true }),
+  // 图片：落盘与读回都给定值（真落盘由 `host.rs` / core 的单测钉）
+  attachImage: async () => JSON.stringify({ ok: true, url: IMAGE_REF }),
+  readAttachment: async () => JSON.stringify({ ok: true, dataUrl: PNG_DATA_URL }),
   cancel: () => JSON.stringify({ ok: true }),
   answer: async () => JSON.stringify({ ok: true }),
   importSettings: async () => JSON.stringify({ ok: true, demo: false }),

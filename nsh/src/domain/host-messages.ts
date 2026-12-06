@@ -23,6 +23,13 @@ import { formatToolArgs, summarizeToolArgs } from '../shared/remote/index'
  */
 export interface HostMessageDTO extends MessageDTO {
   toolInput?: unknown
+  /**
+   * 这条消息带的图片引用（`attachment://…` 或 `data:`），顺序与 content 里的块一致。
+   *
+   * 为什么不放进共享包的 `MessageDTO`：那是 vendored 快照（勿手改），而且客端拿到的
+   * 是手机上转好的远端引用，两者不是一回事。取值只走 `imagesOf()`。
+   */
+  images?: string[]
 }
 
 /** `virlen-core` 的 `Message`（serde camelCase，见 `agent/types.rs`）。 */
@@ -51,6 +58,32 @@ export function textOf(content: unknown): string {
       .join('')
   }
   return ''
+}
+
+/**
+ * 正文里的图片引用（`attachment://…` 或 `data:`）。
+ *
+ * 只收这两种：引擎只认 `attachment://` 引用（其余 url 原样交给 Provider），而远程图片 / 本地路径
+ * 在本端无从加载 —— 收了也只会渲染成一块空白。
+ */
+export function imageRefsOf(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  const refs: string[] = []
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue
+    const block = part as { type?: unknown; image_url?: { url?: unknown } }
+    if (block.type !== 'image_url') continue
+    const url = block.image_url?.url
+    if (typeof url !== 'string' || !url) continue
+    if (!url.startsWith('attachment://') && !url.startsWith('data:')) continue
+    refs.push(url)
+  }
+  return refs
+}
+
+/** 这条消息的图片引用（没有就是空表）。 */
+export function imagesOf(message: MessageDTO): readonly string[] {
+  return (message as HostMessageDTO).images ?? []
 }
 
 /** `assistant.toolCalls[]` 的索引：`toolCallId` → 名字与入参。 */
@@ -95,6 +128,8 @@ function convert(
     text,
     createdAt: message.timestamp,
   }
+  const images = imageRefsOf(message.content)
+  if (images.length > 0) dto.images = images
   if (message.isError) dto.isError = true
   if (call) {
     dto.toolName = call.name

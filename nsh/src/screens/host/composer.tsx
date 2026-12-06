@@ -4,11 +4,11 @@
 // 切换会话不丢自己那格字，也不会把上一个会话没发出去的字带到下一个会话里去。
 // 发送失败要把原文放回输入框 —— 用户敲的字不能因为一次失败就没了。
 
-import { Text, View, effect, keymap, signal, untracked } from 'nsh'
+import { Image, Picker, Text, View, effect, keymap, signal, untracked } from 'nsh'
 import type { InputRef } from 'nsh'
 import { copy } from '../../domain/copy'
 import { WELCOME_DRAFT_KEY, type HostStore } from '../../state/host'
-import { Button, TextField } from '../../ui'
+import { Button, IconButton, TextField } from '../../ui'
 import { RADIUS, color } from '../../ui/tokens'
 
 /** 一行的高度与六行的上限（再多就内部滚动，不把消息区挤没）。 */
@@ -27,6 +27,8 @@ export interface HostComposerProps {
 export function HostComposer(props: HostComposerProps) {
   const composing = signal(false)
   const height = signal(MIN_HEIGHT)
+  /** 待发图片的本机预览（key = 附件引用）：`blob:` URL，移除 / 发送成功后要 revoke。 */
+  const previews = signal<Readonly<Record<string, string>>>({})
   /** 输入框 ref（普通变量：不参与渲染）：切草稿时用它下发光标。 */
   let input: InputRef | null = null
   /** 已经对哪一格草稿做过「聚焦 + 放回光标」：同一格只做一次，之后归原生。 */
@@ -65,12 +67,18 @@ export function HostComposer(props: HostComposerProps) {
     if (composing()) return
     const key = draftKey()
     const text = draft()
-    if (!text.trim()) return
+    const attachments = props.store.pendingImages().map((item) => item.url)
+    // 只有图没字也算一条消息（与桌面端同口径）
+    if (!text.trim() && attachments.length === 0) return
     const before = { text, cursor: props.store.draftCursorFor(key), height: height() }
     props.store.setDraft(key, '')
     height.set(MIN_HEIGHT)
-    void props.store.send(text).then((ok) => {
-      if (ok) return
+    void props.store.send(text, attachments).then((ok) => {
+      if (ok) {
+        // 图已经发出去：预览 URL 没用了（不 revoke 会一直占着内存）
+        clearPreviews()
+        return
+      }
       // 失败才还原；还原到**当前**那一格（发送可能顺手建了新会话），
       // 且只在用户没接着敲新字时（否则会把他刚敲的覆盖掉）
       const now = draftKey()
@@ -81,11 +89,76 @@ export function HostComposer(props: HostComposerProps) {
     })
   }
 
+  /** 清掉全部预览 URL（发送成功后调）。 */
+  const clearPreviews = (): void => {
+    for (const url of Object.values(previews())) URL.revokeObjectURL(url)
+    previews.set({})
+  }
+
+  /** 选图：一张一张落盘（落盘成功才会多一条待发，预览 key 用它）。 */
+  const pickImages = async (): Promise<void> => {
+    try {
+      const picked = await Picker.pickImages({ multiple: true, maxDimension: 1600, quality: 0.85 })
+      for (const image of picked) {
+        const before = props.store.pendingImages().length
+        const bytes = new Uint8Array(await image.file.arrayBuffer())
+        await props.store.attachImage({ name: image.file.name, type: image.file.type, bytes })
+        const added = props.store.pendingImages()
+        if (added.length > before) {
+          previews.set({
+            ...previews(),
+            [added[added.length - 1].url]: URL.createObjectURL(image.file),
+          })
+        }
+      }
+    } catch (e) {
+      // 没授予 picker 能力 / 平台没有选择器：说清卡在哪一步，不要静默失败
+      props.store.error.set(`${copy.hostImageFailed}：${String(e)}`)
+    }
+  }
+
+  /** 移除一张待发图（预览一起 revoke）。 */
+  const removePending = (url: string): void => {
+    const preview = previews()[url]
+    if (preview) URL.revokeObjectURL(preview)
+    const next = { ...previews() }
+    delete next[url]
+    previews.set(next)
+    props.store.removePendingImage(url)
+  }
+
   const working = (): boolean => props.store.working()
 
   return (
     <View style={{ paddingHorizontal: 20, paddingTop: 6, paddingBottom: 10 }}>
       <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', gap: 4 }}>
+        {props.store.pendingImages().length > 0 ? (
+          <View
+            style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
+            testID="host-pending-images"
+          >
+            {props.store.pendingImages().map((item) => (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                {previews()[item.url] ? (
+                  <Image
+                    src={previews()[item.url]}
+                    style={{ width: 56, height: 56, borderRadius: RADIUS }}
+                  />
+                ) : (
+                  <View class="bg-muted" style={{ width: 56, height: 56, borderRadius: RADIUS }} />
+                )}
+                {/* 多张时 testID 重复：用例只选一张，`host-image-remove` 取第一张 */}
+                <IconButton
+                  testID="host-image-remove"
+                  name="close"
+                  label={copy.hostImageRemove}
+                  size={24}
+                  onPress={() => removePending(item.url)}
+                />
+              </View>
+            ))}
+          </View>
+        ) : null}
         <View
           style={{
             flexDirection: 'row',
@@ -120,6 +193,13 @@ export function HostComposer(props: HostComposerProps) {
               onContentHeight={(next) => height.set(Math.min(Math.max(next, MIN_HEIGHT), MAX_HEIGHT))}
             />
           </View>
+          <Button
+            testID="host-image-add"
+            label={copy.hostImageAdd}
+            variant="ghost"
+            size="sm"
+            onPress={() => void pickImages()}
+          />
           {working() ? (
             <Button
               testID="host-send"

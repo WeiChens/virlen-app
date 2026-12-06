@@ -285,6 +285,15 @@ export const copy = {
   hostSearchMore: '加载更多',
   hostSearchMoreHint: '还有更多命中未显示',
   hostSearchFailed: '检索消息失败',
+
+  // ── 图片附件（输入区）──
+  // 只发图不打字时补的那句：**必须与 Rust `send` 里的同一句逐字一致** ——
+  // 气泡（乐观消息）与库里落下的正文不一致的话，刷新一次就变一句话。
+  hostImageOnly: (n: number) => (n > 1 ? `分析这 ${n} 张图片` : '分析这张图片'),
+  hostImageAdd: '添加图片',
+  hostImageRemove: '移除这张图',
+  hostImageFailed: '添加图片失败',
+  hostImageUnavailable: '图片不可用',
   /** 结果行的元信息：「会话标题 · 时间」，角色用单独一枚短标。 */
   hostSearchMeta: (title: string, time: string) => `${title || '未命名会话'} · ${time}`,
   /** 侧栏是拖宽的（不是两档）：这两句是收起 / 展开那颗按钮的屏幕阅读器标签。 */

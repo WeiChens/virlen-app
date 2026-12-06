@@ -897,3 +897,50 @@ nsh check / build / isolation   全绿
 **不做**：不在本端重截片段（`search_snippet_text` 才是口径）· 不做「还有约 N 条」（引擎不给总数）·
 不做检索历史和最近关键词。
 
+### 8.21 图片附件（发图 + 历史图显示，2026-10）
+
+计划里标为「唯一要动消息结构的一项」。侦察后发现**真正要改的比预想的少**：图片的「外置」与
+「还原」core 已经做好了，本端只补两个缺口（写口、显示通道）。
+
+| 环节 | 谁做 | 位置 |
+|---|---|---|
+| 选图 | `Picker.pickImages({ multiple, maxDimension: 1600, quality: 0.85 })` → `{ file: File; size }` | `screens/host/composer.tsx` |
+| 落盘 | `attach_image(mime, bytes)` → `AttachmentStore::write`（内容寻址）→ `attachment://<sha256>.<ext>` | `host.rs` / core `attachment.rs` |
+| 发送 | `send(session, text, attachments)` 把引用拼进 content 的 `image_url` 块 | `host.rs` |
+| 落库 | `append_messages` 写前 `externalize_messages(...)`：引用不动，内联 base64 变引用 | core `session_db/sqlite.rs` |
+| 交给模型 | 组装请求前 `resolve_messages(...)`：引用还原成 `data:` URL | core `agent/engine.rs` |
+| 历史图显示 | `read_attachment(url)` → `data:` URL，前端按附件名缓存 | `host.rs` + `store.attachmentUrls` |
+
+**块形状逐字对齐桌面端**（`src/utils/messageContent.ts::buildUserContent`）：
+`[{type:'text',text}, {type:'image_url',image_url:{url,detail:'auto'}}]`；**没图时 content 仍是字符串**，
+不是单元素数组 —— 库里那一条的形状桌面端会直接读，形状不一致就是一份读不出来的消息。
+
+**两个坑**
+
+1. **`AttachmentStore` 的写口原本是私有的**（`write_bytes` / `ext_for_mime`）。与其在 nsh 里重写一份
+   内容寻址，不如给 core 加一个 pub `write(mime, bytes)`：落盘与 data URL 外置共用同一个
+   `write_bytes`，两条路对同一份字节交同一个名字（有单测钉住）。顺手补的 `read_data_url`
+   让「界面看到的图」与「引擎看到的图」是同一份编码。
+2. **nsh 没有桌面端的 `attachment://` 自定义协议**：库里只存引用，气泡要显示就得由 Rust 读回
+   `data:` URL。实测 `data:` 与 `blob:nsh://app/…` 都能直接喂 `<Image>`，capability 不拦这两类 URL
+   （只有 `network` 那一类要授权）。
+
+**上限**：界面侧单张 8MB（`MAX_IMAGE_BYTES`），core 外置上限 32MB；超限**报错**而不是静默截掉。
+
+**验证**
+
+```
+cargo test --lib（nshm）  26 passed（+1：用户消息的块形状）
+cargo test --lib（core） 1334 passed（+2：写读往返与去重 / 拒绝项）
+nsh test                 236 tests: 236 passed（原 233，+2 TS + 1 Rust）
+```
+
+- `state/host.test.ts` 1 条：真引擎跑完整链路 —— `attachImage`（真字节）→ 待发一条 → `send` 带引用 →
+  重开会话后消息里仍是同一个 `attachment://` 引用 → `ensureAttachmentUrl` 读回 `data:image/png;base64,…`。
+- `dev/host-shell-harness.test.tsx` 1 条：带图的历史消息在气泡里出真图（占位 → `<Image>`）。
+- 真窗口两张截图：`data:` 的历史图（红块 168pt + 正文在下方）、`blob:` 的本地预览。
+
+**不做**：粘贴发图（`Input.onPaste` 能拿到 `File`，但“粘贴即附件”与“粘贴文本”的边界要单独设计）·
+普通文件 / 目录上传 · 点击放大与比例还原 · **真 Provider 收图未验**（要真 key + 计费，留给有配置时手验）。
+
+

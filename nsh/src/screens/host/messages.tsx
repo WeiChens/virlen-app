@@ -8,13 +8,13 @@
 // 2. 分支用**反应式条件**（`{cond() ? <A/> : null}`）而不是组件体里的 `if` ——
 //    组件体只跑一次，早返回会把单元格的类型冻在第一次拿到的数据上。
 
-import { List, Text, View, effect, untracked } from 'nsh'
+import { Image, List, Text, View, effect, untracked } from 'nsh'
 import type { ListRef } from 'nsh'
 import { TextView } from 'nsh/base'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
 import { buildRows, systemLabel, tailSignature, toolGroupView, toolView, type ChatRow } from '../../domain/message-rows'
-import { toMessageDTOs, toolInputOf } from '../../domain/host-messages'
+import { toMessageDTOs, toolInputOf, imagesOf } from '../../domain/host-messages'
 import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../domain/tool-diff'
 import type { MessageDTO } from '../../shared/remote/index'
 import type { HostStore } from '../../state/host'
@@ -26,6 +26,9 @@ const BUBBLE_MAX_WIDTH = 660
 
 /** diff 的展示上限：它是逐行 `Text`，几千行会把单元格撑爆（省略的总是尾部）。 */
 const DIFF_MAX_LINES = 200
+
+/** 气泡里图片的边长（正方形缩略：原图比例在点开前不重要，一排整齐更好读）。 */
+const IMAGE_SIDE = 168
 
 export interface HostMessagesProps {
   store: HostStore
@@ -104,6 +107,7 @@ export function HostMessages(props: HostMessagesProps) {
           isExpanded={props.isExpanded}
           onToggle={props.onToggle}
           jumpId={() => store.jump()?.messageId ?? null}
+          imageUrl={(ref) => store.attachmentUrl(ref)}
         />
       )}
     />
@@ -117,6 +121,8 @@ function Row(props: {
   onToggle: (key: string) => void
   /** 从检索结果跳过来的那条消息（命中行给一层底色，否则用户不知道落到了哪）。 */
   jumpId: () => string | null
+  /** 附件引用 → `data:` URL（`null` = 还在拉 / 拉失败） */
+  imageUrl: (ref: string) => string | null
 }) {
   const message = (): MessageDTO | null => {
     const row = props.row()
@@ -151,8 +157,12 @@ function Row(props: {
           onToggle={() => props.onToggle(key())}
         />
       ) : null}
-      {isUser() && message() ? <Bubble message={() => message()!} mine={true} /> : null}
-      {role() === 'assistant' && message() ? <Bubble message={() => message()!} mine={false} /> : null}
+      {isUser() && message() ? (
+        <Bubble message={() => message()!} mine={true} imageUrl={props.imageUrl} />
+      ) : null}
+      {role() === 'assistant' && message() ? (
+        <Bubble message={() => message()!} mine={false} imageUrl={props.imageUrl} />
+      ) : null}
       {isSystem() && message() ? <SystemRow message={() => message()!} /> : null}
       {group().length > 0 ? (
         <ToolGroup
@@ -168,8 +178,14 @@ function Row(props: {
 }
 
 /** 用户 / 助手气泡。用户靠右且是品牌底，助手靠左是灰底（桌面端同一对形状）。 */
-function Bubble(props: { message: () => MessageDTO; mine: boolean }) {
+function Bubble(props: {
+  message: () => MessageDTO
+  mine: boolean
+  /** 附件引用 → `data:` URL（`null` = 还在拉 / 拉失败） */
+  imageUrl: (ref: string) => string | null
+}) {
   const text = (): string => props.message().text
+  const images = (): readonly string[] => imagesOf(props.message())
   return (
     <View style={{ flexDirection: 'row', justifyContent: props.mine ? 'flex-end' : 'flex-start' }}>
       <View
@@ -178,18 +194,64 @@ function Bubble(props: { message: () => MessageDTO; mine: boolean }) {
           maxWidth: BUBBLE_MAX_WIDTH,
           paddingHorizontal: 12,
           paddingVertical: 8,
+          gap: 6,
           borderRadius: RADIUS + 4,
           borderTopLeftRadius: props.mine ? RADIUS + 4 : 4,
           borderTopRightRadius: props.mine ? 4 : RADIUS + 4,
         }}
       >
-        <TextView
-          markdown={text()}
-          selectable={true}
-          // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 分段给
-          styles={{ root: { fontSize: 14, color: color(props.mine ? 'primary-foreground' : 'foreground') } }}
-        />
+        {images().length > 0 ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {images().map((ref) => (
+              <MessageImage url={props.imageUrl(ref)} />
+            ))}
+          </View>
+        ) : null}
+        {text() ? (
+          <TextView
+            markdown={text()}
+            selectable={true}
+            // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 分段给
+            styles={{ root: { fontSize: 14, color: color(props.mine ? 'primary-foreground' : 'foreground') } }}
+          />
+        ) : null}
       </View>
+    </View>
+  )
+}
+
+/**
+ * 气泡里的一张图。
+ *
+ * 本端没有桌面端的自定义协议，历史图只能由 Rust 读出 `data:` URL（见 `HostStore.ensureAttachmentUrl`）；
+ * 还没拉到时给一块占位，不把空白丢给用户。
+ * `{cond ? … : …}` 写在 JSX 里而不是组件体的 `if`：组件体只跑一次，早返回会把分支冻在第一次的取值上。
+ */
+function MessageImage(props: { url: string | null }) {
+  return (
+    <View style={{ width: IMAGE_SIDE, height: IMAGE_SIDE }}>
+      {props.url ? (
+        <Image
+          testID="host-message-image"
+          src={props.url}
+          style={{ width: IMAGE_SIDE, height: IMAGE_SIDE, borderRadius: RADIUS }}
+        />
+      ) : (
+        <View
+          class="bg-muted"
+          style={{
+            width: IMAGE_SIDE,
+            height: IMAGE_SIDE,
+            borderRadius: RADIUS,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            {copy.hostImageUnavailable}
+          </Text>
+        </View>
+      )}
     </View>
   )
 }

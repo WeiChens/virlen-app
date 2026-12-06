@@ -12,6 +12,7 @@ import { signal } from 'nsh'
 import { HostEngine } from 'virlen-nsh-native'
 import { copy } from '../domain/copy'
 import type { EngineMessage } from '../domain/host-messages'
+import { imageRefsOf } from '../domain/host-messages'
 
 export interface HostInfo {
   dbPath: string
@@ -70,6 +71,13 @@ export interface HostSearchHit {
  * 工具行要显式选 `tool`（与桌面端检索弹窗的四段同口径）。
  */
 export type HostSearchRole = 'all' | 'user' | 'assistant' | 'tool'
+
+/** 一条待发图片：落盘后的引用 + 文件名（预览 URL 由输入区自己管，store 不碰 DOM 能力）。 */
+export interface HostPendingImage {
+  /** `attachment://<sha256>.<ext>`（已经落在附件目录里） */
+  url: string
+  name: string
+}
 
 /** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
 export interface HostInteraction {
@@ -235,6 +243,20 @@ export class HostStore {
    */
   readonly searchQuery = signal('')
   /**
+   * 待发图片（这一条消息的附件）。
+   *
+   * 不按会话存：附件的语义是「这一条消息要带的东西」，切会话就该清掉 —— 与草稿（跨会话保留）
+   * 刻意不同。发送成功即清空；失败保留（用户不必重选）。
+   */
+  readonly pendingImages = signal<HostPendingImage[]>([])
+  /**
+   * 附件引用 → `data:` URL 的缓存（key 是 `attachment://…`）。
+   *
+   * 本端没有桌面端的自定义协议：气泡里的历史图只能由 Rust 读出 data URL 再喂 `<Image>`。
+   * 按内容哈希命名 ⇒ 同一张图跟会话无关，只搬一次。
+   */
+  readonly attachmentUrls = signal<Readonly<Record<string, string>>>({})
+  /**
    * 从检索结果跳过去要滚到的那条消息。
    *
    * 消息流滚到位后自己清掉（`clearJump`）：它是一次性的指令，不是持久状态。
@@ -247,6 +269,8 @@ export class HostStore {
   private currentId: string | null = null
   /** 检索的序号：边打边查时，旧的回包不许盖掉新的 */
   private searchSeq = 0
+  /** 已经请求过的附件（拉失败也不重试：一张死图不该每帧再打一次 IPC） */
+  private readonly attachmentRequested = new Set<string>()
   /** 下一页游标（引擎回的 `nextCursor` 原样存成 JSON；`null` = 没有下一页） */
   private searchCursor: string | null = null
   /** 这批结果的条件：续页必须沿用同一份（换词 / 范围 / 角色后游标就指到别处） */
@@ -442,9 +466,17 @@ export class HostStore {
       this.error.set('打开会话失败：返回里没有会话')
       return
     }
+    const previousId = this.currentId
     this.currentId = session.id
     this.current.set(session)
     this.messages.set((opened.messages ?? []) as EngineMessage[])
+    // 历史里的图片：一打开就拉（气泡里的 `<Image>` 只认现成的 data URL）
+    for (const message of this.messages()) {
+      for (const ref of imageRefsOf(message.content)) void this.ensureAttachmentUrl(ref)
+    }
+    // 真的换了会话（不是「欢迎页 → 新会话」那一跳）才清待发图片：
+    // 发送流程里 previous 是 null，清了就会把刚选的图弄丢
+    if (previousId !== null && previousId !== session.id) this.pendingImages.set([])
     this.working.set(opened.working === true)
     // 普通打开会话不带着上一次的跳转（`jumpToHit` 会在这之后自己再设上）
     this.jump.set(null)
@@ -459,31 +491,90 @@ export class HostStore {
    *
    * 乐观把用户气泡放上屏（引擎随后 upsert 它自己那条同文本消息）；失败只撤这一条。
    */
-  async send(text: string): Promise<boolean> {
+  async send(text: string, attachments: readonly string[] = []): Promise<boolean> {
     const body = text.trim()
-    if (!body) return false
+    // 只有图片也算一条消息（引擎会补一句「分析这张图片」，标题也从它来）
+    if (!body && attachments.length === 0) return false
     if (!this.current()) {
       await this.openSession(null)
       if (!this.current()) return false
     }
     const session = this.current()!
+    // 乐观气泡的 content 与引擎落库的形状一致（有图就是块数组），否则发送瞬间图片会先消失一下
+    const content =
+      attachments.length > 0
+        ? [
+            { type: 'text', text: body || copy.hostImageOnly(attachments.length) },
+            ...attachments.map((url) => ({
+              type: 'image_url',
+              image_url: { url, detail: 'auto' },
+            })),
+          ]
+        : body
     const optimistic: EngineMessage = {
       id: `local-${Date.now()}`,
       role: 'user',
-      content: body,
+      content,
       timestamp: Date.now(),
     }
     this.messages.set([...this.messages(), optimistic])
     this.working.set(true)
     this.error.set(null)
-    const sent = parse(await this.engine.send(session.id, body))
+    const sent = parse(
+      await this.engine.send(session.id, body, attachments.length > 0 ? [...attachments] : undefined),
+    )
     if (!sent.ok) {
       this.messages.set(this.messages().filter((m) => m.id !== optimistic.id))
       this.working.set(false)
       this.error.set(sent.error ?? '发送失败')
       return false
     }
+    this.pendingImages.set([])
     return true
+  }
+
+  /**
+   * 选图后调：落成附件并加入待发列表（失败只报错，不进列表）。
+   *
+   * 入参是**字节 + 类型 + 文件名**（不是 `File`）：store 不依赖任何 DOM 类，无头环境直接构造。
+   */
+  async attachImage(image: { name: string; type: string; bytes: Uint8Array }): Promise<void> {
+    const reply = parse(await this.engine.attachImage(image.type || 'image/png', image.bytes))
+    const url = reply.ok && typeof reply.url === 'string' ? reply.url : ''
+    if (!url) {
+      this.error.set(reply.error ?? copy.hostImageFailed)
+      return
+    }
+    this.pendingImages.set([...this.pendingImages(), { url, name: image.name }])
+  }
+
+  /** 从待发列表移除一张（输入区那颗小叉）。 */
+  removePendingImage(url: string): void {
+    this.pendingImages.set(this.pendingImages().filter((item) => item.url !== url))
+  }
+
+  /** 附件引用的 `data:` URL：`null` = 还在拉 / 拉失败（气泡里显示占位）。 */
+  attachmentUrl(ref: string): string | null {
+    return this.attachmentUrls()[ref] ?? null
+  }
+
+  /**
+   * 确保一张图已经拉成 `data:` URL。重复调用只发一次请求；失败记成空串（不再重试）。
+   *
+   * `data:` 开头的原样缓存：那不是附件，不需要读盘。
+   */
+  async ensureAttachmentUrl(ref: string): Promise<void> {
+    if (this.attachmentRequested.has(ref)) return
+    if (ref.startsWith('data:')) {
+      this.attachmentRequested.add(ref)
+      this.attachmentUrls.set({ ...this.attachmentUrls(), [ref]: ref })
+      return
+    }
+    if (!ref.startsWith('attachment://')) return
+    this.attachmentRequested.add(ref)
+    const reply = parse(await this.engine.readAttachment(ref))
+    const url = reply.ok && typeof reply.dataUrl === 'string' ? reply.dataUrl : ''
+    this.attachmentUrls.set({ ...this.attachmentUrls(), [ref]: url })
   }
 
   cancel(): void {

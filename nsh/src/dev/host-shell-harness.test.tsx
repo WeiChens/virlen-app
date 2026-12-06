@@ -188,6 +188,19 @@ test('消息检索：搜得到就跳得过去（并回到对话区）', async ()
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
 }, 60_000)
 
+test('消息气泡：带图的历史消息会显示成真图', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话一')
+  await app.waitFor('text:这是会话一的消息', { timeout: 10_000 })
+
+  // 图由 `readAttachment` 异步拉回：拉到之前是占位，拉到之后才是 `<Image>`
+  await app.waitFor('id:host-message-image', { timeout: 10_000 })
+  expect(app.layout('id:host-message-image')).not.toBeNull()
+  // 正文照旧在（有图不能把文本吞了）
+  expect(app.texts().join('\n')).toContain('这张图是什么')
+}, 60_000)
+
 test('消息检索：角色分段换结果、加载更多是追加而不是替换', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })

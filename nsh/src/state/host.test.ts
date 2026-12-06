@@ -8,7 +8,7 @@
 import { expect, test } from 'nsh/test'
 import type { HostEngine } from 'virlen-nsh-native'
 import { HostStore, WELCOME_DRAFT_KEY } from './host'
-import { textOf } from '../domain/host-messages'
+import { textOf, imageRefsOf } from '../domain/host-messages'
 
 async function waitUntil(check: () => boolean, timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -780,6 +780,40 @@ test('本机模式：从检索命中跳过去 → 打开那个会话并设好跳
 
   store.dispose()
 })
+
+test('本机模式：选图落成附件 → 发送带引用 → 历史消息里的图能读回 data URL', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+  await store.openSession(null)
+
+  // 真字节（core 会算 sha256 并按内容寻址落盘）；无头环境不必是真 PNG
+  const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+  await store.attachImage({ name: 'dot.png', type: 'image/png', bytes })
+  expect(store.pendingImages().length).toBe(1)
+  const ref = store.pendingImages()[0].url
+  expect(ref.startsWith('attachment://')).toBe(true)
+
+  await store.send('这张图是什么', [ref])
+  await waitUntil(() => !store.working())
+  // 发送成功即清空待发（否则下一轮会重复带图）
+  expect(store.pendingImages().length).toBe(0)
+
+  // 落库的消息带着引用（重开同一个会话也还在）
+  const id = store.current()!.id
+  await store.openSession(id)
+  const withImage = store
+    .messages()
+    .find((message) => message.role === 'user' && imageRefsOf(message.content).length > 0)
+  expect(withImage !== undefined).toBe(true)
+  expect(imageRefsOf(withImage!.content)).toEqual([ref])
+
+  // 气泡那条路：引用 → data URL
+  await store.ensureAttachmentUrl(ref)
+  const dataUrl = store.attachmentUrl(ref)
+  expect(dataUrl !== null && dataUrl.startsWith('data:image/png;base64,')).toBe(true)
+
+  store.dispose()
+}, 90_000)
 
 test('本机模式：草稿按会话分开（各是各的，删会话时清掉）', async () => {
   const store = new HostStore({ engine: fakeEngine() })
