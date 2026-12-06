@@ -26,9 +26,10 @@ import { HostModelPanel } from './model-panel'
 import { HostProviderPanel } from './provider-panel'
 import { HostSearchPanel } from './search-panel'
 import { HostSidebar } from './sidebar'
+import { HostWorkspacePanel } from './workspace-panel'
 
-/** 主区五种形态：对话 / 消息检索 / 模型清单 / Provider 设置 / 上下文压缩（没有弹出层控件，就在同一屏内切）。 */
-type Panel = 'chat' | 'search' | 'models' | 'providers' | 'compress'
+/** 主区六种形态：对话 / 消息检索 / 模型清单 / Provider 设置 / 上下文压缩 / 工作目录（没有弹出层控件，就在同一屏内切）。 */
+type Panel = 'chat' | 'search' | 'models' | 'providers' | 'compress' | 'workspace'
 
 export interface HostScreenProps {
   store: HostStore
@@ -237,7 +238,16 @@ export function HostScreen(props: HostScreenProps) {
               >
                 {title()}
               </Text>
-              {/* 压缩是会话级动作：没会话时连入口都不长出来（点开会是空面板） */}
+              {/* 两个都是会话级动作：没会话时连入口都不长出来（点开会是空面板） */}
+              {store.current() ? (
+                <Button
+                  testID="host-workspace"
+                  label={copy.hostWorkspace}
+                  size="sm"
+                  variant={panel() === 'workspace' ? 'secondary' : 'ghost'}
+                  onPress={() => showPanel('workspace')}
+                />
+              ) : null}
               {store.current() ? (
                 <Button
                   testID="host-compress"
@@ -346,7 +356,7 @@ export function HostScreen(props: HostScreenProps) {
               <EmptyState
                 title={store.status() === 'error' ? copy.hostEngineError : copy.hostOpening}
               />
-            ) : panel() === 'providers' || panel() === 'search' || panel() === 'compress' ? null : panel() === 'models' ? (
+            ) : panel() === 'providers' || panel() === 'search' || panel() === 'compress' || panel() === 'workspace' ? null : panel() === 'models' ? (
               <HostModelPanel store={store} onOpenProviders={() => panel.set('providers')} />
             ) : store.current() ? (
               <HostMessages
@@ -385,6 +395,18 @@ export function HostScreen(props: HostScreenProps) {
             {/* 压缩面板：与上面两组同理单独绑定（里面有按当前占用变禁用的按钮） */}
             {store.status() === 'ready' && panel() === 'compress' ? (
               <HostCompressPanel store={store} onClose={() => panel.set('chat')} />
+            ) : null}
+
+            {/*
+             * 工作目录面板：里面有输入框，必须独立绑定（同在父级里的任何变动都会把它重插）。
+             * 「新建对话」直接走本页的 `newSession`：它已经负责切回对话区与清跳转。
+             */}
+            {store.status() === 'ready' && panel() === 'workspace' ? (
+              <HostWorkspacePanel
+                store={store}
+                onClose={() => panel.set('chat')}
+                onNewSession={newSession}
+              />
             ) : null}
 
             {/* 输入区一直在（与桌面端同）：面板开着的时候它也在下面，切会话时别把键盘从面板里抢走 */}

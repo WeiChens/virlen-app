@@ -411,3 +411,35 @@ test('压缩：面板给占用与两种方式 → 压完摘要卡进列表且折
   await app.press('text:上下文已压缩')
   await app.waitUntil(() => texts().includes('第二行'), { timeout: 10_000 })
 }, 60_000)
+
+test('工作目录：空会话可改且立即生效；已开始的会话只给解释与「新建对话」', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  // 空会话（一条消息都没有）：面板给当前目录 + 可直接改
+  await app.press('text:空会话')
+  await app.waitFor('id:host-workspace', { timeout: 10_000 })
+  await app.press('id:host-workspace')
+  await app.waitFor('id:host-workspace-panel', { timeout: 10_000 })
+  expect(texts()).toContain('当前：E:\\code\\virlen')
+  // 「最近用过」含别的会话用过的目录，不含当前会话自己（它就在「当前」那一行）
+  expect(texts()).toContain('最近用过')
+  expect(texts()).toContain('E:\\notes')
+
+  await app.clear('id:host-workspace-input')
+  await app.type('id:host-workspace-input', 'E:/notes')
+  await app.press('id:host-workspace-save')
+  // 结果两处都要看得见：面板里那一行 + 主区的通知条（不用回对话区找）
+  await app.waitFor('text:工作目录已设为 E:/notes', { timeout: 10_000 })
+  expect(texts()).toContain('当前：E:/notes')
+
+  // 已开始的会话（有消息）：不给输入框，只说为什么 + 出口
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.press('id:host-workspace')
+  await app.waitFor('id:host-workspace-locked', { timeout: 10_000 })
+  expect(texts()).toContain('这个会话已经开始了')
+  expect(app.shows('id:host-workspace-input')).toBe(false)
+  expect(app.shows('id:host-workspace-new-session')).toBe(true)
+}, 60_000)

@@ -29,6 +29,8 @@ export interface HostSession {
   createdAt: number
   updatedAt: number
   workspace?: string | null
+  /** 目录现在还在不在（`null` = 会话没记目录，跟随端级默认）：面板据此说一句实话 */
+  workspaceExists?: boolean | null
   model?: string
   working?: boolean
   /** 这个会话自己的 Provider（桌面端模型是**会话级**的；端级默认只决定新会话） */
@@ -854,6 +856,27 @@ export class HostStore {
     }
     this.error.set(null)
     if (this.currentId === sessionId) this.applySession(reply)
+    await this.refreshSessions()
+    return true
+  }
+
+  /**
+   * 换当前会话的工作目录（**只在会话开始之前**：引擎侧按消息条数判，拒绝时回原句）。
+   *
+   * 界面不自己判「能不能改」：判据与校验（绝对路径 / 目录存在 / 展开 `~`）都在 Rust
+   * （`set_workspace`），两边各写一份只会在某些写法下给出两个答案。
+   */
+  async setWorkspace(workspace: string): Promise<boolean> {
+    const session = this.current()
+    if (!session) return false
+    const reply = parse(await this.engine.setWorkspace(session.id, workspace))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostWorkspaceFailed)
+      return false
+    }
+    this.error.set(null)
+    if (this.currentId === session.id) this.applySession(reply)
+    this.notice.set(copy.hostWorkspaceSaved(this.current()?.workspace ?? workspace))
     await this.refreshSessions()
     return true
   }

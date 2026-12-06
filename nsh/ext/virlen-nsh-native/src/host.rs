@@ -43,6 +43,8 @@ use virlen_core::agent::{
 };
 use virlen_core::attachment::{parse_ref, AttachmentStore, PREFIX as ATTACHMENT_PREFIX};
 use virlen_core::hooks::ProviderFacts;
+use virlen_core::sandbox::paths::{canonicalize_path, expand_user_path};
+use virlen_core::security::SandboxIgnoreRule;
 use virlen_core::session_db::{open_session_db, SearchCursor, SessionDb};
 
 /// 项目规则文件（与 CLI `PROJECT_RULES_FILE` / 桌面端 `DEFAULT_PROJECT_RULES_FILE` 同名）
@@ -459,6 +461,13 @@ fn session_view(state: &HostState, session: &Session) -> Value {
     };
     let effort = session.params.reasoning_effort.clone().unwrap_or_default();
     let effective = effective_effort(&state.settings, &provider_id, &effort).unwrap_or_default();
+    // 目录可能在别处被删掉：面板要能给一句实话（`null` = 会话没记目录，跟随端级默认）
+    let workspace_exists = session
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).is_dir());
     serde_json::json!({
         "id": session.id,
         "title": session.title,
@@ -469,6 +478,7 @@ fn session_view(state: &HostState, session: &Session) -> Value {
         "effort": effort,
         "effortEffective": effective,
         "effortOptions": effort_options(&state.settings, &provider_id),
+        "workspaceExists": workspace_exists,
         "pinned": session.pinned,
         "archived": session.archived,
         "updatedAt": session.updated_at,
@@ -970,7 +980,7 @@ fn security_of(
     settings: &Map<String, Value>,
     workspace: &str,
     skills_dir: Option<String>,
-    sandbox_ignore_rules: Vec<virlen_core::security::SandboxIgnoreRule>,
+    sandbox_ignore_rules: Vec<SandboxIgnoreRule>,
 ) -> NativeToolSecurity {
     let permissions: std::collections::BTreeMap<String, String> = settings
         .get("permissions")
@@ -994,6 +1004,14 @@ fn security_of(
         permissions,
         sandbox_ignore_rules,
     }
+}
+
+/// 系统提示词里要不要带环境信息（`allowEnvPrompt`，与桌面端 / CLI 同一键同一默认值）。
+fn allow_env_of(settings: &Map<String, Value>) -> bool {
+    settings
+        .get("allowEnvPrompt")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
 }
 
 fn system_prompt_of(workspace: &str, allow_env: bool) -> String {
@@ -1116,7 +1134,11 @@ struct HostState {
     workspace: String,
     system_prompt: String,
     tool_defs: Vec<virlen_core::agent::types::ToolDefinition>,
+    /// 端级那份安全策略（沙盒根 = `workspace`）；会话记了自己的目录时用 `run_turn` 现建的那份
     security: NativeToolSecurity,
+    /// 「按会话工作目录」重建安全策略的两份原料：目录不同就要重新装配一次
+    skills_dir: Option<String>,
+    sandbox_ignore_rules: Vec<SandboxIgnoreRule>,
     data_dir: PathBuf,
     /// 正在跑的会话（`working` 标记的本地权威；引擎侧另有并发闸）
     running: Mutex<HashSet<String>>,
@@ -1133,6 +1155,8 @@ struct Built {
     system_prompt: String,
     tool_defs: Vec<virlen_core::agent::types::ToolDefinition>,
     security: NativeToolSecurity,
+    skills_dir: Option<String>,
+    sandbox_ignore_rules: Vec<SandboxIgnoreRule>,
     data_dir: PathBuf,
 }
 
@@ -1158,12 +1182,14 @@ async fn build_state(data_dir: PathBuf, tx: tokio::sync::mpsc::UnboundedSender<S
         let dir = data_dir.join("skills");
         dir.is_dir().then(|| dir.to_string_lossy().into_owned())
     };
-    let security = security_of(&settings, &workspace, skills_dir, sandbox_ignore_rules);
-    let allow_env = settings
-        .get("allowEnvPrompt")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let system_prompt = system_prompt_of(&workspace, allow_env);
+    // `security` 只是端级那份（会话没记工作目录时兜底）：按会话装配的那份在 `run_turn` 里现建
+    let security = security_of(
+        &settings,
+        &workspace,
+        skills_dir.clone(),
+        sandbox_ignore_rules.clone(),
+    );
+    let system_prompt = system_prompt_of(&workspace, allow_env_of(&settings));
 
     let bridge = Arc::new(AgentBridgeState::default());
     let engine = AgentEngine::with_deps(
@@ -1187,6 +1213,8 @@ async fn build_state(data_dir: PathBuf, tx: tokio::sync::mpsc::UnboundedSender<S
         system_prompt,
         tool_defs: virlen_core::agent::tool_defs::list_tool_definitions(),
         security,
+        skills_dir,
+        sandbox_ignore_rules,
         data_dir,
     })
 }
@@ -1211,12 +1239,14 @@ async fn reload_state(state: &Arc<HostState>) -> Result<Arc<HostState>, String> 
         let dir = state.data_dir.join("skills");
         dir.is_dir().then(|| dir.to_string_lossy().into_owned())
     };
-    let security = security_of(&settings, &workspace, skills_dir, sandbox_ignore_rules);
-    let allow_env = settings
-        .get("allowEnvPrompt")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let system_prompt = system_prompt_of(&workspace, allow_env);
+    // `security` 只是端级那份（会话没记工作目录时兜底）：按会话装配的那份在 `run_turn` 里现建
+    let security = security_of(
+        &settings,
+        &workspace,
+        skills_dir.clone(),
+        sandbox_ignore_rules.clone(),
+    );
+    let system_prompt = system_prompt_of(&workspace, allow_env_of(&settings));
     let host: Arc<dyn HostEnv> = Arc::new(HostFs {
         data_dir: state.data_dir.clone(),
     });
@@ -1250,6 +1280,8 @@ async fn reload_state(state: &Arc<HostState>) -> Result<Arc<HostState>, String> 
         system_prompt,
         tool_defs: virlen_core::agent::tool_defs::list_tool_definitions(),
         security,
+        skills_dir,
+        sandbox_ignore_rules,
         data_dir: state.data_dir.clone(),
         running: Mutex::new(HashSet::new()),
     }))
@@ -1438,6 +1470,8 @@ impl HostEngine {
             system_prompt: b.system_prompt,
             tool_defs: b.tool_defs,
             security: b.security,
+            skills_dir: b.skills_dir,
+            sandbox_ignore_rules: b.sandbox_ignore_rules,
             data_dir: b.data_dir,
             running: Mutex::new(HashSet::new()),
         });
@@ -1918,6 +1952,63 @@ impl HostEngine {
             Err(e) => return error_json(&e),
         };
         session.title = title;
+        if let Err(e) = save_session(&state, &session).await {
+            return error_json(&e);
+        }
+        session_reply(&state, &session)
+    }
+
+    /// 给会话换工作目录（**只允许在会话开始之前**：0 条消息）。
+    ///
+    /// 为什么不是随时可改：目录同时决定工具的沙盒根、系统提示词里的路径与项目规则
+    /// （`AGENTS.md`）从哪注入 —— 会话一旦跑过工具，换根就是让两半对话对不上（见
+    /// `workspace_change_block`）。校验与判定都在这一层（界面只负责填，不自己比阈值）。
+    ///
+    /// **不动 `updated_at`**（与改标题同）：换目录不是对话活动，跟着改会让会话在侧栏跳位。
+    pub async fn set_workspace(this: Instance<Self>, session_id: String, workspace: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        // 正在回复时拒：`send` 先占 `running` 再落用户消息，这一小段窗口里「0 条消息」也会成立 ——
+        // 不拦就可能在一轮对话刚开始时换掉沙盒根
+        if running_ids(&state).contains(&session_id) {
+            return error_json("这个会话正在回复，等这一轮结束（或先停止）再换目录");
+        }
+        let dir = match normalize_workspace(&workspace) {
+            Ok(dir) => dir,
+            Err(e) => return error_json(&e),
+        };
+        let mut session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        let count = {
+            let repo = state.db.repo.clone();
+            let sid = session.id.clone();
+            match state.rt.spawn(async move { repo.message_count(&sid).await }).await {
+                Ok(Ok(count)) => count,
+                Ok(Err(e)) => return error_json(&e),
+                Err(e) => return error_json(&format!("读取消息条数失败：{}", e)),
+            }
+        };
+        if let Some(reason) = workspace_change_block(count) {
+            return error_json(&reason);
+        }
+        // 目录没变：只回一份最新视图（不必写库，也不必碰提示词）
+        if session.workspace.as_deref().map(str::trim) == Some(dir.as_str()) {
+            return session_reply(&state, &session);
+        }
+        let old_workspace = session.workspace.clone().unwrap_or_default();
+        if let Some(prompt) = rewritten_system_prompt(
+            &session.system_prompt,
+            &old_workspace,
+            &dir,
+            allow_env_of(&state.settings),
+        ) {
+            session.system_prompt = prompt;
+        }
+        session.workspace = Some(dir);
         if let Err(e) = save_session(&state, &session).await {
             return error_json(&e);
         }
@@ -2466,9 +2557,22 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
     if history.is_empty() && (session.title.trim().is_empty() || session.title == "新会话") {
         session.title = title_of(&text);
     }
+    // 工作目录取自**会话自己**记的那一份（桌面端 `securityService.getWorkspace(sessionId)` 同一口径），
+    // 没记（导入的会话 / 早先没选目录）才回退端级。目录后来被删掉**不拦本轮** —— 与 CLI
+    // `resolve_workspace` 同一条取舍：工具会给出可读错误，拦在发消息之前只会像功能坏了。
+    let workspace = session
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_owned);
     session.updated_at = now_ms();
     if session.system_prompt.trim().is_empty() {
-        session.system_prompt = state.system_prompt.clone();
+        // 空提示词按**这个会话**的目录生成：拿端级那份会让提示词里的路径与沙盒根对不上
+        session.system_prompt = match &workspace {
+            Some(dir) => system_prompt_of(dir, allow_env_of(&state.settings)),
+            None => state.system_prompt.clone(),
+        };
     }
     // 连接取自**会话自己**记的 `(provider, model)`（桌面端的模型就是会话级的）；对不上（Provider 被删
     // / 停用 / 演示期建的会话还写着 "demo"）才回退端级默认，并把对齐结果回写会话 —— 否则下一轮
@@ -2526,8 +2630,17 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
         iteration_goal: None,
         max_iterations,
         session_id: sid.clone(),
-        // 缺了它原生工具会去等一个不存在的 JS 宿主并永久挂起
-        security: Some(state.security.clone()),
+        // 缺了它原生工具会去等一个不存在的 JS 宿主并永久挂起。
+        // 会话记了自己的目录就现建一份（沙盒根 / 相对路径都按它算），没记才用端级那份。
+        security: Some(match &workspace {
+            Some(dir) => security_of(
+                &state.settings,
+                dir,
+                state.skills_dir.clone(),
+                state.sandbox_ignore_rules.clone(),
+            ),
+            None => state.security.clone(),
+        }),
         trace_id: None,
     };
 
@@ -2568,6 +2681,61 @@ fn normalize_title(raw: &str) -> Result<String, String> {
         return Err(format!("标题太长（最多 {} 字）", MAX_TITLE_CHARS));
     }
     Ok(title.to_owned())
+}
+
+/// 工作目录的归一与校验：展开 `~` / `%USERPROFILE%` → 必须是绝对路径 → 必须存在且是目录
+/// → canonical 化（去尾分隔符、取真身）。
+///
+/// 展开与 canonicalize 只走 core 那一份（`sandbox::paths`）：两边各写一份的话，黑名单 /
+/// 沙盒判据会在某些写法下静默不一致。
+fn normalize_workspace(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("工作目录不能为空".to_owned());
+    }
+    let path = PathBuf::from(expand_user_path(trimmed));
+    if !path.is_absolute() {
+        return Err(format!(
+            "请填绝对路径（例如 E:\\code\\proj）：{}",
+            path.display()
+        ));
+    }
+    if !path.is_dir() {
+        return Err(format!("目录不存在或不是文件夹：{}", path.display()));
+    }
+    Ok(canonicalize_path(&path).to_string_lossy().into_owned())
+}
+
+/// 「会话已经开始、目录不能再改」的理由（`None` = 还没开始，可以改）。
+///
+/// 桌面端与 CLI 的目录都是**创建会话时**定下的：桌面端工具栏只在没有会话时可改
+/// （`WorkspaceDisplay` → `selectedWorkspace`）、CLI `resolve_workspace` 记录非空就与
+/// `--workspace` 报错。本端把「等价于创建时」的窗口划在 0 条消息。
+fn workspace_change_block(message_count: i64) -> Option<String> {
+    (message_count > 0).then(|| {
+        format!(
+            "这个会话已经开始了（{} 条消息）：工作目录在会话开始时定下，之后不能再改 —— 要换目录请新建对话",
+            message_count
+        )
+    })
+}
+
+/// 换目录后要不要重写系统提示词（`None` = 不动）。
+///
+/// 判据是「当前提示词就是旧目录的自动提示词」（或还空着）：那说明它从没被人改过，
+/// 不跟着换的话提示词里的「Current working directory」与项目规则会停在旧目录。
+/// 定制过的提示词**一律不动** —— 那可能是 Agent 带来的，换目录不该悄悄覆盖它。
+fn rewritten_system_prompt(
+    current: &str,
+    old_workspace: &str,
+    new_workspace: &str,
+    allow_env: bool,
+) -> Option<String> {
+    let current = current.trim();
+    if !current.is_empty() && current != system_prompt_of(old_workspace, allow_env).trim() {
+        return None;
+    }
+    Some(system_prompt_of(new_workspace, allow_env))
 }
 
 /// 翻页游标：缺省 / 空串 = 首页；坏 JSON 报错 —— 静默当成首页会把第一页当成下一页，只看到重复结果。
@@ -3140,5 +3308,68 @@ mod tests {
         // 阈值本身放行 —— 与 core `should_compress`（`>= 0.4`）同口径
         assert!(compress_skip_reason(Some(80_000), 200_000).is_none());
         assert!(compress_skip_reason(Some(199_000), 200_000).is_none());
+    }
+
+    // ==================== 会话工作目录 ====================
+
+    /// 工作目录必须能用、必须是绝对路径；展开（`~` / `%USERPROFILE%`）走 core 那一份。
+    #[test]
+    fn normalize_workspace_requires_an_existing_absolute_dir() {
+        let dir = temp_dir("workspace");
+        let canon = normalize_workspace(&format!("  {}  ", dir.display())).unwrap();
+        assert_eq!(Path::new(&canon), canonicalize_path(&dir));
+
+        assert!(normalize_workspace("   ").unwrap_err().contains("不能为空"));
+        assert!(normalize_workspace("relative/dir")
+            .unwrap_err()
+            .contains("绝对路径"));
+
+        let missing = dir.join("nope");
+        assert!(normalize_workspace(&missing.to_string_lossy())
+            .unwrap_err()
+            .contains("目录不存在"));
+
+        // 文件不是目录：选它当沙盒根会让所有工具落在「根目录不存在」上
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(normalize_workspace(&file.to_string_lossy())
+            .unwrap_err()
+            .contains("目录不存在"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 目录只在会话开始前可改：0 条消息放行，有消息就把条数与出口说清。
+    #[test]
+    fn workspace_locks_after_the_first_message() {
+        assert!(workspace_change_block(0).is_none());
+        let blocked = workspace_change_block(3).unwrap();
+        assert!(
+            blocked.contains("3 条消息") && blocked.contains("新建对话"),
+            "{blocked}"
+        );
+    }
+
+    /// 自动提示词跟着目录走；定制过的不动（换目录不该悄悄覆盖 Agent 带来的提示词）。
+    #[test]
+    fn auto_prompt_follows_workspace_unless_customised() {
+        let old = temp_dir("ws-old");
+        let new = temp_dir("ws-new");
+        let old_dir = old.to_string_lossy().into_owned();
+        let new_dir = new.to_string_lossy().into_owned();
+        let auto = system_prompt_of(&old_dir, true);
+
+        let rewritten = rewritten_system_prompt(&auto, &old_dir, &new_dir, true).unwrap();
+        assert!(rewritten.contains(&new_dir), "{rewritten}");
+        assert!(!rewritten.contains(&old_dir), "{rewritten}");
+        // 还空着的（导入的会话）也按新目录生成
+        assert!(rewritten_system_prompt("  ", &old_dir, &new_dir, true)
+            .unwrap()
+            .contains(&new_dir));
+
+        assert!(rewritten_system_prompt("你是代码审查员", &old_dir, &new_dir, true).is_none());
+
+        std::fs::remove_dir_all(&old).ok();
+        std::fs::remove_dir_all(&new).ok();
     }
 }

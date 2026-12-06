@@ -66,6 +66,36 @@ test('本机模式：两个新会话各自独立，列表按更新时间给出',
   store.dispose()
 }, 60_000)
 
+// 真引擎验收：路径校验 / 「只在开始前可改」/ 落库三件都在 Rust，替身盖不到
+test('本机模式：新会话可在开始前换目录；发过消息之后被引擎拒', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+  await store.openSession(null)
+  // 端级工作目录一定是个存在的目录（设置里的 defaultWorkspace → 用户主目录 → 数据根）
+  const dir = store.info()?.workspace ?? ''
+  expect(dir.length > 0).toBe(true)
+
+  expect(await store.setWorkspace(dir)).toBe(true)
+  expect((store.current()?.workspace ?? '').length > 0).toBe(true)
+  // 目录在不在是 Rust 现查的（canonical 形式可能与输入不同，所以只钉子「存在」）
+  expect(store.current()?.workspaceExists).toBe(true)
+  expect(store.error()).toBe(null)
+
+  // 不存在的目录：引擎报错，会话视图不变
+  const kept = store.current()?.workspace
+  expect(await store.setWorkspace('relative/not-a-dir')).toBe(false)
+  expect(store.current()?.workspace).toBe(kept)
+  expect((store.error() ?? '').includes('绝对路径')).toBe(true)
+
+  // 跑一轮（演示 Provider 真跑引擎）→ 会话已开始，之后改目录被拒（即使目录没变）
+  await store.send('工作目录锁定的验收')
+  await waitUntil(() => !store.working())
+  expect(await store.setWorkspace(dir)).toBe(false)
+  expect((store.error() ?? '').includes('已经开始了')).toBe(true)
+
+  store.dispose()
+}, 90_000)
+
 /**
  * 配置导入 / 模型切换的**回包驱动的状态翻转**（真导入会用桌面端的真实配置，不适合进用例）。
  *
@@ -84,6 +114,7 @@ interface FakeReplies {
   setSessionModel?: string
   setSessionEffort?: string
   renameSession?: string
+  setWorkspace?: string
   deleteSession?: string
   updateSessionFlags?: string
   context?: string
@@ -285,6 +316,9 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
     renameSession: async (_sessionId: string, title: string) =>
       // 替身按真引擎的口径 trim（Rust 侧 `normalize_title` 才是权威）
       replies.renameSession ?? sessionReply({ title: title.trim() }),
+    // 工作目录：替身不校验（绝对路径 / 目录存在 / 0 条消息都由 host.rs 的单测钉）
+    setWorkspace: async (_sessionId: string, workspace: string) =>
+      replies.setWorkspace ?? sessionReply({ workspace, workspaceExists: true }),
     deleteSession: async (_sessionId: string) =>
       replies.deleteSession ?? JSON.stringify({ ok: true }),
     updateSessionFlags: async (
@@ -1070,5 +1104,44 @@ test('压缩：停止只打到引擎，收尾交给回包（不自己报「已�
   expect(store.notice()).toBe(null)
   expect(store.error()).toBe(null)
 
+  store.dispose()
+})
+
+test('工作目录：改成功 → 会话视图与通知跟着换；引擎拒绝时只弹错误条，不动会话', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+  expect(store.current()?.workspace).toBe('/w')
+
+  expect(await store.setWorkspace('E:/notes')).toBe(true)
+  expect(store.current()?.workspace).toBe('E:/notes')
+  // 目录在不在是 Rust 现查的（面板据此说一句实话）
+  expect(store.current()?.workspaceExists).toBe(true)
+  expect(store.notice() ?? '').toContain('E:/notes')
+  expect(store.error()).toBe(null)
+
+  // 引擎拒绝（会话已经开始 / 目录不存在）：原句回给界面，会话视图不能被改
+  const refused = new HostStore({
+    engine: fakeEngine({
+      setWorkspace: JSON.stringify({
+        ok: false,
+        error: '这个会话已经开始了（3 条消息）：工作目录在会话开始时定下，之后不能再改',
+      }),
+    }),
+  })
+  await refused.open()
+  await refused.openSession(null)
+  expect(await refused.setWorkspace('E:/other')).toBe(false)
+  expect(refused.current()?.workspace).toBe('/w')
+  expect((refused.error() ?? '').includes('已经开始了')).toBe(true)
+
+  // 没有当前会话（面板本来也不会出现）：不去打引擎
+  const idle = new HostStore({ engine: fakeEngine() })
+  await idle.open()
+  expect(await idle.setWorkspace('E:/x')).toBe(false)
+  expect(idle.error()).toBe(null)
+
+  idle.dispose()
+  refused.dispose()
   store.dispose()
 })

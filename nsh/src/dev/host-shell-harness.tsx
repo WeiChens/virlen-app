@@ -26,6 +26,8 @@ const NOW = Date.now()
 // 这里只保证「跨组」这个形态稳定（不依赖跑用例时是几点）。
 let sessions: FakeSession[] = [
   { id: 's2', title: '会话二', createdAt: 2, updatedAt: NOW - HOUR, workspace: 'E:\\code\\virlen' },
+  // 空会话：工作目录面板要能真的改它（已有消息的会话只给解释 + 「新建对话」）
+  { id: 's3', title: '空会话', createdAt: 3, updatedAt: NOW - 2 * HOUR, workspace: 'E:\\code\\virlen' },
   { id: 's1', title: '会话一', createdAt: 1, updatedAt: NOW - 30 * DAY, workspace: 'E:\\notes' },
 ]
 
@@ -42,6 +44,8 @@ const PNG_DATA_URL =
 
 /** 会话二的正文：用户 / 助手 / 工具 / 助手，用来在真窗口前看清三类气泡与工具卡。 */
 function messagesOf(sessionId: string): unknown[] {
+  // 空会话：一条消息都没有（工作目录只在会话开始前可改，见 `host.rs`）
+  if (sessionId === 's3') return []
   if (sessionId !== 's2') {
     return [
       { id: 'm-s1', role: 'user', content: TEXTS.s1, timestamp: NOW },
@@ -179,6 +183,14 @@ const engine = {
   useModel: async () => JSON.stringify({ ok: true, model: 'm1' }),
   renameSession: async (sessionId: string, title: string) => {
     sessions = sessions.map((item) => (item.id === sessionId ? { ...item, title } : item))
+    const session = sessions.find((item) => item.id === sessionId)!
+    return JSON.stringify({ ...summary(), session })
+  },
+  // 工作目录：替身不做校验（绝对路径 / 目录存在 / 0 条消息都由 host.rs 的单测钉）
+  setWorkspace: async (sessionId: string, workspace: string) => {
+    sessions = sessions.map((item) =>
+      item.id === sessionId ? { ...item, workspace } : item,
+    )
     const session = sessions.find((item) => item.id === sessionId)!
     return JSON.stringify({ ...summary(), session })
   },

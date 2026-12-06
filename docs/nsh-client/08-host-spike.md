@@ -1014,4 +1014,70 @@ nsh check / build     全绿（334.4 KB js / 890.9 KB bytecode，原 319.2 / 843
 **不做**：自动压缩（阈值触发属于引擎轮次，本端没有 token 环）· 把用户选的压缩方式写回设置（本端没有设置页；只读默认）·
 压缩的撤销（桌面也没有）· summary 消息的右键删除 / 消息级菜单（本端没有消息级菜单）。
 
+### 8.23 会话工作目录（P1-8，2026-10）
+
+计划写的是「`sessions.workspace` 列已存在、侧栏行已在显示、`run_turn` 用它做沙盒根；缺的只是「选一个目录」」。
+侦察后发现前三条里**最后一条不成立**：`run_turn` 交给引擎的是**端级** `state.security`（沙盒根 = 设置
+`defaultWorkspace` → 用户主目录 → 数据根），会话记的 `workspace` 只用来显示与检索。也就是说，
+只给用户一个输入框的话，工具仍然在旧目录里跑 —— 这一项是两半：**让目录真的生效**（引擎侧）+
+**让用户能填**（界面侧）。
+
+**目录决定三件事**（也正是它不能随时改的原因）：工具的沙盒根（读写 / 搜索 / 相对路径都按它解析）、
+系统提示词里那条 `Current working directory`、项目规则 `AGENTS.md` 从哪个目录注入。
+
+**语义：只在会话开始前可改（0 条消息）**，与桌面端 / CLI 同一条口径：
+
+| 来源 | 口径 |
+|---|---|
+| 桌面端 | 工具栏 `WorkspaceDisplay` 有会话时只**显示** `session.workspace`；能改的是 `chatState.selectedWorkspace`，它只决定**新会话** |
+| CLI | `resolve_workspace`：会话记录非空就是唯一答案，与 `--workspace` 不同**直接报错**（「目录在创建时定下、之后不再改变」） |
+| 本端 | `workspace_change_block(message_count)`：0 条消息 = 等价于「建会话时选目录」；有消息就拒（面板给一句解释 + 「新建对话」） |
+
+**落点**
+
+| 方法 / 组件 | 职责 |
+|---|---|
+| `set_workspace(sessionId, workspace)` | `normalize_workspace`（展开 `~` / `%USERPROFILE%` → 必须绝对 → 必须存在且是目录 → canonical 化）→ 0 条消息闸 → 落库 → `session_reply`。**不动 `updated_at`**（与改名同：换目录不是对话活动） |
+| `run_turn` | 会话记了目录 → 现建 `security_of(settings, 会话目录, skills_dir, ignore_rules)` 交给引擎；没记才用端级那份。`HostState` 因此多存两份原料（`skills_dir` / `sandbox_ignore_rules`），`security` 仍留作端级兜底 |
+| 系统提示词 | 空提示词按**会话目录**生成；换目录时只在「当前提示词仍是旧目录的自动产物」时才重写（`rewritten_system_prompt`）—— 定制过（Agent 带来的）一律不动 |
+| `session_view` | 多一个 `workspaceExists`（Rust 现查 `is_dir`）：目录在别处被删时，面板能说一句实话 |
+| `screens/host/workspace-panel.tsx` | 主区第六屏：当前目录 / 手填 + 保存 / 「最近用过」/ 已开始则解释 + 「新建对话」 |
+| `domain/session-workspace.ts` | 「最近用过」纯函数：取 `sessions()` 的 distinct 目录，按会话顺序去重（分隔符 + 大小写归一），排除当前会话，端级默认单独一项标「默认」，上限 6 |
+
+**为什么是手填**（计划里的口径，复核后不变）：nsh 的文件选择 API（`PickFilesOptions`）只有
+`multiple` / `limit` / `filters` / `maxSize`，**没有目录模式**；`nsh/desktop` 也没有目录对话框。
+为省一次敲路径引一个原生对话框 crate 不划算。校验全在 Rust，界面只负责填。
+
+**两条取舍**
+
+1. **目录后来被删掉不拦发消息**：与 CLI `resolve_workspace`（「记录值原样使用，不拦住续跑，工具会给出
+   可读错误」）同一条。拦在发消息之前，用户会觉得「聊天坏了」；面板上一句「这个目录已经不在了」更准。
+2. **换目录不动 `updated_at`**：否则会话在侧栏跳位、时间分组也算错（与 §8.11 改名同一条理由）。
+
+**验证**
+
+```
+nsh test                 254 tests: 254 passed（原 245，+9：Rust 3 / 最近目录 3 / 状态 2 / UI 1）
+cargo test --lib（nshm） 31 passed（原 28，+3）
+nsh check / build        全绿（346.5 KB js / 928.8 KB bytecode，原 334.4 / 890.9）；isolation 通过
+cargo test --lib（core） 1334 passed（本项未改 core）
+```
+
+- `host.rs` 3 条：归一与校验（空白 / 相对路径 / 不存在 / 是文件 → 各自报错；正常路径 canonical 化）·
+  闸（0 条放行；3 条拒且句子带条数与出口）· 提示词重写（自动产物跟着换、空提示词按新目录生成、定制过的不动）。
+- `domain/session-workspace.test.ts` 3 条：顺序去重（分隔符 / 大小写归一、当前会话不列）· 默认目录只出现一次并标 `isDefault` · 截断。
+- `state/host.test.ts` 2 条：**真引擎** —— 新会话换到端级目录后 `workspaceExists` 为真、相对路径被拒、
+  跑完一轮之后再改被拒（「已经开始了」）；替身 —— 回包更新会话视图 + 通知，引擎拒绝时不改会话、只弹错误条。
+- `dev/host-shell-harness.test.tsx` 1 条：空会话可改（当前目录 / 最近用过 → 输入 → 保存 → 面板与通知都变）→
+  切到有消息的会话只给解释 + 「新建对话」，输入框不在树上。
+- 真窗口两张截图：可改态（当前 `E:\code\virlen`，最近用过 `/w`（默认）与 `E:\notes`）、已开始态
+  （「6 条消息…之后不能再改」+ 新建对话）。
+
+**未验（明确）**：**真模型下一轮工具调用是不是真的落在新目录**（演示 Provider 只调 `get_current_time`，
+不碰文件）。本轮钉住的是「哪一份 security 交给引擎」这条代码路径（`run_turn` 现建 + 单测钉住它的三块输入），
+不是沙盒实现本身（core 已覆盖）。有真 key 时手验一次 `write_file` 到新目录即可闭环。
+
+**不做**：目录浏览 / 新建目录（要文件系统读口，本端没有）· 「设为新会话默认」（写 `defaultWorkspace` 属设置写入）·
+已有消息的会话换目录（语义上不允许，见上）· 远端工作目录（那是客端能力）。
+
 

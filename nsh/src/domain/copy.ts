@@ -357,6 +357,39 @@ export const copy = {
   // ── 摘要卡（`role:'summary'`，压缩产物）──
   hostSummaryTag: '上下文已压缩',
   hostSummaryTokens: (n: string) => `压缩后约 ${n}`,
+
+  // ── 工作目录（会话级，只在会话开始前可改）──
+  /** 工具栏那颗入口（与侧栏行尾那个路径是同一件事，只是这里能改）。 */
+  hostWorkspace: '目录',
+  hostWorkspaceTitle: '工作目录',
+  hostWorkspaceBack: '返回对话',
+  /**
+   * 三件事要说清：**它是什么**（工具的沙盒根）、**它还是什么**（提示词里的路径 / 项目规则从哪来）、
+   * **什么时候能改**（会话开始前）。
+   */
+  hostWorkspaceIntro:
+    '工具只能读写这个目录之内（沙盒根），系统提示词里的路径与项目规则（AGENTS.md）也来自它 —— 所以只在会话开始前能改。',
+  hostWorkspaceCurrent: (path: string) => `当前：${path}`,
+  hostWorkspaceUnset: (fallback: string) =>
+    fallback ? `未设置（跟随默认：${fallback}）` : '未设置（跟随默认目录）',
+  /** 默认目录那枚牌子（列表第一项）。 */
+  hostWorkspaceDefaultTag: '默认',
+  /** 目录在别处被删了：说一句实话（工具会报错，不是面板坏了）。 */
+  hostWorkspaceMissing: '这个目录已经不在了（可能在别处被删 / 改名）：工具会失败，换一个或新建对话。',
+  /** 已有消息的会话：解释 + 出口（判据在 Rust，这里只跟着摆）。 */
+  hostWorkspaceLocked: (count: number) =>
+    `这个会话已经开始了（${count} 条消息）：工作目录在会话开始时定下，之后不能再改。`,
+  hostWorkspaceNewSession: '新建对话',
+  hostWorkspaceRecent: '最近用过',
+  hostWorkspacePlaceholder: '绝对路径，例如 E:\\code\\proj',
+  /** 展开口径与设置里同一个（`~` / `%USERPROFILE%` 由 Rust 展开，界面不猜）。 */
+  hostWorkspaceHint: '支持 ~ 与 %USERPROFILE%，必须是一个存在的文件夹',
+  hostWorkspaceSave: '使用这个目录',
+  hostWorkspaceSaving: '正在设置…',
+  hostWorkspaceSaved: (path: string) => `工作目录已设为 ${path}`,
+  hostWorkspaceFailed: '设置工作目录失败',
+  hostWorkspaceNeedSession: '先打开一个会话',
+
   /** 侧栏是拖宽的（不是两档）：这两句是收起 / 展开那颗按钮的屏幕阅读器标签。 */
   hostSidebarShow: '显示侧栏',
   hostSidebarHide: '收起侧栏',

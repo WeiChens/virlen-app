@@ -1,9 +1,9 @@
 # S1 — 后续实现计划（本机模式）
 
 > 对象：`nsh` 的**本机模式**（引擎在进程内，`docs/nsh-client/08-host-spike.md` §8 系列）。
-> 现状基线：2026-10，`nsh test` **245** 例、`cargo test --lib`（nshm） **28** 例、`assert-isolation` 通过，
+> 现状基线：2026-10，`nsh test` **254** 例、`cargo test --lib`（nshm） **31** 例、`assert-isolation` 通过，
 > 分支 `dev-nsh`（P0-1 `8c3fb2b`、P0-2 / P0-3 / P1-5 `fd81b35`、P1-4 `eee3d41` + `017d475`、
-> P1-6 的 Rust `a165656` / 界面 `b5eb546`、P1-7 见 08 §8.22）。
+> P1-6 的 Rust `a165656` / 界面 `b5eb546`、P1-7 见 08 §8.22、P1-8 见 08 §8.23）。
 >
 > 这份文档回答三件事：**还差什么**、**每件怎么落地（落点与 API 事实）**、**什么算做完**。
 > 排序依据是「单位成本换来的手感」而不是「桌面端有什么」—— 桌面端的某些面板在本端没有对应后端，
@@ -31,6 +31,7 @@
 | 会话级模型 + 推理强度 | 同上 `set_session_model` / `set_session_effort` / `effort_options` | ✅ |
 | 消息检索（跨会话 / 会话内） | 同上 `search_messages` → core `SessionRepo::search_messages` | ✅ |
 | 消息流 / 工具卡 / 审批卡 / 运行态 | `src/screens/host/messages.tsx`、`src/domain/host-messages.ts` | ✅ |
+| 会话工作目录（选择 + 按它装配沙盒根） | 同上 `set_workspace` → `run_turn` 现建 `security` | ✅ |
 | 草稿按会话隔离 | `HostStore.drafts`（`src/state/host.ts`） | ✅ |
 | 侧栏拖宽 / 收起 / 搜索 / 分组 | `src/screens/host/sidebar.tsx` + `state/ui-prefs.ts` | ✅ |
 
@@ -45,7 +46,7 @@
 | P1-5 | 工具卡 diff 视图 | 能力 | 2–3 天 | 纯前端 | ✅ 已做（见 08 §8.19） |
 | P1-6 | 图片 / 附件发送 | 能力 | 5–8 天 | Rust + 消息结构 | ✅ 已做（见 08 §8.21） |
 | P1-7 | 手动压缩 | 能力 | 2–3 天 | Rust | ✅ 已做（见 08 §8.22） |
-| P1-8 | 会话工作目录选择 | 能力 | 1–2 天 | — | 已核实：无目录选择 API（走手填方案） |
+| P1-8 | 会话工作目录选择 | 能力 | 1–2 天 | — | ✅ 已做（见 08 §8.23） |
 | P2-9 | 系统通知（跑完 / 待审批） | 平台 | 1–2 天 | capabilities | 无 |
 | P2-10 | 托盘（单实例已有） | 平台 | 2–4 天 | `nsh/desktop` | **侦察先行** |
 | P2-11 | 安装包（Inno Setup） | 交付 | 0.5–1 天 | — | 装工具 |
@@ -267,17 +268,23 @@ UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口要验三件**�
 **为什么要接取消**：`ai` 摘要是一次非流式模型调用，大历史下能等几十秒；机制现成
 （`begin_compress` / `cancel_compress`），不接就只能关窗。
 
-### P1-8 会话工作目录选择
+### P1-8 会话工作目录选择（✅ 已落地 2026-10，见 [`08` §8.23](08-host-spike.md)；下方留作口径备忘，一条前提被推翻）
 
-**现状**：`sessions.workspace` 列已存在，侧栏行已在显示，`run_turn` 用它做沙盒根；缺的是「选一个目录」。
+**落地结果（三句话）**：`run_turn` 改成按**会话**记的目录现建一份 `NativeToolSecurity`（端级那份只在会话
+没记目录时兜底）；`set_workspace` 做归一 + 校验 + 0 条消息闸 + 落库；工具栏「目录」→ 主区第六屏（当前目录 /
+手填 + 保存 / 最近用过 / 已开始则解释 + 新建对话）。
 
-**已核实**：`PickFilesOptions` 只有 `multiple` / `limit` / `filters` / `maxSize` —— **没有目录选项**；
-`nsh/desktop` 也没有目录对话框（grep `directory|folder` 只命中 `startup directory` 一类）。
-所以**手填方案就是主方案**（不是退化方案）：输入框 + 「最近用过的目录」下拉（数据来自 `sessions()`
-的 distinct workspace）。路径校验仍在 Rust（`host.rs` 的 `expand_user_path` / 沙盒根判据），界面只负责填。
+**被推翻的前提**：「`run_turn` 用会话 workspace 做沙盒根」—— 实际它传的是端级 `state.security`，
+会话的 `workspace` 只显示、不参与工具调用。所以本项先修引擎侧（否则输入框是假的），再做界面。
 
-备选（另议，不要顺手做）：在 nshm 里引一个原生目录对话框 crate。它会增加一个新依赖，
-而本项的全部收益只是「少敲一段路径」。
+**语义口径（复核后定稿）**：只在**会话开始前**可改（0 条消息）—— 桌面端 `WorkspaceDisplay` 有会话时
+只显示、能改的 `selectedWorkspace` 只决定新会话；CLI `resolve_workspace`「记录非空就与 `--workspace` 报错」。
+有消息的会话给解释 + 「新建对话」，判据在 Rust（`workspace_change_block`）。
+
+**手填仍是主方案**（复核不变）：`PickFilesOptions` 没有目录模式、`nsh/desktop` 也没有目录对话框；
+路径校验（展开 `~` / `%USERPROFILE%`、绝对路径、必须存在且是目录、canonical 化）全在 Rust。
+
+**未验**：真模型下一轮工具是不是真的落在新目录（演示 Provider 只调 `get_current_time`，不碰文件）。
 
 ## 6. P2 — 平台与交付
 
@@ -350,22 +357,22 @@ P0-3 光标（✅ 已做）    ┘
       ├→ P1-5 工具卡 diff（✅ 已做）
       │
       └→ P1-6 附件（✅ 已做）· P1-7 压缩（✅ 已做）
-P1-8 工作目录 → P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
+P1-8 工作目录（✅ 已做）→ P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
 ```
 
 **若只能做一件**：做 P1-5（工具卡 diff）。它是纯前端、无新后端、每天都被看见，
 而且它验证的是「本端能不能自己把引擎的原始数据渲染好」这条主线。（✅ 已落地。）
 
 **若目标是「能长期用下去」**：先做 P0-1（快捷键）+ P0-3（光标），这两项决定了「顺手」——功能再多，
-输入体验不好也不会被日常使用。（三项 P0 已全部落地，下一件按上面的顺序取。）
+输入体验不好也不会被日常使用。（三项 P0 已全部落地；按上面的顺序，**下一件是 P2-9 系统通知**。）
 
 ## 12. 附录 A：改动面索引（排期时看冲突）
 
 | 文件 | 会被哪些项改 |
 |---|---|
-| `nsh/ext/virlen-nsh-native/src/host.rs` | P1-4（游标入参）、P1-6（`attach_image` + `send` 入参）、P1-7（✅ `context` / `compress` / `cancelCompress`）、P1-8（workspace 写入） |
-| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（✅ 压缩）、P1-8（setWorkspace） |
-| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7（✅ 压缩面板入口）、P1-8 的入口、P2-9（失焦判断） |
+| `nsh/ext/virlen-nsh-native/src/host.rs` | P1-4（游标入参）、P1-6（`attach_image` + `send` 入参）、P1-7（✅ `context` / `compress` / `cancelCompress`）、P1-8（✅ `set_workspace` + 按会话装配 security） |
+| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（✅ 压缩）、P1-8（✅ setWorkspace） |
+| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7（✅ 压缩面板入口）、P1-8（✅ 目录面板入口）、P2-9（失焦判断） |
 | `nsh/src/screens/host/messages.tsx` | P1-5（diff 块）、P1-6（气泡里的图） |
 | `nsh/src/screens/host/search-panel.tsx` | P1-4（翻页 / 分段 / 高亮） |
 | `nsh/src/screens/host/composer.tsx` | P0-3（光标）、P1-6（附件缩略图） |
