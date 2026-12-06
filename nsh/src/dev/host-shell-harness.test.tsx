@@ -443,3 +443,65 @@ test('工作目录：空会话可改且立即生效；已开始的会话只给�
   expect(app.shows('id:host-workspace-input')).toBe(false)
   expect(app.shows('id:host-workspace-new-session')).toBe(true)
 }, 60_000)
+
+interface NotifyEntry {
+  kind: 'show' | 'close'
+  id: string
+  title?: string
+  body?: string
+}
+
+/** 替身通知出口写进 app storage 的那份日志（见 `host-shell-harness.tsx` 的 `notifications`）。 */
+function notificationsOf(app: { storage(): Record<string, string> }): NotifyEntry[] {
+  const raw = app.storage()['notify-log']
+  return raw ? (JSON.parse(raw) as NotifyEntry[]) : []
+}
+
+test('通知：窗口不在前台时一轮跑完发一条（标题=会话名、正文=最后一条 AI 正文）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  await app.type('id:host-input', '跑一下')
+  await app.press('id:host-send')
+
+  // 无头里 `focusedWindow()` 恒为 null（等同「窗口在后台」），所以一定走通知分支
+  await app.waitUntil(() => notificationsOf(app).some((item) => item.kind === 'show'), {
+    timeout: 10_000,
+  })
+  const shown = notificationsOf(app).filter((item) => item.kind === 'show')
+  expect(shown[0]).toEqual({
+    kind: 'show',
+    id: 'run:s2',
+    title: '会话二',
+    // 最后一条有正文的 AI 消息（markdown 不剥），这一条带工具调用也算
+    body: '这一行我改一下。',
+  })
+}, 60_000)
+
+test('通知：审批卡到达发一条，回答后收掉', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 替身引擎按正文分流：带「审批」就推一张待应答的卡（见 harness 的 `send`）
+  await app.type('id:host-input', '帮我审批一下这个改动')
+  await app.press('id:host-send')
+
+  await app.waitUntil(
+    () => notificationsOf(app).some((item) => item.kind === 'show' && item.id === 'ask:ask-1'),
+    { timeout: 10_000 },
+  )
+  const asked = notificationsOf(app).find((item) => item.id === 'ask:ask-1')!
+  expect(asked.title).toBe('会话二')
+  expect(asked.body).toBe('等待你确认：tool')
+
+  // 答掉那张卡：系统里那条通知也要跟着消失（否则点开会是空的）
+  await app.press('text:允许')
+  await app.waitUntil(
+    () => notificationsOf(app).some((item) => item.kind === 'close' && item.id === 'ask:ask-1'),
+    { timeout: 10_000 },
+  )
+}, 60_000)

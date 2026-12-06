@@ -201,6 +201,11 @@ export const copy = {
   /** 引擎还在开库 / 迁移：这时候说「没有会话」是不成立的结论。 */
   hostOpening: '正在打开本机引擎…',
   hostApproval: '需要确认',
+  /** 系统通知：只在窗口不在前台时弹（判据见 `domain/host-notify.ts`）。 */
+  hostNotifyDone: 'AI 回复完成',
+  hostNotifyFailed: 'AI 回复出错',
+  /** 审批通知的正文：说清「卡在哪」，点开能直接答。`kind` 是引擎给的卡片类型。 */
+  hostNotifyApproval: (kind: string) => `等待你确认：${kind}`,
   hostWorking: '引擎正在跑…',
   hostModelLine: (provider: string, model: string) => `${provider} · ${model}`,
   hostNoSessions: '本机还没有会话',

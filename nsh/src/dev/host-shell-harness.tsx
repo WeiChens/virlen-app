@@ -3,8 +3,9 @@
 // 目的：让桌面骨架的「侧栏换会话 / 搜索 / 分组 / 改名 / 删除」在真窗口之前也有可点的断言。
 // 真引擎在无头环境是空库（没有三条会话可点），所以这里用替身引擎喂三条。
 
-import { mount, View } from 'nsh'
+import { Storage, mount, View } from 'nsh'
 import { HostScreen } from '../screens/host'
+import type { NotificationSink } from '../screens/host/notifier'
 import { HostStore } from '../state/host'
 import type { HostEngine } from 'virlen-nsh-native'
 
@@ -149,9 +150,45 @@ function compressReply(): Record<string, unknown> {
   }
 }
 
+/** 引擎推事件的出口：替身自己攒 listener（`send` 里按内容推一条，见下）。 */
+let eventListeners: Array<(line: string) => void> = []
+const emit = (line: unknown): void => {
+  const text = JSON.stringify(line)
+  for (const listener of eventListeners) listener(text)
+}
+
+/**
+ * 通知出口替身：写进 app storage（用例用 `app.storage()` 读回来）。
+ *
+ * 无头里 `Notifications` 恒为 `unavailable`、`show()` 恒 `false`（实测，见 08 §8.24），
+ * 不换掉这个出口就什么都观察不到。
+ */
+async function logNotification(entry: Record<string, unknown>): Promise<void> {
+  const raw = await Storage.getItem('notify-log')
+  const list = raw ? (JSON.parse(raw) as unknown[]) : []
+  list.push(entry)
+  await Storage.setItem('notify-log', JSON.stringify(list))
+}
+
+const notifications: NotificationSink = {
+  ensure: async () => {},
+  show: async (options) => {
+    await logNotification({ kind: 'show', ...options })
+    return true
+  },
+  close: async (id) => {
+    await logNotification({ kind: 'close', id })
+  },
+  // 点通知在页面里的接线很薄（`sessionOf` 由 HostNotifier 的单测钉），这里没有「真的点一下」的入口
+  onPress: () => () => {},
+}
+
 const engine = {
   ready: true,
-  onEvent: () => 1,
+  onEvent: (listener: (line: string) => void) => {
+    eventListeners.push(listener)
+    return eventListeners.length
+  },
   removeListener: () => {},
   open: async () =>
     JSON.stringify({
@@ -172,7 +209,24 @@ const engine = {
       working: false,
     })
   },
-  send: async () => JSON.stringify({ ok: true }),
+  /**
+   * 发一条：替身把「这一轮怎么结束」脚本化 —— 正文带「审批」就推一张待应答的卡，
+   * 否则推一轮结束。通知用例要的就是这两条事件（真引擎的同类行为由 `host.rs` 钉）。
+   */
+  send: async (sessionId: string, text: string) => {
+    setTimeout(() => {
+      if (text.includes('审批')) {
+        emit({
+          kind: 'raw',
+          name: 'agent:user-interaction-request',
+          payload: { requestId: 'ask-1', sessionId, type: 'tool', data: { toolName: 'write_file' } },
+        })
+        return
+      }
+      emit({ kind: 'run-end', sessionId })
+    }, 0)
+    return JSON.stringify({ ok: true })
+  },
   // 图片：落盘与读回都给定值（真落盘由 `host.rs` / core 的单测钉）
   attachImage: async () => JSON.stringify({ ok: true, url: IMAGE_REF }),
   readAttachment: async () => JSON.stringify({ ok: true, dataUrl: PNG_DATA_URL }),
@@ -284,7 +338,12 @@ void store.open()
 function Harness() {
   return (
     <View class="flex-1">
-      <HostScreen store={store} onOpenConnect={() => {}} onOpenDiagnostics={() => {}} />
+      <HostScreen
+        store={store}
+        onOpenConnect={() => {}}
+        onOpenDiagnostics={() => {}}
+        notifications={notifications}
+      />
     </View>
   )
 }

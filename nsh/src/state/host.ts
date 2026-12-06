@@ -11,8 +11,9 @@
 import { signal } from 'nsh'
 import { HostEngine } from 'virlen-nsh-native'
 import { copy } from '../domain/copy'
+import { previewText, type RunNotice } from '../domain/host-notify'
 import type { EngineMessage } from '../domain/host-messages'
-import { imageRefsOf } from '../domain/host-messages'
+import { imageRefsOf, textOf } from '../domain/host-messages'
 
 export interface HostInfo {
   dbPath: string
@@ -238,6 +239,13 @@ export class HostStore {
   readonly messages = signal<EngineMessage[]>([])
   readonly working = signal(false)
   readonly interactions = signal<HostInteraction[]>([])
+  /**
+   * 刚结束的一轮（`run-end` 写下，页面取走就清）：系统通知的输入。
+   *
+   * 放在 store 而不是页面里：结束时用户可能已经切到别的会话，那一刻只有 store 还知道
+   * 「哪一条结束了、标题是什么」。读走即清（`takeRunEnded`）—— 页面重挂时不该把旧的一轮再弹一遍。
+   */
+  readonly runEnded = signal<RunNotice | null>(null)
   readonly error = signal<string | null>(null)
   /** 「成事了」的一句话（导入配置之类）；错误走 `error`，两者不同时存在 */
   readonly notice = signal<string | null>(null)
@@ -731,6 +739,17 @@ export class HostStore {
   }
 
   /**
+   * 取走「刚结束的一轮」（读完即清）。
+   *
+   * 读走即清的语义：页面的通知 effect 每次重挂都会重跑一次，不清就会把上一轮再弹一遍。
+   */
+  takeRunEnded(): RunNotice | null {
+    const value = this.runEnded()
+    if (value) this.runEnded.set(null)
+    return value
+  }
+
+  /**
    * 拉可选的 Provider / 模型（面板打开时、以及每次切换后）。
    *
    * `selected` 用引擎回的那一对，而不是设置里的 `defaultSelectModel`：选中的 Provider
@@ -1175,11 +1194,41 @@ export class HostStore {
   private async finishRun(envelope: Envelope): Promise<void> {
     if (envelope.error) this.error.set(envelope.error)
     const sessionId = String(envelope.sessionId ?? '')
+    // 通知要看的两样必须在重拉之前取：`openSession` 会换掉消息表，切走了更是拿不到这一轮的正文
+    const preview = this.lastAssistantPreview(sessionId)
+    const failed = Boolean(envelope.error)
     await this.refreshSessions()
+    // 结束的那条会话**不管是不是当前会话都要记**：用户切走后跑完，正是最需要提醒的场合
+    if (sessionId) {
+      this.runEnded.set({
+        sessionId,
+        title: this.sessions().find((item) => item.id === sessionId)?.title ?? '',
+        preview,
+        failed,
+      })
+    }
     if (!sessionId || sessionId !== this.currentId) return
     this.working.set(false)
     // 以库为权威重拉：流式期间的 patch 是「尽量及时」，定稿顺序才是真的
     await this.openSession(sessionId)
+  }
+
+  /**
+   * 最后一条有正文的 AI 消息（通知正文的来源）。
+   *
+   * 只对当前会话有效：切到别的会话后 `messages()` 已经是那一个会话的了，此时返回空串，
+   * 由文案兜底成「AI 回复完成」—— 拿别的会话的正文当预览比不报更糟。
+   */
+  private lastAssistantPreview(sessionId: string): string {
+    if (!sessionId || sessionId !== this.currentId) return ''
+    const list = this.messages()
+    for (let i = list.length - 1; i >= 0; i--) {
+      const message = list[i]
+      if (message.role !== 'assistant') continue
+      const text = previewText(textOf(message.content))
+      if (text) return text
+    }
+    return ''
   }
 }
 

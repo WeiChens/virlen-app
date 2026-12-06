@@ -121,6 +121,14 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
   当前会话的目录与端级默认不重复出现。
 - 输入框自己装草稿（`WorkspaceForm`）：与 `RenameBar` 同一个理由 —— 草稿 signal 被父级读到就会每敲一个字重插原生 `Input`。
 
+**系统通知**（`screens/host/notifier.ts`）不是控件，也没有外观可调：
+
+- 出口是一个可注入的 `NotificationSink`（`ensure` / `show` / `close` / `onPress`），真实现走 `Notifications`；
+  **一切失败都吞掉** —— 通知是旁路（结果本来就在界面上），系统没弹不是业务失败。
+- 判据只有一条：**窗口不在前台**（`focusedWindow() === null`，与桌面端 `decide_remind` 同口径）。
+  文案 / id / 预览截断在 `domain/host-notify.ts`（纯函数，用例钉住）。
+- 标题用会话名、正文用最后一条 AI 正文前 120 字：**不要**剥 markdown，也不要加前缀（系统通知已在应用名之下）。
+
 ## 4. 自适应
 
 | 窗口 | 骨架 | 判据 |
@@ -196,6 +204,11 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
    也没有目录对话框），输入框旁只有「最近用过」可点；已有消息的会话只给解释 + 「新建对话」（与桌面端 / CLI 同语义）。
    另：**真模型下的工具是否真的落在新目录没验**（演示 Provider 只调 `get_current_time`，不碰文件），
    本轮钉的是「哪一份 security 交给引擎」这条路径（§8.23）。
+
+12. **系统通知在开发宿主里恒不可用**：`nsh test` 与 `nsh test --target windows` 里 `Notifications.permission()`
+    都是 `unavailable`、`show()` 恒 `false`（开发宿主不注册 AUMID，与桌面端 `tray/notify.rs` 踩过的是同一条
+    Windows 规则）。所以「通知真的弹了吗」**未验**，要等安装包（P2-11）；本轮验的是判据 / 内容 / 收尾 / 点击路由。
+    另：`nsh.json` **不要加 `capabilities` 段** —— nsh 的语义是「不写 = 全放开，写了 = 白名单」。
 
 ## 8. 键盘快捷键（唯一源）
 

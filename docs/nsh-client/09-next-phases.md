@@ -1,9 +1,9 @@
 # S1 — 后续实现计划（本机模式）
 
 > 对象：`nsh` 的**本机模式**（引擎在进程内，`docs/nsh-client/08-host-spike.md` §8 系列）。
-> 现状基线：2026-10，`nsh test` **254** 例、`cargo test --lib`（nshm） **31** 例、`assert-isolation` 通过，
+> 现状基线：2026-10，`nsh test` **261** 例、`cargo test --lib`（nshm） **31** 例、`assert-isolation` 通过，
 > 分支 `dev-nsh`（P0-1 `8c3fb2b`、P0-2 / P0-3 / P1-5 `fd81b35`、P1-4 `eee3d41` + `017d475`、
-> P1-6 的 Rust `a165656` / 界面 `b5eb546`、P1-7 见 08 §8.22、P1-8 见 08 §8.23）。
+> P1-6 的 Rust `a165656` / 界面 `b5eb546`、P1-7 见 08 §8.22、P1-8 见 08 §8.23、P2-9 见 08 §8.24）。
 >
 > 这份文档回答三件事：**还差什么**、**每件怎么落地（落点与 API 事实）**、**什么算做完**。
 > 排序依据是「单位成本换来的手感」而不是「桌面端有什么」—— 桌面端的某些面板在本端没有对应后端，
@@ -47,7 +47,7 @@
 | P1-6 | 图片 / 附件发送 | 能力 | 5–8 天 | Rust + 消息结构 | ✅ 已做（见 08 §8.21） |
 | P1-7 | 手动压缩 | 能力 | 2–3 天 | Rust | ✅ 已做（见 08 §8.22） |
 | P1-8 | 会话工作目录选择 | 能力 | 1–2 天 | — | ✅ 已做（见 08 §8.23） |
-| P2-9 | 系统通知（跑完 / 待审批） | 平台 | 1–2 天 | capabilities | 无 |
+| P2-9 | 系统通知（跑完 / 待审批） | 平台 | 1–2 天 | — | ✅ 已做（见 08 §8.24；**不需要 capabilities**） |
 | P2-10 | 托盘（单实例已有） | 平台 | 2–4 天 | `nsh/desktop` | **侦察先行** |
 | P2-11 | 安装包（Inno Setup） | 交付 | 0.5–1 天 | — | 装工具 |
 | P2-12 | 二期 i18n（`nsh/i18n`） | 交付 | 2–3 天 | — | 无 |
@@ -288,9 +288,14 @@ UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口要验三件**�
 
 ## 6. P2 — 平台与交付
 
-- **P2-9 系统通知**：`Notifications` 模块（`permission()` / `requestPermission()` / `show()` / `on("press")`）
-  + `nsh.json` 的 capabilities 里对应项（**字段名待核实**，见 §9）。场景只有一个：**窗口不在前台时**
-  一轮跑完 / 需要审批。每轮都弹就是噪音 —— 判据是「窗口失焦」，不是「每轮结束」。
+- **P2-9 系统通知（✅ 已做 2026-10，见 [`08` §8.24](08-host-spike.md)）**：判据 = **窗口不在前台**
+  （`focusedWindow() === null`，与桌面端 `decide_remind` 同口径，去掉了本端没有的 `enabled` / `force_active`）；
+  两个场景都提醒：一轮结束（含出错）+ 审批卡到达。**两处前提被推翻**：
+  1. **不要写 `capabilities`** —— nsh 是「不写 = 全放开，写了 = 白名单」，为一条通知加一段就会把客端的
+     WebSocket 一起锁掉（写漏即断连）；
+  2. **通知在开发宿主里恒不可用**（`nsh test` 与 `--target windows` 都是 `permission()='unavailable'`、
+     `show()=false`）—— 「真弹」只能等 P2-11 的安装包验证，本轮钉的是判据 / 内容 / 收尾 / 点击路由。
+  另：`windowState()` 在组件外读不到（实测 `null`），前台只能问 `focusedWindow()`。
 - **P2-10 托盘与「再次启动」**：**单实例已经有了**（`nsh.json` 的 `singleInstance: true`），
   `nsh/desktop` 还有 `secondInstance` 事件 —— 那是「用户又双击了一次图标」时把已有窗口提到前台的钩子
   （与桌面端口径要对齐：桌面端是聚焦窗口）。托盘未核实是否提供，先侦察再定；托盘本身不是刚需
@@ -330,7 +335,7 @@ UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口要验三件**�
 | Agent 选择 | core 里**没有** `agents` 表（本轮 grep `CREATE TABLE ... agents` / `FROM agents` 均无命中）；桌面端的 Agent 定义来源未查 | grep 桌面端 agent 的读写路径 → 若在 settings 的 JSON 里，本端要新增一份读写；若是文件（`.virlen/agents/*.md`），另有口径 |
 | 托盘 / 单实例 | 托盘在 `nsh/desktop` 里是否提供（**单实例已有**：`nsh.json` `singleInstance: true`） | 读 `.nsh/types/nsh/desktop.d.ts`；没有就退回「窗口关闭即退出」 |
 | 桌面端快捷键口径 | Ctrl+P / Ctrl+N 是否就是这两个 | grep `src/ui` 的 keydown 分支 |
-| notifications 的 capability 名 | `nsh.json` 里的确切字段名 | 读 `nsh/desktop` 文档或 `nsh check` 的报错；现在 `nsh.json` 没有 `capabilities` 段 |
+| notifications 的 capability 名 | **已核实：不需要** —— 不写 `capabilities` 就是全放开（写了才是白名单），见 08 §8.24 | —（P2-9 已落地并在文档里写明理由） |
 
 ## 10. 横切纪律（都来自这几轮真踩到的坑）
 
@@ -357,22 +362,24 @@ P0-3 光标（✅ 已做）    ┘
       ├→ P1-5 工具卡 diff（✅ 已做）
       │
       └→ P1-6 附件（✅ 已做）· P1-7 压缩（✅ 已做）
-P1-8 工作目录（✅ 已做）→ P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
+P1-8 工作目录（✅ 已做）→ P2-9 通知（✅ 已做）→ P2-10 托盘 → P2-11 安装包 → P2-12 i18n
 ```
 
 **若只能做一件**：做 P1-5（工具卡 diff）。它是纯前端、无新后端、每天都被看见，
 而且它验证的是「本端能不能自己把引擎的原始数据渲染好」这条主线。（✅ 已落地。）
 
 **若目标是「能长期用下去」**：先做 P0-1（快捷键）+ P0-3（光标），这两项决定了「顺手」——功能再多，
-输入体验不好也不会被日常使用。（三项 P0 已全部落地；按上面的顺序，**下一件是 P2-9 系统通知**。）
+输入体验不好也不会被日常使用。（三项 P0 已全部落地；按上面的顺序，**下一件是 P2-10 托盘 / 再次启动**。）
 
 ## 12. 附录 A：改动面索引（排期时看冲突）
 
 | 文件 | 会被哪些项改 |
 |---|---|
 | `nsh/ext/virlen-nsh-native/src/host.rs` | P1-4（游标入参）、P1-6（`attach_image` + `send` 入参）、P1-7（✅ `context` / `compress` / `cancelCompress`）、P1-8（✅ `set_workspace` + 按会话装配 security） |
-| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（✅ 压缩）、P1-8（✅ setWorkspace） |
-| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7（✅ 压缩面板入口）、P1-8（✅ 目录面板入口）、P2-9（失焦判断） |
+| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（✅ 压缩）、P1-8（✅ setWorkspace）、P2-9（✅ `runEnded` / `takeRunEnded`） |
+| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7（✅ 压缩面板入口）、P1-8（✅ 目录面板入口）、P2-9（✅ 前台判据 + 两条通知 effect + 点通知开会话） |
+| `nsh/src/screens/host/notifier.ts`（新） | P2-9（✅ 通知出口 + `HostNotifier`） |
+| `nsh/src/domain/host-notify.ts`（新） | P2-9（✅ 判据 / id / 预览截断） |
 | `nsh/src/screens/host/messages.tsx` | P1-5（diff 块）、P1-6（气泡里的图） |
 | `nsh/src/screens/host/search-panel.tsx` | P1-4（翻页 / 分段 / 高亮） |
 | `nsh/src/screens/host/composer.tsx` | P0-3（光标）、P1-6（附件缩略图） |

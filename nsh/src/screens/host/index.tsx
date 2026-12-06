@@ -9,7 +9,10 @@ import type { InputRef } from 'nsh'
 // 拖宽侧栏用的是 base 的布局原语（与 `List` / `Scroll` 同类，不是我们重包一层的那种控件）：
 // 拖动由核心逐帧处理，不复回 JS（§8.13）
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
+// 窗口有没有拿到键盘焦点是做「要不要弹系统通知」的唯一判据（`windowState()` 在组件外读不到）
+import { focusedWindow } from 'nsh/desktop'
 import { copy } from '../../domain/copy'
+import { shouldNotify } from '../../domain/host-notify'
 import {
   HOST_SIDEBAR_MAX_WIDTH,
   HOST_SIDEBAR_MIN_WIDTH,
@@ -27,6 +30,7 @@ import { HostProviderPanel } from './provider-panel'
 import { HostSearchPanel } from './search-panel'
 import { HostSidebar } from './sidebar'
 import { HostWorkspacePanel } from './workspace-panel'
+import { HostNotifier, systemNotifications, type NotificationSink } from './notifier'
 
 /** 主区六种形态：对话 / 消息检索 / 模型清单 / Provider 设置 / 上下文压缩 / 工作目录（没有弹出层控件，就在同一屏内切）。 */
 type Panel = 'chat' | 'search' | 'models' | 'providers' | 'compress' | 'workspace'
@@ -36,6 +40,8 @@ export interface HostScreenProps {
   /** 回配对 / 客端页（本机模式是首页之后，这是唯一的出口）。 */
   onOpenConnect: () => void
   onOpenDiagnostics: () => void
+  /** 通知出口（用例注入替身；默认走系统通知，见 `notifier.ts` 文件头）。 */
+  notifications?: NotificationSink
 }
 
 export function HostScreen(props: HostScreenProps) {
@@ -99,6 +105,66 @@ export function HostScreen(props: HostScreenProps) {
     panel.set('chat')
     void store.jumpToHit(hit)
   }
+
+  // ==================== 系统通知（P2-9）====================
+
+  const notifier = new HostNotifier(props.notifications ?? systemNotifications)
+  /**
+   * 窗口现在在不在前台。
+   *
+   * 用普通变量 + 一条独立 effect 维护，而**不是**在通知 effect 里直接读 `focusedWindow()`：
+   * 那是响应式的，读它会让「窗口失焦」这件与对话无关的事重跑通知逻辑，把上一轮再弹一遍。
+   */
+  let foreground = focusedWindow() !== null
+  effect(() => {
+    foreground = focusedWindow() !== null
+  })
+
+  /** 按 id 开会话（从通知进来）：列表里已经没有（已删）就什么都不做。 */
+  const openSessionById = (sessionId: string): void => {
+    const session = store.sessions().find((item) => item.id === sessionId)
+    if (session) openSession(session)
+  }
+
+  /** 一轮跑完 / 出错 → 一条提醒（`takeRunEnded` 读完即清：切页回来不补弹）。 */
+  effect(() => {
+    const ended = store.takeRunEnded()
+    if (!ended || !shouldNotify({ focused: foreground })) return
+    void notifier.completed(ended)
+  })
+
+  /**
+   * 审批：**对账而不是事件** —— 列表里新出现的弹一条，消失的收掉那一条。
+   *
+   * 用对账的理由：卡片可能因为重拉 / 切会话整批换代，按「新增 / 消失」比对，重连与引擎
+   * 重发都不会漏、也不会重复。不在展示范围内的审批压根不会进 `interactions`（见 store
+   * 的 `applyRaw`），所以本端只提醒当前会话的那一张。
+   */
+  const announced = new Set<string>()
+  effect(() => {
+    const items = store.interactions()
+    const alive = new Set(items.map((item) => item.requestId))
+    for (const item of items) {
+      if (announced.has(item.requestId)) continue
+      announced.add(item.requestId)
+      if (!shouldNotify({ focused: foreground })) continue
+      void notifier.approval({
+        requestId: item.requestId,
+        sessionId: item.sessionId,
+        title: store.current()?.title ?? '',
+        kind: item.type,
+      })
+    }
+    for (const id of [...announced]) {
+      if (alive.has(id)) continue
+      announced.delete(id)
+      void notifier.closeApproval(id)
+    }
+  })
+
+  // 点通知 → 打开那个会话（认不出来的 id 由通知器滤掉）。
+  // 组件体只执行一次，所以监听不需要释放。
+  notifier.onPress(openSessionById)
 
   const showPanel = (next: Panel): void => {
     if (panel() === next) {

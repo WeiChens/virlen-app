@@ -144,6 +144,7 @@ virlen-app/
 | S1 第 3 步：图片附件（P1-6） | ✅ | core `AttachmentStore` 新增 pub `write` / `read_data_url`；宿主 `attach_image` / `read_attachment` / `send(…, attachments)`（引用拼进 content，块形状对齐桌面端 `buildUserContent`）+ 输入区「添加图片」与缩略图（`blob:` 预览、单张移除）+ 气泡里 168pt 缩略（`data:`，按附件名缓存）；用例 236 例（新增 store 1 + UI 1 + cargo 1）；见 [S0 §8.21](08-host-spike.md) |
 | S1 第 4 步：手动压缩（P1-7） | ✅ | 宿主 `context` / `compress` / `cancelCompress`（闸全在 Rust：正在回复拒 · 占用 <40% 拒 · 并发压缩拒；`outcome` 分 `done` / `skipped` / `cancelled`，后两者不是失败）+ 主区第五屏（当前占用 / 两种方式 / 不可逆说明 / 压缩中可停止 / 结果行）+ `role:'summary'` 改**折叠卡**（点开才渲染全文；按 role 判，不靠 `[上下文摘要]` 前缀）；用例 245 例（新增 Rust 2 + 摘要投影 3 + 状态 3 + UI 1）；见 [S0 §8.22](08-host-spike.md) |
 | S1 第 5 步：会话工作目录（P1-8） | ✅ | 宿主 `set_workspace`（展开 `~` / `%USERPROFILE%` → 绝对 → 存在且是目录 → canonical；**0 条消息才能改**，与桌面端 `WorkspaceDisplay` / CLI `resolve_workspace` 同语义）+ `run_turn` 改成按会话目录现建 `NativeToolSecurity`（端级那份只在会话没记目录时兜底）+ 空提示词按会话目录生成、换目录时只重写自动提示词 + 主区第六屏（当前目录 / 手填 / 最近用过 / 已开始则解释 + 新建对话）+ `workspaceExists` 说真话；用例 254 例（新增 Rust 3 + 最近目录 3 + 状态 2 + UI 1）；见 [S0 §8.23](08-host-spike.md) |
+| S1 第 6 步：系统通知（P2-9） | ✅ | 判据 = **窗口不在前台**（`focusedWindow() === null`，与桌面端 `decide_remind` 同口径）+ 一轮结束 / 审批卡到达两种提醒 + 同会话同 id 替换、审批一条一 id 且回答后 `close` + 点通知切回那个会话 + 出口可注入（`NotificationSink`）；**两处前提被推翻**：`capabilities` 不写（不写=全放开，写了=白名单）、开发宿主里通知恒 `unavailable`（真弹只能等安装包）；用例 261 例（新增判据 3 + 通知器 2 + UI 2，状态 1 里加断言）；见 [S0 §8.24](08-host-spike.md) |
 
-`nsh test` 当前：**`254 tests: 254 passed`**（Rust 32 = `cargo test --lib` 31 + 集成 1；TS/TSX 222）。
+`nsh test` 当前：**`261 tests: 261 passed`**（Rust 32 = `cargo test --lib` 31 + 集成 1；TS/TSX 229）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

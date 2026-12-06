@@ -1080,4 +1080,87 @@ cargo test --lib（core） 1334 passed（本项未改 core）
 **不做**：目录浏览 / 新建目录（要文件系统读口，本端没有）· 「设为新会话默认」（写 `defaultWorkspace` 属设置写入）·
 已有消息的会话换目录（语义上不允许，见上）· 远端工作目录（那是客端能力）。
 
+### 8.24 系统通知（P2-9，2026-10）
+
+计划里写的是「`Notifications` 模块 + `nsh.json` 的 capabilities 里对应项（字段名待核实）」。
+侦察后：**API 齐、但 capabilities 这一半不该做**，且「通知真弹」在本机无法证明。
+
+**三条修正**
+
+1. **不写 `capabilities`**。nsh 的语义是「**不写 = 什么都能做；写了就变白名单**」
+   （[sandbox-and-capabilities](https://nsh.dev/docs/sandbox-and-capabilities.md)：「An app with
+   `capabilities` may do only what it lists」）。本端现在没写，为了一条通知去加一段，就要把
+   `network`（客端的 WebSocket / 信令走 TS 侧）等一并列全 —— 写漏一项就是断连。收益为零，风险很高。
+2. **无头与开发宿主里通知恒不可用**。实测四个值：
+
+   | 环境 | `permission()` | `show()` |
+   |---|---|---|
+   | `nsh test`（无头） | `unavailable` | `false` |
+   | `nsh test --target windows`（真开发宿主） | `unavailable` | `false` |
+
+   开发宿主不注册 AUMID（与桌面端 `tray/notify.rs` 踩过的是同一条 Windows 规则），所以「通知真的弹了」
+   只能在 `nsh package` 之后验证（P2-11）。本轮钉的是「什么条件下发哪一条、内容是什么」。
+3. **前台判据只能用 `focusedWindow()`**。`windowState()` 在组件外读不到（真宿主里实测 `null`，
+   它要的是 `currentWindow().state()` 那个渲染期句柄）；`focusedWindow()` 文档写明
+   「有窗口拿到键盘焦点，否则 `null`」，正好是「本应用在不在前台」。
+
+**语义（与用户确认：B）**：一轮结束（含出错）**与**审批卡到达都提醒。桌面端只有前者
+（`tray/notify.rs::decide_remind`），但本端审批卡真的会让一轮卡住等 —— 用户不在时更需要它。
+
+**判据**（`domain/host-notify.ts::shouldNotify`）：**窗口不在前台才弹**。
+
+| 参数 | 桌面端 | 本端 |
+|---|---|---|
+| `enabled`（设置开关） | `notifyOnComplete`（默认 true） | 无（本端没有设置页）—— 恒开 |
+| `viewing`（正看着这条） | 前端判（`currentSessionId === id && document.hasFocus()`） | 不单独判：窗口在前台就已经不打扰 |
+| `visible && focused` | 不推 | `focusedWindow() !== null` → 不推 |
+| `force_active` | 「强制激活窗口」开着时窗口还在就不推 | 无（没有这个设置项） |
+
+**落点**
+
+| 文件 | 职责 |
+|---|---|
+| `domain/host-notify.ts` | 纯函数：`shouldNotify` · `runNotificationId` / `approvalNotificationId` / `parseNotificationId` · `previewText`（换行折空格、120 字截断） |
+| `screens/host/notifier.ts` | `NotificationSink`（`ensure` / `show` / `close` / `onPress`）+ 系统实现（**吞掉一切失败**）+ `HostNotifier`（id 造法、权限只问一次、审批 id → 会话 id 的对照表） |
+| `state/host.ts` | `runEnded` signal + `takeRunEnded()`（**读完即清**：页面重挂不该把旧的一轮再弹一遍）+ `lastAssistantPreview`；`finishRun` 在 `refreshSessions` **之前**取预览（重拉 / 切走就取不到了），且**不管是不是当前会话都记** |
+| `screens/host/index.tsx` | 一条 effect 维护 `foreground`（普通变量，**不在通知 effect 里读 `focusedWindow()`**：那是响应式的，窗口一失焦就会把上一轮再弹一遍）· run-end effect · 审批**对账** effect（新增的弹、消失的 `close`）· `notifier.onPress(openSessionById)` |
+
+**口径**
+
+- id：`run:<sessionId>`（同一会话替换同一条，不堆一屏）· `ask:<requestId>`（一条审批一条）。
+- 标题 = 会话标题，空则品牌名 `Virlen`；正文 = 最后一条**有正文**的 assistant 前 120 字，空则
+  「AI 回复完成 / AI 回复出错」（与桌面端 `lastAssistantPreview` 同口径）。
+- 审批正文 = 「等待你确认：<type>」；卡片被回答 / 撤销 → `close` 那一条。
+- 点通知 → 打开那个会话（切回对话区）。审批的 id → 会话对照表在通知器里：点下去时那张卡可能已经
+  被处理掉，反查 `interactions` 只会得到「认不出来」。
+
+**验证**
+
+```
+nsh test                 261 tests: 261 passed（原 254，+7：判据 3 / 通知器 2 / UI 2）
+state 用例                  原 32 条里加断言（真引擎一轮结束后 takeRunEnded 给标题/预览/失败，读完即 null）
+nsh check / build        全绿（355.1 KB js / 942.1 KB bytecode，原 346.5 / 928.8）；isolation 通过
+cargo test --lib（nshm） 31 passed（本项未改 Rust）
+```
+
+- `domain/host-notify.test.ts` 3 条：判据（前台不打扰）· id 造与解（坏 id 一律 `null`）· 预览（多行折一行 / 恰好 120 字不截 / 121 字截）。
+- `screens/host/notifier.test.ts` 2 条：完成提醒（标题空用品牌名、正文空用文案、权限只问一次、同会话同 id）· 审批提醒（一条一 id、点击找回会话、收掉之后不认、认不出的 id 什么都不做）。
+- `dev/host-shell-harness.test.tsx` 2 条：窗口不在前台（无头里 `focusedWindow()` 恒 `null`）时一轮跑完 → `{id:'run:s2', title:'会话二', body:'这一行我改一下。'}`；审批卡到达 → `ask:ask-1`，答「允许」后出现 `close`。替身通知出口写进 app storage，用例用 `app.storage()` 读回。
+- 真窗口：`--target windows` 跑完一轮 —— 界面无错误条（`host-error` 不在树上），截图确认对话正常。
+
+**未验（明确）**：**通知真的弹出来了吗** —— 开发宿主恒 `unavailable`（见上表），要等 P2-11 的安装包。
+本轮证明的是「判据 / 内容 / 收尾 / 点击路由」四件事，不是系统 toast 的显示。
+
+**已知边界**
+
+1. **审批只提醒当前会话的那一张**：`applyRaw` 早就不收别的会话的审批（本页只展示当前会话的卡），
+   本项不改它。要覆盖「别的会话卡住」得先让审批卡跨会话可见，那是另一件事。
+2. **切走到别的会话后跑完，预览是空的**（消息表已经是那一个会话的）→ 正文用文案兜底，不拿别人的正文冒充。
+3. **点通知的接线没有 e2e**：harness 没有「真的点一下系统通知」的入口（`Notifications.on` 在无头里也不可用），
+   由 `HostNotifier` 单测钉 id → 会话的解析，页面那边只有 `notifier.onPress(openSessionById)` 一行。
+
+**不做**：图标角标（`setBadge`，本端没有跨会话未读概念）· 通知里的动作按钮（nsh 只给 `press`）·
+按设置开关（本端没有设置页；桌面端的 `notifyOnComplete` 默认就是 true）· 用户点「停止」时区别对待
+（桌面端也不分：取消算一次正常结束）。
+
 

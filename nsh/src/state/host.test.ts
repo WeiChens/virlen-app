@@ -48,6 +48,15 @@ test('本机模式：发一条 → 引擎跑完（工具 + 正文）→ 落库�
     assistants.some((message) => textOf(message.content).trim().length > 0),
   ).toBe(true)
 
+  // 一轮结束的事实交给页面发系统通知：标题 / 预览 / 成功失败
+  const notice = store.takeRunEnded()
+  expect(notice?.sessionId).toBe(id)
+  expect(notice?.failed).toBe(false)
+  expect(notice?.title).toBe(store.sessions().find((item) => item.id === id)?.title)
+  expect((notice?.preview ?? '').length > 0).toBe(true)
+  // 取走即清：页面重挂时不该把旧的一轮再弹一遍
+  expect(store.takeRunEnded()).toBe(null)
+
   store.dispose()
 }, 90_000)
 
