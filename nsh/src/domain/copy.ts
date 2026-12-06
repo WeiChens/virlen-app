@@ -221,6 +221,23 @@ export const copy = {
   hostEffortEffective: (level: string) => `跟随模型服务默认（实际下发：${level}）`,
   hostEffortNone: '这家模型服务没有可选的推理强度',
 
+  // ── 侧栏（搜索 / 分组 / 重命名 / 删除）──
+  hostSearchPlaceholder: '搜索会话（标题或工作目录）',
+  hostSearchEmpty: '没有匹配的会话',
+  hostGroupToday: '今天',
+  hostGroupYesterday: '昨天',
+  hostGroupWeek: '最近 7 天',
+  hostGroupEarlier: '更早',
+  hostRename: '重命名',
+  hostRenameSave: '保存',
+  hostRenamePlaceholder: '会话标题',
+  hostRenameFailed: '重命名失败',
+  /** 删除是破坏性的：第一次点只变成这句话，第二次才真删。 */
+  hostDeleteConfirm: '再点一次删除',
+  hostDelete: '删除',
+  hostDeleteFailed: '删除会话失败',
+  hostNoSessionsSearch: '还没有会话',
+
   // ── Provider 面板（改 key / 加 Provider）──
   /** 顶栏那颗入口：桌面端是「设置」里的模型服务。 */
   hostSettings: '设置',

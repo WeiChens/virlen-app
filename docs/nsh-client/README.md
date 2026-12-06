@@ -130,6 +130,7 @@ virlen-app/
 | S0 第 2 步：桌面骨架（与 Tauri 同形） | ✅ | 自绘标题栏（品牌底 + logo + 三个系统窗口按钮）+ 左侧栏（新会话 / 会话行 / 连接电脑与诊断）+ 主区（工具栏 / 气泡 / 工具卡 / 输入区）；默认落点改成首页；用例 165 例（新增骨架 1 + 欢迎态发送 2）；见 [S0 §8.8](08-host-spike.md) |
 | S0 第 3 步：改 key / 加 Provider（脱离桌面端） | ✅ | `HostEngine.providerCatalog` / `providers` / `save_provider` / `delete_provider` / `fetch_models` / `verify_provider`（清单**只给尾号掩码**、`apiKey:null` = 不修改）+ 「设置」面板（模板 → 字段 → 拉模型 → 验证 → 保存；删除两段式）；用例 176 例（新增 store 4 + 面板 UI 1 + cargo 6）；见 [S0 §8.9](08-host-spike.md) |
 | S0 第 4 步：会话级选模型 + 推理强度 | ✅ | `HostEngine.set_session_model` / `set_session_effort` + `run_turn` 改取**会话自己**记的连接（对不上才回退端级默认）；模型面板同步可切强度（第 0 档「默认」，与桌面端 `reasoning-effort-slider` 同口径）；用例 183 例（新增 store 3 + UI 1 + cargo 3）；见 [S0 §8.10](08-host-spike.md) |
+| S0 第 5 步：侧栏补齐（搜索 / 分组 / 重命名 / 删除） | ✅ | `domain/session-group.ts`（本地日历日分档 + 搜索，纯函数有用例）+ 侧栏搜索框与组标题 + 主区改名条 + 两段式删除；顺带修 `openSession(已删 id)` 静默新建；用例 191 例（新增 domain 3 + store 2 + UI 2 + cargo 1）；见 [S0 §8.11](08-host-spike.md) |
 
-`nsh test` 当前：**`183 tests: 183 passed`**（Rust 23 unit + 160 TS/TSX）—— 其中含 `cargo test` 的 23 条（native 链路 6 + 本机模式 17）。
+`nsh test` 当前：**`191 tests: 191 passed`**（Rust 24 unit + 167 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

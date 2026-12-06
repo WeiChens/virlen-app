@@ -10,7 +10,7 @@
 import { Text, View, signal } from 'nsh'
 import { copy } from '../../domain/copy'
 import type { HostSession, HostStore } from '../../state/host'
-import { Banner, Button, Card, EmptyState, TitleBar } from '../../ui'
+import { Banner, Button, Card, EmptyState, TextField, TitleBar } from '../../ui'
 import { color } from '../../ui/tokens'
 import { HostComposer } from './composer'
 import { HostMessages } from './messages'
@@ -37,6 +37,8 @@ export function HostScreen(props: HostScreenProps) {
   const panel = signal<Panel>('chat')
   /** 工具卡的展开态按行 key 记（行内不留状态：`List` 会回收单元格）。 */
   const expandedKeys = signal<ReadonlySet<string>>(new Set<string>())
+  /** 正在改名的会话（`null` = 没有改名条）。 */
+  const renaming = signal<HostSession | null>(null)
 
   const isExpanded = (key: string): boolean => expandedKeys().has(key)
   const toggle = (key: string): void => {
@@ -48,12 +50,14 @@ export function HostScreen(props: HostScreenProps) {
 
   const openSession = (session: HostSession): void => {
     expandedKeys.set(new Set())
+    renaming.set(null)
     panel.set('chat')
     void store.openSession(session.id)
   }
 
   const newSession = (): void => {
     expandedKeys.set(new Set())
+    renaming.set(null)
     panel.set('chat')
     void store.openSession(null)
   }
@@ -92,6 +96,7 @@ export function HostScreen(props: HostScreenProps) {
           currentId={() => store.current()?.id ?? null}
           onOpen={openSession}
           onNewSession={newSession}
+          onRename={(session) => renaming.set(session)}
           onOpenConnect={props.onOpenConnect}
           onOpenDiagnostics={props.onOpenDiagnostics}
         />
@@ -131,6 +136,15 @@ export function HostScreen(props: HostScreenProps) {
               onPress={() => showPanel('providers')}
             />
           </View>
+
+          {/* 改名条：输入框写成独立组件、且父绑定不读它的 signal —— 否则每敲一个字就重插原生 Input */}
+          {renaming() ? (
+            <RenameBar
+              store={store}
+              session={renaming()!}
+              onDone={() => renaming.set(null)}
+            />
+          ) : null}
 
           {/* 演示模式：说清「回复不出网」，并给一条通向真模型的路（配置 Provider；里面也有导入） */}
           {store.info()?.demo ? (
@@ -230,6 +244,63 @@ export function HostScreen(props: HostScreenProps) {
           {store.status() === 'ready' ? <HostComposer store={store} /> : null}
         </View>
       </View>
+    </View>
+  )
+}
+
+/**
+ * 改名条：主区工具栏下面的一条输入行。
+ *
+ * 写成真组件（不是页内一段函数返回的子树）且内部自己管 `draft`：父绑定只读 `renaming()`，
+ * 输入过程中不会重算 —— 否则原生 `Input` 会被整块重插，只剩第一个字符（§8.9 那个坑）。
+ */
+function RenameBar(props: { store: HostStore; session: HostSession; onDone: () => void }) {
+  const draft = signal(props.session.title ?? '')
+  const busy = signal(false)
+  const submit = async (): Promise<void> => {
+    if (busy()) return
+    busy.set(true)
+    const ok = await props.store.renameSession(props.session.id, draft())
+    busy.set(false)
+    if (ok) props.onDone()
+  }
+  return (
+    <View
+      testID="host-rename-bar"
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderBottomWidth: 1,
+        borderColor: color('border'),
+      }}
+    >
+      <TextField
+        testID="host-rename-input"
+        value={draft()}
+        stretch={true}
+        submitBehavior="submit"
+        placeholder={copy.hostRenamePlaceholder}
+        onChange={(value) => draft.set(value)}
+        onSubmit={() => void submit()}
+      />
+      <Button
+        testID="host-rename-save"
+        label={copy.hostRenameSave}
+        size="sm"
+        variant="primary"
+        disabled={busy()}
+        onPress={() => void submit()}
+      />
+      <Button
+        testID="host-rename-cancel"
+        label={copy.cancel}
+        size="sm"
+        variant="ghost"
+        onPress={props.onDone}
+      />
     </View>
   )
 }

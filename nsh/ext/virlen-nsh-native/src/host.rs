@@ -16,6 +16,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+
     sync::{Arc, Mutex},
 };
 
@@ -1746,6 +1747,54 @@ impl HostEngine {
         session_reply(&state, &session)
     }
 
+    /// 改会话标题。
+    ///
+    /// **不动 `updated_at`**：重命名不是对话活动，跟着改会让会话在列表里跳位、也会把时间分组算错。
+    pub async fn rename_session(this: Instance<Self>, session_id: String, title: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let title = match normalize_title(&title) {
+            Ok(title) => title,
+            Err(e) => return error_json(&e),
+        };
+        let mut session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        session.title = title;
+        if let Err(e) = save_session(&state, &session).await {
+            return error_json(&e);
+        }
+        session_reply(&state, &session)
+    }
+
+    /// 删一个会话（消息随库级联删）。
+    ///
+    /// 正在回复的会话拒：引擎那一轮还在往里写，删到一半就是孤儿消息 + 一条「回复中」的幽灵会话。
+    pub async fn delete_session(this: Instance<Self>, session_id: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if running_ids(&state).contains(&session_id) {
+            return error_json("这个会话正在回复，先停止再删除");
+        }
+        let repo = state.db.repo.clone();
+        let sid = session_id.clone();
+        match state
+            .rt
+            .spawn(async move { repo.delete_session(&sid).await })
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("删除会话失败：{}", e)),
+        }
+        summary(&state)
+    }
+
     /// 会话列表（库里已有的，按 `updated_at` 降序；`working` 是本进程的实时标记）。
     pub async fn sessions(this: Instance<Self>) -> String {
         let state = match this.with(|h| h.state_of()) {
@@ -1808,6 +1857,9 @@ impl HostEngine {
                 // 拿默认连接发会话里的模型名会静默发错）；对不上的在 `run_turn` 里统一对齐
                 session
             }
+            // 传了 id 但库里没有 = 已被删（或其他窗口删的）：**报错，不静默新建**
+            // —— 否则「点一个已删的会话」会得到一条新会话，看上去就像删除没生效
+            None if !id.is_empty() => return error_json("会话不存在（可能已被删除）"),
             None => {
                 let session = new_session(
                     &format!("sess-{}", uuid::Uuid::new_v4()),
@@ -2052,6 +2104,20 @@ async fn save_session(state: &Arc<HostState>, session: &Session) -> Result<(), S
         Ok(Err(e)) => Err(e),
         Err(e) => Err(format!("保存会话失败：{}", e)),
     }
+}
+
+/// 会话标题的归一与校验（空标题在侧栏就是一条认不出来的行）。
+const MAX_TITLE_CHARS: usize = 200;
+fn normalize_title(raw: &str) -> Result<String, String> {
+    let title = raw.trim();
+    if title.is_empty() {
+        return Err("标题不能为空".to_owned());
+    }
+    // 按字符数（不是字节）：中文标题按 UTF-8 字节算会被莫名截到很短
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(format!("标题太长（最多 {} 字）", MAX_TITLE_CHARS));
+    }
+    Ok(title.to_owned())
 }
 
 fn running_ids(state: &HostState) -> HashSet<String> {    state
@@ -2500,5 +2566,15 @@ mod tests {
         assert_eq!(effective_effort(&settings, "p1", ""), Some("low".to_owned()));
         assert_eq!(effective_effort(&settings, "p1", "max"), Some("low".to_owned()));
         assert_eq!(effective_effort(&settings, "p2", "low"), None);
+    }
+
+    /// 空标题在侧栏就是一条认不出来的行；长度按**字符**算（中文字的字节数不是字数）。
+    #[test]
+    fn normalize_title_trims_and_rejects_empty_or_flood() {
+        assert_eq!(normalize_title("  会话一 ").unwrap(), "会话一");
+        assert!(normalize_title("   ").unwrap_err().contains("不能为空"));
+        let long = "汉".repeat(MAX_TITLE_CHARS + 1);
+        assert!(normalize_title(&long).unwrap_err().contains("太长"));
+        assert!(normalize_title(&"汉".repeat(MAX_TITLE_CHARS)).is_ok());
     }
 }

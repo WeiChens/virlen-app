@@ -370,6 +370,44 @@ export class HostStore {
   }
 
   /**
+   * 改会话标题（只改标题，不动 `updated_at`：重命名不是对话活动，改它会让侧栏跳位）。
+   */
+  async renameSession(sessionId: string, title: string): Promise<boolean> {
+    const reply = parse(await this.engine.renameSession(sessionId, title))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostRenameFailed)
+      return false
+    }
+    this.error.set(null)
+    if (this.currentId === sessionId) this.applySession(reply)
+    await this.refreshSessions()
+    return true
+  }
+
+  /**
+   * 删一个会话；删的正好是当前会话就回到欢迎态。
+   *
+   * 不调 `openSession(null)`：那是「新建一个会话」，删完之后用户要的是空页，不是又多一条。
+   */
+  async deleteSession(sessionId: string): Promise<boolean> {
+    const reply = parse(await this.engine.deleteSession(sessionId))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostDeleteFailed)
+      return false
+    }
+    this.error.set(null)
+    await this.refreshSessions()
+    if (this.currentId === sessionId) {
+      this.currentId = null
+      this.current.set(null)
+      this.messages.set([])
+      this.working.set(false)
+      this.interactions.set([])
+    }
+    return true
+  }
+
+  /**
    * 拉编辑用的 Provider 清单（密钥只回掩码）。   *
    * 同时刷 `info` / `selected`：删掉 / 停用一家之后「当前生效的连接」会变，侧栏那行模型名
    * 要跟着变，否则界面上会继续显示一个已经不在清单里的模型。

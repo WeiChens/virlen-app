@@ -83,6 +83,8 @@ interface FakeReplies {
   verifyProvider?: string
   setSessionModel?: string
   setSessionEffort?: string
+  renameSession?: string
+  deleteSession?: string
 }
 
 /** 替身里的一份 Provider 清单（形状与本机接口一致：有 `keyHint`、没有密钥原文）。 */
@@ -274,6 +276,11 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
       }),
     setSessionEffort: async (_sessionId: string, effort: string) =>
       replies.setSessionEffort ?? sessionReply({ effort }),
+    renameSession: async (_sessionId: string, title: string) =>
+      // 替身按真引擎的口径 trim（Rust 侧 `normalize_title` 才是权威）
+      replies.renameSession ?? sessionReply({ title: title.trim() }),
+    deleteSession: async (_sessionId: string) =>
+      replies.deleteSession ?? JSON.stringify({ ok: true }),
   }
   return engine as unknown as HostEngine
 }
@@ -574,4 +581,50 @@ test('本机模式：会话模型 / 强度被拒 → 报错且不动当前值', 
   expect((store.error() ?? '').includes('xhigh')).toBe(true)
 
   store.dispose()
+})
+
+test('本机模式：改名只换标题（不动 updatedAt，也不换模型）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+  const before = store.current()!
+
+  expect(await store.renameSession(before.id, '  新标题  ')).toBe(true)
+
+  expect(store.current()?.title).toBe('新标题')
+  // 重命名不是对话活动：跟着改 updatedAt 会让侧栏跳位、时间分组也跟着错
+  expect(store.current()?.updatedAt).toBe(before.updatedAt)
+  expect(store.current()?.model).toBe(before.model)
+
+  store.dispose()
+})
+
+test('本机模式：删掉当前会话 → 回欢迎态，且不新建一条', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+  expect(store.current()?.id).toBe('s1')
+
+  expect(await store.deleteSession('s1')).toBe(true)
+
+  expect(store.current()).toBe(null)
+  expect(store.messages().length).toBe(0)
+  expect(store.working()).toBe(false)
+
+  store.dispose()
+
+  // 引擎拒绝时如实说原因（正在回复时删除会把库写成孤儿消息）
+  const failing = new HostStore({
+    engine: fakeEngine({
+      deleteSession: JSON.stringify({ ok: false, error: '这个会话正在回复，先停止再删除' }),
+    }),
+  })
+  await failing.open()
+  await failing.openSession(null)
+
+  expect(await failing.deleteSession('s1')).toBe(false)
+  expect((failing.error() ?? '').includes('正在回复')).toBe(true)
+  expect(failing.current()?.id).toBe('s1')
+
+  failing.dispose()
 })

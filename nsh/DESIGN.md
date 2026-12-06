@@ -63,7 +63,7 @@
 | `Badge` | `variant: neutral\|warn\|danger\|success`，**不可点** | 状态标记（工作中、风险、置顶、全局） |
 | `Banner` | `variant: error\|info`，`action` | 错误条（重试）、运行态提示 |
 | `EmptyState` | `title` / `hint` | 无会话、无消息、右栏未选中 |
-| `TextField` | `multiline` / `submitBehavior` / 高度 | 输入区、提问卡的自定义回复 |
+| `TextField` | `multiline` / `submitBehavior` / 高度 / `stretch` | 输入区、提问卡的自定义回复、改名条、侧栏搜索 |
 
 语义控件（`Input` / `List` / `Scroll` / `TextView`）直接用 `nsh/base`——那是 nsh 的实现，
 包一层只会多一份要同步的代码。
@@ -120,8 +120,9 @@
 1. **`motion.exit`（卡片淡出 160ms）未做**：卡片的生命周期在 `state/interactions.ts`，
    要淡出就得让「电脑已处理」的卡片在屏幕上多留 160ms（还要防重连时复活）。收益不抵复杂度，一期不做。
 2. **工具卡展开没有高度动画**：`Collapsible` 的高度动画需要固定高度，而这里是任意长度的 Markdown。
-3. **本机模式的桌面骨架是简化版**：侧栏不能拖宽 / 收起，会话列表没有搜索与时间分组，工具栏只有「模型」与「设置」
+3. **本机模式的桌面骨架是简化版**：侧栏不能拖宽 / 收起，会话列表有搜索与时间分组但**没有右键菜单**
+   （重命名 / 删除收在侧栏底部），也没有置顶与归档；工具栏只有「模型」与「设置」
    （后者只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮）；关闭按钮 = 退出
-   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8 / §8.9 / §8.10。
+   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8 / §8.9 / §8.10 / §8.11。
 4. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
    `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。

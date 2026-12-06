@@ -1,7 +1,7 @@
 // 开发用外壳（不在 App 的模块图里，`nsh build` 不会打包它）。
 //
-// 目的：让桌面骨架的「侧栏换会话」在真窗口之前也有可点的断言 —— 点另一行，标题与消息区都要跟着换。
-// 真引擎在无头环境是空库（没有两条会话可点），所以这里用替身引擎喂两条。
+// 目的：让桌面骨架的「侧栏换会话 / 搜索 / 分组 / 改名 / 删除」在真窗口之前也有可点的断言。
+// 真引擎在无头环境是空库（没有三条会话可点），所以这里用替身引擎喂三条。
 
 import { mount, View } from 'nsh'
 import { HostScreen } from '../screens/host'
@@ -13,11 +13,18 @@ interface FakeSession {
   title: string
   createdAt: number
   updatedAt: number
+  workspace?: string
 }
 
-const SESSIONS: FakeSession[] = [
-  { id: 's1', title: '会话一', createdAt: 1, updatedAt: 1_700_000_000_000 },
-  { id: 's2', title: '会话二', createdAt: 2, updatedAt: 1_700_000_100_000 },
+const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
+const NOW = Date.now()
+
+// 三条分别落在「今天 / 更早」：分档判据本身由 `domain/session-group.test.ts` 钉，
+// 这里只保证「跨组」这个形态稳定（不依赖跑用例时是几点）。
+let sessions: FakeSession[] = [
+  { id: 's2', title: '会话二', createdAt: 2, updatedAt: NOW - HOUR, workspace: 'E:\\code\\virlen' },
+  { id: 's1', title: '会话一', createdAt: 1, updatedAt: NOW - 30 * DAY, workspace: 'E:\\notes' },
 ]
 
 const TEXTS: Record<string, string> = {
@@ -28,27 +35,36 @@ const TEXTS: Record<string, string> = {
 /** 会话二的正文：用户 / 助手 / 工具 / 助手，用来在真窗口前看清三类气泡与工具卡。 */
 function messagesOf(sessionId: string): unknown[] {
   if (sessionId !== 's2') {
-    return [{ id: 'm-s1', role: 'user', content: TEXTS.s1, timestamp: 1_700_000_000_000 }]
+    return [{ id: 'm-s1', role: 'user', content: TEXTS.s1, timestamp: NOW }]
   }
   return [
-    { id: 'u2', role: 'user', content: TEXTS.s2, timestamp: 1_700_000_100_000 },
+    { id: 'u2', role: 'user', content: TEXTS.s2, timestamp: NOW },
     {
       id: 'a2',
       role: 'assistant',
       content: '我先查一下当前时间。',
       toolCalls: [{ id: 'call-1', name: 'get_current_time', input: { timezone: 'Asia/Shanghai' } }],
-      timestamp: 1_700_000_100_100,
+      timestamp: NOW + 100,
     },
     {
       id: 't2',
       role: 'tool',
       content: '2026-06-12 15:14:42',
       toolCallId: 'call-1',
-      timestamp: 1_700_000_100_200,
+      timestamp: NOW + 200,
     },
-    { id: 'a3', role: 'assistant', content: '现在是 **下午 3:14:42**。', timestamp: 1_700_000_100_300 },
+    { id: 'a3', role: 'assistant', content: '现在是 **下午 3:14:42**。', timestamp: NOW + 300 },
   ]
 }
+
+const summary = (): Record<string, unknown> => ({
+  ok: true,
+  dbPath: 'x.db',
+  demo: false,
+  workspace: '/w',
+  providerName: 'DeepSeek',
+  model: 'm1',
+})
 
 const engine = {
   ready: true,
@@ -63,9 +79,9 @@ const engine = {
       providerName: 'DeepSeek',
       model: 'm1',
     }),
-  sessions: async () => JSON.stringify({ ok: true, sessions: SESSIONS }),
+  sessions: async () => JSON.stringify({ ok: true, sessions }),
   openSession: async (sessionId: string | null) => {
-    const session = SESSIONS.find((item) => item.id === sessionId) ?? SESSIONS[0]
+    const session = sessions.find((item) => item.id === sessionId) ?? sessions[0]
     return JSON.stringify({
       ok: true,
       session,
@@ -79,6 +95,15 @@ const engine = {
   importSettings: async () => JSON.stringify({ ok: true, demo: false }),
   models: async () => JSON.stringify({ ok: true, demo: false, current: null, providers: [] }),
   useModel: async () => JSON.stringify({ ok: true, model: 'm1' }),
+  renameSession: async (sessionId: string, title: string) => {
+    sessions = sessions.map((item) => (item.id === sessionId ? { ...item, title } : item))
+    const session = sessions.find((item) => item.id === sessionId)!
+    return JSON.stringify({ ...summary(), session })
+  },
+  deleteSession: async (sessionId: string) => {
+    sessions = sessions.filter((item) => item.id !== sessionId)
+    return JSON.stringify(summary())
+  },
 } as unknown as HostEngine
 
 const store = new HostStore({ engine })

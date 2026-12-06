@@ -20,6 +20,8 @@ export interface TextFieldProps {
   minHeight?: number
   maxHeight?: number
   testID?: string
+  /** 撑满一行里的剩余空间（与 `Button.stretch` 同一件事）。 */
+  stretch?: boolean
   onChange: (value: string) => void
   onSubmit?: (text: string) => void
   /** 输入法组合期（组合中的拼音不是正文）。 */
@@ -39,6 +41,7 @@ export function TextField(props: TextFieldProps) {
       placeholder={props.placeholder}
       class={plain() ? 'bg-transparent text-foreground' : 'bg-input text-foreground'}
       style={{
+        flex: props.stretch ? 1 : undefined,
         height: props.height,
         minHeight: props.minHeight ?? 36,
         maxHeight: props.maxHeight,
