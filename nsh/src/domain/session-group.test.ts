@@ -33,6 +33,31 @@ test('分组保持组顺序与组内顺序，空组不出现', () => {
   expect(groups[1].sessions.map((session) => session.id)).toEqual(['d'])
 })
 
+test('置顶的会话单独一组且排在最前（不进时间分组）', () => {
+  const sessions = [
+    { id: 'old', updatedAt: at(1), pinned: true },
+    { id: 'new', updatedAt: at(8, 14) },
+  ]
+  const groups = groupSessions(sessions, NOW)
+
+  expect(groups.map((group) => group.bucket)).toEqual(['pinned', 'today'])
+  // 置顶与时间无关：一个月前的会话置顶后也在最上面
+  expect(groups[0].sessions.map((session) => session.id)).toEqual(['old'])
+})
+
+test('归档的会话默认不出现（空查询也不出现）', () => {
+  const sessions = [
+    { id: 'a', title: '甲', updatedAt: NOW },
+    { id: 'b', title: '乙', updatedAt: NOW, archived: true },
+  ]
+
+  expect(filterSessions(sessions, '').map((s) => s.id)).toEqual(['a'])
+  expect(filterSessions(sessions, '乙').map((s) => s.id)).toEqual([])
+  // 打开「显示已归档」后才回到搜索与列表里
+  expect(filterSessions(sessions, '', { showArchived: true }).map((s) => s.id)).toEqual(['a', 'b'])
+  expect(filterSessions(sessions, '乙', { showArchived: true }).map((s) => s.id)).toEqual(['b'])
+})
+
 test('搜索标题与工作目录，大小写不敏感；空查询等于不过滤', () => {
   const sessions = [
     { id: 'a', title: '修 DeepSeek 401', updatedAt: NOW, workspace: 'E:\\code\\virlen' },

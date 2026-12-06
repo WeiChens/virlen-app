@@ -237,6 +237,15 @@ export const copy = {
   hostDelete: '删除',
   hostDeleteFailed: '删除会话失败',
   hostNoSessionsSearch: '还没有会话',
+  hostGroupPinned: '置顶',
+  hostPin: '置顶',
+  hostUnpin: '取消置顶',
+  hostArchive: '归档',
+  hostUnarchive: '取消归档',
+  hostShowArchived: (n: number) => `显示已归档（${n}）`,
+  hostHideArchived: '隐藏已归档',
+  hostArchivedBadge: '已归档',
+  hostSessionFlagsFailed: '修改会话标记失败',
 
   // ── Provider 面板（改 key / 加 Provider）──
   /** 顶栏那颗入口：桌面端是「设置」里的模型服务。 */

@@ -14,6 +14,8 @@ interface FakeSession {
   createdAt: number
   updatedAt: number
   workspace?: string
+  pinned?: boolean
+  archived?: boolean
 }
 
 const HOUR = 60 * 60 * 1000
@@ -103,6 +105,23 @@ const engine = {
   deleteSession: async (sessionId: string) => {
     sessions = sessions.filter((item) => item.id !== sessionId)
     return JSON.stringify(summary())
+  },
+  updateSessionFlags: async (
+    sessionId: string,
+    pinned?: boolean | null,
+    archived?: boolean | null,
+  ) => {
+    sessions = sessions.map((item) =>
+      item.id === sessionId
+        ? {
+            ...item,
+            ...(pinned === null || pinned === undefined ? {} : { pinned }),
+            ...(archived === null || archived === undefined ? {} : { archived }),
+          }
+        : item,
+    )
+    const session = sessions.find((item) => item.id === sessionId)!
+    return JSON.stringify({ ...summary(), session })
   },
 } as unknown as HostEngine
 

@@ -557,3 +557,34 @@ nsh check / nsh build / isolation   全绿（269.1 KB js / 697.7 KB bytecode）
 
 **仍未做**：侧栏拖宽 / 收起 · 会话置顶与归档（库里有 `pinned` / `archived`，界面没入口）·
 批量选择与清理。
+
+### 8.12 置顶 / 归档（2026-10）
+
+库里的 `sessions.pinned` / `archived` 一直有列但本端没入口：§8.11 的列表只能按时间排，重要会话会被
+新对话冲下去。这一步补上两个标记（两者互相独立）。
+
+| 项 | 做法 |
+|---|---|
+| 接口 | `HostEngine.update_session_flags(id, pinned?, archived?)`：`null` = 不改动那一项（与 `save_provider` 的 `apiKey: null` 同一约定） |
+| 排序 | 置顶的会话在**界面侧**单独成一组排最上（`groupSessions` 遇到 `pinned` 不进时间档）。**不改 `list_sessions` 的 SQL**：那份是 CLI / 桌面端 / NSH 共用，改排序是另一个决定 |
+| 归档 | 默认**不显示**（`filterSessions` 先据 `archived` 过滤），侧栏底部出现「显示已归档（N）」开关找回；行上挂一个「已归档」徽章 |
+| 不动 `updated_at` | 与 §8.11 的重命名同理：置顶 / 归档都不是对话活动，跟时间无关的标记去改时间分组只会制造意外 |
+| 归档当前会话 | 界面回欢迎态：侧栏里已经看不到它，主区如果还接着聊，用户会以为会话丢了 |
+
+验证：
+
+```
+nsh test              196 tests: 196 passed（原 191，+5）
+nsh check / nsh build / isolation   全绿（272.7 KB js / 709.6 KB bytecode）
+cargo test --lib       24 passed（未新增：标记位逻辑太薄，靠真库探针盯）
+```
+
+新增用例：`domain/session-group.test.ts` 2 条（置顶单独成组且不按时间、归档默认不出现且可被开关找回）、
+`state/host.test.ts` 2 条（置顶不动 `updatedAt` + 归档当前会话回欢迎态 / 被拒时报错且标记不变）、
+`dev/host-shell-harness.test.tsx` 1 条（置顶进「置顶」组 → 归档行消失并出现开关 → 开关找回）。
+
+真库探针（一次性）：`pinned` 写入后 `updatedAt` 不变、`sessions()` 回包带 `pinned` / `archived`、
+只传 `archived` 时 `pinned` 不被清掉；真窗口截图核对了「置顶」组、置顶小圆点、
+底部两行操作（取消置顶 · 归档 / 重命名 · 删除）。
+
+**仍未做**：侧栏拖宽 / 收起 · 批量选择与清理 · 归档会话的自动分类（现在只能手动查找）。

@@ -85,6 +85,7 @@ interface FakeReplies {
   setSessionEffort?: string
   renameSession?: string
   deleteSession?: string
+  updateSessionFlags?: string
 }
 
 /** 替身里的一份 Provider 清单（形状与本机接口一致：有 `keyHint`、没有密钥原文）。 */
@@ -281,6 +282,16 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
       replies.renameSession ?? sessionReply({ title: title.trim() }),
     deleteSession: async (_sessionId: string) =>
       replies.deleteSession ?? JSON.stringify({ ok: true }),
+    updateSessionFlags: async (
+      _sessionId: string,
+      pinned?: boolean | null,
+      archived?: boolean | null,
+    ) =>
+      replies.updateSessionFlags ??
+      sessionReply({
+        ...(pinned === null || pinned === undefined ? {} : { pinned }),
+        ...(archived === null || archived === undefined ? {} : { archived }),
+      }),
   }
   return engine as unknown as HostEngine
 }
@@ -579,6 +590,40 @@ test('本机模式：会话模型 / 强度被拒 → 报错且不动当前值', 
   await store.setSessionEffort('xhigh')
   expect(store.current()?.effort).toBe('')
   expect((store.error() ?? '').includes('xhigh')).toBe(true)
+
+  store.dispose()
+})
+
+test('本机模式：置顶 / 归档只改标记位（不动 updatedAt）；归档当前会话回欢迎态', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+  const before = store.current()!
+
+  expect(await store.setSessionFlags(before.id, { pinned: true })).toBe(true)
+  expect(store.current()?.pinned).toBe(true)
+  // 置顶不是对话活动：跟着改 updatedAt 会让它在时间分组里跳位
+  expect(store.current()?.updatedAt).toBe(before.updatedAt)
+
+  expect(await store.setSessionFlags(before.id, { archived: true })).toBe(true)
+  expect(store.current()).toBe(null)
+  expect(store.messages().length).toBe(0)
+
+  store.dispose()
+})
+
+test('本机模式：置顶 / 归档被拒 → 报错且标记不变', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({
+      updateSessionFlags: JSON.stringify({ ok: false, error: '会话不存在（可能已被删除）' }),
+    }),
+  })
+  await store.open()
+  await store.openSession(null)
+
+  expect(await store.setSessionFlags('s1', { pinned: true })).toBe(false)
+  expect((store.error() ?? '').includes('不存在')).toBe(true)
+  expect(store.current()?.pinned).toBeFalsy()
 
   store.dispose()
 })

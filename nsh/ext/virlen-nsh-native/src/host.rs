@@ -436,6 +436,8 @@ fn session_view(state: &HostState, session: &Session) -> Value {
         "effort": effort,
         "effortEffective": effective,
         "effortOptions": effort_options(&state.settings, &provider_id),
+        "pinned": session.pinned,
+        "archived": session.archived,
         "updatedAt": session.updated_at,
         "working": running_ids(state).contains(&session.id),
     })
@@ -1747,6 +1749,38 @@ impl HostEngine {
         session_reply(&state, &session)
     }
 
+    /// 置顶 / 归档（`None` = 不改动那一项）。
+    ///
+    /// 置顶的**排序在界面侧做**（`sessions()` 回包里带 `pinned`）：改 `list_sessions` 的 SQL
+    /// 会同时改变 CLI 与桌面端的顺序，那是另一个决定。
+    ///
+    /// 不动 `updated_at`：置顶 / 归档不是对话活动，跟着改会让会话在时间分组里跳位。
+    pub async fn update_session_flags(
+        this: Instance<Self>,
+        session_id: String,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    ) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let mut session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        if let Some(pinned) = pinned {
+            session.pinned = pinned;
+        }
+        if let Some(archived) = archived {
+            session.archived = archived;
+        }
+        if let Err(e) = save_session(&state, &session).await {
+            return error_json(&e);
+        }
+        session_reply(&state, &session)
+    }
+
     /// 改会话标题。
     ///
     /// **不动 `updated_at`**：重命名不是对话活动，跟着改会让会话在列表里跳位、也会把时间分组算错。
@@ -1815,6 +1849,7 @@ impl HostEngine {
                         "createdAt": s.created_at,
                         "updatedAt": s.updated_at,
                         "pinned": s.pinned,
+                        "archived": s.archived,
                         "workspace": s.workspace,
                         "model": s.model_id,
                         "working": running.contains(&s.id),

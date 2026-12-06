@@ -39,6 +39,10 @@ export interface HostSession {
   effortEffective?: string
   /** 这家能选的档位（空 = 没有这个控件，anthropic 一类） */
   effortOptions?: string[]
+  /** 置顶：不进时间分组，侧栏最上面一组 */
+  pinned?: boolean
+  /** 归档：侧栏默认不显示（置顶同理，两者独立） */
+  archived?: boolean
 }
 
 /** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
@@ -367,6 +371,39 @@ export class HostStore {
     this.applySession(reply)
     this.notice.set(copy.hostEffortSwitched(effort))
     await this.refreshSessions()
+  }
+
+  /**
+   * 置顶 / 归档（只传要改的那一项；不动 `updatedAt`：两者都不是对话活动）。
+   *
+   * 归档的正好是当前会话 → 回欢迎态：侧栏里看不到它了，主区如果还接着聊，用户会以为会话丢了。
+   */
+  async setSessionFlags(
+    sessionId: string,
+    patch: { pinned?: boolean; archived?: boolean },
+  ): Promise<boolean> {
+    const reply = parse(
+      await this.engine.updateSessionFlags(
+        sessionId,
+        patch.pinned === undefined ? null : patch.pinned,
+        patch.archived === undefined ? null : patch.archived,
+      ),
+    )
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostSessionFlagsFailed)
+      return false
+    }
+    this.error.set(null)
+    if (this.currentId === sessionId) this.applySession(reply)
+    await this.refreshSessions()
+    if (patch.archived === true && this.currentId === sessionId) {
+      this.currentId = null
+      this.current.set(null)
+      this.messages.set([])
+      this.working.set(false)
+      this.interactions.set([])
+    }
+    return true
   }
 
   /**

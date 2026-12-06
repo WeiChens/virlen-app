@@ -14,7 +14,7 @@ import { timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { filterSessions, groupSessions, type SessionBucket } from '../../domain/session-group'
 import type { HostSession, HostStore } from '../../state/host'
-import { Button, EmptyState, TextField } from '../../ui'
+import { Badge, Button, EmptyState, TextField } from '../../ui'
 import { RADIUS, color } from '../../ui/tokens'
 
 export interface HostSidebarProps {
@@ -36,6 +36,7 @@ type SidebarItem =
   | { key: string; kind: 'session'; session: HostSession }
 
 function bucketLabel(bucket: SessionBucket): string {
+  if (bucket === 'pinned') return copy.hostGroupPinned
   if (bucket === 'today') return copy.hostGroupToday
   if (bucket === 'yesterday') return copy.hostGroupYesterday
   if (bucket === 'week') return copy.hostGroupWeek
@@ -48,6 +49,8 @@ export function HostSidebar(props: HostSidebarProps) {
   const query = signal('')
   /** 两段式删除：先记下 id，第二次点才真删（行内不留状态，这里按 id 记）。 */
   const pendingDelete = signal<string | null>(null)
+  /** 「显示已归档」：归档 = 收起来，默认不出现（与桌面端同口径）。 */
+  const showArchived = signal(false)
 
   /** 底部那行状态：演示模式说人话，有配置就说「Provider · model」。 */
   const statusLine = (): string => {
@@ -60,7 +63,7 @@ export function HostSidebar(props: HostSidebarProps) {
   // 分组在绑定求值时算：`Date.now()` 不响应式 → 跨零点不会自动重排（与桌面端同一取舍，
   // 且任何会话活动都会重算）。组标题也作为行，空组不出现。
   const items = (): SidebarItem[] => {
-    const filtered = filterSessions(store.sessions(), query())
+    const filtered = filterSessions(store.sessions(), query(), { showArchived: showArchived() })
     const out: SidebarItem[] = []
     for (const group of groupSessions(filtered, Date.now())) {
       out.push({ key: `h-${group.bucket}`, kind: 'header', bucket: group.bucket })
@@ -75,6 +78,7 @@ export function HostSidebar(props: HostSidebarProps) {
     const id = store.current()?.id
     return id && pendingDelete() === id ? copy.hostDeleteConfirm : copy.hostDelete
   }
+  const archivedCount = (): number => store.sessions().filter((session) => session.archived).length
 
   // 行里的两个取值器：`item()` 给的是「当前这一格现在是谁」——对同一个函数调两次
   // 不会保留 TypeScript 的类型收窄，所以收窄必须在函数体内完成（也才真的每次重读）。
@@ -169,35 +173,74 @@ export function HostSidebar(props: HostSidebarProps) {
           {statusLine()}
         </Text>
 
+        {/* 归档的会话默认收起来：有归档才有这个开关（不然就是一排永远用不上的控件） */}
+        {archivedCount() > 0 || showArchived() ? (
+          <Button
+            testID="host-session-archived-toggle"
+            label={
+              showArchived() ? copy.hostHideArchived : copy.hostShowArchived(archivedCount())
+            }
+            size="sm"
+            variant="ghost"
+            onPress={() => showArchived.set(!showArchived())}
+          />
+        ) : null}
+
         {/* 当前会话的操作：桌面端在右键菜单里，一期没有弹出层 → 收在侧栏底部（见 08 §8.11） */}
         {store.current() ? (
-          <View style={{ flexDirection: 'row', gap: 6 }}>
-            <Button
-              testID="host-session-rename"
-              label={copy.hostRename}
-              size="sm"
-              variant="ghost"
-              onPress={() => {
-                const session = store.current()
-                if (session) props.onRename(session)
-              }}
-            />
-            <Button
-              testID="host-session-delete"
-              label={deleteButton()}
-              size="sm"
-              variant={pendingDelete() === store.current()?.id ? 'danger' : 'ghost'}
-              onPress={() => {
-                const id = store.current()?.id
-                if (!id) return
-                if (pendingDelete() === id) {
-                  pendingDelete.set(null)
-                  void store.deleteSession(id)
-                  return
-                }
-                pendingDelete.set(id)
-              }}
-            />
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              <Button
+                testID="host-session-pin"
+                label={store.current()?.pinned ? copy.hostUnpin : copy.hostPin}
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  const session = store.current()
+                  if (session) void store.setSessionFlags(session.id, { pinned: !session.pinned })
+                }}
+              />
+              <Button
+                testID="host-session-archive"
+                label={store.current()?.archived ? copy.hostUnarchive : copy.hostArchive}
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  const session = store.current()
+                  if (session) {
+                    void store.setSessionFlags(session.id, { archived: !session.archived })
+                  }
+                }}
+              />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              <Button
+                testID="host-session-rename"
+                label={copy.hostRename}
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  const session = store.current()
+                  if (session) props.onRename(session)
+                }}
+              />
+              <Button
+                testID="host-session-delete"
+                label={deleteButton()}
+                size="sm"
+                variant={pendingDelete() === store.current()?.id ? 'danger' : 'ghost'}
+                onPress={() => {
+                  const id = store.current()?.id
+                  if (!id) return
+                  if (pendingDelete() === id) {
+                    pendingDelete.set(null)
+                    void store.deleteSession(id)
+                    return
+                  }
+                  pendingDelete.set(id)
+                }}
+              />
+            </View>
           </View>
         ) : null}
 
@@ -246,12 +289,19 @@ function SessionRow(props: {
       activeStyle={{ opacity: 0.85 }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        {session().pinned ? (
+          <View
+            accessibilityLabel={copy.hostPin}
+            style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color('primary') }}
+          />
+        ) : null}
         <Text
           class="text-foreground"
           style={{ flex: 1, fontSize: 13, numberOfLines: 1 }}
         >
           {session().title || copy.untitledSession}
         </Text>
+        {session().archived ? <Badge label={copy.hostArchivedBadge} /> : null}
         {session().working ? (
           <View
             accessibilityLabel={copy.working}

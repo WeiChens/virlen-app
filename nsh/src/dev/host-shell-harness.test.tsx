@@ -81,3 +81,38 @@ test('侧栏：重命名 → 标题真的换；删除 → 两段确认后行消�
   // 删的是当前会话 → 回到欢迎态（不是留在一条已不存在的会话上）
   expect(texts()).toContain('新对话')
 }, 60_000)
+
+test('侧栏：置顶进最上面一组；归档行消失，可被「显示已归档」找回', async () => {
+  const app = await open('./host-shell-harness.tsx')
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  // 会话一是 30 天前的（在「更多」组里）：置顶后应该跑到最上面一组
+  await app.press('text:会话一')
+  await app.waitFor('id:host-session-pin', { timeout: 10_000 })
+  await app.press('id:host-session-pin')
+
+  const pinned = Date.now() + 10_000
+  while (!texts().includes('取消置顶') && Date.now() < pinned) {
+    await app.wait(50)
+  }
+  expect(texts()).toContain('取消置顶')
+  expect(texts()).toContain('置顶')
+
+  // 归档：默认收起来（行消失），并且出现「显示已归档（1）」开关
+  await app.press('id:host-session-archive')
+  const archived = Date.now() + 10_000
+  while (texts().includes('会话一') && Date.now() < archived) {
+    await app.wait(50)
+  }
+  expect(texts()).not.toContain('会话一')
+  expect(texts()).toContain('显示已归档（1）')
+
+  await app.press('id:host-session-archived-toggle')
+  const shown = Date.now() + 10_000
+  while (!texts().includes('会话一') && Date.now() < shown) {
+    await app.wait(50)
+  }
+  expect(texts()).toContain('会话一')
+  expect(texts()).toContain('已归档')
+}, 60_000)
