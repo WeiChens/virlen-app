@@ -21,25 +21,23 @@ import {
 } from '../shared/remote/index'
 import type { RemoteEndpoint } from '../shared/endpoint'
 import { copy } from '../domain/copy'
-import { answerNotice, resolvedNotice } from '../domain/interaction-view'
+import {
+  answerNotice,
+  resolvedNotice,
+  type AnswerOptions,
+  type InteractionCardEntry,
+} from '../domain/interaction-view'
 
 /** 「电脑已处理 / 已过期」这类提示停留多久（它是过程信息，不该长期占位）。 */
 const NOTICE_TTL_MS = 6000
 
-export interface InteractionEntry {
-  dto: InteractionDTO
+export interface InteractionEntry extends InteractionCardEntry {
   /** **本机**到达时刻（ms）——判新旧只认它。 */
   arrivedAt: number
-  /** 正在提交的动作：同一 id 串行，按下的那颗按钮转圈。 */
-  answering?: AnswerAction
 }
 
-export interface AnswerOptions {
-  /** `action='choose'` 时的选择结果（宽容解析在共享包里）。 */
-  value?: unknown
-  /** `tier='high'` 的批准必须为 true（电脑侧独立校验，这里先挡一道）。 */
-  confirmed?: boolean
-}
+/** 应答选项的形状在 `domain/interaction-view.ts`：卡片只能依赖那份结构类型，不依赖本 store。 */
+export type { AnswerOptions }
 
 export class InteractionsStore {
   readonly items = signal<readonly InteractionEntry[]>([])

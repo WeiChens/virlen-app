@@ -13,14 +13,15 @@ import {
   denyLabel,
   interactionHeadline,
   toggleChoice,
+  type InteractionAnswerer,
+  type InteractionCardEntry,
 } from '../../domain/interaction-view'
-import type { InteractionEntry, InteractionsStore } from '../../state/interactions'
 import { Badge, Button, Card, TextField } from '../../ui'
 import type { CardUi } from './index'
 
 export interface ChoiceCardProps {
-  store: InteractionsStore
-  entry: () => InteractionEntry
+  store: InteractionAnswerer
+  entry: () => InteractionCardEntry
   ui: () => CardUi
   patch: (next: Partial<CardUi>) => void
 }

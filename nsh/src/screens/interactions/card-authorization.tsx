@@ -20,8 +20,9 @@ import {
   interactionHeadline,
   primaryLabel,
   riskLabel,
+  type InteractionAnswerer,
+  type InteractionCardEntry,
 } from '../../domain/interaction-view'
-import type { InteractionEntry, InteractionsStore } from '../../state/interactions'
 import { Badge, Button, Card, RADIUS_INNER } from '../../ui'
 import type { CardUi } from './index'
 
@@ -29,8 +30,8 @@ import type { CardUi } from './index'
 const BODY_MAX_HEIGHT = 240
 
 export interface AuthorizationCardProps {
-  store: InteractionsStore
-  entry: () => InteractionEntry
+  store: InteractionAnswerer
+  entry: () => InteractionCardEntry
   ui: () => CardUi
   patch: (next: Partial<CardUi>) => void
 }

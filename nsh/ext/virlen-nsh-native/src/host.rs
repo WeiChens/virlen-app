@@ -43,9 +43,12 @@ use virlen_core::agent::{
 };
 use virlen_core::attachment::{parse_ref, AttachmentStore, PREFIX as ATTACHMENT_PREFIX};
 use virlen_core::hooks::ProviderFacts;
-use virlen_core::sandbox::paths::{canonicalize_path, expand_user_path};
+use virlen_core::host::cli_host::BUNDLE_IDENTIFIER;
+use virlen_core::host::CliHost;
 use virlen_core::security::SandboxIgnoreRule;
-use virlen_core::session_db::{open_session_db, SearchCursor, SessionDb};
+use virlen_core::session_db::{open_session_db, MessagePage, SearchCursor, SessionDb};
+
+use crate::host_settings;
 
 /// 项目规则文件（与 CLI `PROJECT_RULES_FILE` / 桌面端 `DEFAULT_PROJECT_RULES_FILE` 同名）
 const PROJECT_RULES_FILE: &str = "AGENTS.md";
@@ -53,10 +56,17 @@ const PROJECT_RULES_FILE: &str = "AGENTS.md";
 const MAX_PROJECT_RULES_BYTES: u64 = 64 * 1024;
 /// 消息检索一页多少条（桌面端默认 40、上限 200）：翻页走 `search_messages` 的 keyset 游标
 const SEARCH_LIMIT: usize = 40;
+/// 消息页的原始条数（桌面端 `cmd_get_message_page` 的默认值）：尾部窗口与历史回补同一个档。
+///
+/// 为什么不分「可见行」：那套判据的行模型在 TS（`domain/message-rows.ts`），这里只给原子页，
+/// 补足由 store 用**同一份**行模型算 —— 在 Rust 再写一份就是个第四份镜像。
+const MESSAGE_PAGE_CHUNK: usize = 60;
 /// 输入区单张图的上限：core 的外置上限是 32MB，界面侧更早拒 —— 大图搬过 IPC 一次就很贵
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// 附件回收的宽限期：与桌面端 `commands/session_db.rs::GC_GRACE` 同一份（避开“刚进发送队列的图”）
+const ATTACHMENT_GRACE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-/// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：主题 / 编辑器 / MCP / 小组件那一类
+/// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：编辑器 / MCP / 小组件那一类
 /// 在 NSH 上没有消费方，搬过来只会让「这份配置到底谁说了算」变模糊。
 ///
 /// 每条都有消费方，删掉任何一条都会让某个能力静默退化：
@@ -67,6 +77,9 @@ const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 /// - 工具依赖：`searchProviders` / `defaultSearchProviderId`（`web_search`）、
 ///   `imageMaxDimension` / `imageConvertFormat` / `imageVisionAnalyzeOptimize`（视觉工具）
 /// - 记忆：`memoryEnabled` / `memoryNormalTopK` / `memoryRedistillEnabled`（记忆注入）
+/// - 界面开关：`theme` / `hideToolCallThink` / `contextAutoCompress` / `contextAutoCompressThreshold` /
+///   `notifyOnComplete` / `quickInputTemplates`（设置抽屉的外观 / 聊天 / 快捷输入三组；
+///   桌面端存的与这里同一张表，共库时两边看到的就是同一套）
 const IMPORTED_SETTINGS: &[&str] = &[
     "providers",
     "defaultSelectModel",
@@ -88,6 +101,12 @@ const IMPORTED_SETTINGS: &[&str] = &[
     "memoryEnabled",
     "memoryNormalTopK",
     "memoryRedistillEnabled",
+    "theme",
+    "hideToolCallThink",
+    "contextAutoCompress",
+    "contextAutoCompressThreshold",
+    "notifyOnComplete",
+    "quickInputTemplates",
 ];
 
 // ==================== 宿主抽象 ====================
@@ -1047,8 +1066,73 @@ fn read_project_rules(workspace: &str) -> Option<String> {
 /// 桌面端的数据根：`<平台数据根>/<identifier>`，与 GUI 的 `app_data_dir()` 同一口径。
 ///
 /// 复用 core 的 `CliHost` 而不是另拼一份平台路径：identifier 常量只存在那一份。
-fn desktop_settings_path() -> PathBuf {
-    virlen_core::host::CliHost::from_env().data_dir()
+/// 共库模式直接拿它当**自己的**数据根（S0 §8.28：零迁移，两个进程不能同时跑）。
+fn desktop_data_dir() -> PathBuf {
+    CliHost::from_env().data_dir()
+}
+
+// ==================== 共库互斥（两个进程不能同时跑） ====================
+
+/// 桌面端「单实例」互斥体：`<bundle identifier>-sim`。
+///
+/// ⚠️ 名字是**跨实现契约**（来自 `tauri-plugin-single-instance` 2.4.5 的 Windows 实现；它未开
+/// `semver` feature，所以名字不带版本后缀）。插件改命名只会让本探针退化成「没在跑」（少拦一次），
+/// 不会误拦 —— 所以这里不做名字猜测，也不反过来去占这个名字（占住会让桌面端绕过自己的单实例逻辑）。
+fn desktop_instance_mutex() -> String {
+    format!("{}-sim", BUNDLE_IDENTIFIER)
+}
+
+/// 桌面端现在在不在跑（Windows：探它的单实例互斥体；其它平台恒 `false`）。
+#[cfg(windows)]
+fn desktop_app_running() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenMutexW(desired_access: u32, inherit_handle: i32, name: *const u16) -> *mut core::ffi::c_void;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    let name: Vec<u16> = std::ffi::OsStr::new(&desktop_instance_mutex())
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SYNCHRONIZE 而不是 MUTEX_ALL_ACCESS：只要判断存在性，不需要修改状态
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+        if handle.is_null() {
+            // 打不开 ≠ 不存在：拒绝访问说明句柄确实在，按「在跑」处理（宁可多拦一次）
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(handle);
+        true
+    }
+}
+
+#[cfg(not(windows))]
+fn desktop_app_running() -> bool {
+    false
+}
+
+/// 共库能不能现在开（`None` = 可以）。
+///
+/// 桌面端跑着时绝不能开：引擎启动期会跑历史迁移 / 孤儿回收 / 附件外置 / 启动修复（都会删行），
+/// 两个进程对同一个库各跑一遍，删的就是对方正在用的数据。
+///
+/// 逃逸开关 `VIRLEN_NSH_IGNORE_DESKTOP_RUNNING=1`：探针万一误报（换用户跑桌面端等 ACL 情形）
+/// 时用户仍有一条路，不必改代码。
+fn shared_conflict() -> Option<String> {
+    if std::env::var("VIRLEN_NSH_IGNORE_DESKTOP_RUNNING").ok().as_deref() == Some("1") {
+        return None;
+    }
+    if !desktop_app_running() {
+        return None;
+    }
+    Some("桌面端正在运行：本机模式与桌面端共用同一个数据目录，两个进程同时跑会互相删对方的会话数据。请先退出桌面端（托盘也要退）再打开本机模式；若确认它没开，设 VIRLEN_NSH_IGNORE_DESKTOP_RUNNING=1 再启动".to_owned())
 }
 
 /// 只读打开**别人**的库，只取白名单里的键。
@@ -1140,6 +1224,8 @@ struct HostState {
     skills_dir: Option<String>,
     sandbox_ignore_rules: Vec<SandboxIgnoreRule>,
     data_dir: PathBuf,
+    /// 数据根是不是与桌面端共用的那一份（决定提示文案与导入源）
+    shared: bool,
     /// 正在跑的会话（`working` 标记的本地权威；引擎侧另有并发闸）
     running: Mutex<HashSet<String>>,
 }
@@ -1283,6 +1369,7 @@ async fn reload_state(state: &Arc<HostState>) -> Result<Arc<HostState>, String> 
         skills_dir,
         sandbox_ignore_rules,
         data_dir: state.data_dir.clone(),
+        shared: state.shared,
         running: Mutex::new(HashSet::new()),
     }))
 }
@@ -1377,7 +1464,10 @@ fn user_message(text: &str, images: &[String]) -> Message {
 /// 事件走 `onEvent`（JSON 行，`kind` = `event` / `raw` / `run-end`）。
 #[class]
 pub struct HostEngine {
+    /// 本机模式**自己的**旧数据根（`process.dataDir`）：`shared` 时只用作导入源与回退说明
     data_dir: String,
+    /// 与桌面端共库（用户既定方向）：数据根改用 `<平台数据根>/<identifier>`，见 `open`
+    shared: bool,
     state: Option<Arc<HostState>>,
     /// 索引即句柄、注销置 `None` 不重排（同 probe.rs / transport.rs）
     listeners: Vec<Option<Callback<String>>>,
@@ -1399,10 +1489,14 @@ impl HostEngine {
 
 #[class]
 impl HostEngine {
-    /// `dataDir` 传 `process.dataDir`；传空串时用系统临时目录（无头用例没有可写目录）。
-    pub fn new(data_dir: String) -> Self {
+    /// `dataDir` 传 `process.dataDir`（本机模式的旧数据根）；`shared` = 与桌面端共用数据根
+    /// （`true` 时 `dataDir` 只作为导入源，不再用来建库）。
+    ///
+    /// 无头用例传空串 + `false`：没有可写目录时落系统临时目录。
+    pub fn new(data_dir: String, shared: bool) -> Self {
         HostEngine {
             data_dir,
+            shared,
             state: None,
             listeners: Vec::new(),
         }
@@ -1415,13 +1509,24 @@ impl HostEngine {
     }
 
     /// 打开数据根：建库、读设置、装配引擎。重复调用无副作用。
+    ///
+    /// 数据根按 `shared` 分两种（见 `HostEngine::new`）：共库时就是桌面端那一份 —— 零迁移，
+    /// 会话 / 设置 / 附件 / 技能全都在。代价是**两个进程不能同时运行**（引擎启动期会跑历史迁移 /
+    /// 孤儿回收 / 附件外置，同库同开会互相删行），所以共库前先探一次桌面端的单实例互斥体。
     pub async fn open(this: Instance<Self>) -> String {
         if let Some(state) = this.with(|h| h.state.clone()) {
             return summary(&state);
         }
 
-        let raw = this.with(|h| h.data_dir.clone());
-        let data_dir = if raw.trim().is_empty() {
+        let (raw, shared) = this.with(|h| (h.data_dir.clone(), h.shared));
+        if shared {
+            if let Some(reason) = shared_conflict() {
+                return error_json(&reason);
+            }
+        }
+        let data_dir = if shared {
+            desktop_data_dir()
+        } else if raw.trim().is_empty() {
             std::env::temp_dir().join("virlen-nsh-host")
         } else {
             PathBuf::from(raw)
@@ -1473,6 +1578,7 @@ impl HostEngine {
             skills_dir: b.skills_dir,
             sandbox_ignore_rules: b.sandbox_ignore_rules,
             data_dir: b.data_dir,
+            shared,
             running: Mutex::new(HashSet::new()),
         });
         this.with_mut(|h| h.state = Some(state.clone()));
@@ -1487,7 +1593,8 @@ impl HostEngine {
         summary(&state)
     }
 
-    /// 从桌面端数据根导入配置（`sourceDir` 省略 → 本平台上桌面端的数据根）。
+    /// 从桌面端数据根导入配置（`sourceDir` 省略 → 按模式选：共库时是**本机模式自己的旧数据根**
+    ///（共库时桌面端那份就是当前库，从它导等于自己导自己），独立数据根时才是桌面端）。
     ///
     /// 只在**本机库为空**时写一次；成功后立刻重建引擎 —— 新 Provider 当轮生效，不必重开。
     /// 回包在 `summary` 之上多两个字段：`imported`（搬了哪些键）/ `source`（从哪搬的）。
@@ -1500,11 +1607,18 @@ impl HostEngine {
             return error_json("有会话正在回复，先停止再导入配置");
         }
 
+        let (own_dir, shared) = this.with(|h| (h.data_dir.clone(), h.shared));
         let source = source_dir
             .map(|dir| dir.trim().to_owned())
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(desktop_settings_path);
+            .unwrap_or_else(|| {
+                if shared {
+                    PathBuf::from(own_dir)
+                } else {
+                    desktop_data_dir()
+                }
+            });
         let db_path = source.join("virlen.db");
 
         let dst = state.db.settings.clone();
@@ -1531,6 +1645,137 @@ impl HostEngine {
         if let Some(map) = reply.as_object_mut() {
             map.insert("imported".into(), serde_json::json!(imported));
             map.insert("source".into(), serde_json::json!(db_path.to_string_lossy()));
+        }
+        reply.to_string()
+    }
+
+    /// 本地存储占用（设置 → 存储）：库三件 + 附件目录 + 会话/消息计数。
+    ///
+    /// 数字全由 core 的 `DbMaintenance` 算（与桌面端同一份口径，含 `camelCase` 字段名）：
+    /// 本端不自己 `fs::metadata` 拼一份 —— 两份口径差一次 WAL 截断就对不上。
+    pub async fn db_stats(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let maintenance = state.db.maintenance.clone();
+        match state
+            .rt
+            .spawn_blocking(move || maintenance.stats())
+            .await
+        {
+            Ok(Ok(stats)) => serde_json::json!({ "ok": true, "stats": stats }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("读取存储占用失败：{}", e)),
+        }
+    }
+
+    /// 截断 WAL：廉价、不动主库结构（每会话退出时也会做一次）。
+    pub async fn db_checkpoint(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let maintenance = state.db.maintenance.clone();
+        match state
+            .rt
+            .spawn(async move { maintenance.checkpoint_truncate().await })
+            .await
+        {
+            Ok(Ok(result)) => serde_json::json!({ "ok": true, "result": result }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("截断日志失败：{}", e)),
+        }
+    }
+
+    /// 整理数据库（`VACUUM`）：独占连接、耗时与临时空间都高，界面必须先确认。
+    pub async fn db_maintain(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let maintenance = state.db.maintenance.clone();
+        match state
+            .rt
+            .spawn(async move { maintenance.vacuum().await })
+            .await
+        {
+            Ok(Ok(result)) => serde_json::json!({ "ok": true, "result": result }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("整理数据库失败：{}", e)),
+        }
+    }
+
+    /// 回收无引用的图片附件：宽限期与桌面端同一份（30 分钟），避开“刚进发送队列的图”。
+    pub async fn attachments_gc(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let maintenance = state.db.maintenance.clone();
+        match state
+            .rt
+            .spawn(async move { maintenance.gc_attachments(ATTACHMENT_GRACE).await })
+            .await
+        {
+            Ok(Ok(result)) => serde_json::json!({ "ok": true, "result": result }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("清理附件失败：{}", e)),
+        }
+    }
+
+    /// 设置快照（**有效值**）：面板读一次就能画满 —— 缺键时给的就是引擎真会用的那个数，
+    /// 不在界面上重写默认值与区间（两份默认值迟早对不上）。
+    ///
+    /// 除设置表里的键，还带三个数据字段：`dataDir` / `shared` / `desktopRunning`
+    ///（共库模式要靠它说清「数据在哪儿、桌面端是不是又开了」），以及 `running`（有会话在回复
+    /// —— 此时不让写设置）。
+    pub async fn settings(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        serde_json::json!({ "ok": true, "settings": settings_json(&state) }).to_string()
+    }
+
+    /// 写设置：**只写传入的键**（不整份覆盖，别处的改动不能被顶掉）→ 立刻重建引擎。
+    ///
+    /// 校验全在 Rust（白名单 / 夹取 / 枚举，见 `host_settings::apply_patch`）：界面少拦一项也不会
+    /// 把库写脏。有会话在回复时拒 —— 这一轮用的是旧设置，写一半会让人以为「改了没生效」。
+    pub async fn save_settings(this: Instance<Self>, patch: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if !running_ids(&state).is_empty() {
+            return error_json("有会话正在回复，先停止再改设置");
+        }
+        let mut entries = match host_settings::apply_patch(&patch) {
+            Ok(entries) => entries,
+            Err(e) => return error_json(&e),
+        };
+        // 搜索源密钥永不下发（快照里只有 `hasKey`），所以界面回传的列表里没有 `apiKey`：
+        // 从库里那一版接上 —— 否则一次保存就把密钥洗成空串，`web_search` 从此静默失灵。
+        if let Some(incoming) = entries.get("searchProviders").cloned() {
+            entries.insert(
+                "searchProviders".into(),
+                host_settings::merge_search_providers(&incoming, &state.settings),
+            );
+        }
+        let repo = state.db.settings.clone();
+        match state.rt.spawn(async move { repo.upsert(entries).await }).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("写入设置失败：{}", e)),
+        }
+        let reloaded = match reload_from(&state).await {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        this.with_mut(|h| h.state = Some(reloaded.clone()));
+        let mut reply: Value = serde_json::from_str(&summary(&reloaded)).unwrap_or_default();
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("settings".into(), settings_json(&reloaded));
         }
         reply.to_string()
     }
@@ -1975,7 +2220,8 @@ impl HostEngine {
         if running_ids(&state).contains(&session_id) {
             return error_json("这个会话正在回复，等这一轮结束（或先停止）再换目录");
         }
-        let dir = match normalize_workspace(&workspace) {
+        let dir = match host_settings::normalize_workspace(&workspace) {
+            Ok(dir) if dir.is_empty() => return error_json("工作目录不能为空"),
             Ok(dir) => dir,
             Err(e) => return error_json(&e),
         };
@@ -2126,28 +2372,70 @@ impl HostEngine {
             }
         };
 
+        // 只回**尾部窗口**：历史全量搬过 IPC 会让长会话（几千条）点开就卡，更早的由
+        // `older_messages` 按 keyset 游标往上补（桌面端 `get_message_page` 同一口径）。
         let repo = state.db.repo.clone();
         let id_for_task = session.id.clone();
-        let messages = match state
+        let page = match state
             .rt
-            .spawn(async move { repo.get_messages(&id_for_task).await })
+            .spawn(async move {
+                repo.get_message_page(&id_for_task, MESSAGE_PAGE_CHUNK, None)
+                    .await
+            })
             .await
         {
-            Ok(Ok(messages)) => messages,
+            Ok(Ok(page)) => page,
             Ok(Err(e)) => return error_json(&e),
             Err(e) => return error_json(&format!("读取消息失败: {}", e)),
         };
 
-        serde_json::json!({
-            "ok": true,
-            "demo": state.demo,
-            "session": session_view(&state, &session),
-            "messages": messages,
-            "working": running_ids(&state).contains(&session.id),
-        })
-        .to_string()
+        let mut reply = message_page_json(&page);
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("ok".into(), Value::Bool(true));
+            map.insert("demo".into(), Value::Bool(state.demo));
+            map.insert("session".into(), session_view(&state, &session));
+            map.insert(
+                "working".into(),
+                Value::Bool(running_ids(&state).contains(&session.id)),
+            );
+        }
+        reply.to_string()
     }
 
+    /// 更早一页消息（历史回补）：`before_rowid` 传上一页回的 `oldestRowid`（`null` = 尾部）。
+    ///
+    /// 只取原子页，不在这里做「补足到一屏」：行模型（连续工具合组 / 空正文不占行）只有
+    /// `domain/message-rows.ts` 一份，TS 那边用 `buildRows` 算够不够 —— 在这里再算一遍就是
+    /// 两份判据，两处一差就会出现「看着还有历史，滚上去却没东西」。
+    pub async fn older_messages(
+        this: Instance<Self>,
+        session_id: String,
+        before_rowid: Option<i64>,
+        limit: Option<usize>,
+    ) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let limit = limit.unwrap_or(MESSAGE_PAGE_CHUNK).clamp(1, 500);
+        let repo = state.db.repo.clone();
+        let page = match state
+            .rt
+            .spawn(async move {
+                repo.get_message_page(&session_id, limit, before_rowid).await
+            })
+            .await
+        {
+            Ok(Ok(page)) => page,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("读取更早的消息失败: {}", e)),
+        };
+        let mut reply = message_page_json(&page);
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("ok".into(), Value::Bool(true));
+        }
+        reply.to_string()
+    }
     /// 发一条消息：立刻返回，进度看事件（`run-end` 表示这一轮结束）。
     ///
     /// `attachments` 是 `attach_image` 回的那些 `attachment://` 引用：**只认本模块产出的引用**
@@ -2601,21 +2889,9 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
 
     let conn = resolved.conn.clone().unwrap_or_else(demo_connection);
 
-    let max_tool_rounds = state
-        .settings
-        .get("maxToolRounds")
-        .and_then(Value::as_i64)
-        .unwrap_or(30);
-    let max_iterations = state
-        .settings
-        .get("maxIterations")
-        .and_then(Value::as_i64)
-        .unwrap_or(5);
-    let max_tokens = state
-        .settings
-        .get("maxTokens")
-        .and_then(Value::as_i64)
-        .unwrap_or(8192);
+    let max_tool_rounds = host_settings::max_tool_rounds_of(&state.settings);
+    let max_iterations = host_settings::max_iterations_of(&state.settings);
+    let max_tokens = host_settings::max_tokens_of(&state.settings);
 
     let options = SendMessageOptions {
         session,
@@ -2681,29 +2957,6 @@ fn normalize_title(raw: &str) -> Result<String, String> {
         return Err(format!("标题太长（最多 {} 字）", MAX_TITLE_CHARS));
     }
     Ok(title.to_owned())
-}
-
-/// 工作目录的归一与校验：展开 `~` / `%USERPROFILE%` → 必须是绝对路径 → 必须存在且是目录
-/// → canonical 化（去尾分隔符、取真身）。
-///
-/// 展开与 canonicalize 只走 core 那一份（`sandbox::paths`）：两边各写一份的话，黑名单 /
-/// 沙盒判据会在某些写法下静默不一致。
-fn normalize_workspace(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("工作目录不能为空".to_owned());
-    }
-    let path = PathBuf::from(expand_user_path(trimmed));
-    if !path.is_absolute() {
-        return Err(format!(
-            "请填绝对路径（例如 E:\\code\\proj）：{}",
-            path.display()
-        ));
-    }
-    if !path.is_dir() {
-        return Err(format!("目录不存在或不是文件夹：{}", path.display()));
-    }
-    Ok(canonicalize_path(&path).to_string_lossy().into_owned())
 }
 
 /// 「会话已经开始、目录不能再改」的理由（`None` = 还没开始，可以改）。
@@ -2795,6 +3048,9 @@ fn summary(state: &HostState) -> String {
     serde_json::json!({
         "ok": true,
         "dbPath": state.data_dir.join("virlen.db").to_string_lossy(),
+        // 数据根与来源：界面要说清「数据在哪儿、和桌面端是不是同一份」
+        "dataDir": state.data_dir.to_string_lossy(),
+        "shared": state.shared,
         "demo": state.demo,
         "workspace": state.workspace,
         "providerName": state.provider.provider_name,
@@ -2803,8 +3059,39 @@ fn summary(state: &HostState) -> String {
     .to_string()
 }
 
+/// 设置快照（引擎键的有效值 + 三个数据字段）。
+///
+/// `running` 由这里算而不是界面自己拼：禁用输入区的判据必须与「引擎会不会拒」同源，
+/// 否则会出现「按钮能点、点了报错」那个观感。
+fn settings_json(state: &HostState) -> Value {
+    let mut snapshot = host_settings::snapshot(&state.settings);
+    if let Some(map) = snapshot.as_object_mut() {
+        map.insert(
+            "dataDir".into(),
+            Value::String(state.data_dir.to_string_lossy().into_owned()),
+        );
+        map.insert("shared".into(), Value::Bool(state.shared));
+        // 共库时它是「桌面端是不是又开起来了」—— 面板据此报警（开的时候桌面端肯定不在）
+        map.insert("desktopRunning".into(), Value::Bool(desktop_app_running()));
+        map.insert("running".into(), Value::Bool(!running_ids(state).is_empty()));
+    }
+    snapshot
+}
+
 fn error_json(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": message }).to_string()
+}
+
+/// 一页消息的对外字段（`open_session` / `older_messages` 共用）。
+///
+/// 名字是 TS 契约：少一个 `hasMore`，界面就永远不出现「加载更早」（store 当成到底了）；
+/// 所以两处命令共用这一份，不各写一遍。
+fn message_page_json(page: &MessagePage) -> Value {
+    serde_json::json!({
+        "messages": page.messages,
+        "hasMore": page.has_more,
+        "oldestRowid": page.oldest_rowid,
+    })
 }
 
 #[cfg(test)]
@@ -2857,8 +3144,9 @@ mod tests {
                 ("defaultSelectModel", r#"{"providerConfigId":"p1","modelId":"m2"}"#),
                 // 白名单里的坏行 → 退化成原文，不炸整次导入
                 ("maxTokens", "{not json"),
-                // 不在白名单：主题 / 编辑器
+                // 外观也在白名单：主题两边共用同一套取值
                 ("theme", "\"dark\""),
+                // 不在白名单：编辑器配置
                 ("editorOpenConfigs", "{}"),
             ],
         );
@@ -2866,7 +3154,7 @@ mod tests {
         let got = read_foreign_settings(&path).unwrap();
         assert_eq!(got["providers"][0]["name"], Value::String("DeepSeek".into()));
         assert_eq!(got["maxTokens"], Value::String("{not json".into()), "坏行应降级为原文");
-        assert!(!got.contains_key("theme"), "主题类配置不该被搬");
+        assert_eq!(got["theme"], Value::String("dark".into()), "主题现在会一起搬");
         assert!(!got.contains_key("editorOpenConfigs"));
 
         std::fs::remove_dir_all(&dir).ok();
@@ -2910,7 +3198,7 @@ mod tests {
     #[tokio::test]
     async fn import_refuses_empty_source() {
         let dir = temp_dir("import-empty");
-        let src = source_db(&dir, &[("theme", "\"dark\"")]);
+        let src = source_db(&dir, &[("editorOpenConfigs", "{}")]);
         let repo = dst_repo(&dir);
         let err = import_settings_from(&repo, &src).await.unwrap_err();
         assert!(err.contains("没有可导入的配置"), "{err}");
@@ -3234,6 +3522,20 @@ mod tests {
 
     /// 空标题在侧栏就是一条认不出来的行；长度按**字符**算（中文字的字节数不是字数）。
     #[test]
+    fn message_page_json_pins_the_ts_contract_keys() {
+        let page = MessagePage {
+            messages: vec![Message::default()],
+            has_more: true,
+            oldest_rowid: Some(7),
+        };
+        let value = message_page_json(&page);
+        // 三个名字都是 TS 直接读的（`state/host.ts::loadOlderMessages`）：改了就是静默失效
+        assert_eq!(value["messages"].as_array().map(Vec::len), Some(1));
+        assert_eq!(value["hasMore"], Value::Bool(true));
+        assert_eq!(value["oldestRowid"], Value::Number(7.into()));
+    }
+
+    #[test]
     fn normalize_title_trims_and_rejects_empty_or_flood() {
         assert_eq!(normalize_title("  会话一 ").unwrap(), "会话一");
         assert!(normalize_title("   ").unwrap_err().contains("不能为空"));
@@ -3313,26 +3615,31 @@ mod tests {
     // ==================== 会话工作目录 ====================
 
     /// 工作目录必须能用、必须是绝对路径；展开（`~` / `%USERPROFILE%`）走 core 那一份。
+    ///
+    /// 空串在端级设置里是合法值（= 不设置，引擎退回用户主目录），所以这里返回 `Ok("")`；
+    /// 会话级另有「不能为空」的闸（`set_workspace` 自己拦）。
     #[test]
     fn normalize_workspace_requires_an_existing_absolute_dir() {
+        use virlen_core::sandbox::paths::canonicalize_path;
+
         let dir = temp_dir("workspace");
-        let canon = normalize_workspace(&format!("  {}  ", dir.display())).unwrap();
+        let canon = host_settings::normalize_workspace(&format!("  {}  ", dir.display())).unwrap();
         assert_eq!(Path::new(&canon), canonicalize_path(&dir));
 
-        assert!(normalize_workspace("   ").unwrap_err().contains("不能为空"));
-        assert!(normalize_workspace("relative/dir")
+        assert_eq!(host_settings::normalize_workspace("   ").unwrap(), "");
+        assert!(host_settings::normalize_workspace("relative/dir")
             .unwrap_err()
             .contains("绝对路径"));
 
         let missing = dir.join("nope");
-        assert!(normalize_workspace(&missing.to_string_lossy())
+        assert!(host_settings::normalize_workspace(&missing.to_string_lossy())
             .unwrap_err()
             .contains("目录不存在"));
 
         // 文件不是目录：选它当沙盒根会让所有工具落在「根目录不存在」上
         let file = dir.join("a.txt");
         std::fs::write(&file, "x").unwrap();
-        assert!(normalize_workspace(&file.to_string_lossy())
+        assert!(host_settings::normalize_workspace(&file.to_string_lossy())
             .unwrap_err()
             .contains("目录不存在"));
 

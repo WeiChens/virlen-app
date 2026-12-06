@@ -11,11 +11,13 @@ import { expect, open, test } from 'nsh/test'
  * 侧栏 260 一占，主区只剩 130 —— 工具栏里的标题被挤成 0 宽、直接从树上消失，
  * 测出来的失败与真窗口无关。尺寸在 `open` 时给，免得多一次先按手机宽的布局。
  */
-async function openDesktop(options: { storage?: Record<string, string> } = {}) {
+async function openDesktop(options: { storage?: Record<string, string>; platform?: 'windows' } = {}) {
   const app = await open('./host-shell-harness.tsx', {
     width: 1200,
     height: 800,
     storage: options.storage ?? null,
+    // 无头默认是 iOS：要模拟**右键**（桌面才有鼠标）的用例必须报成桌面平台
+    platform: options.platform ?? null,
   })
   return app
 }
@@ -59,7 +61,7 @@ test('侧栏：搜索只留匹配行、组标题跟着走', async () => {
   expect(texts()).toContain('没有匹配的会话')
 }, 60_000)
 
-test('侧栏：重命名 → 标题真的换；删除 → 两段确认后行消失并回欢迎态', async () => {
+test('侧栏：重命名 → 标题真的换；删除 → 菜单确认后行消失并回欢迎态', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   const texts = (): string => app.texts().join('\n')
@@ -67,8 +69,11 @@ test('侧栏：重命名 → 标题真的换；删除 → 两段确认后行消�
   await app.press('text:会话二')
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
 
-  // 重命名：输入框在主区顶部（不在行内，避开回收与重插两个坑）
-  await app.press('id:host-session-rename')
+  // 动作在会话行的右键菜单里（无头跑不了右键，底部的「会话操作」是同一份菜单）
+  await app.press('id:host-session-actions')
+  await app.waitFor('text:重命名', { timeout: 10_000 })
+  await app.press('text:重命名')
+  // 输入框在主区顶部（不在行内，避开回收与重插两个坑）
   await app.waitFor('id:host-rename-input', { timeout: 10_000 })
   await app.clear('id:host-rename-input')
   await app.type('id:host-rename-input', '改名后的会话')
@@ -82,13 +87,14 @@ test('侧栏：重命名 → 标题真的换；删除 → 两段确认后行消�
   // 改名条自己收起来（不留一条空输入行在顶部）
   expect(app.shows('id:host-rename-bar')).toBe(false)
 
-  // 删除两段式：第一次点只变文案
-  await app.press('id:host-session-delete')
-  await app.wait(100)
-  expect(texts()).toContain('再点一次删除')
+  // 删除不可逆：菜单项只是叫出确认框，真删在那一层之后
+  await app.press('id:host-session-actions')
+  await app.waitFor('text:删除', { timeout: 10_000 })
+  await app.press('text:删除')
+  await app.waitFor('id:host-delete-confirm', { timeout: 10_000 })
   expect(texts()).toContain('改名后的会话')
 
-  await app.press('id:host-session-delete')
+  await app.press('id:host-delete-confirm')
   const gone = Date.now() + 10_000
   while (texts().includes('改名后的会话') && Date.now() < gone) {
     await app.wait(50)
@@ -134,20 +140,25 @@ test('侧栏：置顶进最上面一组；归档行消失，可被「显示已�
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   const texts = (): string => app.texts().join('\n')
 
-  // 会话一是 30 天前的（在「更多」组里）：置顶后应该跑到最上面一组
+  // 会话一是 30 天前的（在「更早」组里）：置顶后应该跑到最上面一组
   await app.press('text:会话一')
-  await app.waitFor('id:host-session-pin', { timeout: 10_000 })
-  await app.press('id:host-session-pin')
+  await app.waitFor('id:host-session-actions', { timeout: 10_000 })
+  await app.press('id:host-session-actions')
+  await app.waitFor('text:置顶', { timeout: 10_000 })
+  await app.press('text:置顶')
 
+  // 置顶组的标题与行都在最上面（不在底部再按一次按钮，菜单里就是这条动作）
   const pinned = Date.now() + 10_000
-  while (!texts().includes('取消置顶') && Date.now() < pinned) {
+  while (!texts().includes('置顶') && Date.now() < pinned) {
     await app.wait(50)
   }
-  expect(texts()).toContain('取消置顶')
-  expect(texts()).toContain('置顶')
+  expect(app.texts().indexOf('置顶')).toBeLessThan(app.texts().indexOf('会话一'))
+  expect(app.texts().indexOf('会话一')).toBeLessThan(app.texts().indexOf('今天'))
 
   // 归档：默认收起来（行消失），并且出现「显示已归档（1）」开关
-  await app.press('id:host-session-archive')
+  await app.press('id:host-session-actions')
+  await app.waitFor('text:归档', { timeout: 10_000 })
+  await app.press('text:归档')
   const archived = Date.now() + 10_000
   while (texts().includes('会话一') && Date.now() < archived) {
     await app.wait(50)
@@ -162,6 +173,26 @@ test('侧栏：置顶进最上面一组；归档行消失，可被「显示已�
   }
   expect(texts()).toContain('会话一')
   expect(texts()).toContain('已归档')
+}, 60_000)
+
+test('侧栏：会话行右键就弹同一份菜单（不用先选中）', async () => {
+  const app = await openDesktop({ platform: 'windows' })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  // 右键**不经**选中：动作属于那一行（底部那颗「会话操作」只是同一份菜单的第二入口）
+  await app.rightClick('text:会话一')
+  await app.waitFor('text:置顶', { timeout: 10_000 })
+  expect(texts()).toContain('重命名')
+  expect(texts()).toContain('删除')
+
+  // 菜单里选了哪条就作用在哪条：置顶会话一后它进「置顶」组
+  await app.press('text:置顶')
+  const pinned = Date.now() + 10_000
+  while (!texts().includes('置顶') && Date.now() < pinned) {
+    await app.wait(50)
+  }
+  expect(app.texts().indexOf('置顶')).toBeLessThan(app.texts().indexOf('会话一'))
 }, 60_000)
 
 test('消息检索：搜得到就跳得过去（并回到对话区）', async () => {
@@ -305,8 +336,10 @@ test('Escape：检索面板先清关键词再关；改名条 Esc = 取消', asyn
 
   // 改名条：Esc 取消，标题不变
   await app.press('text:会话二')
-  await app.waitFor('id:host-session-rename', { timeout: 10_000 })
-  await app.press('id:host-session-rename')
+  await app.waitFor('id:host-session-actions', { timeout: 10_000 })
+  await app.press('id:host-session-actions')
+  await app.waitFor('text:重命名', { timeout: 10_000 })
+  await app.press('text:重命名')
   await app.waitFor('id:host-rename-input', { timeout: 10_000 })
   await app.clear('id:host-rename-input')
   await app.type('id:host-rename-input', '不保存的名字')
@@ -337,6 +370,46 @@ test('工具卡：改文件的调用展开后是 diff（不再摊一份入参 JS
   expect(shown).toContain('+    retry();')
   // 有 diff 就不再画入参 JSON（同一份 old/new 摆两遍只会互相挤）
   expect(shown).not.toContain('expected_hash')
+}, 60_000)
+
+test('忙时：发送 = 排队（显示「已排队 N 条」，可逐条移出）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 替身引擎：正文带「排队」就不推 run-end（模拟一轮还在跑）
+  await app.type('id:host-input', '排队一')
+  await app.press('id:host-send')
+
+  // 忙时发送那颗改叫「排队发送」，停止键同时在（两颗都是此刻可能真要做的动作）
+  await app.waitFor('text:排队发送', { timeout: 10_000 })
+  expect(app.shows('id:host-stop')).toBe(true)
+
+  await app.type('id:host-input', '排队二')
+  await app.press('id:host-send')
+  const texts = (): string => app.texts().join('\n')
+  await app.waitFor('text:已排队 1 条（这一轮结束后自动发送）', { timeout: 10_000 })
+  expect(texts()).toContain('排队二')
+
+  await app.press('id:host-queue-remove')
+  await app.waitUntil(() => !texts().includes('已排队'), { timeout: 10_000 })
+}, 60_000)
+
+test('思考过程：默认折叠（最后一行当预览），点开才给全文', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  const texts = (): string => app.texts().join('\n')
+  // 折叠态给最后一行（流式里那一行在动 —— 用户一眼能看出没卡住）
+  await app.waitFor('text:思考过程', { timeout: 10_000 })
+  expect(texts()).toContain('再决定要不要改文件。')
+  expect(texts()).not.toContain('先看一下时间。')
+
+  await app.press('text:思考过程')
+  await app.waitUntil(() => texts().includes('先看一下时间。'), { timeout: 10_000 })
 }, 60_000)
 
 test('输入区：草稿按会话分开（切走再切回来还在，且不串台）', async () => {
@@ -496,7 +569,8 @@ test('通知：审批卡到达发一条，回答后收掉', async () => {
   )
   const asked = notificationsOf(app).find((item) => item.id === 'ask:ask-1')!
   expect(asked.title).toBe('会话二')
-  expect(asked.body).toBe('等待你确认：tool')
+  // 正文说卡片**是什么**（人话），不是引擎的类型名
+  expect(asked.body).toBe('等待你确认：执行命令')
 
   // 答掉那张卡：系统里那条通知也要跟着消失（否则点开会是空的）
   await app.press('text:允许')
@@ -504,4 +578,130 @@ test('通知：审批卡到达发一条，回答后收掉', async () => {
     () => notificationsOf(app).some((item) => item.kind === 'close' && item.id === 'ask:ask-1'),
     { timeout: 10_000 },
   )
+}, 60_000)
+
+test('设置：共库数据根 / 权限三态 / 保存只发改动（引擎回来后按新值重置）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  // 设置是右侧抽屉（与桌面端同形）：左列分组导航，右列内容
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+
+  // 数据与配置：说清「和桌面端是不是同一份」
+  expect(texts()).toContain('JianWeichen.virlen')
+  expect(texts()).toContain('与桌面端共用同一个数据目录')
+
+  // 安全与权限：七条权限都画出来了（名字是跨端契约，标签是本端一份）
+  await app.press('id:host-settings-nav-security')
+  await app.waitUntil(() => texts().includes('终端正常命令'), { timeout: 10_000 })
+  expect(texts()).toContain('沙盒脱壳·脚本')
+  // 脱壳规则编辑器在同一组里（列表里是替身快照那两条）
+  expect(texts()).toContain('包管理器')
+
+  // 搜索源：清单 + 默认标记（编辑器在同一组里）
+  await app.press('id:host-settings-nav-search')
+  await app.waitUntil(() => texts().includes('Tavily'), { timeout: 10_000 })
+  expect(texts()).toContain('设为默认')
+
+  // 改一项 → 底部说「有 1 项改动未保存」；切过分组草稿仍在
+  await app.press('id:host-settings-nav-security')
+  await app.press('id:host-settings-sandbox-off')
+  await app.wait(100)
+  expect(texts()).toContain('有 1 项改动未保存')
+
+  // 保存条常驻在抽屉底部（不再需要先滑到底）
+  await app.press('id:host-settings-save')
+  const deadline = Date.now() + 10_000
+  while (!texts().includes('没有改动') && Date.now() < deadline) {
+    await app.wait(50)
+  }
+  expect(texts()).toContain('没有改动')
+  // 存完之后表单还在（不是整块消失），且按引擎回来的值重置
+  expect(app.shows('id:host-settings-sandbox-off')).toBe(true)
+
+  // 关闭键关抽屉（受控开合与 `Sheet` 的模态语义一起验）
+  await app.press('id:host-settings-drawer-close')
+  await app.waitUntil(() => app.count('id:host-settings-drawer') === 0, { timeout: 10_000 })
+}, 60_000)
+
+test('设置：外观 / 聊天 / 快捷输入 / 存储 / 关于 五组都能用', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  // 快捷输入：快照里的模板直接成了输入区上方的芯片，点一下填进输入框
+  await app.waitFor('id:host-quick-input-q1', { timeout: 10_000 })
+  await app.press('id:host-quick-input-q1')
+  await app.waitUntil(() => (app.value('id:host-input') ?? '').includes('看看今天的新闻'), {
+    timeout: 10_000,
+  })
+  await app.clear('id:host-input')
+
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+
+  // 外观：切主题 → 保存（引擎回来的快照里就没有改动了）
+  await app.press('id:host-settings-nav-appearance')
+  await app.press('id:host-settings-theme-dark')
+  await app.waitUntil(() => texts().includes('有 1 项改动未保存'), { timeout: 10_000 })
+  await app.press('id:host-settings-save')
+  await app.waitUntil(() => texts().includes('没有改动'), { timeout: 10_000 })
+
+  // 聊天：自动压缩＋阈值（数字字段提交时会变成数字，替身原样合并回去）
+  await app.press('id:host-settings-nav-chat')
+  await app.press('id:host-settings-auto-compress-on')
+  await app.type('id:host-settings-auto-compress-threshold', '80')
+  await app.press('id:host-settings-save')
+  await app.waitUntil(() => texts().includes('没有改动'), { timeout: 10_000 })
+
+  // 存储：进组就读一次占用，动作给“已回收”
+  await app.press('id:host-settings-nav-storage')
+  await app.waitUntil(() => texts().includes('总占用'), { timeout: 10_000 })
+  await app.press('id:host-storage-checkpoint')
+  await app.waitUntil(() => texts().includes('已回收'), { timeout: 10_000 })
+
+  // 关于：版本与框架名都是真实值（`appInfo()`）
+  await app.press('id:host-settings-nav-about')
+  await app.waitUntil(() => texts().includes('Native Shell'), { timeout: 10_000 })
+  expect(app.shows('id:host-about-version')).toBe(true)
+}, 90_000)
+
+test('设置抽屉：Esc 关闭（桌面平台）', async () => {
+  const app = await openDesktop({ platform: 'windows' })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+
+  await app.keyboard.press('escape')
+  await app.waitUntil(() => app.count('id:host-settings-drawer') === 0, { timeout: 10_000 })
+}, 60_000)
+
+test('审批卡：AI 提问画成选项（不是允许/拒绝）；选中后提交 → 卡片收起', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 替身引擎：正文带「提问」就推一张 `user_choice`
+  await app.type('id:host-input', '帮我提问一下方案')
+  await app.press('id:host-send')
+  await app.waitFor('text:选哪个方案？', { timeout: 10_000 })
+
+  const texts = (): string => app.texts().join('\n')
+  // 三个选项都画出来了（以前这里只会画「允许 / 拒绝」）
+  expect(texts()).toContain('方案 A')
+  expect(texts()).toContain('方案 B')
+  // 选中一项 → 「提交」才可点（空回执时它不是按钮，点了也只会被电脑侧拒）
+  await app.press('text:方案 A')
+  await app.press('id:ask-2-choose')
+
+  // 答掉后卡片消失（引擎回了 ok）
+  const deadline = Date.now() + 10_000
+  while (texts().includes('选哪个方案？') && Date.now() < deadline) {
+    await app.wait(50)
+  }
+  expect(texts()).not.toContain('选哪个方案？')
 }, 60_000)

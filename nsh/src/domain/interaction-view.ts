@@ -14,6 +14,34 @@ import type {
 } from '../shared/remote/index'
 import { copy } from './copy'
 
+/**
+ * 卡片要的两样东西：DTO + 「正在提交哪个动作」。
+ *
+ * 写成结构类型（不是某个 store 的类）：客端的 `InteractionEntry` 与本机模式的条目
+ * 都能直接满足它 —— 卡片于是只有一份实现，两边各自提供数据。
+ */
+export interface InteractionCardEntry {
+  dto: InteractionDTO
+  answering?: AnswerAction
+}
+
+/** 应答时可带的两个限定（与共享包的 `host.interaction.answer` 参数同义）。 */
+export interface AnswerOptions {
+  /** `action='choose'` 时的选择结果（宽容解析在共享包里）。 */
+  value?: unknown
+  /** `tier='high'` 的批准必须为 true（电脑侧独立校验，这里先挡一道）。 */
+  confirmed?: boolean
+}
+
+/** 卡片唯一的出口：应答一次交互，返回是否被接受。 */
+export interface InteractionAnswerer {
+  answer(
+    interactionId: string,
+    action: AnswerAction,
+    options?: AnswerOptions,
+  ): Promise<boolean>
+}
+
 /** 卡片的标题行：说清「这是什么」，再补两个限定（高风险 / 不归属会话）。 */
 export function interactionHeadline(dto: InteractionDTO): {
   label: string

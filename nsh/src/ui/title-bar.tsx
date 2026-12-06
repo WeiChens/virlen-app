@@ -5,13 +5,13 @@
 // 让一个普通 View **就是**系统按钮（Windows 11 的贴靠布局也在），拖动同理走 `windowDrag`
 // —— 双击最大化、拖到屏幕边缘贴靠都由平台处理，自己实现只会少功能。
 
-import { Image, Text, View } from 'nsh'
+import { Text, View } from 'nsh'
 import { windowState } from 'nsh/desktop'
 import type { JSX } from 'nsh'
 import { copy } from '../domain/copy'
 import { Icon } from './icon'
+import { Logo } from './logo'
 import { color } from './tokens'
-import logo from './icons/logo.png'
 
 /** 与桌面端 `--window-top-bar-height` 同一个数：30。 */
 export const TITLE_BAR_HEIGHT = 30
@@ -38,7 +38,7 @@ export function TitleBar(props: TitleBarProps) {
       }}
     >
       <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <Image src={logo} style={{ width: 16, height: 16 }} />
+        <Logo size={16} />
         <Text
           class="text-primary-foreground"
           style={{ fontSize: 12, fontWeight: 600, numberOfLines: 1 }}

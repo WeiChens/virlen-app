@@ -17,6 +17,9 @@ mod core_spike;
 // 本机模式：常驻宿主（S0 第 1 步，见 host.rs 文件头）
 #[cfg(feature = "core-spike")]
 mod host;
+// 本机模式的设置面（快照 / 校验与夹取）：纯函数，用例直接靶在它上面
+#[cfg(feature = "core-spike")]
+mod host_settings;
 
 // 端到端：本地假信令 + 真实 PeerConnection（只在 `cargo test` 里编入）
 #[cfg(test)]

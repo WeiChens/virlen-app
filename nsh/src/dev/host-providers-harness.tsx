@@ -136,6 +136,37 @@ const engine = {
   },
   fetchModels: async () => JSON.stringify({ ok: true, models: ['m9', 'm10'] }),
   verifyProvider: async () => JSON.stringify({ ok: true, text: 'pong' }),
+  // 工具栏「设置」现在先到设置屏（模型服务是它里面的一个入口）：替身给一份最小快照
+  settings: async () =>
+    JSON.stringify({
+      ok: true,
+      settings: {
+        dataDir: 'x',
+        shared: false,
+        desktopRunning: false,
+        running: false,
+        sandboxMode: 'on',
+        allowEnvPrompt: true,
+        permissions: [],
+        maxTokens: 8192,
+        maxIterations: 5,
+        maxToolRounds: 30,
+        contextWindowTokens: 200_000,
+        modelRequestRetryCount: 3,
+        defaultWorkspace: '',
+        imageMaxDimension: 1568,
+        imageConvertFormat: 'jpeg',
+        imageVisionAnalyzeOptimize: true,
+        memoryEnabled: true,
+        memoryNormalTopK: 20,
+        memoryRedistillEnabled: true,
+        sandboxRuleCount: 0,
+        searchProviderCount: 0,
+        searchProviderReady: false,
+        searchProviderName: '',
+      },
+    }),
+  saveSettings: async () => summary(),
 } as unknown as HostEngine
 
 const store = new HostStore({ engine })

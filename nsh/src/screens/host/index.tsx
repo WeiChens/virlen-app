@@ -11,7 +11,11 @@ import type { InputRef } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 // 窗口有没有拿到键盘焦点是做「要不要弹系统通知」的唯一判据（`windowState()` 在组件外读不到）
 import { focusedWindow } from 'nsh/desktop'
+// 主题是引擎级的（`setColorScheme`）：深浅色不经过我们自己那套 token 重算
+import { setColorScheme } from 'nsh'
 import { copy } from '../../domain/copy'
+import { interactionHeadline } from '../../domain/interaction-view'
+import { hostInteractionDTO } from '../../domain/host-interaction'
 import { showMainWindow } from '../../desktop/shell'
 import { shouldNotify } from '../../domain/host-notify'
 import {
@@ -21,20 +25,21 @@ import {
 } from '../../domain/layout'
 import type { HostSearchHit, HostSession, HostStore } from '../../state/host'
 import { DEFAULT_PREFS, loadPrefs, savePrefs, type UiPrefs } from '../../state/ui-prefs'
-import { Banner, Button, Card, EmptyState, IconButton, TextField, TitleBar } from '../../ui'
+import { Banner, Button, EmptyState, IconButton, Logo, TextField, TitleBar } from '../../ui'
 import { color } from '../../ui/tokens'
 import { HostComposer } from './composer'
 import { HostCompressPanel } from './compress-panel'
+import { HostInteractionCards } from './interactions'
 import { HostMessages } from './messages'
 import { HostModelPanel } from './model-panel'
-import { HostProviderPanel } from './provider-panel'
 import { HostSearchPanel } from './search-panel'
+import { HostSettingsSheet, type SettingsGroup } from './settings-sheet'
 import { HostSidebar } from './sidebar'
 import { HostWorkspacePanel } from './workspace-panel'
 import { HostNotifier, systemNotifications, type NotificationSink } from './notifier'
 
-/** 主区六种形态：对话 / 消息检索 / 模型清单 / Provider 设置 / 上下文压缩 / 工作目录（没有弹出层控件，就在同一屏内切）。 */
-type Panel = 'chat' | 'search' | 'models' | 'providers' | 'compress' | 'workspace'
+/** 主区五种形态：对话 / 消息检索 / 模型清单 / 上下文压缩 / 工作目录（设置是右侧抽屉，不占主区）。 */
+type Panel = 'chat' | 'search' | 'models' | 'compress' | 'workspace'
 
 export interface HostScreenProps {
   store: HostStore
@@ -47,8 +52,12 @@ export interface HostScreenProps {
 
 export function HostScreen(props: HostScreenProps) {
   const store = props.store
-  /** 主区形态：模型清单与 Provider 设置都占满主区（原因见文件头）。 */
+  /** 主区形态：模型清单与上下文压缩都占满主区。 */
   const panel = signal<Panel>('chat')
+  /** 设置抽屉开着吗（右侧抽屉，见 `settings-sheet.tsx`）。 */
+  const settingsOpen = signal(false)
+  /** 抽屉停在哪个分组（关掉再开还是上一次那页，与桌面端同一习惯）。 */
+  const settingsGroup = signal<SettingsGroup>('data')
   /** 工具卡的展开态按行 key 记（行内不留状态：`List` 会回收单元格）。 */
   const expandedKeys = signal<ReadonlySet<string>>(new Set<string>())
   /** 正在改名的会话（`null` = 没有改名条）。 */
@@ -77,7 +86,17 @@ export function HostScreen(props: HostScreenProps) {
     savePrefsQuietly({ ...prefs(), sidebarCollapsed: !prefs().sidebarCollapsed })
   }
 
-  const isExpanded = (key: string): boolean => expandedKeys().has(key)
+  /**
+   * 展开态：工具卡与「正文折叠」按记录走；**思考块的默认值与设置相反**（`hideToolCallThink`）——
+   * 关掉「隐藏思考过程」的人希望一进来就看到思考，而不是每条都去点一下。
+   *
+   * 所以这个集合对思考块是「例外」而非「白名单」：默认展开时，记在集合里表示被手动收起。
+   */
+  const isExpanded = (key: string): boolean => {
+    const defaultOpen = key.endsWith(':reasoning') && store.settings()?.hideToolCallThink === false
+    const toggled = expandedKeys().has(key)
+    return defaultOpen ? !toggled : toggled
+  }
   const toggle = (key: string): void => {
     const next = new Set(expandedKeys())
     if (next.has(key)) next.delete(key)
@@ -131,8 +150,29 @@ export function HostScreen(props: HostScreenProps) {
   /** 一轮跑完 / 出错 → 一条提醒（`takeRunEnded` 读完即清：切页回来不补弹）。 */
   effect(() => {
     const ended = store.takeRunEnded()
+    // 设置 → 聊天 → 完成通知：关掉就什么都不弹（审批卡是另一条路，不受它管）
+    if (store.settings()?.notifyOnComplete === false) return
     if (!ended || !shouldNotify({ focused: foreground })) return
     void notifier.completed(ended)
+  })
+
+  /**
+   * 外观：主题跟着设置走。
+   *
+   * 快照还没读到时什么都不做（默认跟随系统）：先把窗口刷成浅色再跳回深色，是肉眼可见的闪一下。
+   */
+  effect(() => {
+    const theme = store.settings()?.theme
+    if (theme) setColorScheme(theme)
+  })
+
+  /**
+   * 启动就读一次设置：外观 / 完成通知 / 快捷输入 / 自动压缩都靠它 ——
+   * 等用户点开设置才读的话，前三项在第一次打开前全是默认值。
+   */
+  effect(() => {
+    if (store.status() !== 'ready' || store.settings()) return
+    void store.loadSettings()
   })
 
   /**
@@ -154,7 +194,8 @@ export function HostScreen(props: HostScreenProps) {
         requestId: item.requestId,
         sessionId: item.sessionId,
         title: store.current()?.title ?? '',
-        kind: item.type,
+        // 说卡片**是什么**（「执行命令」/「终端内确认」/「AI 提问」），不把引擎的类型名抛给用户
+        kind: interactionHeadline(hostInteractionDTO(item)).label,
       })
     }
     for (const id of [...announced]) {
@@ -177,11 +218,26 @@ export function HostScreen(props: HostScreenProps) {
     if (next === 'models') void store.loadCatalog()
     // 压缩面板要现算的占用（另一个会话 / 刚发过消息 → 不读就会拿着一份旧数字）
     if (next === 'compress') void store.loadContext()
-    if (next === 'providers') {
-      // 目录只拉一次；清单每次都拉（别处的写操作也可能改过 `providers`）
-      void store.loadProviderCatalog()
-      void store.loadProviders()
-    }
+  }
+
+  /**
+   * 切设置分组（抽屉已开着时点左列）。
+   *
+   * 模型服务的目录只拉一次；清单每次都拉（别处的写操作也可能改过 `providers`）。
+   */
+  const selectSettingsGroup = (group: SettingsGroup): void => {
+    settingsGroup.set(group)
+    if (group === 'storage') void store.loadStorage()
+    if (group !== 'providers') return
+    void store.loadProviderCatalog()
+    void store.loadProviders()
+  }
+
+  /** 开抽屉：设置每次都现读（共库时另一个进程随时可能改过同一张表）。 */
+  const openSettings = (group: SettingsGroup): void => {
+    selectSettingsGroup(group)
+    settingsOpen.set(true)
+    void store.loadSettings()
   }
 
   /** 工具栏标题：当前会话名；没选中就是「新对话」（桌面端同样的口径）。 */
@@ -343,8 +399,11 @@ export function HostScreen(props: HostScreenProps) {
                 testID="host-settings"
                 label={copy.hostSettings}
                 size="sm"
-                variant={panel() === 'providers' ? 'secondary' : 'ghost'}
-                onPress={() => showPanel('providers')}
+                variant={settingsOpen() ? 'secondary' : 'ghost'}
+                onPress={() => {
+                  if (settingsOpen()) settingsOpen.set(false)
+                  else openSettings(settingsGroup())
+                }}
               />
             </View>
 
@@ -366,7 +425,7 @@ export function HostScreen(props: HostScreenProps) {
                 testID="host-demo"
                 action={{
                   label: copy.hostConfigureProvider,
-                  onPress: () => showPanel('providers'),
+                  onPress: () => openSettings('providers'),
                 }}
               />
             ) : null}
@@ -388,35 +447,10 @@ export function HostScreen(props: HostScreenProps) {
               />
             ) : null}
 
-            {/* 待应答的审批：AI 就卡在它上面等着，放在消息之上、且不随面板切换消失 */}
+            {/* 待应答的交互（命令 / 脚本、MCP、AI 提问三类）：AI 就卡在它上面等着；不随面板切换消失 */}
             {store.interactions().length > 0 ? (
-              <View style={{ paddingHorizontal: 20, paddingVertical: 8, gap: 8 }}>
-                {store.interactions().map((item) => (
-                  <Card variant="tool" padding="sm">
-                    <View style={{ gap: 4 }}>
-                      <Text class="text-foreground" style={{ fontSize: 13, fontWeight: 600 }}>
-                        {copy.hostApproval} · {item.type}
-                      </Text>
-                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        {previewOf(item.data)}
-                      </Text>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
-                        <Button
-                          label={copy.allow}
-                          size="sm"
-                          variant="primary"
-                          onPress={() => void store.answer(item.requestId, { value: '允许' })}
-                        />
-                        <Button
-                          label={copy.deny}
-                          size="sm"
-                          variant="danger"
-                          onPress={() => void store.answer(item.requestId, { value: '拒绝' })}
-                        />
-                      </View>
-                    </View>
-                  </Card>
-                ))}
+              <View style={{ paddingVertical: 4 }}>
+                <HostInteractionCards store={store} />
               </View>
             ) : null}
 
@@ -424,8 +458,8 @@ export function HostScreen(props: HostScreenProps) {
               <EmptyState
                 title={store.status() === 'error' ? copy.hostEngineError : copy.hostOpening}
               />
-            ) : panel() === 'providers' || panel() === 'search' || panel() === 'compress' || panel() === 'workspace' ? null : panel() === 'models' ? (
-              <HostModelPanel store={store} onOpenProviders={() => panel.set('providers')} />
+            ) : panel() === 'search' || panel() === 'compress' || panel() === 'workspace' ? null : panel() === 'models' ? (
+              <HostModelPanel store={store} onOpenProviders={() => openSettings('providers')} />
             ) : store.current() ? (
               <HostMessages
                 store={store}
@@ -433,7 +467,8 @@ export function HostScreen(props: HostScreenProps) {
                 onToggle={toggle}
               />
             ) : (
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                <Logo size={56} />
                 <Text class="text-foreground" style={{ fontSize: 20, fontWeight: 600 }}>
                   {copy.appName}
                 </Text>
@@ -452,12 +487,17 @@ export function HostScreen(props: HostScreenProps) {
             ) : null}
 
             {/*
-             * Provider 面板单独一个绑定：绑定重算是**整块重插**（见 provider-panel.tsx 文件头）。
-             * 跟上面那串挤在一起的话，任何使 `store.current()` 变动的事（后台一轮跑完、切会话）
-             * 都会把正在填的表单连同密钥一起换掉。
+             * 设置抽屉：自己一块绑定（里面有一整张表单）。
+             * `open` / `group` 传**取值函数**：在这里读成值，开关 / 切分组会把整张表单（连同草稿）重插。
              */}
-            {store.status() === 'ready' && panel() === 'providers' ? (
-              <HostProviderPanel store={store} />
+            {store.status() === 'ready' ? (
+              <HostSettingsSheet
+                store={store}
+                open={() => settingsOpen()}
+                group={() => settingsGroup()}
+                onGroup={selectSettingsGroup}
+                onClose={() => settingsOpen.set(false)}
+              />
             ) : null}
 
             {/* 压缩面板：与上面两组同理单独绑定（里面有按当前占用变禁用的按钮） */}
@@ -545,18 +585,4 @@ function RenameBar(props: { store: HostStore; session: HostSession; onDone: () =
       />
     </View>
   )
-}
-
-/** 审批卡的正文预览：`data` 的形状由引擎决定，这里只保证「有内容可核对」。 */
-function previewOf(data: unknown): string {
-  if (typeof data === 'string') return data
-  if (data && typeof data === 'object') {
-    const record = data as Record<string, unknown>
-    for (const key of ['command', 'question', 'description', 'reason', 'text']) {
-      const value = record[key]
-      if (typeof value === 'string' && value.trim()) return value
-    }
-    return JSON.stringify(data)
-  }
-  return ''
 }

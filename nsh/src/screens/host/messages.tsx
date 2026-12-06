@@ -7,19 +7,35 @@
 // 1. 行内不放状态（单元格会被回收）：展开态按行 key 存在外面；
 // 2. 分支用**反应式条件**（`{cond() ? <A/> : null}`）而不是组件体里的 `if` ——
 //    组件体只跑一次，早返回会把单元格的类型冻在第一次拿到的数据上。
+//
+// 滚动跟随不在这里：交给 `List` 的核心（`maintainVisibleContentPosition`）逐帧比较内容高度 ——
+// 贴底时跟、上翻后不拽人。本端只用 `onScroll` 维护「贴底」一个判据，决定「回到最新」出不出现。
 
-import { Image, List, Text, View, effect, untracked } from 'nsh'
+import { Clipboard, Image, List, Text, View, effect, signal, untracked } from 'nsh'
 import type { ListRef } from 'nsh'
-import { TextView } from 'nsh/base'
+import { Dialog, TextView } from 'nsh/base'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
-import { buildRows, systemLabel, tailSignature, toolGroupView, toolView, type ChatRow } from '../../domain/message-rows'
-import { toMessageDTOs, toolInputOf, imagesOf, summaryView } from '../../domain/host-messages'
+import {
+  buildRows,
+  countLines,
+  systemLabel,
+  toolGroupView,
+  toolView,
+  type ChatRow,
+} from '../../domain/message-rows'
+import {
+  toMessageDTOs,
+  toolInputOf,
+  imagesOf,
+  reasoningOf,
+  summaryView,
+} from '../../domain/host-messages'
 import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../domain/tool-diff'
 import type { MessageDTO } from '../../shared/remote/index'
 import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
-import { EmptyState, Icon } from '../../ui'
+import { Button, EmptyState, Icon } from '../../ui'
 import { MONO_FONT, RADIUS, color } from '../../ui/tokens'
 
 /** 单条气泡的最大宽度：一行正文在 1280 上不读到串行（桌面端是 90% 且列表封顶）。 */
@@ -30,6 +46,26 @@ const DIFF_MAX_LINES = 200
 
 /** 气泡里图片的边长（正方形缩略：原图比例在点开前不重要，一排整齐更好读）。 */
 const IMAGE_SIDE = 168
+
+/**
+ * 「贴底」判据（点）：与 `List` 的跟随阈值同一档。
+ *
+ * 差这么多以内就算用户在看最新 —— 不要求像素级贴底，否则流式期间会反复在「贴底 / 不贴底」之间抖。
+ */
+const NEAR_BOTTOM = 80
+
+/**
+ * 「回到最新」那一条的**恒定**高度：出现 / 消失不改列表视口 ——
+ * 否则用户刚往上滚一点，视口就被挤矮，正在读的那行跟着跳。
+ */
+const JUMP_BAR_HEIGHT = 32
+
+/** 图片预览的画布上限（窗口最小 1000×600，还要留出对话框的边距）。 */
+const VIEWER_WIDTH = 840
+const VIEWER_HEIGHT = 520
+
+/** 代码块的复制动作：内置 `copy`（复制后自己显示一会儿对勾），文案走 `copy`。 */
+const CODE_ACTIONS = [{ id: 'copy', label: copy.copyCode }]
 
 export interface HostMessagesProps {
   store: HostStore
@@ -42,9 +78,17 @@ export function HostMessages(props: HostMessagesProps) {
   const store = props.store
   let list: ListRef | null = null
   let lastSession: string | null = null
-  let lastTail = ''
   /** 上一次已经滚过去的跳转目标：流式追加会让下面的 effect 反复跑，不能每次都重滚。 */
   let lastJump: { sessionId: string; messageId: string } | null = null
+  /**
+   * 视口是不是贴着底（只用来决定「回到最新」出不出现）。
+   *
+   * 跟随本身不靠它：`List` 的 `maintainVisibleContentPosition` 逐帧比较内容高度，
+   * 贴底时自动跟、上翻后保持读者位置（比在 JS 里无条件 `scrollToEnd` 准）。
+   */
+  const atBottom = signal(true)
+  /** 正在放大的那张图（`null` = 没开预览） */
+  const viewer = signal<string | null>(null)
 
   const rows = (): ChatRow[] => buildRows(toMessageDTOs(store.messages()))
 
@@ -53,14 +97,7 @@ export function HostMessages(props: HostMessagesProps) {
     const id = store.current()?.id ?? null
     if (!id || id === lastSession) return
     lastSession = id
-    untracked(() => list?.scrollToEnd({ animated: false }))
-  })
-
-  // 尾部有新内容（新消息 / 流式长出来）：只在贴底时跟随，上翻看历史时不拽人
-  effect(() => {
-    const signature = tailSignature(rows())
-    if (signature === lastTail) return
-    lastTail = signature
+    atBottom.set(true)
     untracked(() => list?.scrollToEnd({ animated: false }))
   })
 
@@ -69,49 +106,126 @@ export function HostMessages(props: HostMessagesProps) {
     const jump = store.jump()
     if (!jump || jump.sessionId !== (store.current()?.id ?? null)) return
     if (lastJump && lastJump.messageId === jump.messageId) return
-    lastJump = jump
     const index = rows().findIndex((row) =>
       row.kind === 'message'
         ? row.message.id === jump.messageId
         : row.messages.some((message) => message.id === jump.messageId),
     )
-    if (index < 0) return
+    // 目标在更早的历史里（窗口只有尾部）：往上补页，补到了这个 effect 会因 `messages` 变化重跑
+    if (index < 0) {
+      void store.ensureMessageLoaded(jump.sessionId, jump.messageId)
+      return
+    }
+    lastJump = jump
     untracked(() => list?.scrollToIndex({ index, animated: false, viewPosition: 0.5 }))
   })
 
+  /** 复制一条的正文：成功给一句提示条，失败如实报错（不编「已复制」）。 */
+  const copyMessage = (text: string): void => {
+    if (!text.trim()) return
+    void Clipboard.writeText(text)
+      .then((result) => {
+        // `requested` = 平台不回报结果（Linux / 终端）：不编一句失败
+        if (result === 'failed') {
+          store.error.set(copy.copyFailed)
+          return
+        }
+        store.notice.set(copy.hostCopied)
+      })
+      .catch((e) => store.error.set(`${copy.copyFailed}：${String(e)}`))
+  }
+
+  /**
+   * 把一条用户消息放回输入框（改完自己再发）。
+   *
+   * 本端没有「删掉这条及其之后的回合」的引擎能力，所以**原消息保留** —— 文案要说清这一点，
+   * 不能让用户以为它被取代了。
+   */
+  const editMessage = (text: string): void => {
+    const sessionId = store.current()?.id
+    if (!sessionId) return
+    store.setDraft(sessionId, text)
+    store.notice.set(copy.hostEditFilled)
+  }
+
   return (
-    <List
-      class="flex-1"
-      testID="host-messages"
-      ref={(node) => {
-        list = node
-      }}
-      each={rows()}
-      keyExtractor={(row) => row.key}
-      contentStyle={{ paddingVertical: 12 }}
-      initialScrollAtEnd={true}
-      empty={<EmptyState title={copy.hostNoMessages} hint={copy.hostEmptyHint} />}
-      footer={() =>
-        store.working() ? (
-          <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
-            <Text class="text-primary" style={{ fontSize: 12 }}>
-              {copy.hostWorking}
-            </Text>
-          </View>
-        ) : (
-          <View />
-        )
-      }
-      children={(row) => (
-        <Row
-          row={row}
-          isExpanded={props.isExpanded}
-          onToggle={props.onToggle}
-          jumpId={() => store.jump()?.messageId ?? null}
-          imageUrl={(ref) => store.attachmentUrl(ref)}
-        />
-      )}
-    />
+    <View class="flex-1">
+      <List
+        class="flex-1"
+        testID="host-messages"
+        ref={(node) => {
+          list = node
+        }}
+        each={rows()}
+        keyExtractor={(row) => row.key}
+        contentStyle={{ paddingVertical: 12 }}
+        initialScrollAtEnd={true}
+        /* 贴底跟随（流式正文 / 新行）；上翻后不拽人。阈值与 `NEAR_BOTTOM` 同一档 */
+        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: NEAR_BOTTOM }}
+        /* 贴顶自动回补：`List` 只在「重新靠近起点」时再触发，滚动位置由上面那条保住 */
+        onLoadMoreAtStart={() => void store.loadOlderMessages()}
+        /* 顶部那一枚只在还有历史时出现；也是自动回补的显式入口（手感不对时不用靠滑） */
+        header={() =>
+          store.hasOlder() ? (
+            <View style={{ paddingHorizontal: 20, paddingTop: 8, alignItems: 'center' }}>
+              <Button
+                testID="host-load-older"
+                label={store.loadingOlder() ? copy.hostLoadingOlder : copy.hostLoadOlder}
+                size="sm"
+                variant="ghost"
+                disabled={store.loadingOlder()}
+                onPress={() => void store.loadOlderMessages()}
+              />
+            </View>
+          ) : (
+            /* 没有更早的历史就给一块空视图（`ListSlot` 不接受 null，同 footer） */
+            <View />
+          )
+        }
+        onScroll={(event) => {
+          const distance = event.contentSize.height - (event.offset.y + event.size.height)
+          const next = distance <= NEAR_BOTTOM
+          if (next !== atBottom()) atBottom.set(next)
+        }}
+        empty={<EmptyState title={copy.hostNoMessages} hint={copy.hostEmptyHint} />}
+        footer={() =>
+          store.working() ? (
+            <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
+              <Text class="text-primary" style={{ fontSize: 12 }}>
+                {copy.hostWorking}
+              </Text>
+            </View>
+          ) : (
+            <View />
+          )
+        }
+        children={(row) => (
+          <Row
+            row={row}
+            isExpanded={props.isExpanded}
+            onToggle={props.onToggle}
+            jumpId={() => store.jump()?.messageId ?? null}
+            imageUrl={(ref) => store.attachmentUrl(ref)}
+            onCopyMessage={copyMessage}
+            onEditMessage={editMessage}
+            onOpenImage={(url) => viewer.set(url)}
+          />
+        )}
+      />
+      {/* 恒定高度：出现 / 消失不改列表视口（否则正在读的那行会被顶走） */}
+      <View style={{ height: JUMP_BAR_HEIGHT, alignItems: 'center', justifyContent: 'center' }}>
+        {atBottom() ? null : (
+          <Button
+            testID="host-jump-latest"
+            label={copy.hostJumpLatest}
+            size="sm"
+            variant="secondary"
+            onPress={() => list?.scrollToEnd({ animated: true })}
+          />
+        )}
+      </View>
+      <ImageViewer url={() => viewer()} onClose={() => viewer.set(null)} />
+    </View>
   )
 }
 
@@ -124,6 +238,12 @@ function Row(props: {
   jumpId: () => string | null
   /** 附件引用 → `data:` URL（`null` = 还在拉 / 拉失败） */
   imageUrl: (ref: string) => string | null
+  /** 复制这一条的正文（右键菜单里那颗） */
+  onCopyMessage: (text: string) => void
+  /** 把用户消息放回输入框（原文保留，不冒充「已删」） */
+  onEditMessage: (text: string) => void
+  /** 点开一张图（全屏预览） */
+  onOpenImage: (url: string) => void
 }) {
   const message = (): MessageDTO | null => {
     const row = props.row()
@@ -149,6 +269,9 @@ function Row(props: {
       : row.messages.some((message) => message.id === id)
   }
 
+  /** 思考过程 / 正文各一把展开钥匙（同一行：消息 id + 后缀）。 */
+  const reasoningKey = (): string => `${key()}:reasoning`
+
   return (
     <View class={jumped() ? 'bg-accent' : 'bg-transparent'} style={{ paddingHorizontal: 20, paddingVertical: 5 }}>
       {isTool() && message() ? (
@@ -159,10 +282,28 @@ function Row(props: {
         />
       ) : null}
       {isUser() && message() ? (
-        <Bubble message={() => message()!} mine={true} imageUrl={props.imageUrl} />
+        <Bubble
+          message={() => message()!}
+          mine={true}
+          imageUrl={props.imageUrl}
+          onCopyMessage={props.onCopyMessage}
+          onEditMessage={props.onEditMessage}
+          onOpenImage={props.onOpenImage}
+          reasoningExpanded={() => props.isExpanded(reasoningKey())}
+          onToggleReasoning={() => props.onToggle(reasoningKey())}
+        />
       ) : null}
       {role() === 'assistant' && message() ? (
-        <Bubble message={() => message()!} mine={false} imageUrl={props.imageUrl} />
+        <Bubble
+          message={() => message()!}
+          mine={false}
+          imageUrl={props.imageUrl}
+          onCopyMessage={props.onCopyMessage}
+          onEditMessage={props.onEditMessage}
+          onOpenImage={props.onOpenImage}
+          reasoningExpanded={() => props.isExpanded(reasoningKey())}
+          onToggleReasoning={() => props.onToggle(reasoningKey())}
+        />
       ) : null}
       {isSystem() && message() ? (
         <SystemRow
@@ -190,9 +331,32 @@ function Bubble(props: {
   mine: boolean
   /** 附件引用 → `data:` URL（`null` = 还在拉 / 拉失败） */
   imageUrl: (ref: string) => string | null
+  onCopyMessage: (text: string) => void
+  onEditMessage: (text: string) => void
+  onOpenImage: (url: string) => void
+  reasoningExpanded: () => boolean
+  onToggleReasoning: () => void
 }) {
   const text = (): string => props.message().text
   const images = (): readonly string[] => imagesOf(props.message())
+  const reasoning = (): string => reasoningOf(props.message())
+  const streaming = (): boolean => (props.message() as HostMessageDTO).streaming === true
+  /**
+   * 右键菜单：内置 `copy`（平台「复制选中」）留着，再补两条整条消息的动作。
+   *
+   * 为什么不用 `Menu.popup`：`TextView` 自己就有右键菜单（选中一小段要能只复制那一小段），
+   * 在外层再弹一层会把它的入口抢掉。
+   */
+  const contextItems = () => [
+    { id: 'copy' },
+    { id: 'copyMessage', label: copy.copyMessage },
+    ...(props.mine ? [{ id: 'editMessage', label: copy.editMessage }] : []),
+  ]
+  const onContextSelect = (event: { id: string }): void => {
+    if (event.id === 'copyMessage') props.onCopyMessage(text())
+    if (event.id === 'editMessage') props.onEditMessage(text())
+  }
+
   return (
     <View style={{ flexDirection: 'row', justifyContent: props.mine ? 'flex-end' : 'flex-start' }}>
       <View
@@ -207,10 +371,24 @@ function Bubble(props: {
           borderTopRightRadius: props.mine ? 4 : RADIUS + 4,
         }}
       >
+        {reasoning().trim() ? (
+          <ReasoningBlock
+            text={reasoning}
+            live={() => streaming() && !text().trim()}
+            expanded={props.reasoningExpanded}
+            onToggle={props.onToggleReasoning}
+          />
+        ) : null}
         {images().length > 0 ? (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {images().map((ref) => (
-              <MessageImage url={props.imageUrl(ref)} />
+              <MessageImage
+                url={props.imageUrl(ref)}
+                onPress={() => {
+                  const url = props.imageUrl(ref)
+                  if (url) props.onOpenImage(url)
+                }}
+              />
             ))}
           </View>
         ) : null}
@@ -218,6 +396,11 @@ function Bubble(props: {
           <TextView
             markdown={text()}
             selectable={true}
+            // 流式期间只重画变了的块（不然后半段一长，每帧都重排整段）
+            options={{ streaming: streaming() }}
+            contextMenu={contextItems()}
+            onContextMenuSelect={onContextSelect}
+            codeBlockActions={CODE_ACTIONS}
             // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 分段给
             styles={{ root: { fontSize: 14, color: color(props.mine ? 'primary-foreground' : 'foreground') } }}
           />
@@ -228,15 +411,80 @@ function Bubble(props: {
 }
 
 /**
+ * 思考过程（思考类模型的 `reasoningContent`）：默认折叠，标题行说清「在思考 / 多长」。
+ *
+ * 折叠态给**最后一行**而不是第一行：流式期间最后一行在动，用户一眼能看出没卡住。
+ * 折叠态不放全文 —— 能到几万字，铺在气泡里会把对话读成一份草稿。
+ */
+function ReasoningBlock(props: {
+  text: () => string
+  /** 正在思考且还没有正文（标题行改说「思考中…」） */
+  live: () => boolean
+  expanded: () => boolean
+  onToggle: () => void
+}) {
+  const lines = (): number => countLines(props.text())
+  return (
+    <View class="bg-card" style={{ borderRadius: RADIUS, paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
+      <View
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+        onPress={props.onToggle}
+        activeStyle={{ opacity: 0.9 }}
+      >
+        <Text class="text-muted-foreground" style={{ fontSize: 12, fontWeight: 600 }}>
+          {props.live() ? copy.hostReasoningLive : copy.hostReasoning}
+        </Text>
+        {lines() > 0 ? (
+          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            {copy.toolLines(lines())}
+          </Text>
+        ) : null}
+        <View style={{ flex: 1 }} />
+        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+          {props.expanded() ? copy.collapse : copy.expand}
+        </Text>
+      </View>
+      {props.expanded() ? (
+        <TextView
+          markdown={props.text()}
+          selectable={true}
+          codeBlockActions={CODE_ACTIONS}
+          styles={{ root: { fontSize: 12, color: color('muted-foreground') } }}
+        />
+      ) : (
+        <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
+          {lastLine(props.text())}
+        </Text>
+      )}
+    </View>
+  )
+}
+
+/** 最后一行非空文本，超长截断（折叠态的「一眼能看出在动」）。 */
+function lastLine(text: string, max = 80): string {
+  const lines = text.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    if (!line) continue
+    return line.length > max ? `…${line.slice(-max)}` : line
+  }
+  return ''
+}
+
+/**
  * 气泡里的一张图。
  *
  * 本端没有桌面端的自定义协议，历史图只能由 Rust 读出 `data:` URL（见 `HostStore.ensureAttachmentUrl`）；
  * 还没拉到时给一块占位，不把空白丢给用户。
  * `{cond ? … : …}` 写在 JSX 里而不是组件体的 `if`：组件体只跑一次，早返回会把分支冻在第一次的取值上。
  */
-function MessageImage(props: { url: string | null }) {
+function MessageImage(props: { url: string | null; onPress?: () => void }) {
   return (
-    <View style={{ width: IMAGE_SIDE, height: IMAGE_SIDE }}>
+    <View
+      style={{ width: IMAGE_SIDE, height: IMAGE_SIDE }}
+      onPress={props.url ? props.onPress : undefined}
+      activeStyle={props.url ? { opacity: 0.88 } : undefined}
+    >
       {props.url ? (
         <Image
           testID="host-message-image"
@@ -260,6 +508,40 @@ function MessageImage(props: { url: string | null }) {
         </View>
       )}
     </View>
+  )
+}
+
+/**
+ * 图片预览（全屏对话框）：168pt 缩略只能看个大概，报错堆栈 / 截图要看得清。
+ *
+ * 画布固定上限 + `objectFit: contain`：不裁切、不放大到模糊（本端拿不到图片的原始像素尺寸，
+ * 与其猜一个比例，不如等比装进一块固定的画布）。
+ */
+function ImageViewer(props: { url: () => string | null; onClose: () => void }) {
+  return (
+    <Dialog
+      testID="host-image-viewer"
+      open={props.url() !== null}
+      onOpenChange={(event) => {
+        if (!event.open) props.onClose()
+      }}
+      backdropClass="bg-black/60"
+    >
+      <View style={{ gap: 8, alignItems: 'center' }}>
+        {props.url() ? (
+          <Image
+            src={props.url()!}
+            style={{
+              width: VIEWER_WIDTH,
+              height: VIEWER_HEIGHT,
+              borderRadius: RADIUS,
+              objectFit: 'contain',
+            }}
+          />
+        ) : null}
+        <Button label={copy.hostImageClose} size="sm" variant="secondary" onPress={props.onClose} />
+      </View>
+    </Dialog>
   )
 }
 
@@ -310,6 +592,7 @@ function SystemRow(props: {
         <TextView
           markdown={props.message().text}
           selectable={true}
+          codeBlockActions={CODE_ACTIONS}
           styles={{ root: { fontSize: 13 } }}
         />
       )}
@@ -394,7 +677,12 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {copy.toolArgsTitle}
           </Text>
-          <TextView markdown={fenced(view().argsFull!)} selectable={true} codeBlockLanguageLabel={false} />
+          <TextView
+            markdown={fenced(view().argsFull!)}
+            selectable={true}
+            codeBlockLanguageLabel={false}
+            codeBlockActions={CODE_ACTIONS}
+          />
         </View>
       ) : null}
       {view().omitted ? (
@@ -407,7 +695,12 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
           </Text>
-          <TextView markdown={fenced(props.message().text)} selectable={true} codeBlockLanguageLabel={false} />
+          <TextView
+            markdown={fenced(props.message().text)}
+            selectable={true}
+            codeBlockLanguageLabel={false}
+            codeBlockActions={CODE_ACTIONS}
+          />
         </View>
       ) : null}
       {!view().omitted && !props.message().text.trim() && !view().deferred ? (

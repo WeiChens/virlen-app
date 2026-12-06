@@ -1,19 +1,23 @@
-// Provider 面板（本机模式的第三屏）：**改 key / 加 Provider** —— 没有它，本机模式只能靠
+// Provider（设置抽屉里的「模型服务」组）：**改 key / 加 Provider** —— 没有它，本机模式只能靠
 // 「导入桌面端配置」活着，没装桌面端的机器永远停在演示模式（见 docs/nsh-client/08-host-spike.md §8.9）。
 //
 // 与桌面端设置页的分工：那边管全部设置（主题 / 工具 / MCP / hooks），这里**只管一家连接**。
+//
+// 形态：设置抽屉的一个分组（§8.31），**不带自己的滚动与标题** —— 滚动与标题归抽屉，
+// 这一块只画「清单 + 表单 + 新增 / 导入」。
+//
 // 三个取舍：
 // - 不回传密钥。清单里只有 `hasKey` + 尾号掩码，保存时 `apiKey` 传 `null` = 不修改 —— 密钥从头到尾
 //   没有上过界面（也就不会被写进截图 / 日志 / 崩溃报告）。
 // - 不列 gemini 一类协议：它们要走前端 JS 桥，headless 宿主上没有桥（引擎侧目录已经剔掉了）。
-// - 不做弹出层：nsh 一期没有通用 Overlay，表单就在同一屏内展开（同 §8.7 的模型面板）。
+// - 不做弹出层：表单就在这一组里展开（同 §8.7 的模型面板）。
 //
 // ⚠️ 表单必须是**一个真组件**（`ProviderForm`），且父组件不读它的状态：nsh 里
 // `{cond() ? <子树/> : null}` 这类绑定在重算时是**整块重插**，不是 diff —— 把输入框放进
 // 一个会被自己输入触发的绑定里，每敲一个字就会换掉原生 Input（焦点丢，只有第一个字符落上）。
 // 实测：函数返回子树 `{editor()}` 里打字只进 1 个字符；同样的字段写成组件就正常。
 
-import { Scroll, Text, View, signal } from 'nsh'
+import { Text, View, signal } from 'nsh'
 import type { JSX } from 'nsh'
 import { copy } from '../../domain/copy'
 import type {
@@ -23,7 +27,7 @@ import type {
 } from '../../state/host'
 import { Badge, Button, Card, EmptyState, TextField } from '../../ui'
 
-export interface HostProviderPanelProps {
+export interface HostProviderBodyProps {
   store: HostStore
 }
 
@@ -48,12 +52,12 @@ export interface ProviderFormInit {
 /** 同一时刻只做一件事：保存 / 拉模型 / 验证都会真出网，按钮不能连点。 */
 type Busy = '' | 'save' | 'models' | 'verify'
 
-export function HostProviderPanel(props: HostProviderPanelProps) {
+export function HostProviderBody(props: HostProviderBodyProps) {
   const store = props.store
   /**
    * 正在编辑什么（`null` = 收起）。
    *
-   * 它是父组件唯一的「表单开关」。**打字期间它不变** —— 所以父组件不会因为输入而重算，
+   * 它是本组唯一的「表单开关」。**打字期间它不变** —— 所以本组不会因为输入而重算，
    * 表单实例也就不会被换掉（见文件头那条 ⚠️）。
    */
   const open = signal<ProviderFormInit | null>(null)
@@ -106,90 +110,87 @@ export function HostProviderPanel(props: HostProviderPanelProps) {
   const isCurrent = (providerId: string): boolean => store.selected()?.providerId === providerId
 
   return (
-    <Scroll class="flex-1" testID="host-provider-panel">
-      <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', padding: 20, gap: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text class="text-foreground" style={{ flex: 1, fontSize: 16, fontWeight: 600 }}>
-            {copy.hostProviders}
-          </Text>
-          <Button
-            testID="host-provider-add"
-            label={copy.hostProviderAdd}
-            size="sm"
-            variant="primary"
-            onPress={startNew}
-          />
-          <Button
-            testID="host-provider-import"
-            label={copy.hostImport}
-            size="sm"
-            variant="ghost"
-            onPress={() => void store.importSettings()}
-          />
-        </View>
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-          {copy.hostProvidersHint}
-        </Text>
-
-        {open() ? (
-          <ProviderForm store={store} init={open()!} onClose={() => open.set(null)} />
-        ) : null}
-
-        {open() ? null : store.providers().length === 0 ? (
-          <EmptyState title={copy.hostProvidersEmpty} hint={copy.hostProvidersEmptyHint} />
-        ) : null}
-
-        {store.providers().map((provider) => (
-          <Card variant="flat" padding="sm">
-            <View style={{ gap: 6 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text
-                  class="text-foreground"
-                  style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
-                >
-                  {provider.name}
-                </Text>
-                {isCurrent(provider.id) ? (
-                  <Badge label={copy.hostProviderCurrent} variant="success" />
-                ) : null}
-                {provider.enabled ? null : (
-                  <Badge label={copy.hostProviderDisabled} variant="danger" />
-                )}
-                {provider.hasKey ? null : (
-                  <Badge label={copy.hostProviderNoKey} variant="danger" />
-                )}
-              </View>
-              <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
-                {provider.type} · {provider.baseUrl} ·{' '}
-                {copy.hostProviderModelCount(provider.models.length)}
-                {provider.hasKey ? ` · ${provider.keyHint}` : ''}
-              </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                <Button
-                  testID={`host-provider-edit-${provider.id}`}
-                  label={copy.hostProviderEdit}
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => startEdit(provider)}
-                />
-                <Button
-                  testID={`host-provider-delete-${provider.id}`}
-                  label={
-                    confirming() === provider.id
-                      ? copy.hostProviderDeleteConfirm
-                      : copy.hostProviderDelete
-                  }
-                  size="sm"
-                  variant="danger"
-                  onPress={() => remove(provider)}
-                />
-              </View>
-            </View>
-          </Card>
-        ))}
+    <View testID="host-provider-panel" style={{ gap: 12 }}>
+      {/* 动作在上、说明在下：提示文字拿到整行才不会挤成两三行 */}
+      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+        <Button
+          testID="host-provider-add"
+          label={copy.hostProviderAdd}
+          size="sm"
+          variant="primary"
+          onPress={startNew}
+        />
+        <Button
+          testID="host-provider-import"
+          /* 共库时导入源是本机旧数据根（桌面端那份就是当前库） */
+          label={store.info()?.shared ? copy.hostImportOwn : copy.hostImport}
+          size="sm"
+          variant="ghost"
+          onPress={() => void store.importSettings()}
+        />
       </View>
-    </Scroll>
-  )
+      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+        {copy.hostProvidersHint}
+      </Text>
+
+      {open() ? (
+        <ProviderForm store={store} init={open()!} onClose={() => open.set(null)} />
+      ) : null}
+
+      {open() ? null : store.providers().length === 0 ? (
+        <EmptyState title={copy.hostProvidersEmpty} hint={copy.hostProvidersEmptyHint} />
+      ) : null}
+
+      {store.providers().map((provider) => (
+        <Card variant="flat" padding="sm">
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text
+                class="text-foreground"
+                style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
+              >
+                {provider.name}
+              </Text>
+              {isCurrent(provider.id) ? (
+                <Badge label={copy.hostProviderCurrent} variant="success" />
+              ) : null}
+              {provider.enabled ? null : (
+                <Badge label={copy.hostProviderDisabled} variant="danger" />
+              )}
+              {provider.hasKey ? null : (
+                <Badge label={copy.hostProviderNoKey} variant="danger" />
+              )}
+            </View>
+            <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
+              {provider.type} · {provider.baseUrl} ·{' '}
+              {copy.hostProviderModelCount(provider.models.length)}
+              {provider.hasKey ? ` · ${provider.keyHint}` : ''}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <Button
+                testID={`host-provider-edit-${provider.id}`}
+                label={copy.hostProviderEdit}
+                size="sm"
+                variant="secondary"
+                onPress={() => startEdit(provider)}
+              />
+              <Button
+                testID={`host-provider-delete-${provider.id}`}
+                label={
+                  confirming() === provider.id
+                    ? copy.hostProviderDeleteConfirm
+                    : copy.hostProviderDelete
+                }
+                size="sm"
+                variant="danger"
+                onPress={() => remove(provider)}
+              />
+            </View>
+          </View>
+        </Card>
+      ))}
+  </View>
+)
 }
 
 /**

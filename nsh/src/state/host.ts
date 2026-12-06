@@ -13,10 +13,31 @@ import { HostEngine } from 'virlen-nsh-native'
 import { copy } from '../domain/copy'
 import { previewText, type RunNotice } from '../domain/host-notify'
 import type { EngineMessage } from '../domain/host-messages'
-import { imageRefsOf, textOf } from '../domain/host-messages'
+import { imageRefsOf, textOf, toMessageDTOs } from '../domain/host-messages'
+import { buildRows } from '../domain/message-rows'
+import { formatBytes } from '../domain/host-settings'
+
+/**
+ * 历史回补的三个数：一页原始条数 / 「够一屏」的行数下限 / 一次最多连着取几页。
+ *
+ * `OLDER_CHUNK` 与桌面端 `cmd_get_message_page` 的默认值同档；行数下限也是桌面端
+ * `get_message_page_filled` 那一套的用意（一页里大半是折叠行的，滚到顶几乎看不到新内容）。
+ */
+const OLDER_CHUNK = 60
+const OLDER_MIN_ROWS = 20
+const OLDER_MAX_CHUNKS = 5
+/**
+ * 检索跳转到很早的一条时，最多往前翻几次（每次自己最多 5 页）：
+ * 再远就当作找不到 —— 为一个不存在的 id 把整段历史翻一遍只会有个永远转不完的列表。
+ */
+const OLDER_MAX_SCAN = 10
 
 export interface HostInfo {
   dbPath: string
+  /** 数据根（共库时就是桌面端那一份）：设置页要说清「数据在哪儿」。 */
+  dataDir: string
+  /** 与桌面端共用一个数据根（`App.tsx` 的 `SHARED_DATA_ROOT`，默认关）：决定提示文案与导入源。 */
+  shared: boolean
   /** 没有可用的 Provider 配置 → 演示模式（界面必须显示） */
   demo: boolean
   workspace: string
@@ -80,6 +101,171 @@ export interface HostPendingImage {
   /** `attachment://<sha256>.<ext>`（已经落在附件目录里） */
   url: string
   name: string
+}
+
+/** 权限三态（与 `src/domain/permission/index.ts` 同取值域）。 */
+export type HostPermissionDecision = 'allow' | 'ask' | 'deny'
+
+/** 一条权限的**有效决策**（引擎侧已把缺项补成注册表默认值：界面不自己算）。 */
+export interface HostPermissionSetting {
+  name: string
+  decision: HostPermissionDecision
+  /** 新用户默认值（界面上「默认」那枚标签用） */
+  default: HostPermissionDecision
+}
+
+/**
+ * 设置快照：字段都是**有效值**（缺键时就是引擎真会用的数）。
+ *
+ * 由 Rust 算好（`host_settings::snapshot`）：本端**不重写默认值与区间** —— 两份默认值迟早对不上，
+ * 而对不上的表现是「界面上写着 8192，实际发出去的是 32768」。
+ */
+export interface HostSettings {
+  dataDir: string
+  shared: boolean
+  /** 共库时：桌面端现在是不是也开着（开着就该提醒用户关一个） */
+  desktopRunning: boolean
+  /** 有会话在回复：写设置会被拒，界面据此禁用保存 */
+  running: boolean
+  sandboxMode: 'on' | 'readonly' | 'off'
+  allowEnvPrompt: boolean
+  permissions: HostPermissionSetting[]
+  maxTokens: number
+  maxIterations: number
+  maxToolRounds: number
+  contextWindowTokens: number
+  modelRequestRetryCount: number
+  defaultWorkspace: string
+  imageMaxDimension: number
+  imageConvertFormat: string
+  imageVisionAnalyzeOptimize: boolean
+  memoryEnabled: boolean
+  memoryNormalTopK: number
+  memoryRedistillEnabled: boolean
+  /** 外观：`system` = 跟随系统（`nsh` 的 `setColorScheme` 三态） */
+  theme: 'system' | 'light' | 'dark'
+  /** 隐藏思考过程（消息区默认折叠 `reasoning`） */
+  hideToolCallThink: boolean
+  /** 一轮结束后自动压缩上下文 */
+  contextAutoCompress: boolean
+  /** 自动压缩阈值（百分比，1–100，与 token 环同一份口径） */
+  contextAutoCompressThreshold: number
+  /** 一轮跑完发系统通知 */
+  notifyOnComplete: boolean
+  /** 输入框上方的快捷输入 chips */
+  quickInputTemplates: ReadonlyArray<HostQuickInput>
+  /** 生效中的沙盒脱壳规则条数 */
+  sandboxRuleCount: number
+  /** 脱壳规则全文（编辑器用；顺序即优先级） */
+  sandboxIgnoreRules: ReadonlyArray<HostSandboxRule>
+  searchProviderCount: number
+  searchProviderReady: boolean
+  searchProviderName: string
+  /** 搜索源清单（**不含密钥**，只报 `hasKey` + 尾号） */
+  searchProviders: ReadonlyArray<HostSearchProviderInfo>
+  /** 默认搜索源 id（空串 = 不指定） */
+  defaultSearchProviderId: string
+}
+
+/** 一条快捷输入模板（输入框上方那颗 chip）。 */
+export interface HostQuickInput {
+  id: string
+  text: string
+}
+
+/** 一条沙盒脱壳规则（字段与桌面端 `SandboxIgnoreRule` 逐字一致）。 */
+export interface HostSandboxRule {
+  id: string
+  name: string
+  enabled: boolean
+  kind: 'text' | 'regex' | 'js'
+  textMode: 'exact' | 'prefix' | 'suffix'
+  pattern: string
+  caseSensitive: boolean
+}
+
+/** 搜索源（写入用）：`apiKey` 不给 = 保持库里那把。 */
+export interface HostSearchProviderDraft {
+  id: string
+  name: string
+  type: string
+  enabled: boolean
+  baseUrl: string
+  apiKey?: string
+}
+
+/** 搜索源（读出来看）：密钥只给“有没有”与尾号。 */
+export interface HostSearchProviderInfo {
+  id: string
+  name: string
+  type: string
+  enabled: boolean
+  baseUrl: string
+  hasKey: boolean
+  keyHint: string
+}
+
+/** 本地存储占用（`db_stats` 回包，字段由 core 的 `DbStats` 决定）。 */
+export interface HostStorageStats {
+  dbBytes: number
+  walBytes: number
+  shmBytes: number
+  pageBytes: number
+  pageSize: number
+  pageCount: number
+  freelistPages: number
+  autoVacuum: number
+  journalSizeLimit: number
+  sessionCount: number
+  messageCount: number
+  attachmentsBytes: number
+  attachmentsFiles: number
+}
+
+/** 可写的那部分：`dataDir` / `running` 这类是快照元数据，不在写入面里。 */
+export type HostSettingsPatch = Partial<
+  Pick<
+    HostSettings,
+    | 'sandboxMode'
+    | 'allowEnvPrompt'
+    | 'maxTokens'
+    | 'maxIterations'
+    | 'maxToolRounds'
+    | 'contextWindowTokens'
+    | 'modelRequestRetryCount'
+    | 'defaultWorkspace'
+    | 'imageMaxDimension'
+    | 'imageConvertFormat'
+    | 'imageVisionAnalyzeOptimize'
+    | 'memoryEnabled'
+    | 'memoryNormalTopK'
+    | 'memoryRedistillEnabled'
+    | 'theme'
+    | 'hideToolCallThink'
+    | 'contextAutoCompress'
+    | 'contextAutoCompressThreshold'
+    | 'notifyOnComplete'
+    | 'defaultSearchProviderId'
+  >
+> & {
+  permissions?: Record<string, HostPermissionDecision>
+  quickInputTemplates?: HostQuickInput[]
+  sandboxIgnoreRules?: HostSandboxRule[]
+  searchProviders?: HostSearchProviderDraft[]
+}
+
+/**
+ * 一条排队的消息（忙时按 Enter）。
+ *
+ * 为什么排队而不是直接拒：引擎对同一会话的第二个 `send` **恒**回「这个会话正在回复中」，
+ * 而用户这时敲的字是有意义的（桌面端也是排队）。按会话存而不是一个全局队列：
+ * 一轮结束只该放行**那个会话**的下一条 —— 别的会话本来就还能直接发。
+ */
+export interface HostQueuedMessage {
+  /** 已 trim 的正文 */
+  text: string
+  /** 附件引用（`attachment://…`）：排队时已从待发列表挪到这里 */
+  attachments: readonly string[]
 }
 
 /** 压缩方式（与 core `CompressMode` / 桌面端、手机端同一取值域）。 */
@@ -211,6 +397,11 @@ export interface HostDraft {
 export interface HostStoreOptions {
   /** 数据根；不传用 `process.dataDir`（无头用例里是 null → Rust 侧用临时目录） */
   dataDir?: string | null
+  /**
+   * 与桌面端共用数据根（零迁移）。**默认关**：只有 `App.tsx` 显式开 —— 无头用例 / 替身引擎
+   * 不该因为忘传参数就去动真实用户库。
+   */
+  shared?: boolean
   /** 注入引擎（用例可换成替身） */
   engine?: HostEngine
 }
@@ -256,6 +447,14 @@ export class HostStore {
   readonly providers = signal<HostProviderDetail[]>([])
   /** 供应商目录：协议白名单 + 模板（只拉一次） */
   readonly providerCatalog = signal<HostProviderCatalog | null>(null)
+  /** 设置快照（引擎算好的有效值；`null` = 还没读） */
+  readonly settings = signal<HostSettings | null>(null)
+  /** 正在写设置：一次提交多字段，按钮据此禁用（引擎侧还有一道「回复中拒」） */
+  readonly savingSettings = signal(false)
+  /** 本地存储占用（`null` = 还没读；存储组打开时拉一次） */
+  readonly storage = signal<HostStorageStats | null>(null)
+  /** 正在跑的存储维护动作（按钮据此禁用：三个动作都碰同一把连接锁） */
+  readonly storageBusy = signal<'' | 'checkpoint' | 'vacuum' | 'gc'>('')
   /**
    * 输入草稿：按会话 id 存（`WELCOME_DRAFT_KEY` = 欢迎页那一格）。
    *
@@ -292,6 +491,12 @@ export class HostStore {
   readonly attachmentUrls = signal<Readonly<Record<string, string>>>({})
   /** 压缩面板的上下文占用快照（`null` = 还没读 / 读失败） */
   readonly context = signal<HostContext | null>(null)
+  /**
+   * 忙时排队的消息（按会话 id 存，没有该键 = 空）。
+   *
+   * 界面据此画「已排队 N 条」与每条的撤销；放行时机在 `finishRun`（那一轮真的结束了）。
+   */
+  readonly queues = signal<Readonly<Record<string, readonly HostQueuedMessage[]>>>({})
   /** 正在压缩：面板据此把「开始」换成「停止」并禁掉方式选择 */
   readonly compressing = signal(false)
   /** 上一次压缩的结果行（面板里显示；切会话即清） */
@@ -302,15 +507,23 @@ export class HostStore {
    * 消息流滚到位后自己清掉（`clearJump`）：它是一次性的指令，不是持久状态。
    */
   readonly jump = signal<{ sessionId: string; messageId: string } | null>(null)
+  /** 更早的历史还有没有（消息区顶部「加载更早」出现与否） */
+  readonly hasOlder = signal(false)
+  /** 正在补更早的一页：按钮禁用，贴顶自动回补也不重复发请求 */
+  readonly loadingOlder = signal(false)
 
   private readonly engine: HostEngine
   private listener: number
   /** 当前会话 id 的镜像：事件回调里读 signal 会建立订阅，这里只需要值 */
   private currentId: string | null = null
+  /** 下一页历史回补的游标（引擎回的 `oldestRowid`）；`null` = 到底了 / 还没读过 */
+  private olderRowid: number | null = null
   /** 检索的序号：边打边查时，旧的回包不许盖掉新的 */
   private searchSeq = 0
   /** 已经请求过的附件（拉失败也不重试：一张死图不该每帧再打一次 IPC） */
   private readonly attachmentRequested = new Set<string>()
+  /** 正在放行队列的会话：防止同一会话的两条 run-end 各放行一条（并发 send 必被引擎拒） */
+  private readonly draining = new Set<string>()
   /** 下一页游标（引擎回的 `nextCursor` 原样存成 JSON；`null` = 没有下一页） */
   private searchCursor: string | null = null
   /** 这批结果的条件：续页必须沿用同一份（换词 / 范围 / 角色后游标就指到别处） */
@@ -321,7 +534,9 @@ export class HostStore {
   } | null = null
 
   constructor(options: HostStoreOptions = {}) {
-    this.engine = options.engine ?? new HostEngine(options.dataDir ?? process.dataDir ?? '')
+    this.engine =
+      options.engine ??
+      new HostEngine(options.dataDir ?? process.dataDir ?? '', options.shared === true)
     this.listener = this.engine.onEvent((line) => this.apply(line))
   }
 
@@ -338,6 +553,8 @@ export class HostStore {
     }
     this.info.set({
       dbPath: String(opened.dbPath ?? ''),
+      dataDir: String(opened.dataDir ?? ''),
+      shared: opened.shared === true,
       demo: opened.demo === true,
       workspace: String(opened.workspace ?? ''),
       providerName: String(opened.providerName ?? ''),
@@ -507,9 +724,26 @@ export class HostStore {
       return
     }
     const previousId = this.currentId
+    const reload = previousId === session.id
     this.currentId = session.id
     this.current.set(session)
-    this.messages.set((opened.messages ?? []) as EngineMessage[])
+    /** 同一个会话重拉（一轮结束）时，已加载的旧历史要留着 —— 见下 */
+    const existing = reload ? this.messages() : []
+    const fresh = (opened.messages ?? []) as EngineMessage[]
+    let merged: EngineMessage[] = fresh
+    if (fresh.length > 0) {
+      // 重拉回的只是**尾部窗口**，整表替换会把用户刚翻上去的那几页丢掉。
+      // 以新窗口的首条为界：比它更早的原样保留（重叠区间以回包为准 —— 定稿内容才是权威）。
+      const at = existing.findIndex((message) => message.id === fresh[0].id)
+      if (at > 0) merged = [...existing.slice(0, at), ...fresh]
+    }
+    // 留了旧历史 → 游标与「还有更早」都沿用上一次的（回包的 `hasMore` 只描述尾部这一页）
+    if (merged.length === fresh.length) {
+      this.olderRowid = typeof opened.oldestRowid === 'number' ? opened.oldestRowid : null
+      this.hasOlder.set(opened.hasMore === true && this.olderRowid !== null)
+    }
+    this.loadingOlder.set(false)
+    this.messages.set(merged)
     // 历史里的图片：一打开就拉（气泡里的 `<Image>` 只认现成的 data URL）
     for (const message of this.messages()) {
       for (const ref of imageRefsOf(message.content)) void this.ensureAttachmentUrl(ref)
@@ -527,12 +761,85 @@ export class HostStore {
   }
 
   /**
-   * 发一条消息；回「引擎收下了吗」—— 输入区据此决定失败时要不要把草稿放回去。
+   * 补一页更早的历史（顶部「加载更早」与贴顶自动回补都走它）。
+   *
+   * 补到「够一屏」为止，判据用 `buildRows` 的**行数**而不是消息条数：一屏里要是大半是
+   * 折叠成一行 / 不渲染的消息，用户滚到顶几乎看不到新内容。行模型只有
+   * `domain/message-rows.ts` 一份，所以补足在这里算（Rust 只给原子页）。
+   *
+   * 页边界要对齐到轮次起点（`user`）：两页交界落在工具调用中间时，前插会让工具组从更早
+   * 那一页的首条重新成组 —— 组 key 一变，列表的锚定 key 就消失，视口会整块跳到刚取回的那页。
+   */
+  async loadOlderMessages(): Promise<void> {
+    if (this.loadingOlder() || !this.hasOlder()) return
+    const sessionId = this.currentId
+    const startCursor = this.olderRowid
+    if (!sessionId || startCursor === null) return
+    this.loadingOlder.set(true)
+    // 循环里拿快照算「够不够一屏」；写回时再与**那一刻**的消息表合并 ——
+    // 期间可能有流式消息进来，整表覆盖会把它们抹掉。
+    let merged = this.messages()
+    let cursor: number | null = startCursor
+    let hasMore = true
+    let added: EngineMessage[] = []
+    try {
+      for (let i = 0; i < OLDER_MAX_CHUNKS; i++) {
+        const page = parse(await this.engine.olderMessages(sessionId, cursor, OLDER_CHUNK))
+        // 切走了：这一页属于上一个会话，不能往新会话里塞
+        if (this.currentId !== sessionId) return
+        if (!page.ok) {
+          this.error.set(page.error ?? copy.hostOlderFailed)
+          return
+        }
+        const older = (page.messages ?? []) as EngineMessage[]
+        cursor = typeof page.oldestRowid === 'number' ? page.oldestRowid : null
+        hasMore = page.hasMore === true && cursor !== null
+        // 去重：重叠页 / 重试都不该让同一条消息出现两次（列表 key 会撞）
+        const known = new Set(merged.map((message) => message.id))
+        const fresh = older.filter((message) => !known.has(message.id))
+        merged = [...fresh, ...merged]
+        added = [...fresh, ...added]
+        if (!hasMore) break
+        const enough = buildRows(toMessageDTOs(merged)).length >= OLDER_MIN_ROWS
+        if (enough && merged[0]?.role === 'user') break
+      }
+      this.messages.set(mergeOlder(added, this.messages()))
+      this.olderRowid = cursor
+      this.hasOlder.set(hasMore)
+      // 新上屏的旧消息里的图：与开会话同一套（`<Image>` 只认现成的 data URL）
+      for (const message of added) {
+        for (const ref of imageRefsOf(message.content)) void this.ensureAttachmentUrl(ref)
+      }
+    } finally {
+      // 切走了就别碰新会话的标记（`openSession` 已经清过它了）
+      if (this.currentId === sessionId) this.loadingOlder.set(false)
+    }
+  }
+
+  /**
+   * 保证某条消息在窗口里（检索跳到很早的一条时要先把它拉上来）。
+   *
+   * 翻不到就停：调用方（消息区）会等下一次 `messages` 变化再试，这里只负责推着往前走。
+   */
+  async ensureMessageLoaded(sessionId: string, messageId: string): Promise<void> {
+    if (this.currentId !== sessionId) return
+    for (let i = 0; i < OLDER_MAX_SCAN; i++) {
+      if (this.messages().some((message) => message.id === messageId)) return
+      if (!this.hasOlder() || this.loadingOlder()) return
+      const before = this.messages().length
+      await this.loadOlderMessages()
+      // 没有进展（失败 / 到底）：别在同一个位置空转
+      if (this.messages().length === before) return
+    }
+  }
+
+  /**
+   * 发一条消息；回「收下了吗」—— 输入区据此决定失败时要不要把草稿放回去。
    *
    * 没有当前会话时先建一个：桌面端就是「在欢迎页直接输入 = 开新对话」，
    * 多一步「先点新会话」在桌面上是多余动作。
    *
-   * 乐观把用户气泡放上屏（引擎随后 upsert 它自己那条同文本消息）；失败只撤这一条。
+   * 忙时**排队**而不是报错（原因见 `HostQueuedMessage`）：返回 true 表示「引擎收了或排上了」。
    */
   async send(text: string, attachments: readonly string[] = []): Promise<boolean> {
     const body = text.trim()
@@ -543,6 +850,52 @@ export class HostStore {
       if (!this.current()) return false
     }
     const session = this.current()!
+    if (this.working()) {
+      this.setQueue(session.id, [
+        ...this.queueFor(session.id),
+        { text: body, attachments: [...attachments] },
+      ])
+      // 图已经归队那条了：待发列表清空，预览交给输入区撤（不撤会一直占内存）
+      this.pendingImages.set([])
+      return true
+    }
+    return this.sendNow(session.id, body, attachments)
+  }
+
+  /** 某个会话排队的消息（没有就是空表）。 */
+  queueFor(sessionId: string | null): readonly HostQueuedMessage[] {
+    return sessionId ? (this.queues()[sessionId] ?? []) : []
+  }
+
+  /** 从队列里撤一条（发出去之前都算数）。 */
+  removeQueued(sessionId: string, index: number): void {
+    const list = this.queueFor(sessionId)
+    if (index < 0 || index >= list.length) return
+    this.setQueue(
+      sessionId,
+      list.filter((_item, at) => at !== index),
+    )
+  }
+
+  private setQueue(sessionId: string, list: readonly HostQueuedMessage[]): void {
+    const next = { ...this.queues() }
+    if (list.length > 0) next[sessionId] = list
+    else delete next[sessionId]
+    this.queues.set(next)
+  }
+
+  /**
+   * 真的把一条交给引擎（`send` 与队列放行共用）。
+   *
+   * `sessionId` 可以不是当前会话（排队的那个会话跑完了，而用户在看别的会话）：那就只发，
+   * 不碰当前会话的消息表 / `working`（乐观气泡只能长在屏幕上那一个会话里）。
+   */
+  private async sendNow(
+    sessionId: string,
+    body: string,
+    attachments: readonly string[],
+  ): Promise<boolean> {
+    const live = this.currentId === sessionId
     // 乐观气泡的 content 与引擎落库的形状一致（有图就是块数组），否则发送瞬间图片会先消失一下
     const content =
       attachments.length > 0
@@ -560,20 +913,43 @@ export class HostStore {
       content,
       timestamp: Date.now(),
     }
-    this.messages.set([...this.messages(), optimistic])
-    this.working.set(true)
+    if (live) {
+      this.messages.set([...this.messages(), optimistic])
+      this.working.set(true)
+    }
     this.error.set(null)
     const sent = parse(
-      await this.engine.send(session.id, body, attachments.length > 0 ? [...attachments] : undefined),
+      await this.engine.send(sessionId, body, attachments.length > 0 ? [...attachments] : undefined),
     )
     if (!sent.ok) {
-      this.messages.set(this.messages().filter((m) => m.id !== optimistic.id))
-      this.working.set(false)
+      if (live) {
+        this.messages.set(this.messages().filter((m) => m.id !== optimistic.id))
+        this.working.set(false)
+      }
       this.error.set(sent.error ?? '发送失败')
       return false
     }
-    this.pendingImages.set([])
+    if (live) this.pendingImages.set([])
     return true
+  }
+
+  /**
+   * 放行某会话排队的下一条（只在 `finishRun` 调）。
+   *
+   * 失败的那条**放回队首**：用户的字不能因为一次失败就没有了（与发送失败还原草稿同一条纪律）。
+   */
+  private async drainQueue(sessionId: string): Promise<void> {
+    if (this.draining.has(sessionId)) return
+    const next = this.queueFor(sessionId)[0]
+    if (!next) return
+    this.draining.add(sessionId)
+    try {
+      this.setQueue(sessionId, this.queueFor(sessionId).slice(1))
+      const ok = await this.sendNow(sessionId, next.text, next.attachments)
+      if (!ok) this.setQueue(sessionId, [next, ...this.queueFor(sessionId)])
+    } finally {
+      this.draining.delete(sessionId)
+    }
   }
 
   /**
@@ -665,7 +1041,7 @@ export class HostStore {
    * `skipped`（上下文充裕 / 还没有用量数据）与 `cancelled` **不是失败**：只给一条 notice。
    * 把它们当错误弹出来，用户会以为功能坏了 / 明明按了取消却又报错。
    */
-  async compress(mode: HostCompressMode): Promise<void> {
+  async compress(mode: HostCompressMode, options: { auto?: boolean } = {}): Promise<void> {
     const session = this.current()
     if (!session || this.compressing()) return
     this.compressing.set(true)
@@ -674,12 +1050,13 @@ export class HostStore {
     const reply = parse(await this.engine.compress(session.id, mode))
     this.compressing.set(false)
     if (!reply.ok) {
-      this.error.set(reply.error ?? copy.hostCompressFailed)
+      // 自动压缩静默失败：用户没点任何按钮，弹一条错误条只会让人以为是自己弄坏的
+      if (!options.auto) this.error.set(reply.error ?? copy.hostCompressFailed)
       return
     }
     const outcome = String(reply.outcome ?? '')
     if (outcome === 'skipped' || outcome === 'cancelled') {
-      this.notice.set(String(reply.reason ?? copy.hostCompressFailed))
+      if (!options.auto) this.notice.set(String(reply.reason ?? copy.hostCompressFailed))
       return
     }
     if (outcome !== 'done') {
@@ -720,14 +1097,15 @@ export class HostStore {
     parse(this.engine.cancelCompress(session.id))
   }
 
-  /** 回执一次审批卡。`payload` 是引擎侧认识的形状（如 `{"value":"允许"}`）。 */
-  async answer(requestId: string, payload: unknown): Promise<void> {
+  /** 回执一次审批卡。`payload` 是引擎认识的形状（见 `domain/host-interaction.ts`）；回「引擎接受了吗」。 */
+  async answer(requestId: string, payload: unknown): Promise<boolean> {
     const answered = parse(await this.engine.answer(requestId, JSON.stringify(payload)))
     if (!answered.ok) {
       this.error.set(answered.error ?? '回执失败')
-      return
+      return false
     }
     this.interactions.set(this.interactions().filter((item) => item.requestId !== requestId))
+    return true
   }
 
   clearError(): void {
@@ -860,6 +1238,12 @@ export class HostStore {
       this.messages.set([])
       this.working.set(false)
       this.interactions.set([])
+      // 会话看不到了：它的历史窗口也跟着作废（否则再打开时顶部会多一枚「加载更早」）
+      this.olderRowid = null
+      this.hasOlder.set(false)
+      this.loadingOlder.set(false)
+      // 会话看不到了，它排队的消息也不该再被放行（放行会在后台开一轮看不见的对话）
+      this.setQueue(sessionId, [])
     }
     return true
   }
@@ -919,9 +1303,13 @@ export class HostStore {
       this.messages.set([])
       this.working.set(false)
       this.interactions.set([])
+      this.olderRowid = null
+      this.hasOlder.set(false)
+      this.loadingOlder.set(false)
     }
-    // 被删的会话不该在内存里留一份草稿（列表里已经看不到它，再也不会被填回去）
+    // 被删的会话不该在内存里留一份草稿或排队消息（列表里已经看不到它，再也不会被填回去）
     this.setDraft(sessionId, '')
+    this.setQueue(sessionId, [])
     return true
   }
 
@@ -1053,16 +1441,139 @@ export class HostStore {
     await this.refreshSessions()
   }
 
+  /**
+   * 拉设置快照（每次打开设置面板都拉一遍）。
+   *
+   * 不缓存判「拉过就不拉」：共库模式下另一个进程（桌面端）随时可能改同一个键 ——
+   * 面板上显示旧值比多一次读库更难查。
+   */
+  async loadSettings(): Promise<void> {
+    if (this.status() !== 'ready') return
+    const reply = parse(await this.engine.settings())
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostSettingsFailed)
+      return
+    }
+    this.applySettings(reply)
+  }
+
+  /**
+   * 写设置（只写传入的键）→ 引擎随即重建。回「引擎收下了吗」。
+   *
+   * 校验全在 Rust（白名单 / 夹取 / 枚举）：界面只负责收集改动，不自己夹数 ——
+   * 两处区间一差，就会出现「界面允许 500 轮、写进去变成 200」。
+   */
+  async saveSettings(patch: HostSettingsPatch): Promise<boolean> {
+    if (this.savingSettings()) return false
+    this.savingSettings.set(true)
+    const reply = parse(await this.engine.saveSettings(JSON.stringify(patch)))
+    this.savingSettings.set(false)
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostSettingsSaveFailed)
+      return false
+    }
+    this.error.set(null)
+    this.applySummary(reply)
+    this.applySettings(reply)
+    this.notice.set(copy.hostSettingsSaved)
+    return true
+  }
+
   dispose(): void {
     this.engine.removeListener(this.listener)
   }
 
+  /** 读一次存储占用（点进存储组 / 每次动作后）。读不到不弹错：存储组自己显示“无法读取”。 */
+  async loadStorage(): Promise<void> {
+    if (this.status() !== 'ready') return
+    const reply = parse(await this.engine.dbStats())
+    if (!reply.ok || !reply.stats) return
+    this.storage.set(reply.stats as HostStorageStats)
+  }
+
+  /**
+   * 存储维护的三个动作：截断 WAL / 整理库 / 清理附件。
+   *
+   * 结果都说人话（回收了多少）：「没东西可清」也是正常结果，不能静默。
+   * `vacuum` 独占连接且可能要几十秒，界面那边已经先过一次确认框。
+   */
+  async runStorage(action: 'checkpoint' | 'vacuum' | 'gc'): Promise<void> {
+    if (this.storageBusy()) return
+    this.storageBusy.set(action)
+    try {
+      if (action === 'checkpoint') {
+        const reply = parse(await this.engine.dbCheckpoint())
+        if (!reply.ok) {
+          this.error.set(reply.error ?? copy.hostStorageActionFailed)
+          return
+        }
+        const result = (reply.result ?? {}) as { busy?: boolean; beforeBytes?: number; afterBytes?: number }
+        await this.loadStorage()
+        if (result.busy === true) {
+          this.notice.set(copy.hostStorageBusy)
+          return
+        }
+        const freed = Math.max(0, Number(result.beforeBytes ?? 0) - Number(result.afterBytes ?? 0))
+        this.notice.set(copy.hostStorageFreed(formatBytes(freed)))
+        return
+      }
+      if (action === 'vacuum') {
+        const reply = parse(await this.engine.dbMaintain())
+        if (!reply.ok) {
+          this.error.set(reply.error ?? copy.hostStorageActionFailed)
+          return
+        }
+        const result = (reply.result ?? {}) as {
+          before?: { dbBytes?: number; walBytes?: number; shmBytes?: number }
+          after?: { dbBytes?: number; walBytes?: number; shmBytes?: number }
+        }
+        // 直接用整理后的快照，省一次查询（它就是最终状态）
+        const after = result.after as unknown as HostStorageStats | undefined
+        if (after) this.storage.set(after)
+        const total = (stats?: { dbBytes?: number; walBytes?: number; shmBytes?: number }): number =>
+          Number(stats?.dbBytes ?? 0) + Number(stats?.walBytes ?? 0) + Number(stats?.shmBytes ?? 0)
+        this.notice.set(
+          copy.hostStorageFreed(formatBytes(Math.max(0, total(result.before) - total(result.after)))),
+        )
+        return
+      }
+      const reply = parse(await this.engine.attachmentsGc())
+      if (!reply.ok) {
+        this.error.set(reply.error ?? copy.hostStorageActionFailed)
+        return
+      }
+      const result = (reply.result ?? {}) as {
+        removed?: number
+        removedParts?: number
+        freedBytes?: number
+      }
+      await this.loadStorage()
+      const removed = Number(result.removed ?? 0) + Number(result.removedParts ?? 0)
+      this.notice.set(
+        removed === 0
+          ? copy.hostStorageNothingToClean
+          : copy.hostStorageFreed(formatBytes(Number(result.freedBytes ?? 0))),
+      )
+    } finally {
+      this.storageBusy.set('')
+    }
+  }
+
   // ==================== 内部：回包 → 状态 ====================
+
+  /** 设置快照只从引擎回包里落（面板不拼默认值：默认值的唯一源在 Rust）。 */
+  private applySettings(reply: HostReply): void {
+    const snapshot = reply.settings
+    if (!snapshot || typeof snapshot !== 'object') return
+    this.settings.set(snapshot as HostSettings)
+  }
 
   /** 各写操作的回包都带同一份 `summary`：`info` 只从这里落，避免四处各拼一遍字段。 */
   private applySummary(reply: HostReply): HostInfo {
     const info: HostInfo = {
       dbPath: String(reply.dbPath ?? ''),
+      dataDir: String(reply.dataDir ?? ''),
+      shared: reply.shared === true,
       demo: reply.demo === true,
       workspace: String(reply.workspace ?? ''),
       providerName: String(reply.providerName ?? ''),
@@ -1207,10 +1718,34 @@ export class HostStore {
         failed,
       })
     }
-    if (!sessionId || sessionId !== this.currentId) return
-    this.working.set(false)
-    // 以库为权威重拉：流式期间的 patch 是「尽量及时」，定稿顺序才是真的
-    await this.openSession(sessionId)
+    if (!sessionId) return
+    if (sessionId === this.currentId) {
+      this.working.set(false)
+      // 以库为权威重拉：流式期间的 patch 是「尽量及时」，定稿顺序才是真的
+      await this.openSession(sessionId)
+      // 自动压缩放在放行队列**之前**：压的时候会话是 idle 的，排队的下一条不会撞上压缩闸
+      await this.maybeAutoCompress(sessionId)
+    }
+    // 排队的那一条：这一轮真的结束了（库已定稿）才放行，否则引擎会回「正在回复中」
+    await this.drainQueue(sessionId)
+  }
+
+  /**
+   * 自动压缩（设置 → 聊天 → 上下文自动压缩）：一轮结束后判一次。
+   *
+   * 判据只靠引擎给的 `percent` / `canCompress`（与 token 环同一份口径）：「压了白压」的预判在
+   * Rust，引擎自己回 `skipped`，这里不再算一遍（铁律 3）。只处理当前会话：占用快照是按会话取的，
+   * 后台会话压了也看不见。
+   */
+  private async maybeAutoCompress(sessionId: string): Promise<void> {
+    const settings = this.settings()
+    if (!settings?.contextAutoCompress || sessionId !== this.currentId) return
+    await this.loadContext()
+    const context = this.context()
+    if (!context || context.sessionId !== sessionId) return
+    if (!context.canCompress || context.percent === null) return
+    if (context.percent < settings.contextAutoCompressThreshold) return
+    await this.compress(context.mode, { auto: true })
   }
 
   /**
@@ -1239,6 +1774,17 @@ function parse(text: string): HostReply {
   } catch {
     return {}
   }
+}
+
+/**
+ * 更早的一页并到当前列表前面（按 id 去重：重叠页 / 重试不能让同一条出现两次）。
+ *
+ * 入参是**那一刻的**当前表（可能在回补期间又长了几条流式消息）：整表覆盖会把它们抹掉。
+ */
+function mergeOlder(older: readonly EngineMessage[], current: readonly EngineMessage[]): EngineMessage[] {
+  if (older.length === 0) return current as EngineMessage[]
+  const known = new Set(current.map((message) => message.id))
+  return [...older.filter((message) => !known.has(message.id)), ...current]
 }
 
 /** `all` 交给引擎是「不指定」（core 只给 user / assistant），其余原样传。 */

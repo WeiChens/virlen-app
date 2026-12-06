@@ -7,7 +7,7 @@
 import { Image, Picker, Text, View, effect, keymap, signal, untracked } from 'nsh'
 import type { InputRef } from 'nsh'
 import { copy } from '../../domain/copy'
-import { WELCOME_DRAFT_KEY, type HostStore } from '../../state/host'
+import { WELCOME_DRAFT_KEY, type HostQueuedMessage, type HostQuickInput, type HostStore } from '../../state/host'
 import { Button, IconButton, TextField } from '../../ui'
 import { RADIUS, color } from '../../ui/tokens'
 
@@ -128,10 +128,54 @@ export function HostComposer(props: HostComposerProps) {
   }
 
   const working = (): boolean => props.store.working()
+  /** 当前会话排队的消息（切会话就看那个会话自己的）。 */
+  const queue = (): readonly HostQueuedMessage[] =>
+    props.store.queueFor(props.store.current()?.id ?? null)
+
+  /** 快捷输入模板（设置 → 快捷输入配的那些）。 */
+  const quickInputs = (): readonly HostQuickInput[] =>
+    props.store.settings()?.quickInputTemplates ?? []
+
+  /**
+   * 点芯片填进输入框：空着就填入，已有字就换行接在后面。
+   *
+   * 不替换已有内容：用户可能已经写了一半，而芯片只是一个开头。
+   */
+  const fillFromTemplate = (text: string): void => {
+    const key = draftKey()
+    const current = props.store.draftFor(key)
+    const next = current.trim() ? `${current.replace(/\s+$/, '')}\n${text}` : text
+    props.store.setDraft(key, next)
+    props.store.setDraftCursor(key, next.length)
+    input?.focus()
+    input?.setSelection(next.length)
+  }
 
   return (
     <View style={{ paddingHorizontal: 20, paddingTop: 6, paddingBottom: 10 }}>
       <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', gap: 4 }}>
+        {/* 排队：引擎对同一会话的第二次 send 恒失败，所以忙时按 Enter 是「排队」而不是报错 */}
+        {queue().length > 0 ? (
+          <View testID="host-queue" style={{ gap: 2 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+              {copy.hostQueueTitle(queue().length)}
+            </Text>
+            {queue().map((item, index) => (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Text class="text-foreground" style={{ flex: 1, fontSize: 12, numberOfLines: 1 }}>
+                  {queuePreview(item)}
+                </Text>
+                <IconButton
+                  testID="host-queue-remove"
+                  name="close"
+                  label={copy.hostQueueRemove}
+                  size={22}
+                  onPress={() => props.store.removeQueued(props.store.current()?.id ?? '', index)}
+                />
+              </View>
+            ))}
+          </View>
+        ) : null}
         {props.store.pendingImages().length > 0 ? (
           <View
             style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
@@ -156,6 +200,23 @@ export function HostComposer(props: HostComposerProps) {
                   onPress={() => removePending(item.url)}
                 />
               </View>
+            ))}
+          </View>
+        ) : null}
+        {/* 快捷输入芯片：设置里配的模板，点一下填进输入框 */}
+        {quickInputs().length > 0 ? (
+          <View
+            testID="host-quick-input"
+            style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}
+          >
+            {quickInputs().map((item) => (
+              <Button
+                testID={`host-quick-input-${item.id}`}
+                label={chipLabel(item.text)}
+                size="sm"
+                variant="ghost"
+                onPress={() => fillFromTemplate(item.text)}
+              />
             ))}
           </View>
         ) : null}
@@ -200,25 +261,23 @@ export function HostComposer(props: HostComposerProps) {
             size="sm"
             onPress={() => void pickImages()}
           />
+          <Button
+            testID="host-send"
+            label={working() ? copy.hostQueueSend : copy.send}
+            icon="send"
+            variant="primary"
+            onPress={send}
+          />
+          {/* 忙时发送**不能**把停止键顶掉：两颗都是用户此刻可能真要做的动作 */}
           {working() ? (
             <Button
-              testID="host-send"
+              testID="host-stop"
               label={copy.stop}
               icon="stop"
               variant="danger"
-              size="sm"
               onPress={() => props.store.cancel()}
             />
-          ) : (
-            <Button
-              testID="host-send"
-              label={copy.send}
-              icon="send"
-              variant="primary"
-              size="sm"
-              onPress={send}
-            />
-          )}
+          ) : null}
         </View>
         <Text class="text-muted-foreground" style={{ fontSize: 11, textAlign: 'center' }}>
           {copy.hostComposerHint(keymap.label('mod+p'), keymap.label('mod+n'))}
@@ -226,4 +285,18 @@ export function HostComposer(props: HostComposerProps) {
       </View>
     </View>
   )
+}
+
+/** 芯片上的字：太长就截断（完整内容点进去就填进输入框了）。 */
+function chipLabel(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > 14 ? `${flat.slice(0, 14)}…` : flat
+}
+
+/** 队列里那条的一行预览：首行 + 图的数量（不画缩略图：预览 URL 已经 revoke 了）。 */
+function queuePreview(item: HostQueuedMessage): string {
+  const first = item.text.split('\n').find((line) => line.trim())?.trim() ?? ''
+  const body = first.length > 60 ? `${first.slice(0, 60)}…` : first
+  const images = item.attachments.length > 0 ? copy.hostQueueImages(item.attachments.length) : ''
+  return [body, images].filter(Boolean).join(' · ')
 }

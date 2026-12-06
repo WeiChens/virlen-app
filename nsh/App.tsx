@@ -19,7 +19,15 @@ import type { SessionSummaryDTO } from "./src/shared/remote/index";
 
 // 本机模式是首页（与桌面端一致：一开就是对话），所以引擎跟着 app 一起起来，
 // 不懒建 —— 懒建的话首屏会先闪一下空白再变成「正在打开本机引擎」。
-const host = new HostStore();
+//
+// 数据根**暂时与桌面端分开**（各用各的库）：共库那条路已经建好（数据根切换 / 桌面端互斥探针 /
+// 导入源 / 面板提示都有，见 08 §8.28），只差这一个开关。改成 `true` 就是零迁移共库，
+// 代价是两个进程不能同时跑 —— 所以切换前先确认没人同时开两边。
+//
+// ⚠️ 不许按 `process.dataDir !== null` 之类的运行时条件自动开：App 一挂载就会 `open()`，
+// 无头用例里那就是用户的真实库（踩过，见 08 §8.28）。
+const SHARED_DATA_ROOT = false;
+const host = new HostStore({ shared: SHARED_DATA_ROOT });
 void host.open();
 
 // 托盘 / 关闭按钮 / 「再次启动」的宿主层（P2-10）：模块级，窗口重开也不重建

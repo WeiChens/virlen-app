@@ -8,7 +8,9 @@
 import { expect, test } from 'nsh/test'
 import type { HostEngine } from 'virlen-nsh-native'
 import { HostStore, WELCOME_DRAFT_KEY } from './host'
-import { textOf, imageRefsOf } from '../domain/host-messages'
+import { textOf, imageRefsOf, reasoningOf, type HostMessageDTO } from '../domain/host-messages'
+import { copy } from '../domain/copy'
+import { buildRows } from '../domain/message-rows'
 
 async function waitUntil(check: () => boolean, timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -129,6 +131,17 @@ interface FakeReplies {
   context?: string
   compress?: string
   cancelCompress?: string
+  /** 设置快照 / 写入的回包（写 `settings` 覆盖整个快照，写 `saveSettings` 覆盖保存回包） */
+  settings?: string
+  saveSettings?: string
+  /** 尾部窗口回包（不填：一个会话 + 空消息表）；要按会话 id 回不同内容就传函数 */
+  openSession?: (sessionId: string | null) => string
+  /** 历史回补：按游标给页（不填：空页 + 到底） */
+  olderMessages?: (
+    sessionId: string,
+    beforeRowid: number | null | undefined,
+    limit: number | null | undefined,
+  ) => string | Promise<string>
   /** 取消被调用的会话 id（用例用来看「到底打没打到引擎」） */
   cancelled?: string[]
 }
@@ -150,7 +163,46 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
   // 引擎是**有状态的**：`useModel` 之后 `models()` 回的 `current` 会跟着变。
   // 替身若无状态，就会把「切完之后重新拉清单」误报成「没切成功」（第一次就这么红的）。
   let current: { providerId: string; modelId: string } | null = { providerId: 'p1', modelId: 'm1' }
+  /** 用例注入引擎事件（`run-end` 这类）的出口：替身把监听器存这里 */
+  let listener: ((line: string) => void) | null = null
   let demo = true
+  /**
+   * 设置快照（与 Rust `host_settings::snapshot` 同形）：`saveSettings` 把 patch 合并进来，
+   * 下一次 `settings()` 就能看到 —— 「写完之后界面按引擎回来的值重置」靠它验。
+   */
+  let settings: Record<string, unknown> = {
+    dataDir: 'C:\\Users\\x\\AppData\\Roaming\\JianWeichen.virlen',
+    shared: true,
+    desktopRunning: false,
+    running: false,
+    sandboxMode: 'on',
+    allowEnvPrompt: true,
+    permissions: [
+      { name: 'terminal.normal.execute', decision: 'allow', default: 'allow' },
+      { name: 'terminal.install.execute', decision: 'ask', default: 'ask' },
+      { name: 'terminal.dangerous.execute', decision: 'ask', default: 'ask' },
+      { name: 'script.execute', decision: 'ask', default: 'ask' },
+      { name: 'terminal.background.execute', decision: 'ask', default: 'ask' },
+      { name: 'sandbox.command.execute', decision: 'ask', default: 'ask' },
+      { name: 'sandbox.script.execute', decision: 'ask', default: 'ask' },
+    ],
+    maxTokens: 8192,
+    maxIterations: 5,
+    maxToolRounds: 30,
+    contextWindowTokens: 200_000,
+    modelRequestRetryCount: 3,
+    defaultWorkspace: '',
+    imageMaxDimension: 1568,
+    imageConvertFormat: 'jpeg',
+    imageVisionAnalyzeOptimize: true,
+    memoryEnabled: true,
+    memoryNormalTopK: 20,
+    memoryRedistillEnabled: true,
+    sandboxRuleCount: 2,
+    searchProviderCount: 1,
+    searchProviderReady: true,
+    searchProviderName: 'Tavily',
+  }
   let providers: FakeProvider[] = [
     {
       id: 'p1',
@@ -212,19 +264,44 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
   }
   const engine = {
     ready: true,
-    onEvent: () => 1,
+    onEvent: (callback: (line: string) => void) => {
+      listener = callback
+      return 1
+    },
     removeListener: () => {},
+    /** 用例用：往 store 里投一行引擎事件（与真引擎同一条回调） */
+    emit: (line: string) => {
+      listener?.(line)
+    },
     open: async () =>
       JSON.stringify({
         ok: true,
         dbPath: 'x.db',
+        dataDir: 'C:\\Users\\x\\AppData\\Roaming\\JianWeichen.virlen',
+        shared: true,
         demo: true,
         workspace: '/w',
         providerName: '',
         model: 'demo',
       }),
     sessions: async () => JSON.stringify({ ok: true, sessions: [] }),
-    openSession: async () => JSON.stringify({ ok: true, session, messages: [] }),
+    openSession: async (sessionId?: string | null) =>
+      replies.openSession
+        ? replies.openSession(sessionId ?? null)
+        : JSON.stringify({
+            ok: true,
+            // 传了 id 就按它回（用例要模拟「切到另一个会话」）：替身默认的会话是 s1
+            session: sessionId ? { ...session, id: sessionId } : session,
+            messages: [],
+          }),
+    olderMessages: async (
+      sessionId: string,
+      beforeRowid?: number | null,
+      limit?: number | null,
+    ) =>
+      replies.olderMessages
+        ? await replies.olderMessages(sessionId, beforeRowid, limit)
+        : JSON.stringify({ ok: true, messages: [], hasMore: false, oldestRowid: null }),
     send: async () => replies.send ?? JSON.stringify({ ok: true }),
     cancel: () => JSON.stringify({ ok: true }),
     answer: async () => JSON.stringify({ ok: true }),
@@ -382,10 +459,26 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
       replies.cancelled?.push(sessionId)
       return replies.cancelCompress ?? JSON.stringify({ ok: true, cancelled: true })
     },
+    // 设置：快照 / 写入（默认值、夹取、白名单都在 `host_settings.rs` 的单测里钉）
+    settings: async () => replies.settings ?? JSON.stringify({ ok: true, settings }),
+    saveSettings: async (patch: string) => {
+      if (replies.saveSettings) return replies.saveSettings
+      const object = JSON.parse(patch) as Record<string, unknown>
+      // `permissions` 是增量表：与真引擎一样只改传入的那几条
+      const nextPermissions = object.permissions as Record<string, string> | undefined
+      delete object.permissions
+      if (nextPermissions) {
+        const list = settings.permissions as { name: string; decision: string }[]
+        settings.permissions = list.map((item) =>
+          nextPermissions[item.name] ? { ...item, decision: nextPermissions[item.name] } : item,
+        )
+      }
+      settings = { ...settings, ...object }
+      return JSON.stringify({ ...JSON.parse(summary()), settings })
+    },
   }
   return engine as unknown as HostEngine
 }
-
 test('本机模式：没有选中会话时直接发送 → 先建会话再发', async () => {
   const store = new HostStore({ engine: fakeEngine() })
   await store.open()
@@ -1154,3 +1247,318 @@ test('工作目录：改成功 → 会话视图与通知跟着换；引擎拒绝
   refused.dispose()
   store.dispose()
 })
+
+// ==================== 忙时排队（引擎对同一会话的第二个 send 恒失败）====================
+
+/** 往替身引擎里投一行事件（与真引擎同一条回调）。 */
+function emitTo(engine: HostEngine, line: string): void {
+  ;(engine as unknown as { emit: (line: string) => void }).emit(line)
+}
+
+/** 把替身的 send 换掉，并按顺序记下正文（用例看「谁在什么时候真的发了」）。 */
+function recordSends(engine: HostEngine): string[] {
+  const sent: string[] = []
+  ;(engine as unknown as { send: (id: string, text: string) => Promise<string> }).send = async (
+    _sessionId: string,
+    text: string,
+  ) => {
+    sent.push(text)
+    return JSON.stringify({ ok: true })
+  }
+  return sent
+}
+
+test('设置：快照原样搬进 store（权限已补默认、带数据根与共库标记）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadSettings()
+
+  const settings = store.settings()
+  expect(settings !== null).toBe(true)
+  expect(settings!.shared).toBe(true)
+  expect(settings!.dataDir.includes('JianWeichen.virlen')).toBe(true)
+  expect(settings!.sandboxMode).toBe('on')
+  expect(settings!.permissions.length).toBe(7)
+  expect(
+    settings!.permissions.find((item) => item.name === 'terminal.normal.execute')?.decision,
+  ).toBe('allow')
+  // 只读状态一起搬：搜索源能不能用、规则几条生效
+  expect(settings!.searchProviderReady).toBe(true)
+  expect(settings!.sandboxRuleCount).toBe(2)
+})
+
+test('设置：保存成功 → 提示条 + 快照按引擎回来的值重置；被拒 → 只弹错误，快照不动', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadSettings()
+
+  expect(
+    await store.saveSettings({ sandboxMode: 'off', permissions: { 'script.execute': 'deny' } }),
+  ).toBe(true)
+  expect(store.error()).toBe(null)
+  expect(store.notice()).toBe(copy.hostSettingsSaved)
+  expect(store.settings()?.sandboxMode).toBe('off')
+  expect(
+    store.settings()?.permissions.find((item) => item.name === 'script.execute')?.decision,
+  ).toBe('deny')
+  // 权限表是**增量**：没动过的项不能被顺手改掉
+  expect(
+    store.settings()?.permissions.find((item) => item.name === 'terminal.install.execute')
+      ?.decision,
+  ).toBe('ask')
+
+  // 被拒（这里有会话在回复）：错误条说清原因，界面上的值退回原样
+  const rejected = fakeEngine({
+    saveSettings: JSON.stringify({ ok: false, error: '有会话正在回复，先停止再改设置' }),
+  })
+  const other = new HostStore({ engine: rejected })
+  await other.open()
+  await other.loadSettings()
+  const before = other.settings()?.sandboxMode
+  expect(await other.saveSettings({ sandboxMode: 'off' })).toBe(false)
+  expect((other.error() ?? '').includes('正在回复')).toBe(true)
+  expect(other.settings()?.sandboxMode).toBe(before)
+})
+
+test('忙时发送 → 排队而不是报错；一轮结束后自动放行一条', async () => {
+  const engine = fakeEngine()
+  const sent = recordSends(engine)
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession(null)
+
+  expect(await store.send('第一条')).toBe(true)
+  expect(store.working()).toBe(true)
+  // 第二、第三条：引擎这会在忙（真引擎回「这个会话正在回复中」），排队
+  expect(await store.send('第二条')).toBe(true)
+  expect(await store.send('第三条')).toBe(true)
+  expect(sent).toEqual(['第一条'])
+  expect(store.queueFor('s1').map((item) => item.text)).toEqual(['第二条', '第三条'])
+  // 排队不是错误：不弹错误条
+  expect(store.error()).toBe(null)
+
+  // 一轮真结束（引擎事件）→ 自动放行队首那一条；再结束 → 再放行一条
+  emitTo(engine, JSON.stringify({ kind: 'run-end', sessionId: 's1' }))
+  await waitUntil(() => sent.length === 2)
+  expect(sent[1]).toBe('第二条')
+  expect(store.queueFor('s1').map((item) => item.text)).toEqual(['第三条'])
+
+  emitTo(engine, JSON.stringify({ kind: 'run-end', sessionId: 's1' }))
+  await waitUntil(() => sent.length === 3)
+  expect(sent[2]).toBe('第三条')
+  expect(store.queueFor('s1').length).toBe(0)
+
+  store.dispose()
+}, 60_000)
+
+test('排队的一条真的发失败 → 放回队首（用户的字不能因为一次失败就没了）', async () => {
+  const engine = fakeEngine()
+  const sent = recordSends(engine)
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession(null)
+
+  await store.send('第一条')
+  await store.send('第二条')
+  // 放行时引擎拒了（比如这一轮其实还没收敛）
+  ;(engine as unknown as { send: () => Promise<string> }).send = async () =>
+    JSON.stringify({ ok: false, error: '这个会话正在回复中' })
+
+  emitTo(engine, JSON.stringify({ kind: 'run-end', sessionId: 's1' }))
+  await waitUntil(() => (store.error() ?? '').length > 0)
+
+  expect(store.queueFor('s1').map((item) => item.text)).toEqual(['第二条'])
+  expect(sent).toEqual(['第一条'])
+
+  store.dispose()
+}, 60_000)
+
+test('队列可逐条撤掉；删／归档会话时队列一并清空（不在后台开看不见的对话）', async () => {
+  const engine = fakeEngine()
+  recordSends(engine)
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession(null)
+
+  await store.send('第一条')
+  await store.send('第二条')
+  await store.send('第三条')
+  store.removeQueued('s1', 0)
+  expect(store.queueFor('s1').map((item) => item.text)).toEqual(['第三条'])
+
+  expect(await store.deleteSession('s1')).toBe(true)
+  expect(store.queueFor('s1').length).toBe(0)
+
+  store.dispose()
+}, 60_000)
+
+// ==================== 历史分页（尾部窗口 + 往上回补） ====================
+
+/** 一条引擎消息（只给用例需要的字段；其余与 core 同形） */
+function engineMessage(id: string, role: string, text: string, timestamp: number) {
+  return { id, role, content: text, timestamp }
+}
+
+/** 一页回包（字段名与 `host.rs::message_page_json` 逐字一致） */
+function pageReply(messages: unknown[], hasMore: boolean, oldestRowid: number | null): string {
+  return JSON.stringify({ ok: true, messages, hasMore, oldestRowid })
+}
+
+/** `open_session` 的回包（会话视图只给用例要的那几个字段） */
+function openedReply(
+  id: string,
+  messages: unknown[],
+  hasMore = false,
+  oldestRowid: number | null = null,
+): string {
+  return JSON.stringify({
+    ok: true,
+    session: { id, title: '新会话', createdAt: 1, updatedAt: 2 },
+    messages,
+    hasMore,
+    oldestRowid,
+  })
+}
+
+/** 只有一条尾部消息、还有更早历史的会话（真实长会话打开时的形状） */
+function tailOnlyReply(): string {
+  return openedReply('s1', [engineMessage('m3', 'user', '最新一条', 3)], true, 3)
+}
+
+test('历史分页：开会话只回尾部窗口；回补一页就到底，重复的 id 不会出现两次', async () => {
+  let calls = 0
+  const engine = fakeEngine({
+    openSession: () => tailOnlyReply(),
+    olderMessages: () => {
+      calls += 1
+      // 第一页故意把尾部那条再带一遍（重叠页 / 重试的形状）
+      return pageReply(
+        [
+          engineMessage('m1', 'user', '很早', 1),
+          engineMessage('m2', 'assistant', '早的回复', 2),
+          engineMessage('m3', 'user', '最新一条', 3),
+        ],
+        false,
+        1,
+      )
+    },
+  })
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession('s1')
+
+  expect(store.messages().map((message) => message.id)).toEqual(['m3'])
+  expect(store.hasOlder()).toBe(true)
+
+  await store.loadOlderMessages()
+  expect(store.messages().map((message) => message.id)).toEqual(['m1', 'm2', 'm3'])
+  expect(store.hasOlder()).toBe(false)
+
+  // 到底之后不再打引擎（否则贴顶每帧一次 IPC）
+  await store.loadOlderMessages()
+  expect(calls).toBe(1)
+  store.dispose()
+})
+
+test('历史分页：窗口首条不是 user 就继续往前取（前插不能把工具组合并掉）', async () => {
+  const pages: Record<string, string> = {
+    // 恰好一条 tool：不够一屏、且首条不是轮次起点 → 必须再往上一页
+    '3': pageReply([engineMessage('t1', 'tool', '工具输出', 2)], true, 2),
+    '2': pageReply([engineMessage('u1', 'user', '问题', 1)], false, 1),
+  }
+  const engine = fakeEngine({
+    openSession: () => tailOnlyReply(),
+    olderMessages: (_sessionId, beforeRowid) => pages[String(beforeRowid)] ?? pageReply([], false, null),
+  })
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession('s1')
+  await store.loadOlderMessages()
+
+  expect(store.messages().map((message) => message.id)).toEqual(['u1', 't1', 'm3'])
+  expect(store.hasOlder()).toBe(false)
+  store.dispose()
+})
+
+test('历史分页：回补期间切走会话 → 那一页丢掉，不许塞进新会话', async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const engine = fakeEngine({
+    openSession: (id) => (id === 's2' ? openedReply('s2', []) : tailOnlyReply()),
+    olderMessages: async () => {
+      await gate
+      return pageReply([engineMessage('m2', 'assistant', 's1 的历史', 2)], false, 2)
+    },
+  })
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession('s1')
+
+  const pending = store.loadOlderMessages()
+  // 切到另一个会话（替身按 id 回会话，消息表是空的）
+  await store.openSession('s2')
+  release()
+  await pending
+
+  expect(store.current()?.id).toBe('s2')
+  expect(store.messages()).toEqual([])
+  store.dispose()
+})
+
+test('历史分页：检索跳到很早的一条 → 一页页往上找，找到才滚', async () => {
+  const pages: Record<string, string> = {
+    // 每页都是升序（core 的 `get_message_page` 保证旧→新）
+    '5': pageReply([engineMessage('m3', 'assistant', '中间回复', 3), engineMessage('m4', 'user', '中间', 4)], true, 3),
+    '3': pageReply([engineMessage('m1', 'assistant', '目标回复', 1), engineMessage('m2', 'user', '目标问题', 2)], false, 1),
+  }
+  const engine = fakeEngine({
+    openSession: () => openedReply('s1', [engineMessage('m5', 'user', '最新', 5)], true, 5),
+    olderMessages: (_sessionId, beforeRowid) => pages[String(beforeRowid)] ?? pageReply([], false, null),
+  })
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession('s1')
+
+  await store.ensureMessageLoaded('s1', 'm2')
+  expect(store.messages().map((message) => message.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
+  expect(store.hasOlder()).toBe(false)
+  store.dispose()
+})
+
+test('历史分页：一轮结束重拉会话（只得尾部窗口）不会丢掉已加载的旧历史', async () => {
+  let ended = false
+  const engine = fakeEngine({
+    // 重拉只回尾部：一开始一条，跑完一轮多一条回复
+    openSession: () =>
+      openedReply(
+        's1',
+        ended
+          ? [engineMessage('m3', 'user', '最新', 3), engineMessage('m4', 'assistant', '新的回复', 4)]
+          : [engineMessage('m3', 'user', '最新', 3)],
+        true,
+        3,
+      ),
+    olderMessages: () =>
+      pageReply(
+        [engineMessage('m1', 'user', '很早', 1), engineMessage('m2', 'assistant', '早的回复', 2)],
+        false,
+        1,
+      ),
+  })
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession('s1')
+  await store.loadOlderMessages()
+  expect(store.hasOlder()).toBe(false)
+
+  // `finishRun` 的重拉：以库为权威，但不能把已经拉上来的两页抹掉
+  ended = true
+  await store.openSession('s1')
+  expect(store.messages().map((message) => message.id)).toEqual(['m1', 'm2', 'm3', 'm4'])
+  // 已经到底过（旧历史里最早那一条以上没有东西了）：入口不该又冒出来
+  expect(store.hasOlder()).toBe(false)
+  store.dispose()
+})
+

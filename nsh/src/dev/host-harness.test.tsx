@@ -14,8 +14,8 @@ test('本机模式页面：新建会话 → 输入 → 发送 → 工具卡与�
   // 打开数据根是异步的：等「新会话」出现（它是 ready 之后才画的）
   await app.waitFor('id:host-new-session', { timeout: 30_000 })
 
-  // 没配置时页顶必须有「演示模式」与一条通向真模型的路。入口点进去是 Provider 面板：
-  // 目录（模板 / 协议）由 Rust 侧的 `provider_catalog.json` 给，清单是空的（无头环境是空库）。
+  // 没配置时页顶必须有「演示模式」与一条通向真模型的路。入口点进去是设置抽屉的
+  // 「模型服务」组：目录（模板 / 协议）由 Rust 侧的 `provider_catalog.json` 给，清单是空的（无头环境是空库）。
   // 只断言入口在，不真保存：真保存会写本机库（用系统临时目录），而「保存 → 重建引擎」
   // 那段由 `state/host.test.ts` 与 `dev/host-providers-harness.test.tsx` 各管一段。
   await app.waitFor('id:host-demo', { timeout: 10_000 })
@@ -29,6 +29,10 @@ test('本机模式页面：新建会话 → 输入 → 发送 → 工具卡与�
   await app.waitFor('id:host-provider-template-deepseek', { timeout: 10_000 })
   expect(app.texts().join('\n')).toContain('Anthropic')
   await app.press('id:host-provider-cancel')
+
+  // 抽屉是模态层：先关掉，否则下面的侧栏点不到
+  await app.press('id:host-settings-drawer-close')
+  await app.waitUntil(() => app.count('id:host-settings-drawer') === 0, { timeout: 10_000 })
 
   await app.press('id:host-new-session')
   await app.waitFor('id:host-input', { timeout: 10_000 })

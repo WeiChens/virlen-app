@@ -19,16 +19,23 @@ interface FakeSession {
   archived?: boolean
 }
 
-const HOUR = 60 * 60 * 1000
-const DAY = 24 * HOUR
-const NOW = Date.now()
+const DAY = 24 * 60 * 60 * 1000
+/**
+ * 夹具的「现在」：**当天零点过一分**，不用 `Date.now()`。
+ *
+ * 原先是「现在减 1 小时」，凌晨跑用例时会落进「昨天」——分组标题的断言就成了
+ * 按墙上时钟才失败的假红（已撞上一次）。钉在当天开头既保证落在「今天」这一档，
+ * 也不会差出一个未来时间（最坏差几十秒）。
+ */
+const TODAY_START = new Date(new Date().setHours(0, 0, 0, 0)).getTime()
+const NOW = TODAY_START + 60_000
 
 // 三条分别落在「今天 / 更早」：分档判据本身由 `domain/session-group.test.ts` 钉，
 // 这里只保证「跨组」这个形态稳定（不依赖跑用例时是几点）。
 let sessions: FakeSession[] = [
-  { id: 's2', title: '会话二', createdAt: 2, updatedAt: NOW - HOUR, workspace: 'E:\\code\\virlen' },
+  { id: 's2', title: '会话二', createdAt: 2, updatedAt: NOW, workspace: 'E:\\code\\virlen' },
   // 空会话：工作目录面板要能真的改它（已有消息的会话只给解释 + 「新建对话」）
-  { id: 's3', title: '空会话', createdAt: 3, updatedAt: NOW - 2 * HOUR, workspace: 'E:\\code\\virlen' },
+  { id: 's3', title: '空会话', createdAt: 3, updatedAt: TODAY_START, workspace: 'E:\\code\\virlen' },
   { id: 's1', title: '会话一', createdAt: 1, updatedAt: NOW - 30 * DAY, workspace: 'E:\\notes' },
 ]
 
@@ -68,6 +75,8 @@ function messagesOf(sessionId: string): unknown[] {
       id: 'a2',
       role: 'assistant',
       content: '我先查一下当前时间。',
+      // 思考类模型：只有思考没有正文时也必须占一行（否则界面看着像卡死）
+      reasoningContent: '先看一下时间。\n再决定要不要改文件。',
       toolCalls: [{ id: 'call-1', name: 'get_current_time', input: { timezone: 'Asia/Shanghai' } }],
       timestamp: NOW + 100,
     },
@@ -115,11 +124,89 @@ function messagesOf(sessionId: string): unknown[] {
 const summary = (): Record<string, unknown> => ({
   ok: true,
   dbPath: 'x.db',
+  dataDir: 'C:\\Users\\x\\AppData\\Roaming\\JianWeichen.virlen',
+  shared: true,
   demo: false,
   workspace: '/w',
   providerName: 'DeepSeek',
   model: 'm1',
 })
+
+/**
+ * 设置快照（与 `host_settings::snapshot` 同形）：`saveSettings` 把改动合并进来，
+ * 界面就能看到「存完之后按引擎回来的值重置」。
+ */
+let hostSettings: Record<string, unknown> = {
+  dataDir: 'C:\\Users\\x\\AppData\\Roaming\\JianWeichen.virlen',
+  shared: true,
+  desktopRunning: false,
+  running: false,
+  sandboxMode: 'on',
+  allowEnvPrompt: true,
+  permissions: [
+    { name: 'terminal.normal.execute', decision: 'allow', default: 'allow' },
+    { name: 'terminal.install.execute', decision: 'ask', default: 'ask' },
+    { name: 'terminal.dangerous.execute', decision: 'ask', default: 'ask' },
+    { name: 'script.execute', decision: 'ask', default: 'ask' },
+    { name: 'terminal.background.execute', decision: 'ask', default: 'ask' },
+    { name: 'sandbox.command.execute', decision: 'ask', default: 'ask' },
+    { name: 'sandbox.script.execute', decision: 'ask', default: 'ask' },
+  ],
+  maxTokens: 8192,
+  maxIterations: 5,
+  maxToolRounds: 30,
+  contextWindowTokens: 200_000,
+  modelRequestRetryCount: 3,
+  defaultWorkspace: '',
+  imageMaxDimension: 1568,
+  imageConvertFormat: 'jpeg',
+  imageVisionAnalyzeOptimize: true,
+  memoryEnabled: true,
+  memoryNormalTopK: 20,
+  memoryRedistillEnabled: true,
+  theme: 'system',
+  hideToolCallThink: true,
+  contextAutoCompress: false,
+  contextAutoCompressThreshold: 100,
+  notifyOnComplete: true,
+  quickInputTemplates: [{ id: 'q1', text: '看看今天的新闻' }],
+  sandboxRuleCount: 2,
+  sandboxIgnoreRules: [
+    {
+      id: 'r1',
+      name: '包管理器',
+      enabled: true,
+      kind: 'text',
+      textMode: 'prefix',
+      pattern: 'npm install',
+      caseSensitive: false,
+    },
+    {
+      id: 'r2',
+      name: '回车确认',
+      enabled: false,
+      kind: 'regex',
+      textMode: 'exact',
+      pattern: '^yes$',
+      caseSensitive: false,
+    },
+  ],
+  searchProviderCount: 1,
+  searchProviderReady: true,
+  searchProviderName: 'Tavily',
+  searchProviders: [
+    {
+      id: 's1',
+      name: 'Tavily',
+      type: 'tavily',
+      enabled: true,
+      baseUrl: '',
+      hasKey: true,
+      keyHint: '3456',
+    },
+  ],
+  defaultSearchProviderId: 's1',
+}
 
 /**
  * 压缩回包（`done`）：摘要消息的形状照真引擎（`role:'summary'` + `uiData.compressMode/contextTokens`）。
@@ -194,6 +281,8 @@ const engine = {
     JSON.stringify({
       ok: true,
       dbPath: 'x.db',
+      dataDir: 'C:\\Users\\x\\AppData\\Roaming\\JianWeichen.virlen',
+      shared: true,
       demo: false,
       workspace: '/w',
       providerName: 'DeepSeek',
@@ -210,8 +299,8 @@ const engine = {
     })
   },
   /**
-   * 发一条：替身把「这一轮怎么结束」脚本化 —— 正文带「审批」就推一张待应答的卡，
-   * 否则推一轮结束。通知用例要的就是这两条事件（真引擎的同类行为由 `host.rs` 钉）。
+   * 发一条：替身把「这一轮怎么结束」脚本化 —— 正文带「审批」/「提问」就推一张待应答的卡，
+   * 否则推一轮结束。通知与交互卡用例要的就是这三条事件（真引擎的同类行为由 `host.rs` 钉）。
    */
   send: async (sessionId: string, text: string) => {
     setTimeout(() => {
@@ -219,8 +308,39 @@ const engine = {
         emit({
           kind: 'raw',
           name: 'agent:user-interaction-request',
-          payload: { requestId: 'ask-1', sessionId, type: 'tool', data: { toolName: 'write_file' } },
+          payload: {
+            requestId: 'ask-1',
+            sessionId,
+            // 引擎真实的交互类型与载荷形状（见 `native_tools/execute/execute_command.rs`）
+            type: 'confirm_command_native',
+            data: {
+              permName: 'terminal.normal.execute',
+              title: '执行命令',
+              subTitle: '写一个文件',
+              desc: 'echo hi > a.txt',
+              hint: '相对安全',
+              risk: 'safe',
+              toolCallId: 'call-2',
+            },
+          },
         })
+        return
+      }
+      if (text.includes('提问')) {
+        emit({
+          kind: 'raw',
+          name: 'agent:user-interaction-request',
+          payload: {
+            requestId: 'ask-2',
+            sessionId,
+            type: 'user_choice',
+            data: { question: '选哪个方案？', options: ['方案 A', '方案 B'], multi: false },
+          },
+        })
+        return
+      }
+      if (text.includes('排队')) {
+        // 不推 run-end：模拟「这一轮还在跑」，用例看的是排队的界面
         return
       }
       emit({ kind: 'run-end', sessionId })
@@ -234,6 +354,10 @@ const engine = {
   answer: async () => JSON.stringify({ ok: true }),
   importSettings: async () => JSON.stringify({ ok: true, demo: false }),
   models: async () => JSON.stringify({ ok: true, demo: false, current: null, providers: [] }),
+  // 设置抽屉的「模型服务」组要这两条：替身只给空清单（表单与真实保存由 host-providers-harness 钉）
+  providers: async () => JSON.stringify({ ok: true, providers: [] }),
+  // 目录是**同步**回包（store 不 await 它），写成 async 会被当成坏回包
+  providerCatalog: () => JSON.stringify({ ok: true, types: [], templates: [] }),
   useModel: async () => JSON.stringify({ ok: true, model: 'm1' }),
   renameSession: async (sessionId: string, title: string) => {
     sessions = sessions.map((item) => (item.id === sessionId ? { ...item, title } : item))
@@ -330,6 +454,69 @@ const engine = {
     }),
   compress: async () => JSON.stringify(compressReply()),
   cancelCompress: () => JSON.stringify({ ok: true, cancelled: true }),
+  // 设置：快照 / 写入（默认值、夹取、白名单都由 `host_settings.rs` 的单测钉）
+  settings: async () => JSON.stringify({ ok: true, settings: hostSettings }),
+  saveSettings: async (patch: string) => {
+    const object = JSON.parse(patch) as Record<string, unknown>
+    const nextPermissions = object.permissions as Record<string, string> | undefined
+    delete object.permissions
+    if (nextPermissions) {
+      const list = hostSettings.permissions as { name: string; decision: string }[]
+      hostSettings.permissions = list.map((item) =>
+        nextPermissions[item.name] ? { ...item, decision: nextPermissions[item.name] } : item,
+      )
+    }
+    hostSettings = { ...hostSettings, ...object }
+    return JSON.stringify({ ...summary(), settings: hostSettings })
+  },
+  // 存储：数字固定（真实统计与维护动作用 `host.rs` + core 的单测钉，这里只验界面接线）
+  dbStats: async () =>
+    JSON.stringify({
+      ok: true,
+      stats: {
+        dbBytes: 2 * 1024 * 1024,
+        walBytes: 1024 * 1024,
+        shmBytes: 32 * 1024,
+        pageBytes: 2 * 1024 * 1024,
+        pageSize: 4096,
+        pageCount: 512,
+        freelistPages: 10,
+        autoVacuum: 0,
+        journalSizeLimit: -1,
+        sessionCount: 2,
+        messageCount: 4,
+        attachmentsBytes: 256 * 1024,
+        attachmentsFiles: 1,
+      },
+    }),
+  dbCheckpoint: async () =>
+    JSON.stringify({ ok: true, result: { busy: false, beforeBytes: 3_145_728, afterBytes: 2_097_152 } }),
+  dbMaintain: async () =>
+    JSON.stringify({
+      ok: true,
+      result: {
+        checkpoint: { busy: false, beforeBytes: 2_097_152, afterBytes: 2_097_152 },
+        vacuumMs: 12,
+        before: { dbBytes: 2 * 1024 * 1024, walBytes: 0, shmBytes: 32 * 1024 },
+        after: {
+          dbBytes: 1.5 * 1024 * 1024,
+          walBytes: 0,
+          shmBytes: 32 * 1024,
+          pageBytes: 1.5 * 1024 * 1024,
+          pageSize: 4096,
+          pageCount: 384,
+          freelistPages: 0,
+          autoVacuum: 2,
+          journalSizeLimit: -1,
+          sessionCount: 2,
+          messageCount: 4,
+          attachmentsBytes: 256 * 1024,
+          attachmentsFiles: 1,
+        },
+      },
+    }),
+  attachmentsGc: async () =>
+    JSON.stringify({ ok: true, result: { removed: 1, removedParts: 0, freedBytes: 51_200, kept: 1 } }),
 } as unknown as HostEngine
 
 const store = new HostStore({ engine })

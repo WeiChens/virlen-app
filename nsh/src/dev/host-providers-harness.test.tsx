@@ -17,8 +17,10 @@ test('Provider 面板：加一家 → 离开演示模式；删一家 → 两段�
 
   const texts = (): string => app.texts().join('\n')
 
-  // 顶栏「设置」→ Provider 面板（没有 Provider 时是空态）
+  // 顶栏「设置」→ 抽屉 → 左列「模型服务」→ 清单（没有 Provider 时是空态）
   await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-nav-providers', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-providers')
   await app.waitFor('id:host-provider-panel', { timeout: 10_000 })
   expect(texts()).toContain('还没有配置 Provider')
 

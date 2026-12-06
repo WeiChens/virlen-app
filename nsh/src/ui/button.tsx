@@ -80,18 +80,21 @@ export function Button(props: ButtonProps) {
         height: sizeOf().height,
         paddingHorizontal: sizeOf().padding,
         borderRadius: RADIUS,
+        // 内容恒定居中：底座是空壳 View（默认 column + 顶对齐），不写这两行字就贴在左上角
+        alignItems: 'center',
+        justifyContent: 'center',
         transform: [{ scale }],
-        ...(props.stretch ? { alignSelf: 'stretch', justifyContent: 'center' } : {}),
+        ...(props.stretch ? { alignSelf: 'stretch' } : {}),
         ...(lookOf().border ? { borderWidth: 1, borderColor: color(lookOf().border!) } : {}),
       }}
       // 按下 / 禁用的反馈用状态样式，不用动画：它必须在「减动效」下也看得见
       activeStyle={{ opacity: 0.82 }}
       disabledStyle={{ opacity: 0.45 }}
     >
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: sizeOf().gap }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: sizeOf().gap }}>
         {props.icon ? <Icon name={props.icon} size={sizeOf().icon} color={color(lookOf().tint)} /> : null}
         {props.label ? (
-          <Text style={{ fontSize: sizeOf().font, fontWeight: 500 }}>{props.label}</Text>
+          <Text style={{ fontSize: sizeOf().font, fontWeight: 500, numberOfLines: 1 }}>{props.label}</Text>
         ) : null}
         {props.children}
       </View>

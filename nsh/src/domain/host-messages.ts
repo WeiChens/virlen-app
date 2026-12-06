@@ -42,6 +42,15 @@ export interface HostMessageDTO extends MessageDTO {
   summaryMode?: 'ai' | 'raw'
   /** 压缩后的上下文占用（`ui_data.contextTokens`，本地估算） */
   summaryTokens?: number
+  /**
+   * 思考过程（引擎的 `reasoningContent`；思考类模型才有）。
+   *
+   * 为什么不放进共享包的 `MessageDTO`：那是 vendored 快照（勿手改），且客端目前不下发它。
+   * 取值只走 `reasoningOf()`。
+   */
+  reasoning?: string
+  /** 这条还在流式追加（引擎的 `streaming`）：思考区据此说「思考中」而不是一个已定的时长 */
+  streaming?: boolean
 }
 
 /** `virlen-core` 的 `Message`（serde camelCase，见 `agent/types.rs`）。 */
@@ -100,6 +109,11 @@ export function imagesOf(message: MessageDTO): readonly string[] {
   return (message as HostMessageDTO).images ?? []
 }
 
+/** 思考过程全文（没有就是空串）；界面上不应该凭它猜「思考了多久」。 */
+export function reasoningOf(message: MessageDTO): string {
+  return (message as HostMessageDTO).reasoning ?? ''
+}
+
 /** `assistant.toolCalls[]` 的索引：`toolCallId` → 名字与入参。 */
 function callIndex(messages: readonly EngineMessage[]): Map<string, { name: string; input: unknown }> {
   const index = new Map<string, { name: string; input: unknown }>()
@@ -152,6 +166,10 @@ function convert(
     if (typeof tokens === 'number' && tokens > 0) dto.summaryTokens = tokens
   }
   if (message.isError) dto.isError = true
+  if (typeof message.reasoningContent === 'string' && message.reasoningContent.trim()) {
+    dto.reasoning = message.reasoningContent
+  }
+  if (message.streaming === true) dto.streaming = true
   if (call) {
     dto.toolName = call.name
     dto.toolInput = call.input

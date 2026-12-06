@@ -5,7 +5,7 @@
 // 卡片被移除后如果还有状态留在组件里，下一条数据会继承上一条的勾选（于是「我没勾它就允许了」）。
 
 import { Scroll, Text, View, signal } from 'nsh'
-import type { InteractionEntry, InteractionsStore } from '../../state/interactions'
+import type { InteractionAnswerer, InteractionCardEntry } from '../../domain/interaction-view'
 import { AuthorizationCard } from './card-authorization'
 import { ChoiceCard } from './card-choice'
 
@@ -40,13 +40,15 @@ export const EMPTY_CARD_UI: CardUi = {
 }
 
 export interface InteractionCardsProps {
-  store: InteractionsStore
+  store: InteractionAnswerer
   /**
-   * 当前会话 id；`null` = 不看任何会话（会话列表页只看全局卡片）。
+   * 这次要画的卡片：可见范围由调用方决定（客端按会话过滤，本机模式只画当前会话的）。
    *
-   * 传函数而不是值：它参与绑定重算（打开别的会话要换一批卡片）。
+   * 传函数而不是数组：它参与绑定重算（新卡片到达时要重新画）。
    */
-  sessionId: () => string | null
+  entries: () => readonly InteractionCardEntry[]
+  /** 卡片区上方那行过程提示（「电脑已处理 / 已过期」这类）；没有就不画。 */
+  notice?: () => string | null
 }
 
 export function InteractionCards(props: InteractionCardsProps) {
@@ -57,12 +59,13 @@ export function InteractionCards(props: InteractionCardsProps) {
     map.set(id, { ...uiFor(id), ...next })
     ui.set(map)
   }
-  const items = (): readonly InteractionEntry[] => props.store.visibleFor(props.sessionId())
+  const items = (): readonly InteractionCardEntry[] => props.entries()
+  const notice = (): string | null => props.notice?.() ?? null
 
   return (
     <View>
-      {props.store.notice() ? (
-        <Text class="px-4 py-1 text-xs text-muted-foreground">{props.store.notice()}</Text>
+      {notice() ? (
+        <Text class="px-4 py-1 text-xs text-muted-foreground">{notice()}</Text>
       ) : null}
       {items().length > 0 ? (
         <Scroll style={{ maxHeight: LIST_MAX_HEIGHT }}>

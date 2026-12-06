@@ -429,7 +429,9 @@ summary + `providers` + `current`，界面刷一次就到位。**首次保存一
 （原来根本没有），这就是「离开演示模式」那一刻；已有的用户手选不受影响。
 
 UI：顶栏「设置」→ Provider 面板（模型面板里也有「配置 Provider」交叉入口；演示条的 action 也改成它，
-里面仍有「导入桌面端配置」）。表单自己成一屏：模板 → 协议 → 名称 / Base URL / 密钥 / 模型（每行一个）→
+里面仍有「导入桌面端配置」）。
+> **已改，见 §8.31**：不再占主区，Provider 变成设置抽屉的「模型服务」一组；两个交叉入口都直接开抽屉停在那一组。
+表单自己成一屏：模板 → 协议 → 名称 / Base URL / 密钥 / 模型（每行一个）→
 获取模型列表 / 验证连接 / 保存；删除是两段式（第一次点只把文案换成「再点一次删除」）。
 
 **踩到一个 nsh 的渲染坑（已写进 `provider-panel.tsx` 文件头）**：`{cond() ? <子树/> : null}` 这种绑定
@@ -535,6 +537,8 @@ nsh check / nsh build / isolation   全绿（260.5 KB js / 673.9 KB bytecode）
    改成独立组件 + 父绑定只读 `renaming()`（不读输入自己的 signal），两个问题一起消失。
 2. **删除 / 重命名入口在侧栏底部，不是右键菜单**。桌面端是右键菜单，而 nsh 一期没有通用弹出层。
    收在侧栏底部（只在有当前会话时出现）可发现性反而比「隐藏的右键」好；删除仍是**两段确认**。
+   （**已改**：`nsh/base` 的 `ContextMenu` 可用之后，四条动作搬到会话行的右键菜单，
+   底部只留一颗「会话操作」入口、删除改成确认框 —— 见 §8.30。）
 
 **顺手修了一个真缺陷**：`open_session(id)` 在 `id` 查不到时**静默新建了一条新会话** —— 删除之后
 任何残留引用点一下，看上去就是「删除没生效」。现在传了 id 但库里没有 → 报「会话不存在（可能已被删除）」。
@@ -585,7 +589,7 @@ cargo test --lib       24 passed（未新增：标记位逻辑太薄，靠真库
 
 真库探针（一次性）：`pinned` 写入后 `updatedAt` 不变、`sessions()` 回包带 `pinned` / `archived`、
 只传 `archived` 时 `pinned` 不被清掉；真窗口截图核对了「置顶」组、置顶小圆点、
-底部两行操作（取消置顶 · 归档 / 重命名 · 删除）。
+底部两行操作（取消置顶 · 归档 / 重命名 · 删除）。（后两行操作已搬进行右键菜单，见 §8.30。）
 
 **仍未做**：批量选择与清理 · 归档会话的自动分类（现在只能手动查找）。
 
@@ -1297,5 +1301,361 @@ Notification: ArrivalTime=134410389313552419
 客端「安装 → 启动即连」（要真信令 + 真设备）。
 
 **不做**：MSIX / 商店包 · 自动更新 · 安装包多语言 · 桌面快捷方式默认勾选（`.iss` 里是 `unchecked`）。
+
+### 8.27 Batch 1（"不出错"那批，2026-10）
+
+上一轮评估把「已实现但是错的 / 每天都会撞到的」列成了一批（审批只认允许拒绝、流式不跟随、思考不显示、
+消息动作 / 忙时语义 / 图片查看器缺失）。这一节记它们的落地口径与偏差。
+
+**审批卡：载荷适配，不重写卡片**
+
+- 引擎下发三类：`confirm_command_native`（命令 / 脚本 / 终端内确认共用）、`confirm_mcp_call`、`user_choice`。
+  适配（`HostInteraction` → `InteractionDTO`）与回执
+  （`InteractionDTO` + 动作 → 引擎 `{__kind,…}`）都收在 `nsh/src/domain/host-interaction.ts`（纯函数，11 例）。
+- 卡片本身**没有第二份**：`screens/interactions/*` 被改成依赖结构类型（`InteractionAnswerer` /
+  `InteractionCardEntry`），客端与本机模式各自提供数据。高风险折叠 + 勾选 + 二次确认、终端内确认不给暂存、
+  空回执不能提交 —— 这些规则仍只有一处实现。
+- 分级是**跨实现镜像**（nsh 不引用 `/src`）：`classifyHostApproval` 照 `src/bridge/approval-policy.ts` 的
+  判据逐条落地（已知权限表 / 恒高危表 / 未知权限从严）。两边改一边必须同步另一边。
+- 回执口径照桌面端那条桥：允许 = `approved`；**拒绝 = `cancelled`**（不是一句「用户拒绝了」的正文 —— 那会被
+  当成普通工具输出交给模型）；暂存 = `shelved`；终端内确认 = `{"approved":true,"command":<原文>}`
+  （不回正文，引擎就会跑载荷里的旧命令）。
+- 系统通知的正文从「引擎类型名」换成卡片的人话标题（`interactionHeadline`）：`等待你确认：执行命令`。
+
+**滚动跟随：交给 `List` 的核心**
+
+原实现有两个错：`tailSignature` 取的是最后一行 key，而消息行 key 就是 message id（流式期间不变）→ **不跟随**；
+新消息永无条件 `scrollToEnd` → 上翻看历史会被拽回底部。现在：
+`maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}` 负责「贴底跟、上翻不拽」，
+JS 侧只用 `onScroll` 维护一个「是否贴底」判据，决定「回到最新」出不出现。
+那颗按钮占一条**恒定高度**（32pt）的空槽：出现 / 消失不改列表视口，否则刚往上滚一点，正在读的那行会被顶走。
+
+**思考过程（`reasoningContent`）**
+
+- 投影在 `HostMessageDTO.reasoning`（取值只走 `reasoningOf`）；`rendersNothing` 也把它算成内容 ——
+  否则「只有思考、还没正文」的那几十秒在界面上就是「发了没反应」。
+- 气泡里是折叠块：标题行「思考过程 / 正在思考…」+ 行数，折叠态给**最后一行**（流式里它在动）。
+- **不做时长**：引擎的 patch 里没有任何时间戳，编一个「思考 12s」就是假数据。
+
+**代码复制 / 消息动作**
+
+- 代码复制 = `TextView` 的内置 `copy` 动作（`codeBlockActions`，复制后自己显示一会儿对勾）；气泡正文、
+  工具入参 / 输出、摘要、思考都接了。
+- 消息动作走 `TextView` 的右键菜单（`contextMenu` + `onContextMenuSelect`）：内置「复制选中」留着，
+  补「复制这条消息」「编辑后重发」。**不在外层套 `Menu.popup`**：那会抢掉 TextView 自己的右键入口
+  （选中半句只复制半句是常用动作）。
+- 「编辑后重发」只把正文放回输入框，**原消息保留**（文案里说明了）：引擎没有「删掉某条及其之后的回合」
+  的能力，界面不能假装它被取代。
+- 也没做悬停动作条：`List` 单元格里的悬停条要么占一行高度（悬停时整段跳动），要么靠 `position: absolute`
+  —— 后者在本框架里对根容器定位（§3 的握柄坑），不敢用。
+
+**忙时语义 = 排队**
+
+引擎对同一会话的第二个 `send` **恒**回「这个会话正在回复中」。现在 `HostStore` 按会话排队
+（`queues`）：忙时发送返回「已排队」，输入区显示「已排队 N 条」与逐条撤销，`run-end` 之后自动放行下一条；
+**发失败的那条放回队首**（用户的字不能因为一次失败就没了）。删除 / 归档会话时队列一并清空
+（否则会在后台开一轮看不见的对话）。按钮也从「发送 / 停止二选一」改成**两颗都在**（忙时发送那颗叫「排队发送」）。
+
+**图片查看器**
+
+`Dialog` + `objectFit: 'contain'` 的固定画布（840×520）：168pt 缩略只能看个大概，报错堆栈 / 截图要点开看。
+本端拿不到原图的像素尺寸，所以不猜比例、等比装进画布。
+
+**未验（真窗口）**：滚动跟随的手感（框架能力，无头只能钉判据）· 右键菜单的实际弹出与文案宽度 ·
+`Dialog` 的背板点击 / Esc 在这台机器上的表现 · 排队在「切会话 + 后台跑完」交叠时的观感。
+
+**基线**：`nsh test` 284 例全绿（新增 11 例交互适配 + 3 例排队（store）+ 1 例思考投影 + 3 例 UI：提问卡 / 思考块 / 排队）。
+
+### 8.28 Batch 2（其一）：数据同源（共库路径，默认关）+ 设置面（2026-10）
+
+Batch 2 的第一刀先砍两件「每天都撞到」的事：换过来看不到任何历史（数据不同源），以及安全 /
+请求参数只能靠导入、之后改不了。
+
+**数据同源：共库路径已就绪，当前默认独立（2026-10 用户定：先分开，后面再合）**
+
+`App.tsx` 里一个模块常量 `SHARED_DATA_ROOT = false`：现在用的是本机模式自己的数据根
+（`process.dataDir`），与桌面端互不相干；改成 `true` 就是零迁移共库。下面这些东西都已实现、
+也都有开关与用例，**合的时候只动那一行**：
+
+- 接口变成 `HostEngine::new(dataDir, shared)`：`shared` 时数据根 = `<平台数据根>/JianWeichen.virlen`
+  （`CliHost::from_env().data_dir()`，identifier 只存在 core 那一份）；`dataDir` 退化成「导入源」。
+- 代价是**两个进程不能同时跑**：引擎启动期会跑历史迁移 / 孤儿回收 / 附件外置 / 启动修复（都删行），
+  同库同开就是互相删数据。所以 `open()` 前先探桌面端的单实例互斥体
+  `JianWeichen.virlen-sim`（名字来自 `tauri-plugin-single-instance` 2.4.5 的 Windows 实现；它没开
+  `semver` feature，不带版本后缀）—— 在跑就拒开并说清原因；`VIRLEN_NSH_IGNORE_DESKTOP_RUNNING=1`
+  是逃逸开关（探针误报时不必改代码）。非 Windows 恒放行：只有一套实现，不猜。
+- 反方向拦不住：桌面端只有它自己的单实例逻辑，而**占住那个互斥体并不能**把它挡住 —— 它的
+  `CreateMutexW` 撞名字后会去找自己的隐藏窗口，找不到就照常启动。所以 NSH 开着时启动桌面端仍有风险，
+  只能靠设置面板那条红条（`desktopRunning`）提醒。
+- 导入源按模式选：共库 → 本机旧数据根（桌面端那份就是当前库，从它导等于自己导自己）；独立数据根
+  → 桌面端（原行为）。按钮文案也跟着换（「导入本机旧数据」）。
+
+⚠️ **实测踩到的坑**：`App.tsx` 一开始写死 `shared: true`，结果 `nsh test` 里 App 一挂载就开了用户
+真实的 `%APPDATA%\JianWeichen.virlen\virlen.db`（1 GB，`virlen.db-wal` 被写了一次）—— 用例照样全绿，
+不修不会有人发现。修法：开关是**模块常量**，不按运行时条件推 —— 任何「宿主有 dataDir 就共库」的
+写法（当时真写过 `process.dataDir !== null`）在无头用例里都会打开用户的真实库。验证办法：跑一遍
+`nsh test` 对比 `virlen.db-wal` 的修改时间（现在跑完不变）。
+
+**设置面：有效值快照 + 只写改动的键**
+
+- 两个命令：`settings()` 回一份**有效值快照**（缺键时给的就是引擎真会用的那个数），
+  `save_settings(patch)` 只写传入的键 → 随即重建引擎。有会话在回复时拒（这一轮用的是旧设置，
+  写一半只会让人以为「改了没生效」）。
+- 校验全在 Rust（`host_settings.rs`，纯函数 6 例）：白名单（未知键整次拒）、枚举、数值夹取、
+  权限表只认注册表里的 name 与 allow / ask / deny；`defaultWorkspace` 走与 `set_workspace` 同一份
+  `normalize_workspace`（空串 = 不设置，引擎退回用户主目录）。
+- 界面**不重写默认值与区间**，也不夹数：`domain/host-settings.ts` 只算「哪些键真的改了」
+  （草稿里的数字是字符串，非法就报名字、整次不提交）。理由很实际：两处区间一差就会出现
+  「界面允许 500 轮、写进去变成 200」。
+- 覆盖的键（都是本宿主真会读的）：`sandboxMode` / `allowEnvPrompt` / `permissions` / `maxTokens` /
+  `maxIterations` / `maxToolRounds` / `contextWindowTokens` / `modelRequestRetryCount` /
+  `defaultWorkspace` / `imageMaxDimension` / `imageConvertFormat` / `imageVisionAnalyzeOptimize` /
+  `memoryEnabled` / `memoryNormalTopK` / `memoryRedistillEnabled`。
+- 两块**只读**：沙盒脱壳规则（只报生效条数）与搜索源（只报「能不能用 / 叫什么 / 几个启用项」）。
+  > **已改，见 §8.32**：两边都成了可编辑（列表 + 单条表单），另新增外观 / 聊天 / 快捷输入 / 存储 / 关于五组。
+  编辑器（regex / 文本 / JS 匹配体；key + baseUrl）另做；共库时「可先去桌面端改」是真话，
+  改完这里立刻生效（同一张 `app_settings`）。
+- 面板是主区第七屏（工具栏「设置」），里面再进「模型服务」（Provider 那一屏原封不动）。
+  > **已改，见 §8.31**：设置改成右侧抽屉（左列分组），Provider 变成其中「模型服务」一组，主区不再有这两屏。
+
+**偏差**
+
+- 桌面端 16 个分栏里只搬了引擎在这条宿主上真会读的键：主题 / 编辑器 / MCP / hooks / 技能 / 用量这些
+  在 NSH 上没有消费方，搬过来只会让「这份配置到底谁说了算」变模糊。
+- 权限名的**标签**是本端一份（`domain/host-settings.ts`），**名字**是跨端契约：
+  `src/domain/permission/index.ts` + core `native_tools/execute/common/classify.rs` + 本目录
+  `host_settings.rs` 三处一致，改一处必须同步另外两处）。
+- NSH 侧第一次有了「读设置」的能力（以前只能导入），所以 `IMPORTED_SETTINGS` 的白名单与这里的
+  可写键是同一个集合的子集 —— 二者重叠但不等：导入还包含 `providers` / `defaultSelectModel` /
+  `searchProviders` / `defaultSearchProviderId` / `sandboxIgnoreRules` 这些结构型配置。
+
+**未验（真窗口）**：真窗口打开（独立数据根这一档这轮没跑）· 共库打开（会直接落到真实库上，
+且两个进程不能同时跑）· 桌面端在跑时的拒开文案 · 7 条权限行 + 底部保存键的滚动观感 ·
+保存后重建表单时的焦点表现。
+
+**基线**：`nsh test` **299 例全绿**（新增 Rust 6：快照 / 夹取 / 白名单 / 工作目录 / 重试 / 只读状态；
+domain 6：只提交改动 / 非法数字 / 不夹取 / 权限标签；store 2：快照落库 / 保存与拒绝；UI 1：设置面板），
+`nsh check` 与 `node scripts/assert-isolation.mjs` 通过。
+
+### 8.29 Batch 2（其二）：消息分页（2026-10）
+
+上一节之后，本机模式开会话仍然是「一次把整个会话搬过 IPC」：用户真实库 1 GB、单个会话几千条时，
+点开就是一个可感知的停顿。这一节把它改成桌面端同口径的两段式：**尾部窗口 + 向上回补**。
+
+**Rust：只给原子页**
+
+- `open_session` 从 `get_messages` 换成 `get_message_page(chunk=60, cursor=None)`：只回最近 60 条原始消息，
+  并带 `hasMore` / `oldestRowid`（keyset 游标）。
+- 新增 `older_messages(session_id, before_rowid, limit)`：按游标往上取一页，回包同样三个字段。
+- 两个命令共用 `message_page_json()`：字段名是 TS 契约（少一个 `hasMore`，界面就永远不出现
+  「加载更早」——store 当成到底了），所以不各写一遍；Rust 单测钉这三个名字。
+
+**为什么不在 Rust 做「补足到一屏」**
+
+桌面端有 `get_message_page_filled`：按「可见行数」反复取到够一屏，因为一页里大半是「折叠成一行」的
+工具调用时，用户滚上去几乎看不到新内容。但那套判据的行模型（连续工具合组 / 空正文不占行）在本端
+**只有 `domain/message-rows.ts` 一份**（宿主的气泡与工具卡都吃它）。在 Rust 再写一份就是第四份镜像，
+两处一差就会出现「看着还有历史，滚上去却没东西」。所以补足搬到 store：拿到原子页后用 `buildRows` 算。
+
+**store：补足 + 对齐 + 去重**
+
+- 补到「≥ 20 行」且**页边界落在 `user`** 上，最多连取 5 页。对齐是必需的：两页交界落在工具调用中间时，
+  前插会让工具组从更早那一页的首条重新成组 → 组 key 变 → 列表的锚定 key 消失，视口整块跳到刚取回的那页。
+- 去重按 id（重叠页 / 重试都不能让同一条出现两次：列表 key 会撞）。
+- 写回用「那一刻的」消息表合并，而不是循环开始时的快照：期间可能有流式消息进来，整表覆盖会抹掉它们。
+- 回包到达时 `currentId` 已变（用户切走了）→ 整页丢弃，不塞进新会话。
+- **一轮结束的重拉不能丢历史**：`finishRun` 会 `openSession` 重拉（定稿内容才是权威），但它回的只是尾部窗口。
+  以新窗口的首条为界，比它更早的原样保留；游标与 `hasMore` 沿用上一次的（回包的只描述尾部这一页）。
+- 检索跳转到很早的一条：`ensureMessageLoaded` 一页页往上翻（最多 10 次），翻不到就停 —— 不为一个不存在的 id
+  把整段历史扫一遍。
+
+**UI**
+
+- `List` 的 `onLoadMoreAtStart` 贴顶自动补（滚动位置由 `maintainVisibleContentPosition` 保住，不会拽人）。
+- 顶部另有一枚 `host-load-older`（只在 `hasOlder` 时出现）：是「上面还有」的可见提示，也是自动没触发时的兜底。
+  真机上通常轮不到点 —— 贴顶就先自动补了。
+
+**偏差**
+
+- 没有「跳到指定消息 / 按日期跳」的入口；只有「往上补」与检索跳转（后者会自己翻页去找）。
+- 一次性最多翻 10×5 页（≈3000 条）；更早的检索命中就找不到了（没有提示，停在当前窗口）。
+- 修了一个**与本次无关的假红**：`host-shell-harness` 的会话夹具用 `Date.now() - 1h`，凌晨跑用例时
+  会落进「昨天」，分组标题的断言按墙上时钟失败。夹具改成「当天零点过一分」。
+
+**未验（真窗口）**：几千条会话里反复上下翻的观感 · 前插时视口是否真的不跳（只钉了 key 稳定与跟随参数）·
+贴顶自动补的触发阈值在本机滚轮下是否合适。
+
+**基线**：`nsh test` **306 例全绿**（新增 Rust 1：分页字段契约；store 5：尾部窗口 / 页边界对齐 / 切会话丢弃 /
+检索翻页 / 重拉不丢历史；UI 1：贴顶自动补 + 到底收口），`nsh check` 与 `node scripts/assert-isolation.mjs` 通过。
+
+### 8.30 首页观感对齐：控件居中 + 会话行右键菜单（2026-10）
+
+对照 Tauri 首页截图逐项核对后修的三类问题。前两条是用 `nsh test --target windows` 真窗口截图量出来的，
+不是看代码推断的。
+
+**1. 按钮内容恒定居中（真缺陷，影响全局）**
+
+`nsh/base` 的 `Button` 是空壳（默认 column + 起始对齐），我们只写了「按下缩放 + 底色 + 内距」。
+于是每个按钮的内容都贴在**左上角**：`新会话` 那颗整行按钮的文字靠左、`发送` 里图标与文字错位。
+修法是在 `ui/button.tsx` 的 style 里恒写 `alignItems: 'center'` + `justifyContent: 'center'`
+（`stretch` 只剩 `alignSelf`），内层 row 也补 `justifyContent: 'center'`、文字 `numberOfLines: 1`。
+
+**2. 会话动作从侧栏底部搬回行右键菜单**
+
+§8.11 的取舍（nsh 一期没有通用弹出层）不再成立：`nsh/base` 有 `ContextMenu`。
+
+| 项 | 做法 |
+|---|---|
+| 菜单本身 | 新控件 `ui/menu.tsx`（`ContextMenu` + `MenuAction` 数据）：弹出定位 / Esc / 点外面关 / 键盘焦点与 menu 语义全交给底座，这里只管底色、描边、行内距与危险项红字 |
+| 入口 | 会话行右键（指针处弹出）；底部留一颗「会话操作」—— 右键只能靠鼠标发现，需要一颗看得见、能上键盘的同一个菜单入口 |
+| 删除 | 菜单里只叫出确认框（`Dialog` + 取消 / 删除），不再是「再点一次」的两段式 —— 菜单项选完就关，第二段没有落脚点 |
+| 分组标题 | 右侧补组内条数（与桌面端列表同口径） |
+| 欢迎态 | 补品牌标（新增 `ui/logo.tsx`，与标题栏共用同一份资源） |
+
+**坑：`ContextMenu` 的受控开合**
+
+- 左键按 trigger **不会**开菜单 —— 只有右键 / 长按 / Shift+F10。按钮入口得自己改 `open`（`ui/menu.tsx` 的注释里钉着）。
+- 受控时关闭**不会**通过 `onOpenChange` 回到 app（选了一项、点外面、Esc 三路都不报），只报 `onClose`。
+  只在 `onOpenChange` 里放信号会出现「选完一次后按钮要点两下」——第一下把残留的 `true` 写成 `false`。
+  现在的写法：`onClose` 放信号 + 选项被选时自己也放（双保险）。
+
+**坑：`Dialog` 默认从左上角排**
+
+`Dialog` 自己不带外观，children 直接落在窗口左上角（`backdropClass` 那块倒是全窗）。
+居中要显式给：`style={{ height: '100%', alignItems: 'center', justifyContent: 'center' }}`
+—— 只写 `alignItems`/`justifyContent` 时**只有水平方向生效**（弹层高度是内容高）。
+截图验证前那一版确认框就悬在标题栏上。
+
+**验证**
+
+```
+nsh test                             307 例全绿（改写 3 条：改名 / 删除 / 置顶归档改走菜单；新增 1：行右键）
+nsh check / node scripts/assert-isolation.mjs   通过
+nsh test src/dev/host-shot.test.tsx --target windows   逐帧核对了首页、会话页、菜单、确认框（临时用例，已删）
+```
+
+真窗口里核对的项：`新会话` 文字居中 · `发送` 图标与文字同一行且垂直居中 · 菜单四项（删除红字）·
+确认框居中 · 分组标题的条数 · 欢迎态品牌标。
+
+**右键本身有无头用例**：`app.rightClick('text:会话一')` + 按菜单项的文字点。坑：无头引擎默认报
+**iOS**（`platform` 默认 `"ios"`），右键会直接报"a phone has no mouse"——这类用例必须在 `open` 时
+传 `platform: 'windows'`（顺带把 `keymap.label` 变成 `Ctrl+P`，所以只给需要鼠标的那条用）。
+
+
+
+### 8.31 设置改成右侧抽屉 + 左列分组（与桌面端同形，2026-10）
+
+**根因**：§8.28 落地设置面时的取舍写的是「没有弹出层控件，就在同一屏内切」（主区第七屏）。
+这条前提已不成立 —— `nsh/base` 本版本就有 `Sheet`（`side: right`、backdrop、`popupClass/popupStyle`、
+Esc / 点遮罩关、焦点困在面板内且关后还回原处）与 `Tabs` / `Tab`（竖向 tablist + 原生弹簧指示器），
+所以按 Tauri 的 `settings-view` 改成右侧抽屉：**桌面端怎么分组，本端就怎么分组**。
+
+| 项 | 落点 |
+|---|---|
+| 抽屉 | 新控件 `ui/drawer.tsx`（包 `Sheet`）：宽 680、遮罩 `bg-black/30`、头部标题 + 关闭键、`topInset = TITLE_BAR_HEIGHT`（30）让标题栏与窗口按钮露出来 |
+| 分组导航 | 新控件 `ui/nav-tabs.tsx`（包 `Tabs`/`Tab`）：竖向、`flex-col`、选中块用 `indicatorStyle`（底座的弹簧指示器） |
+| 设置面 | `screens/host/settings-sheet.tsx`（`settings-panel.tsx` 已删）：七组 —— 数据与配置 / 安全与权限 / 请求与上下文 / 图片 / 记忆 / 搜索源 / 模型服务；底部保存条常驻（不用再滚到底找「保存」） |
+| Provider | 变成抽屉里的一组成员：`provider-panel.tsx` 只导出 `HostProviderBody`（去掉自己的 `Scroll` 与标题，`Scroll` / 标题归抽屉）；主区不再有 `providers` / `settings` 两种形态，工具栏「设置」改成开合抽屉 |
+| 入口 | 演示条「配置 Provider」与模型面板的「配置 Provider」都改为 `openSettings('providers')`（直接开抽屉并停在那一组） |
+
+**坑：`Sheet` 的 `testID` 查不到**
+
+`<Sheet testID="host-settings-drawer">` 在无头用例里 `waitFor` 十秒都等不到（界面明明已经画出来了，
+错误信息里的 on-screen 文本能看到抽屉全部内容）。`Sheet` 那一层不是可查询视图 —— testID 要挂在
+**自己包的那层** `View` 上，`app.count()` 才能在关闭后回到 0。
+
+**坑：`Tabs` 不管排版**
+
+只写 `orientation="vertical"` 会排成一行：方向键与 aria 用它，布局要自己 `class="flex-col"`。
+指示器只给「跨轴」的边距（`left: 4, right: 4`），轴向的位置与长度由核心按选中项算 —— 两边都写反而会打架。
+
+**坑：引擎那条 `providerCatalog` 是同步回包**
+
+`HostStore.loadProviderCatalog()` **不 await**（`parse(this.engine.providerCatalog())`）。替身写成
+`async () => JSON.stringify(...)` 会拿一个 Promise 去 parse，表现为主区冒一条红条「读取供应商目录失败」，
+而代码看起来完全正常。`providers()` 相反是 await 的（写成 Promise 也对）。
+
+**分组切换不丢草稿**
+
+`open` / `group` 都以**取值函数**传给 `HostSettingsSheet`：父组件在渲染期读它们的话，开关或切分组会把
+整张表单（连同草稿与原生 `Input`）重插（同 §8.9 那条）。切到别的组再回来，改过的数字与权限选择还在。
+
+**验证**
+
+```
+nsh check / nsh build                   通过（419 KB js）
+nsh test                                308 例全绿（改写 3 条：设置走分组 / Provider 改入口 / host-harness 先关抽屉；新增 1：Esc 关抽屉）
+node scripts/assert-isolation.mjs       通过
+nsh test src/dev/host-shot.test.tsx --target windows   逐帧核对浅色四组 + 深色一帧（临时用例，已删）
+```
+
+真窗口核对的项：抽屉贴右边、宽 680、从标题栏下方开始（`新会话` 那颗按钮仍在左侧可见）· 遮罩把左侧压暗
+（取样 `#FAFAFA → #969696`，即 40% 黑；后改成 30% 与桌面端一致）· 左列选中块滑到当前分组 · 七组切换不
+丢草稿 · 保存条常驻 · 模型服务组里「添加 / 导入」在右上、说明占整行。
+
+**仍缺**：分组导航没有图标（`ui/icon.tsx` 只有 7 个字形，补齐要同族新 SVG）；模型服务的表单还是桌面端子集
+（无 gemini 一类走 JS 桥的协议）；窄窗口没有另做一套布局（窗口最小 1000，680 的抽屉永远放得下）。
+
+
+
+### 8.32 设置分组「补齐一轮」：从 7 组到 12 组（2026-10）
+
+**根因不是样式，是后端边界。** NSH 端不是 Tauri 的另一个皮肤：桌面端每个设置分组背后是
+`src-tauri/src/commands/*.rs` 的一批命令，而本端 TSX 只能调 `ext/virlen-nsh-native` 里声明成
+`HostEngine` 方法的那些（会话 / 消息 / Provider / 设置 / 压缩 / 附件）。§8.31 时快照只有 **15 个键**
+（`host_settings.rs` 白名单），所以界面只能画 7 组。
+
+这一轮把**有消费方**的项补上（同时把白名单扩到 24 个键）：
+
+| 新分组 / 新能力 | 数据落点 | 消费方（真的会读它的代码） |
+|---|---|---|
+| 外观：主题三态 | `theme` | `nsh` 的 `setColorScheme()`（启动与改完都生效） |
+| 聊天：隐藏思考 | `hideToolCallThink` | 消息区展开态（`index.tsx::isExpanded`，思考块默认值取反） |
+| 聊天：自动压缩 + 阈值 | `contextAutoCompress` / `...Threshold` | `HostStore.maybeAutoCompress`：一轮结束后按 `context.percent` 判一次 |
+| 聊天：完成通知 | `notifyOnComplete` | 通知 effect（关掉就不弹；审批卡是另一条路） |
+| 快捷输入 | `quickInputTemplates` | 输入区上方芯片（点了填进草稿，不清空已输入的字） |
+| 搜索源编辑 + 默认源 | `searchProviders` / `defaultSearchProviderId` | core `web_search`（原本就只能读、不能改） |
+| 脱壳规则编辑 | `sandboxIgnoreRules` | core `sandbox` 的脱壳判定（原本只报条数） |
+| 存储：占用 / 维护 | 不进设置表 | core `DbMaintenance`（`db_stats` / `db_checkpoint` / `db_maintain` / `attachments_gc` 四个新命令） |
+| 关于 | — | `nsh::appInfo()`（版本 / build / 开发版） |
+
+**刻意不搬的（摆了也是空壳）**：「代码显示」「浏览器」在 NSH 没有对应物；「Agent 管理」「技能」「MCP」
+「Hook 插件」「知识库」需要先桥一整个能力域 —— 尤其 Agent 与技能还要先把 `sessions.agent_id` /
+`sessions.skills` 写进会话（本端恒 `None`，core 根本不会用）。字体大小 / 界面缩放同理（NSH 没有 CSS
+缩放）。逐条对账与理由见 `DESIGN.md` §7 偏差 21。
+
+**坑：`Button` 在 column 里会撑满整行**
+
+规则 / 搜索源表单是「标签在上、控件在下」的竖排。把 `Button` 直接放进去，它会撑到整张卡片宽
+（底座默认拉伸），截图里就是一条横贯的「开」。修法是套一层 `flexDirection:'row'` 的 `View` ——
+或者显式 `alignSelf:'flex-start'`；不要把 `stretch` 当默认值去改全局控件。
+
+**坑：设置不启动读，外观 / 通知 / 快捷输入全是默认值**
+
+原先只在点开设置（`openSettings`）时 `loadSettings()`。于是主题、完成通知、快捷输入芯片在第一
+次打开设置之前一律走默认值 —— 表现为「配了快捷输入但输入区不显示」。现在 `HostScreen` 里一条
+effect：引擎 `ready` 且快照为空时读一次。注意守卫要写成「没有快照才读」，否则会成环。
+
+**坑：密钥「没带 = 不改」必须由 Rust 合并**
+
+快照里**永不回传**搜索源密钥（只给 `hasKey` + 尾号），而 `searchProviders` 是整份覆盖式写入。
+如果直接写回，一次保存就把所有密钥洗成空串，`web_search` 从此静默失灵。现在`apply_patch` 只校验
+与去敏感（`apiKey` 不在就不写这个字段），合并由 `host_settings::merge_search_providers` 做：
+按 `id` 接旧密钥与 `createdAt`、刷 `updatedAt`。界面侧的语义就一句：**留空 = 不改**。
+
+**验证**
+
+```
+nsh check / nsh build                     通过（424.8 KB js）
+nsh test                                  313 例全绿（新增 Rust 4 例 + UI 1 例；改 2 例）
+node scripts/assert-isolation.mjs         通过
+nsh test src/dev/host-shot.test.tsx --target windows   六帧逐组核对 + 一帧深色（临时用例，已删）
+```
+
+真窗口核对的项：12 组左列可达且切换不丢草稿 · 快捷输入芯片在欢迎页可见、点了真落进输入框 ·
+规则编辑（列表 + 单条表单，文本 / 正则 / JS 与大小写开关） · 搜索源里密钥格显示「已设置（尾号 3456）」·
+存储四项数字与三颗按钮、底部保存条正确地不出现 · 关于显示 `0.1.0 · build 1 · 开发版` · 深色下卡片 / 描边 /
+输入框全部跟随主题。
+
 
 

@@ -39,7 +39,11 @@ export function SessionsScreen(props: SessionsScreenProps) {
       />
 
       {/* 全局卡片（`sessionId === ''`）：会话未知的授权只在电脑上等着时，这里是唯一的入口 */}
-      <InteractionCards store={props.interactions} sessionId={() => null} />
+      <InteractionCards
+        store={props.interactions}
+        entries={() => props.interactions.visibleFor(null)}
+        notice={() => props.interactions.notice()}
+      />
 
       {store.error() ? (
         <Banner

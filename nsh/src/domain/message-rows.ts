@@ -54,11 +54,13 @@ export function isDetailOmitted(message: Pick<MessageDTO, 'detail'>): boolean {
  * 带引用 / 带文件引用的消息即使不写正文也看得见东西（引用条 / 文件条），不能丢。
  */
 export function rendersNothing(
-  message: Pick<MessageDTO, 'role' | 'text' | 'quotes' | 'files'>,
+  message: Pick<MessageDTO, 'role' | 'text' | 'quotes' | 'files'> & { reasoning?: string },
 ): boolean {
   if (message.role === 'tool' || message.role === 'system') return false
   if ((message.quotes?.length ?? 0) > 0) return false
   if ((message.files?.length ?? 0) > 0) return false
+  // 只有思考没有正文也要占一行：思考类模型在正文之前会先流很久，丢掉它就是「发了没反应」
+  if (message.reasoning?.trim()) return false
   return !hasBody(message)
 }
 

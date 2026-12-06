@@ -200,17 +200,18 @@ export const copy = {
   hostEngineError: '本机引擎出错',
   /** 引擎还在开库 / 迁移：这时候说「没有会话」是不成立的结论。 */
   hostOpening: '正在打开本机引擎…',
-  hostApproval: '需要确认',
   /** 系统通知：只在窗口不在前台时弹（判据见 `domain/host-notify.ts`）。 */
   hostNotifyDone: 'AI 回复完成',
   hostNotifyFailed: 'AI 回复出错',
-  /** 审批通知的正文：说清「卡在哪」，点开能直接答。`kind` 是引擎给的卡片类型。 */
+  /** 审批通知的正文：说清「卡在哪」，点开能直接答。`kind` 是卡片的人话标题（`interactionHeadline`）。 */
   hostNotifyApproval: (kind: string) => `等待你确认：${kind}`,
   hostWorking: '引擎正在跑…',
   hostModelLine: (provider: string, model: string) => `${provider} · ${model}`,
   hostNoSessions: '本机还没有会话',
   /** 从桌面端数据根把配置搬过来（只在库为空时能成）。 */
   hostImport: '导入桌面端配置',
+  /** 共库时导入源是本机模式的旧数据根（桌面端那份就是当前库，从它导等于自己导自己）。 */
+  hostImportOwn: '导入本机旧数据',
   hostImportDone: (count: number, provider: string, model: string) =>
     `已导入 ${count} 项配置 · ${provider} · ${model}`,
   /** 导入成功但仍然没有 Provider：桌面端自己也没配，得先去桌面端配一个。 */
@@ -218,6 +219,189 @@ export const copy = {
   hostImportFailed: '导入配置失败',
   /** 提示条的「知道了」（错误条不自动消失也不带关闭，提示条是同一套控件）。 */
   dismiss: '知道了',
+
+  // ── 设置面板（安全 / 请求 / 图片 / 记忆 / 搜索源）──
+  hostSettingsTitle: '设置',
+  /** 说清「你在改的就是桌面端也在用的那份」：共库模式下这是事实，用户应该先知道。 */
+  hostSettingsHint: '这些键与桌面端 / CLI 共用同一份配置（存于 app_settings）：改完两边同时生效。',
+  hostSettingsFailed: '读取设置失败',
+  hostSettingsSaveFailed: '保存设置失败',
+  hostSettingsSaved: '设置已保存',
+  hostSettingsSave: '保存',
+  hostSettingsSaving: '保存中…',
+  hostSettingsReload: '重新读取',
+  hostSettingsChanged: (n: number) => `有 ${n} 项改动未保存`,
+  hostSettingsNoChange: '没有改动',
+  /** 数字字段填的不是数字（或空着）：整次不提交，直接把名字列出来。 */
+  hostSettingsInvalid: (names: string) => `这些项要填数字：${names}`,
+  /** 抽屉右上关闭键的屏幕阅读器文案（图标按钮不能只靠图形）。 */
+  hostSettingsClose: '关闭设置',
+  hostOn: '开',
+  hostOff: '关',
+
+  // 数据与配置
+  hostSettingsData: '数据与配置',
+  hostDataDir: '数据目录',
+  hostDataShared: '与桌面端共用同一个数据目录：会话、附件、技能、设置都在那一份里（零迁移）。',
+  hostDataOwn: '本机模式用的是自己的数据目录（与桌面端互不相干）。',
+  /** 共库的代价，必须说具体：不是「可能冲突」，是启动期的维护任务会删行。 */
+  hostDataConflict:
+    '桌面端已启动：两个进程共用同一个库，启动期的维护任务会互相删数据。请关掉一个再用。',
+  hostDataRunning: '有会话正在回复：先停止（或等这一轮结束）再改设置。',
+
+  // 安全与权限
+  hostSettingsSecurity: '安全与权限',
+  hostSandboxMode: '命令沙盒',
+  hostSandboxOn: '开启',
+  hostSandboxOnHint: '命令在受限沙盒里跑；需要管道 stdio 的（vitest 一类）由 AI 申请脱壳',
+  hostSandboxReadonly: '只读',
+  hostSandboxReadonlyHint: '沙盒内不允许任何写操作；脱壳一律拒绝',
+  hostSandboxOff: '关闭',
+  hostSandboxOffHint: '命令直接在系统上跑 —— 除非你清楚风险，否则不要关',
+  hostAllowEnvPrompt: '系统提示词带环境信息',
+  hostAllowEnvPromptHint: '携带系统 / 架构 / 当前工作目录（关掉可省一点 token）',
+  hostPermissionsHint: '每条权限三态：允许 / 每次确认 / 禁止。表里没有的项按默认值。',
+  /** 权限分组的小标题（与桌面端设置页的「权限」同名）。 */
+  hostPermissions: '权限',
+  hostPermissionAllow: '允许',
+  hostPermissionAsk: '确认',
+  hostPermissionDeny: '禁止',
+  hostPermissionDefault: '默认',
+  hostSandboxRules: (n: number) => `沙盒脱壳规则：${n} 条生效`,
+  hostSandboxRulesHint: '命中规则的命令免去「脱壳」授权、直接无沙盒执行；列表顺序即优先级。',
+  hostRuleAdd: '添加规则',
+  hostRuleEmpty: '还没有规则',
+  hostRuleName: '名称',
+  hostRuleKind: '匹配方式',
+  hostRuleKindText: '文本',
+  hostRuleKindRegex: '正则',
+  hostRuleKindJs: 'JS',
+  hostRuleTextMode: '比较',
+  hostRuleTextExact: '完全',
+  hostRuleTextPrefix: '前缀',
+  hostRuleTextSuffix: '后缀',
+  hostRulePattern: '匹配内容',
+  hostRuleCase: '区分大小写',
+  hostRuleEnabled: '启用',
+  hostRuleDelete: '删除',
+  hostRuleSave: '保存规则',
+  hostRuleLimit: '最多 50 条',
+  hostRulePatternPlaceholder: (kind: string) =>
+    kind === 'js' ? 'function matchCommand(cmd) { return false }' : '命令片段',
+
+  // 请求与上下文
+  hostSettingsRequest: '请求与上下文',
+  hostMaxTokens: '单次回复长度',
+  hostMaxTokensHint: '每次回复最多输出多少 token',
+  hostMaxIterations: '验证轮数上限',
+  hostMaxIterationsHint: '一轮对话里「验证 → 继续」最多跑几次',
+  hostMaxToolRounds: '工具轮数上限',
+  hostMaxToolRoundsHint: '一轮对话里连续调工具最多几轮',
+  hostContextWindow: '上下文窗口',
+  hostContextWindowHint: '占用环显示 100% 时对应的 token 数',
+  hostRetryCount: '请求失败重试次数',
+  hostRetryCountHint: '每次间隔 4 秒；0 = 不重试',
+  hostDefaultWorkspace: '默认工作目录',
+  hostDefaultWorkspaceHint: '新会话的目录；空 = 用户主目录',
+  hostWorkspaceDefaultPlaceholder: '（未设置：新会话用用户主目录）',
+  hostWorkspaceInvalid: '默认工作目录写不进去',
+
+  // 图片
+  hostSettingsImage: '图片',
+  hostImageVisionOptimize: '图片内容提取（本地）',
+  hostImageVisionOptimizeHint: '先在本地提取图片里的文字与界面元素再发给模型，更省 token',
+  hostImageFormat: '发送格式',
+  hostImageFormatHint: '图片按该格式存储；超出最长边时等比缩小',
+  hostImageMaxDimension: '最长边',
+
+  // 记忆
+  hostSettingsMemory: '记忆',
+  hostMemoryEnabled: '启用记忆',
+  hostMemoryEnabledHint: '把拼好的记忆段注入系统提示词',
+  hostMemoryTopK: '普通记忆注入条数',
+  hostMemoryTopKHint: '永久记忆不受限制；1–20',
+  hostMemoryRedistill: '后台再蒸馏',
+  hostMemoryRedistillHint: '空闲时自动归并重复记忆（会花 token，可关）',
+
+  // 外观
+  hostSettingsAppearance: '外观',
+  hostTheme: '主题',
+  hostThemeHint: '跟随系统时，深浅色随操作系统切换',
+  hostThemeSystem: '跟随系统',
+  hostThemeLight: '浅色',
+  hostThemeDark: '深色',
+
+  // 聊天
+  hostSettingsChat: '聊天',
+  hostHideThinking: '隐藏思考过程',
+  hostHideThinkingHint: '消息区默认折叠思考内容（需要时展开仍可看）',
+  hostAutoCompress: '上下文自动压缩',
+  hostAutoCompressHint: '一轮结束后占用超阈值就自动压一次（用上下文面板里选的默认方式）',
+  hostAutoCompressThreshold: '自动压缩阈值',
+  hostAutoCompressThresholdHint: '占用百分比达到它就压；100 = 环满了才压',
+  hostNotifyComplete: '完成时发系统通知',
+  hostNotifyCompleteHint: '窗口不在前台时，一轮跑完发一条系统通知',
+
+  // 快捷输入
+  hostSettingsQuickInput: '快捷输入',
+  hostQuickInputHint: '点一下填进输入框；改完点「保存」',
+  hostQuickInputPlaceholder: '例如：看看今天的新闻',
+  hostQuickInputAdd: '添加',
+  hostQuickInputDelete: '删除',
+  hostQuickInputEmpty: '还没有快捷输入',
+  hostQuickInputSave: '保存快捷输入',
+  hostQuickInputLimit: '最多 30 条，每条 100 字',
+
+  // 存储
+  hostSettingsStorage: '存储',
+  hostStorageTotal: '总占用',
+  hostStorageDb: '数据库文件',
+  hostStorageWal: '日志文件',
+  hostStorageReclaimable: '可回收空间',
+  hostStoragePages: (pages: number, size: string) => `${pages} 页 · ${size}`,
+  hostStorageAttachments: '图片附件',
+  hostStorageFiles: (n: number, size: string) => `${n} 个文件 · ${size}`,
+  hostStorageSessions: '对话总数',
+  hostStorageMessages: '消息总数',
+  hostStorageCheckpoint: '压缩日志',
+  hostStorageVacuum: '整理数据库',
+  hostStorageGc: '清理图片',
+  hostStorageBusyAction: '进行中…',
+  hostStorageHint: '整理数据库会独占连接（数百 MB 约 10–60 秒），期间别发消息。',
+  hostStorageActionFailed: '存储操作失败',
+  hostStorageBusy: '数据库正被占用，暂时压不动',
+  hostStorageFreed: (size: string) => `已回收 ${size}`,
+  hostStorageNothingToClean: '没有可清理的图片',
+  hostStorageUnavailable: '读不到本地数据',
+
+  // 关于
+  hostSettingsAbout: '关于',
+  hostAboutVersion: '版本',
+  hostAboutShell: '界面框架',
+  hostAboutRuntime: '运行环境',
+  hostAboutAuthor: '作者',
+  hostAboutEmail: '邮箱',
+
+  // 搜索源
+  hostSettingsSearch: '搜索源',
+  hostSearchReady: (name: string) => `已启用：${name}`,
+  hostSearchNotReady: '没有可用的默认搜索源：web_search 会用不了',
+  hostSearchCount: (n: number) => `已配置 ${n} 个启用项`,
+  hostSearchManageHint: '只启用其中一个作为默认源；key 留空 = 不修改。',
+  hostSearchAdd: '添加搜索源',
+  hostSearchSourceEmpty: '还没有搜索源',
+  hostSearchName: '名称',
+  hostSearchType: '类型',
+  hostSearchBaseUrl: 'Base URL',
+  hostSearchKey: 'API Key',
+  hostSearchKeyKeep: '留空 = 保持原密钥',
+  hostSearchKeySet: (hint: string) => `已设置（尾号 ${hint}）`,
+  hostSearchEnabled: '启用',
+  hostSearchDefault: '设为默认',
+  hostSearchDefaultMark: '默认',
+  hostSearchDelete: '删除',
+  hostSearchSave: '保存搜索源',
+  hostSearchLimit: '最多 20 个',
 
   // ── 模型面板 ──
   hostModels: '模型',
@@ -254,8 +438,10 @@ export const copy = {
   hostRenameSave: '保存',
   hostRenamePlaceholder: '会话标题',
   hostRenameFailed: '重命名失败',
-  /** 删除是破坏性的：第一次点只变成这句话，第二次才真删。 */
-  hostDeleteConfirm: '再点一次删除',
+  /** 会话行右键菜单（与桌面端同一组动作）；删除是破坏性的，先弹一层确认。 */
+  hostSessionActions: '会话操作',
+  hostDeleteTitle: '删除这个会话？',
+  hostDeleteBody: '会话与其中的消息会从本机库里删掉，不能恢复。',
   hostDelete: '删除',
   hostDeleteFailed: '删除会话失败',
   hostNoSessionsSearch: '还没有会话',
@@ -299,6 +485,38 @@ export const copy = {
   hostImageRemove: '移除这张图',
   hostImageFailed: '添加图片失败',
   hostImageUnavailable: '图片不可用',
+  /** 缩略图点开后的全屏预览（看报错堆栈 / 截图细节）。 */
+  hostImageClose: '关闭预览',
+
+  // ── 思考过程（思考类模型的 reasoningContent）──
+  /** 折叠态标题：只是一枚「这里有什么」的牌，不编时长。 */
+  hostReasoning: '思考过程',
+  /** 正文还没开始：标题行改说这句 —— 否则用户会以为卡住了。 */
+  hostReasoningLive: '正在思考…',
+
+  // ── 复制与消息动作 ──
+  /** 代码块右上角那颗（内置 `copy`，复制后自己显示一会儿对勾）。 */
+  copyCode: '复制代码',
+  /** 气泡右键菜单：整条消息（与「复制选中」是两件事）。 */
+  copyMessage: '复制这条消息',
+  /** 用户消息：放回输入框改完再发（原消息保留）。 */
+  editMessage: '编辑后重发',
+  hostCopied: '已复制到剪贴板',
+  copyFailed: '复制失败',
+  hostEditFilled: '已放回输入框（原消息保留），改完再发送',
+
+  // ── 滚动／排队 ──
+  /** 上翻看历史时那颗（贴底就自己隐藏）。 */
+  hostJumpLatest: '回到最新',
+  /** 消息区顶部：再往上还有更早的历史（点一下补一页，贴顶也会自动补）。 */
+  hostLoadOlder: '加载更早的消息',
+  hostLoadingOlder: '正在加载更早的消息…',
+  hostOlderFailed: '加载更早的消息失败',
+  /** 忙时发送 = 排队（引擎对同一会话的第二个 send 恒失败）。 */
+  hostQueueSend: '排队发送',
+  hostQueueTitle: (n: number) => `已排队 ${n} 条（这一轮结束后自动发送）`,
+  hostQueueRemove: '移出队列',
+  hostQueueImages: (n: number) => `${n} 张图`,
   /** 结果行的元信息：「会话标题 · 时间」，角色用单独一枚短标。 */
   hostSearchMeta: (title: string, time: string) => `${title || '未命名会话'} · ${time}`,
 

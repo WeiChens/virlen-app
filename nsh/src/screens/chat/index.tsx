@@ -128,7 +128,11 @@ export function ChatScreen(props: ChatScreenProps) {
       />
 
       {/* 待应答交互：本会话的 + 全局的。放在消息之上，因为 AI 就卡在它上面等着 */}
-      <InteractionCards store={props.interactions} sessionId={() => props.session.id} />
+      <InteractionCards
+        store={props.interactions}
+        entries={() => props.interactions.visibleFor(props.session.id)}
+        notice={() => props.interactions.notice()}
+      />
 
       {store.error() ? (
         <Banner
