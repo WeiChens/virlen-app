@@ -296,6 +296,67 @@ export const copy = {
   hostImageUnavailable: '图片不可用',
   /** 结果行的元信息：「会话标题 · 时间」，角色用单独一枚短标。 */
   hostSearchMeta: (title: string, time: string) => `${title || '未命名会话'} · ${time}`,
+
+  // ── 上下文压缩（手动触发）──
+  /** 工具栏那颗入口（与桌面 token 环、CLI `/compress` 是同一件事，判据也同一套）。 */
+  hostCompress: '压缩',
+  hostCompressTitle: '上下文压缩',
+  /**
+   * 压缩前必须说清三件事：**做了什么**（追加一条摘要）、**旧消息去哪了**（还在库里、
+   * 检索得到，但之后发给模型的只有摘要）、**不可逆**。
+   */
+  hostCompressIntro:
+    '把整段历史浓缩成一条摘要追加到末尾。旧消息仍留在库里（检索还能查到），但之后发给模型的只有摘要 —— 这一步不可撤销。',
+  // 两种方式的名字与 core `CompressMode::label()` 逐字一致
+  hostCompressModeAi: 'AI 摘要',
+  hostCompressModeRaw: '正文压缩',
+  hostCompressModeAiHint: '一次模型调用：最省 token，较慢且会计费',
+  hostCompressModeRawHint: '本地渲染：毫秒级零消耗，正文不删、只省略超长工具输出',
+  hostCompressDefault: '默认',
+  hostCompressStart: '开始压缩',
+  hostCompressRunning: '压缩中…',
+  hostCompressStop: '停止',
+  /** 只对 `ai` 有感：那次模型调用可能要等一会儿，但花掉的钱不会因取消退回。 */
+  hostCompressCancelHint: 'AI 摘要可能要等一会儿，随时可以停止（已经花掉的 token 不退回）',
+  hostCompressBack: '返回对话',
+  hostCompressNeedSession: '先打开一个会话',
+  /** 当前占用：百分比与两个数都是 Rust 算好的（口径只有一份）。 */
+  hostCompressUsage: (percent: number, used: string, window: string) =>
+    `当前占用 ${percent}%（${used} / ${window}）`,
+  hostCompressNoUsage: '这个会话还没有用量数据：先发一条消息，才知道占了多少',
+  hostCompressUnreadable: '读不到当前占用（不影响压缩，闸在引擎侧）',
+  /**
+   * 结果行：方式 + 占用 before→after + 用时 + 省略量 + 摘要调用消耗。
+   *
+   * 「摘要调用」与「压缩后占用」是**两个口径**（前者是这次花掉的，后者是之后每轮的大小），
+   * 分开写才不会被读成「花了 90k 只省下 8k」。
+   */
+  hostCompressDone: (value: {
+    mode: string
+    before: string
+    beforePercent: number | null
+    after: string
+    afterPercent: number
+    omittedChars: number
+    elapsedMs: number
+    usage: string | null
+    estimated: boolean
+  }) => {
+    const elapsed =
+      value.elapsedMs >= 1000 ? `${(value.elapsedMs / 1000).toFixed(1)}s` : `${value.elapsedMs}ms`
+    const before =
+      value.beforePercent === null ? value.before : `${value.before}（${value.beforePercent}%）`
+    const omitted = value.omittedChars > 0 ? `，省略 ${value.omittedChars} 字符` : ''
+    const usage = value.usage
+      ? `，摘要调用 ${value.usage} tok${value.estimated ? '（估算）' : ''}`
+      : ''
+    return `已压缩（${value.mode}）：${before} → ${value.after}（${value.afterPercent}%），用时 ${elapsed}${omitted}${usage}`
+  },
+  hostCompressFailed: '压缩失败',
+
+  // ── 摘要卡（`role:'summary'`，压缩产物）──
+  hostSummaryTag: '上下文已压缩',
+  hostSummaryTokens: (n: string) => `压缩后约 ${n}`,
   /** 侧栏是拖宽的（不是两档）：这两句是收起 / 展开那颗按钮的屏幕阅读器标签。 */
   hostSidebarShow: '显示侧栏',
   hostSidebarHide: '收起侧栏',

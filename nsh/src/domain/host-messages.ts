@@ -9,6 +9,7 @@
 
 import type { MessageDTO } from '../shared/remote/index'
 import { formatToolArgs, summarizeToolArgs } from '../shared/remote/index'
+import { copy } from './copy'
 
 /**
  * 本端内部的 `MessageDTO`：多带一份**原始工具入参**。
@@ -30,6 +31,17 @@ export interface HostMessageDTO extends MessageDTO {
    * 是手机上转好的远端引用，两者不是一回事。取值只走 `imagesOf()`。
    */
   images?: string[]
+  /**
+   * 这条是压缩产物（`role:'summary'`）。
+   *
+   * 为什么不靠正文前缀判（`systemLabel` 里的 `[上下文摘要]`）：core 的摘要**没有**那个前缀
+   * （`raw` 以 `# Conversation history` 开头，`ai` 是模型自由文本）—— 按前缀认只会认不出来。
+   */
+  summary?: boolean
+  /** 压缩方式（`ui_data.compressMode`）；老数据 / 手写的 summary 没有 */
+  summaryMode?: 'ai' | 'raw'
+  /** 压缩后的上下文占用（`ui_data.contextTokens`，本地估算） */
+  summaryTokens?: number
 }
 
 /** `virlen-core` 的 `Message`（serde camelCase，见 `agent/types.rs`）。 */
@@ -43,6 +55,8 @@ export interface EngineMessage {
   isError?: boolean | null
   timestamp: number
   streaming?: boolean | null
+  /** 压缩产物（`role:'summary'`）才有：压缩方式 + 压缩后的上下文占用（core `ui_data` 原样） */
+  uiData?: { compressMode?: string; contextTokens?: number } | null
 }
 
 /** 正文是字符串或 parts[]（图片等富内容一期只取文本 part）。 */
@@ -130,6 +144,13 @@ function convert(
   }
   const images = imageRefsOf(message.content)
   if (images.length > 0) dto.images = images
+  if (message.role === 'summary') {
+    dto.summary = true
+    const mode = message.uiData?.compressMode
+    if (mode === 'ai' || mode === 'raw') dto.summaryMode = mode
+    const tokens = message.uiData?.contextTokens
+    if (typeof tokens === 'number' && tokens > 0) dto.summaryTokens = tokens
+  }
   if (message.isError) dto.isError = true
   if (call) {
     dto.toolName = call.name
@@ -165,4 +186,30 @@ export function toolInputOf(message: MessageDTO): unknown {
 /** 流式定稿判据：引擎在正文追加期间把 `streaming` 置 true。 */
 export function isStreaming(message: EngineMessage): boolean {
   return message.streaming === true
+}
+
+/** 12500 → 12.5k（与 core `format_tokens` 同口径：整数 k 不带多余的 .0）。 */
+function formatTokens(tokens: number): string {
+  if (tokens < 1000) return String(tokens)
+  const k = tokens / 1000
+  return Number.isInteger(k) ? `${k.toFixed(0)}k` : `${k.toFixed(1)}k`
+}
+
+/**
+ * 摘要卡的折叠态文案：标签 + 副标题（`null` = 这条不带任何副标题信息）。
+ *
+ * 正文不进这里：它可能是**几万字符**（正文压缩的产物），折叠态只给一行预览
+ * （预览由 `systemLabel` 从正文取第一行），点开才渲染全文。
+ */
+export function summaryView(message: MessageDTO): { tag: string; meta: string | null } {
+  const dto = message as HostMessageDTO
+  const mode =
+    dto.summaryMode === 'ai'
+      ? copy.hostCompressModeAi
+      : dto.summaryMode === 'raw'
+        ? copy.hostCompressModeRaw
+        : ''
+  const tokens = dto.summaryTokens ? copy.hostSummaryTokens(formatTokens(dto.summaryTokens)) : ''
+  const meta = [mode, tokens].filter(Boolean).join(' · ')
+  return { tag: copy.hostSummaryTag, meta: meta || null }
 }

@@ -116,6 +116,35 @@ const summary = (): Record<string, unknown> => ({
   model: 'm1',
 })
 
+/**
+ * 压缩回包（`done`）：摘要消息的形状照真引擎（`role:'summary'` + `uiData.compressMode/contextTokens`）。
+ *
+ * 正文故意写长：用例要能看出「折叠态只给一行预览」（第二行在折叠时不该出现在树上）。
+ */
+function compressReply(): Record<string, unknown> {
+  return {
+    ok: true,
+    outcome: 'done',
+    mode: 'ai',
+    beforeText: '90k',
+    beforePercent: 45,
+    afterText: '12.5k',
+    afterPercent: 6,
+    omittedChars: 0,
+    messageCount: 7,
+    elapsedMs: 1200,
+    usageText: '3k',
+    estimated: false,
+    message: {
+      id: 'sum-1',
+      role: 'summary',
+      content: `这是一段很长的压缩摘要：${'细节'.repeat(60)}\n第二行：模型压缩后仍记得的关键决定`,
+      timestamp: NOW + 900,
+      uiData: { compressMode: 'ai', contextTokens: 12500 },
+    },
+  }
+}
+
 const engine = {
   ready: true,
   onEvent: () => 1,
@@ -219,6 +248,22 @@ const engine = {
       nextCursor: hasMore ? { timestamp: items[items.length - 1].timestamp, rowid: 2 } : null,
     })
   },
+  // 压缩：占用固定给 45%（值得压）；结果恒为 `done`（真引擎的三种 outcome 由 host.rs 单测钉）
+  context: async (sessionId: string) =>
+    JSON.stringify({
+      ok: true,
+      sessionId,
+      tokens: 90_000,
+      tokensText: '90k',
+      windowTokens: 200_000,
+      windowText: '200k',
+      percent: 45,
+      canCompress: true,
+      reason: null,
+      mode: 'ai',
+    }),
+  compress: async () => JSON.stringify(compressReply()),
+  cancelCompress: () => JSON.stringify({ ok: true, cancelled: true }),
 } as unknown as HostEngine
 
 const store = new HostStore({ engine })

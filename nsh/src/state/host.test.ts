@@ -86,6 +86,11 @@ interface FakeReplies {
   renameSession?: string
   deleteSession?: string
   updateSessionFlags?: string
+  context?: string
+  compress?: string
+  cancelCompress?: string
+  /** 取消被调用的会话 id（用例用来看「到底打没打到引擎」） */
+  cancelled?: string[]
 }
 
 /** 替身里的一份 Provider 清单（形状与本机接口一致：有 `keyHint`、没有密钥原文）。 */
@@ -292,6 +297,48 @@ function fakeEngine(replies: FakeReplies = {}): HostEngine {
         ...(pinned === null || pinned === undefined ? {} : { pinned }),
         ...(archived === null || archived === undefined ? {} : { archived }),
       }),
+    // 压缩：占用固定给 45%（值得压）；done 回包里带一条真形状的 summary 消息
+    context: async (sessionId: string) =>
+      replies.context ??
+      JSON.stringify({
+        ok: true,
+        sessionId,
+        tokens: 90_000,
+        tokensText: '90k',
+        windowTokens: 200_000,
+        windowText: '200k',
+        percent: 45,
+        canCompress: true,
+        reason: null,
+        mode: 'ai',
+      }),
+    compress: async (_sessionId: string, mode: string) =>
+      replies.compress ??
+      JSON.stringify({
+        ok: true,
+        outcome: 'done',
+        mode,
+        beforeText: '90k',
+        beforePercent: 45,
+        afterText: '12.5k',
+        afterPercent: 6,
+        omittedChars: 0,
+        messageCount: 7,
+        elapsedMs: 1200,
+        usageText: '3k',
+        estimated: false,
+        message: {
+          id: 'sum-1',
+          role: 'summary',
+          content: '压缩后的摘要正文',
+          timestamp: 3,
+          uiData: { compressMode: mode, contextTokens: 12500 },
+        },
+      }),
+    cancelCompress: (sessionId: string) => {
+      replies.cancelled?.push(sessionId)
+      return replies.cancelCompress ?? JSON.stringify({ ok: true, cancelled: true })
+    },
   }
   return engine as unknown as HostEngine
 }
@@ -916,4 +963,112 @@ test('本机模式：删掉当前会话 → 回欢迎态，且不新建一条', 
   expect(failing.current()?.id).toBe('s1')
 
   failing.dispose()
+})
+
+/**
+ * 压缩：占用 / 能不能压都是引擎算好的，本端只搬运。
+ *
+ * 为什么不在这里验 40%：那是 core `should_compress` 的口径（host.rs 单测钉），
+ * 本端自己算一份只会让面板与闸各说一套。
+ */
+test('压缩：占用快照原样搬运（百分比 / 能不能压 / 默认方式）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+
+  await store.loadContext()
+  const context = store.context()
+  expect(context?.percent).toBe(45)
+  expect(context?.tokensText).toBe('90k')
+  expect(context?.windowText).toBe('200k')
+  expect(context?.canCompress).toBe(true)
+  expect(context?.reason).toBe(null)
+  expect(context?.mode).toBe('ai')
+
+  // 引擎说不能压：原句带回来（面板直接用，不另写一句）
+  const blocked = new HostStore({
+    engine: fakeEngine({
+      context: JSON.stringify({
+        ok: true,
+        sessionId: 's1',
+        tokens: 24_000,
+        tokensText: '24k',
+        windowTokens: 200_000,
+        windowText: '200k',
+        percent: 12,
+        canCompress: false,
+        reason: '当前上下文很充裕（12%，24k / 200k），无需压缩',
+        mode: 'raw',
+      }),
+    }),
+  })
+  await blocked.open()
+  await blocked.openSession(null)
+  await blocked.loadContext()
+  expect(blocked.context()?.canCompress).toBe(false)
+  expect(blocked.context()?.reason ?? '').toContain('很充裕')
+  expect(blocked.context()?.mode).toBe('raw')
+
+  blocked.dispose()
+  store.dispose()
+})
+
+test('压缩：done → 摘要消息追加且出结果行；skipped → 只给 notice，不弹错误', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+
+  await store.compress('ai')
+  const messages = store.messages()
+  expect(messages[messages.length - 1].role).toBe('summary')
+  expect(store.compressReport() ?? '').toContain('已压缩（AI 摘要）')
+  expect(store.compressReport() ?? '').toContain('12.5k')
+  expect(store.error()).toBe(null)
+  expect(store.compressing()).toBe(false)
+
+  // skipped（上下文充裕）不是失败：notice 一条、不追加消息、错误条不弹
+  const skipped = new HostStore({
+    engine: fakeEngine({
+      compress: JSON.stringify({
+        ok: true,
+        outcome: 'skipped',
+        reason: '当前上下文很充裕（12%，24k / 200k），无需压缩',
+      }),
+    }),
+  })
+  await skipped.open()
+  await skipped.openSession(null)
+  await skipped.compress('raw')
+  expect(skipped.notice() ?? '').toContain('很充裕')
+  expect(skipped.error()).toBe(null)
+  expect(skipped.messages().some((message) => message.role === 'summary')).toBe(false)
+
+  // 真失败才进错误条
+  const failing = new HostStore({
+    engine: fakeEngine({ compress: JSON.stringify({ ok: false, error: 'AI 摘要需要可用的 Provider' }) }),
+  })
+  await failing.open()
+  await failing.openSession(null)
+  await failing.compress('ai')
+  expect(failing.error() ?? '').toContain('Provider')
+  expect(failing.compressing()).toBe(false)
+
+  failing.dispose()
+  skipped.dispose()
+  store.dispose()
+})
+
+test('压缩：停止只打到引擎，收尾交给回包（不自己报「已取消」）', async () => {
+  const cancelled: string[] = []
+  const store = new HostStore({ engine: fakeEngine({ cancelled }) })
+  await store.open()
+  await store.openSession(null)
+
+  store.cancelCompress()
+  expect(cancelled).toEqual(['s1'])
+  // 提示由 `compress()` 的回包给（outcome=cancelled）—— 两处都报会自相矛盾
+  expect(store.notice()).toBe(null)
+  expect(store.error()).toBe(null)
+
+  store.dispose()
 })

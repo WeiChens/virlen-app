@@ -79,6 +79,30 @@ export interface HostPendingImage {
   name: string
 }
 
+/** 压缩方式（与 core `CompressMode` / 桌面端、手机端同一取值域）。 */
+export type HostCompressMode = 'ai' | 'raw'
+
+/**
+ * 会话的上下文占用（`context` 回包）。
+ *
+ * 数字与百分比都由 Rust 算好：本端**不拿 0.4 去比** —— 两处口径分叉时，面板会说
+ * 「可以压」而引擎回「无需压缩」，用户只会觉得按钮坏了。
+ */
+export interface HostContext {
+  sessionId: string
+  /** 还没有任何用量数据时为 `null` */
+  tokens: number | null
+  tokensText: string | null
+  windowTokens: number
+  windowText: string
+  percent: number | null
+  canCompress: boolean
+  /** 不能压的原因（`canCompress` 时为 `null`）。直接展示，不在本端另写一句 */
+  reason: string | null
+  /** 设置里的默认方式（面板用来标「默认」） */
+  mode: HostCompressMode
+}
+
 /** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
 export interface HostInteraction {
   requestId: string
@@ -256,6 +280,12 @@ export class HostStore {
    * 按内容哈希命名 ⇒ 同一张图跟会话无关，只搬一次。
    */
   readonly attachmentUrls = signal<Readonly<Record<string, string>>>({})
+  /** 压缩面板的上下文占用快照（`null` = 还没读 / 读失败） */
+  readonly context = signal<HostContext | null>(null)
+  /** 正在压缩：面板据此把「开始」换成「停止」并禁掉方式选择 */
+  readonly compressing = signal(false)
+  /** 上一次压缩的结果行（面板里显示；切会话即清） */
+  readonly compressReport = signal<string | null>(null)
   /**
    * 从检索结果跳过去要滚到的那条消息。
    *
@@ -480,6 +510,9 @@ export class HostStore {
     this.working.set(opened.working === true)
     // 普通打开会话不带着上一次的跳转（`jumpToHit` 会在这之后自己再设上）
     this.jump.set(null)
+    // 压缩的占用与结果都属于上一个会话：留着会让人以为这个会话也被压过
+    this.context.set(null)
+    this.compressReport.set(null)
     await this.refreshSessions()
   }
 
@@ -582,6 +615,99 @@ export class HostStore {
     if (!session) return
     parse(this.engine.cancel(session.id))
     this.working.set(false)
+  }
+
+  /**
+   * 拉当前会话的上下文占用（压缩面板打开时调）。
+   *
+   * 没有会话 / 读失败都留 `null`：面板显示「读不到」并**照常允许**压缩 ——
+   * 闸在引擎侧，本端读不到占用不该把功能一起关掉。
+   */
+  async loadContext(): Promise<void> {
+    const session = this.current()
+    if (!session) {
+      this.context.set(null)
+      return
+    }
+    const reply = parse(await this.engine.context(session.id))
+    // 期间切了会话：这份占用属于上一个会话
+    if (this.current()?.id !== session.id) return
+    if (!reply.ok) {
+      this.context.set(null)
+      return
+    }
+    this.context.set({
+      sessionId: session.id,
+      tokens: typeof reply.tokens === 'number' ? reply.tokens : null,
+      tokensText: typeof reply.tokensText === 'string' ? reply.tokensText : null,
+      windowTokens: typeof reply.windowTokens === 'number' ? reply.windowTokens : 0,
+      windowText: String(reply.windowText ?? ''),
+      percent: typeof reply.percent === 'number' ? reply.percent : null,
+      canCompress: reply.canCompress === true,
+      reason: typeof reply.reason === 'string' ? reply.reason : null,
+      mode: reply.mode === 'raw' ? 'raw' : 'ai',
+    })
+  }
+
+  /**
+   * 压一次上下文（`mode` 由面板选定）。
+   *
+   * `skipped`（上下文充裕 / 还没有用量数据）与 `cancelled` **不是失败**：只给一条 notice。
+   * 把它们当错误弹出来，用户会以为功能坏了 / 明明按了取消却又报错。
+   */
+  async compress(mode: HostCompressMode): Promise<void> {
+    const session = this.current()
+    if (!session || this.compressing()) return
+    this.compressing.set(true)
+    this.error.set(null)
+    this.compressReport.set(null)
+    const reply = parse(await this.engine.compress(session.id, mode))
+    this.compressing.set(false)
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostCompressFailed)
+      return
+    }
+    const outcome = String(reply.outcome ?? '')
+    if (outcome === 'skipped' || outcome === 'cancelled') {
+      this.notice.set(String(reply.reason ?? copy.hostCompressFailed))
+      return
+    }
+    if (outcome !== 'done') {
+      this.error.set(copy.hostCompressFailed)
+      return
+    }
+    // 期间切了会话：摘要属于上一个会话，不能追加到这一份列表上
+    if (this.current()?.id !== session.id) return
+    const message = reply.message as EngineMessage | undefined
+    if (message && typeof message.id === 'string') {
+      this.messages.set([...this.messages(), message])
+    }
+    this.compressReport.set(
+      copy.hostCompressDone({
+        mode: reply.mode === 'raw' ? copy.hostCompressModeRaw : copy.hostCompressModeAi,
+        before: String(reply.beforeText ?? '-'),
+        beforePercent: typeof reply.beforePercent === 'number' ? reply.beforePercent : null,
+        after: String(reply.afterText ?? '-'),
+        afterPercent: typeof reply.afterPercent === 'number' ? reply.afterPercent : 0,
+        omittedChars: typeof reply.omittedChars === 'number' ? reply.omittedChars : 0,
+        elapsedMs: typeof reply.elapsedMs === 'number' ? reply.elapsedMs : 0,
+        usage: typeof reply.usageText === 'string' ? reply.usageText : null,
+        estimated: reply.estimated === true,
+      }),
+    )
+    // 压完占用变了：刷一次，重新打开面板时不需要再想「这是旧的还是新的」
+    void this.loadContext()
+  }
+
+  /**
+   * 停止正在跑的压缩：只置位。
+   *
+   * 结果仍由 `compress()` 的那次回包统一收尾（这里再报一句「已取消」会与回包打架）。
+   */
+  cancelCompress(): void {
+    const session = this.current()
+    if (!session) return
+    parse(this.engine.cancelCompress(session.id))
   }
 
   /** 回执一次审批卡。`payload` 是引擎侧认识的形状（如 `{"value":"允许"}`）。 */

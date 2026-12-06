@@ -20,14 +20,15 @@ import { DEFAULT_PREFS, loadPrefs, savePrefs, type UiPrefs } from '../../state/u
 import { Banner, Button, Card, EmptyState, IconButton, TextField, TitleBar } from '../../ui'
 import { color } from '../../ui/tokens'
 import { HostComposer } from './composer'
+import { HostCompressPanel } from './compress-panel'
 import { HostMessages } from './messages'
 import { HostModelPanel } from './model-panel'
 import { HostProviderPanel } from './provider-panel'
 import { HostSearchPanel } from './search-panel'
 import { HostSidebar } from './sidebar'
 
-/** 主区四种形态：对话 / 消息检索 / 模型清单 / Provider 设置（没有弹出层控件，就在同一屏内切）。 */
-type Panel = 'chat' | 'search' | 'models' | 'providers'
+/** 主区五种形态：对话 / 消息检索 / 模型清单 / Provider 设置 / 上下文压缩（没有弹出层控件，就在同一屏内切）。 */
+type Panel = 'chat' | 'search' | 'models' | 'providers' | 'compress'
 
 export interface HostScreenProps {
   store: HostStore
@@ -105,6 +106,8 @@ export function HostScreen(props: HostScreenProps) {
     }
     panel.set(next)
     if (next === 'models') void store.loadCatalog()
+    // 压缩面板要现算的占用（另一个会话 / 刚发过消息 → 不读就会拿着一份旧数字）
+    if (next === 'compress') void store.loadContext()
     if (next === 'providers') {
       // 目录只拉一次；清单每次都拉（别处的写操作也可能改过 `providers`）
       void store.loadProviderCatalog()
@@ -234,6 +237,16 @@ export function HostScreen(props: HostScreenProps) {
               >
                 {title()}
               </Text>
+              {/* 压缩是会话级动作：没会话时连入口都不长出来（点开会是空面板） */}
+              {store.current() ? (
+                <Button
+                  testID="host-compress"
+                  label={copy.hostCompress}
+                  size="sm"
+                  variant={panel() === 'compress' ? 'secondary' : 'ghost'}
+                  onPress={() => showPanel('compress')}
+                />
+              ) : null}
               <Button
                 testID="host-search"
                 label={copy.hostSearch}
@@ -333,7 +346,7 @@ export function HostScreen(props: HostScreenProps) {
               <EmptyState
                 title={store.status() === 'error' ? copy.hostEngineError : copy.hostOpening}
               />
-            ) : panel() === 'providers' || panel() === 'search' ? null : panel() === 'models' ? (
+            ) : panel() === 'providers' || panel() === 'search' || panel() === 'compress' ? null : panel() === 'models' ? (
               <HostModelPanel store={store} onOpenProviders={() => panel.set('providers')} />
             ) : store.current() ? (
               <HostMessages
@@ -367,6 +380,11 @@ export function HostScreen(props: HostScreenProps) {
              */}
             {store.status() === 'ready' && panel() === 'providers' ? (
               <HostProviderPanel store={store} />
+            ) : null}
+
+            {/* 压缩面板：与上面两组同理单独绑定（里面有按当前占用变禁用的按钮） */}
+            {store.status() === 'ready' && panel() === 'compress' ? (
+              <HostCompressPanel store={store} onClose={() => panel.set('chat')} />
             ) : null}
 
             {/* 输入区一直在（与桌面端同）：面板开着的时候它也在下面，切会话时别把键盘从面板里抢走 */}

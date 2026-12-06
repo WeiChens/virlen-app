@@ -1,9 +1,9 @@
 # S1 — 后续实现计划（本机模式）
 
 > 对象：`nsh` 的**本机模式**（引擎在进程内，`docs/nsh-client/08-host-spike.md` §8 系列）。
-> 现状基线：2026-10，`nsh test` **236** 例、`cargo test --lib` **26** 例、`assert-isolation` 通过，
+> 现状基线：2026-10，`nsh test` **245** 例、`cargo test --lib`（nshm） **28** 例、`assert-isolation` 通过，
 > 分支 `dev-nsh`（P0-1 `8c3fb2b`、P0-2 / P0-3 / P1-5 `fd81b35`、P1-4 `eee3d41` + `017d475`、
-> P1-6 的 Rust `a165656`）。
+> P1-6 的 Rust `a165656` / 界面 `b5eb546`、P1-7 见 08 §8.22）。
 >
 > 这份文档回答三件事：**还差什么**、**每件怎么落地（落点与 API 事实）**、**什么算做完**。
 > 排序依据是「单位成本换来的手感」而不是「桌面端有什么」—— 桌面端的某些面板在本端没有对应后端，
@@ -44,7 +44,7 @@
 | P1-4 | 检索三项补齐（翻页 / 角色过滤 / 片段高亮） | 能力 | 2–3 天 | Rust + TS | ✅ 已做（见 08 §8.20） |
 | P1-5 | 工具卡 diff 视图 | 能力 | 2–3 天 | 纯前端 | ✅ 已做（见 08 §8.19） |
 | P1-6 | 图片 / 附件发送 | 能力 | 5–8 天 | Rust + 消息结构 | ✅ 已做（见 08 §8.21） |
-| P1-7 | 手动压缩 | 能力 | 2–3 天 | Rust | **侦察先行** |
+| P1-7 | 手动压缩 | 能力 | 2–3 天 | Rust | ✅ 已做（见 08 §8.22） |
 | P1-8 | 会话工作目录选择 | 能力 | 1–2 天 | — | 已核实：无目录选择 API（走手填方案） |
 | P2-9 | 系统通知（跑完 / 待审批） | 平台 | 1–2 天 | capabilities | 无 |
 | P2-10 | 托盘（单实例已有） | 平台 | 2–4 天 | `nsh/desktop` | **侦察先行** |
@@ -248,16 +248,24 @@ CRLF / 末尾换行、多段 `edits[]`、入参是 JSON 字符串）+ UI 1 条�
 UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口要验三件**（都是无头测不到的）：
 本地缩略图（`blob:`）、历史消息里的图（`data:` 且要过 capability）、以及真实 Provider 收到图后的回复。
 
-### P1-7 手动压缩
+### P1-7 手动压缩（✅ 已落地 2026-10，见 [`08` §8.22](08-host-spike.md)；下方留作口径备忘，三处已被实测推翻）
 
-**事实**：core `agent::compress::compress(...)`（另有纯函数 `compress_slice`）与 `COMPRESS_MIN_RATIO` 判据；
-桌面端与 CLI 都有入口。
+**落地结果（三句话）**：`host.rs` 新增 `context` / `compress` / `cancelCompress`（模式与切片全交给 core，
+本端只做编排与三道闸）；工具栏「压缩」→ 主区第五屏（当前占用 + 两种方式 + 不可逆说明 + 压缩中可停止 +
+结果行）；`role:'summary'` 的消息改成**折叠卡**（点开才渲染全文）。
 
-**做法**：`HostEngine.compress(sessionId)` → 二次确认（**不可逆**）→ 结果提示（压掉几条 / 省多少 tokens）。
-该会话正在回复时**拒绝**（与 `rename_session` / `delete_session` 同一套闸）。
+**为什么侦察先行**：`compress` 的签名决定界面形状 —— 它只算那条 summary 消息，落库 / 记账 / 切片 / 附件还原全在调用方。
 
-**前置侦察（写进实施第一步）**：`compress` 的签名需要哪些入参（是否要 provider/model、是否有进度回调）、
-`run_turn` 里是怎么调它的。**在读到它的签名之前不要写界面**——这一步的界面形状由签名决定。
+**三处被推翻的计划前提**
+
+1. 「压掉几条」不成立：压缩**不删消息**（只追加一条 summary，旧消息留在库里供检索），能报的是占用 before→after。
+2. 闸不只属界面：桌面 token 环与 CLI 都拦 <40%，且「还没有用量数据」也拦 —— 本端把闸放在 Rust，`context` 回包里直接给
+   `canCompress` / `reason`，面板不自己拿 `0.4` 去比。
+3. 计划漏了显示侧：`summary` 原来整段正文铺在列表里（正文压缩产物可达数万字符），必须先折叠；且判据只能靠
+   `role`，`systemLabel` 里那套 `[上下文摘要]` 前缀在 core 的产物上不存在。
+
+**为什么要接取消**：`ai` 摘要是一次非流式模型调用，大历史下能等几十秒；机制现成
+（`begin_compress` / `cancel_compress`），不接就只能关窗。
 
 ### P1-8 会话工作目录选择
 
@@ -314,7 +322,6 @@ UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口要验三件**�
 |---|---|---|
 | Agent 选择 | core 里**没有** `agents` 表（本轮 grep `CREATE TABLE ... agents` / `FROM agents` 均无命中）；桌面端的 Agent 定义来源未查 | grep 桌面端 agent 的读写路径 → 若在 settings 的 JSON 里，本端要新增一份读写；若是文件（`.virlen/agents/*.md`），另有口径 |
 | 托盘 / 单实例 | 托盘在 `nsh/desktop` 里是否提供（**单实例已有**：`nsh.json` `singleInstance: true`） | 读 `.nsh/types/nsh/desktop.d.ts`；没有就退回「窗口关闭即退出」 |
-| `compress` 签名 | 入参 / 回调 / 与轮次的关系 | 读 `virlen-core/src/agent/compress/mod.rs` 与 `run_turn` 的调用点 |
 | 桌面端快捷键口径 | Ctrl+P / Ctrl+N 是否就是这两个 | grep `src/ui` 的 keydown 分支 |
 | notifications 的 capability 名 | `nsh.json` 里的确切字段名 | 读 `nsh/desktop` 文档或 `nsh check` 的报错；现在 `nsh.json` 没有 `capabilities` 段 |
 
@@ -342,8 +349,8 @@ P0-3 光标（✅ 已做）    ┘
       ├→ P1-4 检索补齐（✅ 已做：Rust 一个入参 + 检索面板三项）
       ├→ P1-5 工具卡 diff（✅ 已做）
       │
-      └→ P1-6 附件（✅ 已做）· 侦察 → P1-7 压缩（各自独立排期，不要合并）
-P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
+      └→ P1-6 附件（✅ 已做）· P1-7 压缩（✅ 已做）
+P1-8 工作目录 → P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
 ```
 
 **若只能做一件**：做 P1-5（工具卡 diff）。它是纯前端、无新后端、每天都被看见，
@@ -356,9 +363,9 @@ P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
 
 | 文件 | 会被哪些项改 |
 |---|---|
-| `nsh/ext/virlen-nsh-native/src/host.rs` | P1-4（游标入参）、P1-6（`attach_image` + `send` 入参）、P1-7（`compress`）、P1-8（workspace 写入） |
-| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（compress）、P1-8（setWorkspace） |
-| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7 / P1-8 的入口、P2-9（失焦判断） |
+| `nsh/ext/virlen-nsh-native/src/host.rs` | P1-4（游标入参）、P1-6（`attach_image` + `send` 入参）、P1-7（✅ `context` / `compress` / `cancelCompress`）、P1-8（workspace 写入） |
+| `nsh/src/state/host.ts` | P0-3（drafts 结构）、P1-4（`loadMoreSearch` / role）、P1-6（附件草稿）、P1-7（✅ 压缩）、P1-8（setWorkspace） |
+| `nsh/src/screens/host/index.tsx` | P0-1（快捷键）、P1-7（✅ 压缩面板入口）、P1-8 的入口、P2-9（失焦判断） |
 | `nsh/src/screens/host/messages.tsx` | P1-5（diff 块）、P1-6（气泡里的图） |
 | `nsh/src/screens/host/search-panel.tsx` | P1-4（翻页 / 分段 / 高亮） |
 | `nsh/src/screens/host/composer.tsx` | P0-3（光标）、P1-6（附件缩略图） |

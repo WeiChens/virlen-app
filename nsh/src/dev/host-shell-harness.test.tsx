@@ -381,3 +381,33 @@ test('输入区：切会话后键盘回到输入区（焦点没留在侧栏里�
   await app.keyboard.press('y')
   expect(app.value('id:host-input')).toBe('abcdy')
 }, 60_000)
+
+test('压缩：面板给占用与两种方式 → 压完摘要卡进列表且折叠（点开才给全文）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  await app.press('id:host-compress')
+  await app.waitFor('id:host-compress-panel', { timeout: 10_000 })
+  // 占用与「能不能压」都是引擎算好的（本端不拿 0.4 去比）
+  expect(texts()).toContain('当前占用 45%（90k / 200k）')
+  expect(texts()).toContain('AI 摘要')
+  expect(texts()).toContain('正文压缩')
+
+  await app.press('id:host-compress-ai')
+  await app.waitFor('id:host-compress-report', { timeout: 10_000 })
+  expect(texts()).toContain('已压缩（AI 摘要）')
+
+  // 回对话区：摘要卡在列表里，且**折叠**（几万字符的正文不能铺在流里）
+  await app.press('id:host-compress-back')
+  await app.waitFor('text:上下文已压缩', { timeout: 10_000 })
+  expect(texts()).toContain('压缩后约 12.5k')
+  expect(texts()).not.toContain('第二行')
+
+  // 点开才给全文（复用工具卡那套展开态：展开态按行 key 存在页面里）
+  await app.press('text:上下文已压缩')
+  await app.waitUntil(() => texts().includes('第二行'), { timeout: 10_000 })
+}, 60_000)

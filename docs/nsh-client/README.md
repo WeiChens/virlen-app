@@ -142,6 +142,7 @@ virlen-app/
 | S1 第 1 步：工具卡 diff（P1-5） | ✅ | `domain/tool-diff.ts`（首尾折叠 + 中间逐行配对，不做 LCS）+ 展开态单栏 unified 块（`bg-diff-add` / `bg-diff-del` 行底 + `MONO_FONT` 等宽 + 行号）+ 有 diff 时不再摊入参 JSON；数据走本端 `HostMessageDTO.toolInput`（共享包不动）；用例 221 例（新增纯函数 10 + UI 1），真窗口截图核过配色；见 [S0 §8.19](08-host-spike.md) |
 | S1 第 2 步：检索三项补齐（P1-4） | ✅ | `search_messages` 加 `cursor`（JSON，`{ timestamp, rowid }`）与 `nextCursor` 回包 + `HostStore.loadMoreSearch()`（沿用条件快照，换词即作废游标）+ 角色四段（全部 / 我 / AI / 工具）+ `domain/search-highlight.ts` 片段高亮（span 底色用 `color('search-hit')`）；用例 233 例（新增高亮 8 + 状态 2 + UI 1 + Rust 1）；Rust 与 TS 分两个提交（`eee3d41` + 界面）；见 [S0 §8.20](08-host-spike.md) |
 | S1 第 3 步：图片附件（P1-6） | ✅ | core `AttachmentStore` 新增 pub `write` / `read_data_url`；宿主 `attach_image` / `read_attachment` / `send(…, attachments)`（引用拼进 content，块形状对齐桌面端 `buildUserContent`）+ 输入区「添加图片」与缩略图（`blob:` 预览、单张移除）+ 气泡里 168pt 缩略（`data:`，按附件名缓存）；用例 236 例（新增 store 1 + UI 1 + cargo 1）；见 [S0 §8.21](08-host-spike.md) |
+| S1 第 4 步：手动压缩（P1-7） | ✅ | 宿主 `context` / `compress` / `cancelCompress`（闸全在 Rust：正在回复拒 · 占用 <40% 拒 · 并发压缩拒；`outcome` 分 `done` / `skipped` / `cancelled`，后两者不是失败）+ 主区第五屏（当前占用 / 两种方式 / 不可逆说明 / 压缩中可停止 / 结果行）+ `role:'summary'` 改**折叠卡**（点开才渲染全文；按 role 判，不靠 `[上下文摘要]` 前缀）；用例 245 例（新增 Rust 2 + 摘要投影 3 + 状态 3 + UI 1）；见 [S0 §8.22](08-host-spike.md) |
 
-`nsh test` 当前：**`236 tests: 236 passed`**（Rust 26 unit + 210 TS/TSX）—— 其中含 `cargo test` 的 26 条（native 链路 6 + 本机模式 20）。
+`nsh test` 当前：**`245 tests: 245 passed`**（Rust 29 = `cargo test --lib` 28 + 集成 1；TS/TSX 216）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

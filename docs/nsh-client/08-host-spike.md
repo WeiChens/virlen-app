@@ -943,4 +943,75 @@ nsh test                 236 tests: 236 passed（原 233，+2 TS + 1 Rust）
 **不做**：粘贴发图（`Input.onPaste` 能拿到 `File`，但“粘贴即附件”与“粘贴文本”的边界要单独设计）·
 普通文件 / 目录上传 · 点击放大与比例还原 · **真 Provider 收图未验**（要真 key + 计费，留给有配置时手验）。
 
+### 8.22 手动压缩（P1-7，2026-10）
+
+计划写的是「`HostEngine.compress(sessionId)` → 二次确认 → 结果提示（压掉几条 / 省多少 tokens）」。
+侦察后被改了三处，先把结论放前面：**压完不删消息**、**闸不只是界面的事**、**显示侧有一个原计划漏掉的缺口**。
+
+**一、`compress` 的签名决定界面形状**
+
+`virlen_core::agent::compress::compress(input, cancel)` 只算那条 summary 消息：**不落库、不记账、不切片**。
+调用方要按下面这条链补齐（桌面 `cmd_compress_context` 与 CLI `compress_session` 是同一套顺序）：
+
+| # | 步骤 | 本端落点 |
+|---|---|---|
+| 1 | 读**全量**历史 → `context_tokens` + `window_tokens_from_settings` → 过阈值闸 | `host.rs::compress` |
+| 2 | `ai` 模式建 provider（重试次数同聊天；gemini 一类桥接协议得到一条可读的失败） | `HostFactory` + `retry_count_from_map` |
+| 3 | **只对这份副本** `resolve_messages`（库里只有 `attachment://` 引用） | `AttachmentStore::resolve_messages` |
+| 4 | `engine.begin_compress` 占位拿 `CancellationToken`（同一会话只跑一次） | 引擎已有 |
+| 5 | `compress(...)` | core |
+| 6 | `append_messages(&[summary])` → `record_compaction(first, last, summary.id)` | `SessionRepo` |
+| 7 | `record_usage(kind="compress")` | core `agent::usage` |
+
+**二、计划的三处修正**
+
+| 计划原话 | 事实 |
+|---|---|
+| 「压掉几条」 | 压缩**不删消息**：只往末尾追加一条 `role:"summary"`，旧消息仍在库里（请求组装时 `slice_messages` 才丢掉它之前的，检索仍查得到）。能报的是 **占用 before→after / 省略字符 / 用时 / 会话消息总数**（CLI 的 `report_line` 就是这套） |
+| 「后端不拦，界面自己判」 | 桌面 token 环（`ratio < COMPRESS_MIN_RATIO`）**和** CLI（`should_compress`）都拦 <40%，「还没有用量数据」也拦。所以闸放在 Rust，句子照抄 CLI（同一个用户问同一件事，两处措辞分叉会被读成两个问题） |
+| 「加个按钮 + 二次确认」 | 还有**显示侧缺口**：nsh 把 `summary` 当普通系统卡**整段正文铺在列表里**，而正文压缩的产物可达数万字符 —— 不先改成折叠卡，压缩一次就把消息流撑爆 |
+
+另外一条判据修正：`systemLabel()` 靠正文前缀 `[上下文摘要]` 认摘要，而 core 的产物**没有**这个前缀
+（`raw` 以 `# Conversation history` 开头，`ai` 是模型自由文本）—— 摘要卡必须按 `role === 'summary'` 认。
+
+**三、本端做法**
+
+| 方法 / 组件 | 职责 |
+|---|---|
+| `context(sessionId)` | 占用快照：`tokens` / `windowTokens` / `percent` / `canCompress` / `reason` / 默认方式。**数字全由 Rust 算**，面板只展示 |
+| `compress(sessionId, mode?)` | `mode` 缺省取设置里的 `contextCompressMode`（与桌面 / CLI 同一个键），设置里也没有时按桌面端 `ai`；显式传了不认识的值**报错**，不静默落回默认 |
+| `cancelCompress(sessionId)` | 只置位；**收尾交给 `compress()` 的回包**（两处都报会自相矛盾） |
+| 三条闸 | 正在回复时拒（那一轮还在写历史）· 占用 <40% 拒 · 同一会话并发压缩拒（`begin_compress` 是权威兜底） |
+| `outcome` 三态 | `done` / `skipped` / `cancelled`。后两者**不是失败**：界面只给一条 notice，不弹错误条 |
+| `screens/host/compress-panel.tsx` | 主区第五屏：占用 + 两种方式（标「默认」）+ 不可逆说明 + 压缩中可停止 + 结果行 |
+| 摘要卡 | `role:'summary'` → 「上下文已压缩」+ 方式 · 压缩后约 X + **一行预览**；点开才渲染全文（复用工具卡那套展开态） |
+
+结果行长这样（真窗口截图核对）：
+`已压缩（AI 摘要）：90k（45%）→ 12.5k（6%），用时 1.2s，摘要调用 3k tok`。
+「摘要调用」与「压缩后占用」是**两个口径**（这次花掉的 / 之后每轮的大小），分开写才不会被读成「花了 90k 只省下 8k」。
+
+**验证**
+
+```
+nsh test              245 tests: 245 passed（原 236，+9：Rust 2 / 摘要投影 3 / 状态 3 / UI 1）
+cargo test --lib（core） 1334 passed（本项未改 core）
+nsh check / build     全绿（334.4 KB js / 890.9 KB bytecode，原 319.2 / 843.1）
+```
+
+- `host.rs` 2 条：压缩方式优先级（显式 > 设置 > `ai`、坏显式值报错、设置里是垃圾值时缺省不炸）·
+  闸的三种结论（无用量 / 20% 拦且句子带百分比与两个数 / 40% 放行）。
+- `domain/host-messages.test.ts` 3 条：按 `role` 认 summary（不靠前缀）+ `uiData` → 方式与占用（12500 → 12.5k）+ 缺 `uiData` 不编副标题 + 普通 system 消息不带压缩字段。
+- `state/host.test.ts` 3 条：占用快照原样搬运（含「不能压」的原句）/ `done` 追加摘要消息且出结果行、`skipped` 只给 notice、真失败才进错误条 / 停止只打到引擎（不自己报「已取消」）。
+- `dev/host-shell-harness.test.tsx` 1 条：面板显示「当前占用 45%（90k / 200k）」与两种方式 → 压完结果行 → 回对话区摘要卡**折叠**（第二行不在树上）→ 点开出全文。
+- 真窗口四张截图：面板 / 结果行 / 折叠摘要卡 / 展开后全文。
+
+**诚实标注**：`ai` 摘要的**真实模型调用未跑**（要真 key 与计费）；`raw` 与 `ai` 的压缩算法本身是 core 的
+（桌面 / CLI 已覆盖），本端只做编排，本轮钉的是「闸 / 三态 / 落库 / 展示」。
+
+顺带一条环境记录：core lib 三次全量跑里有一次 `user_shell::tests::windows_git_bash_executes_commands_if_installed`
+失败（单跑通过）、一次进程被 taskkill 结局异常，第三次 **1334 全绿** —— 与上轮同类的并发 flaky，与本项改动无关。
+
+**不做**：自动压缩（阈值触发属于引擎轮次，本端没有 token 环）· 把用户选的压缩方式写回设置（本端没有设置页；只读默认）·
+压缩的撤销（桌面也没有）· summary 消息的右键删除 / 消息级菜单（本端没有消息级菜单）。
+
 

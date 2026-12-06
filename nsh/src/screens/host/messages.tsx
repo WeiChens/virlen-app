@@ -14,9 +14,10 @@ import { TextView } from 'nsh/base'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
 import { buildRows, systemLabel, tailSignature, toolGroupView, toolView, type ChatRow } from '../../domain/message-rows'
-import { toMessageDTOs, toolInputOf, imagesOf } from '../../domain/host-messages'
+import { toMessageDTOs, toolInputOf, imagesOf, summaryView } from '../../domain/host-messages'
 import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../domain/tool-diff'
 import type { MessageDTO } from '../../shared/remote/index'
+import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
 import { EmptyState, Icon } from '../../ui'
 import { MONO_FONT, RADIUS, color } from '../../ui/tokens'
@@ -163,7 +164,13 @@ function Row(props: {
       {role() === 'assistant' && message() ? (
         <Bubble message={() => message()!} mine={false} imageUrl={props.imageUrl} />
       ) : null}
-      {isSystem() && message() ? <SystemRow message={() => message()!} /> : null}
+      {isSystem() && message() ? (
+        <SystemRow
+          message={() => message()!}
+          expanded={() => props.isExpanded(key())}
+          onToggle={() => props.onToggle(key())}
+        />
+      ) : null}
       {group().length > 0 ? (
         <ToolGroup
           messages={group}
@@ -256,12 +263,26 @@ function MessageImage(props: { url: string | null }) {
   )
 }
 
-/** 系统消息（压缩产生的上下文摘要）：标签 + 正文，左对齐一张窄卡。 */
-function SystemRow(props: { message: () => MessageDTO }) {
+/**
+ * 系统消息（压缩产生的上下文摘要）：标签 + 正文，左对齐一张窄卡。
+ *
+ * 压缩产物**折叠**：正文压缩的产物可达数万字符，铺在列表里既没必要也会拖垮渲染
+ * （桌面端同样是「一条紧凑提示条 + 点开看全文」）。判据是 `role:'summary'`，不是正文前缀
+ * —— core 写的摘要没有 `[上下文摘要]` 那种前缀。
+ */
+function SystemRow(props: {
+  message: () => MessageDTO
+  expanded: () => boolean
+  onToggle: () => void
+}) {
   const label = (): { tag: string; preview: string } => systemLabel(props.message())
+  const summary = (): { tag: string; meta: string | null } | null =>
+    (props.message() as HostMessageDTO).summary ? summaryView(props.message()) : null
   return (
     <View
       class="bg-card"
+      onPress={summary() ? props.onToggle : undefined}
+      activeStyle={summary() ? { opacity: 0.9 } : undefined}
       style={{
         maxWidth: BUBBLE_MAX_WIDTH,
         paddingHorizontal: 12,
@@ -273,9 +294,30 @@ function SystemRow(props: { message: () => MessageDTO }) {
       }}
     >
       <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-        {label().tag}
+        {summary()?.tag ?? label().tag}
       </Text>
-      <TextView markdown={props.message().text} selectable={true} styles={{ root: { fontSize: 13 } }} />
+      {summary()?.meta ? (
+        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+          {summary()?.meta ?? ''}
+        </Text>
+      ) : null}
+      {/* 折叠态只给一行预览：全文要用户自己点开（与工具卡同一套展开态） */}
+      {summary() && !props.expanded() ? (
+        <Text class="text-muted-foreground" style={{ fontSize: 13, numberOfLines: 1 }}>
+          {label().preview}
+        </Text>
+      ) : (
+        <TextView
+          markdown={props.message().text}
+          selectable={true}
+          styles={{ root: { fontSize: 13 } }}
+        />
+      )}
+      {summary() ? (
+        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+          {props.expanded() ? copy.collapse : copy.expand}
+        </Text>
+      ) : null}
     </View>
   )
 }

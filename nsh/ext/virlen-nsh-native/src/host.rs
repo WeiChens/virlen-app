@@ -29,17 +29,20 @@ use serde_json::{Map, Value};
 use virlen_core::agent::{
     bridge::{handle_user_interaction_response, AgentBridgeState},
     cancellation::CancellationToken,
+    compress::{self as agent_compress, CompressInput, CompressMode},
     engine::AgentEngine,
     event_sink::EventSink,
     host::{compile_time_resource_root, HostEnv},
     prompts::assemble::{compose_system_prompt, PromptParts},
-    provider::{create_native_provider, Provider, ProviderFactory},
+    provider::{create_native_provider, retry::retry_count_from_map, Provider, ProviderFactory},
     types::{
         AgentEvent, ChatRequest, Message, NativeToolSecurity, ProviderConnection, SendMessageOptions,
         Session, SessionParams, StreamEvent, ToolUseContent,
     },
+    usage,
 };
 use virlen_core::attachment::{parse_ref, AttachmentStore, PREFIX as ATTACHMENT_PREFIX};
+use virlen_core::hooks::ProviderFacts;
 use virlen_core::session_db::{open_session_db, SearchCursor, SessionDb};
 
 /// 项目规则文件（与 CLI `PROJECT_RULES_FILE` / 桌面端 `DEFAULT_PROJECT_RULES_FILE` 同名）
@@ -347,6 +350,31 @@ fn resolve_for_session(
         model_id,
         provider_name: p.name.clone(),
     })
+}
+
+/// 没有可用 Provider 配置时的连接（演示模式）。`provider_type` 只进记账口径，不参与发请求。
+fn demo_connection() -> ProviderConnection {
+    ProviderConnection {
+        provider_type: "demo".to_owned(),
+        provider_id: "demo".to_owned(),
+        api_key: String::new(),
+        base_url: String::new(),
+        provider_name: "演示模式".to_owned(),
+    }
+}
+
+/// 压缩要用的连接：与回复同一口径（会话自己记的 `(provider, model)`，对不上回退端级默认）。
+///
+/// 不在这里回写会话（那是 `run_turn` 的职责）：压缩是旁路动作，顺手改会话记录会让
+/// 「谁对齐了谁」变得看不出来。
+fn session_connection(state: &HostState, session: &Session) -> ProviderConnection {
+    let resolved = if state.demo {
+        state.provider.clone()
+    } else {
+        resolve_for_session(&state.settings, &session.provider_config_id, &session.model_id)
+            .unwrap_or_else(|| state.provider.clone())
+    };
+    resolved.conn.unwrap_or_else(demo_connection)
 }
 
 /// 这家能选的推理强度（照桌面端 `reasoning-effort-slider` 口径）：设置页勾过的为准；
@@ -2143,6 +2171,235 @@ impl HostEngine {
         }
     }
 
+    /// 会话的上下文占用（压缩面板用）：token / 窗口 / 百分比 / 值不值得压。
+    ///
+    /// 口径全在 core（`context_tokens` = 最后一条带 `contextTokens` 或 `usage` 的消息）：
+    /// 界面不自己算 —— 否则面板上那个数字与压缩闸用的那个会各有一套。
+    pub async fn context(this: Instance<Self>, session_id: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        let repo = state.db.repo.clone();
+        let sid = session.id.clone();
+        let messages = match state.rt.spawn(async move { repo.get_messages(&sid).await }).await {
+            Ok(Ok(messages)) => messages,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("读取消息失败: {}", e)),
+        };
+        let window = agent_compress::window_tokens_from_settings(&state.settings);
+        let used = agent_compress::context_tokens(&messages);
+        // 闸在 Rust：界面只按 `canCompress` / `reason` 摆按钮，不自己拿 0.4 去比
+        let reason = compress_skip_reason(used, window);
+        let mode = compress_mode_of(None, &state.settings).unwrap_or(CompressMode::Ai);
+        serde_json::json!({
+            "ok": true,
+            "sessionId": session.id,
+            "tokens": used,
+            "tokensText": used.map(agent_compress::format_tokens),
+            "windowTokens": window,
+            "windowText": agent_compress::format_tokens(window),
+            "percent": used.map(|n| agent_compress::context_percent(n, window)),
+            "canCompress": reason.is_none(),
+            "reason": reason,
+            "mode": mode.as_str(),
+        })
+        .to_string()
+    }
+
+    /// 压缩这个会话的上下文（手动触发）。
+    ///
+    /// 判据 / 切片 / 摘要 / 落库形状全在 `virlen_core::agent::compress`（与桌面端
+    /// `cmd_compress_context`、CLI `compress_session` 同一实现），本端只补三条约定：
+    /// - **正在回复时拒**：那一轮还在往历史里写，压到一半会留下两份互相踩的 summary；
+    /// - **占用 < 40% 拒**（与桌面 token 环 / CLI 同一条闸）：白烧一次模型调用；
+    /// - `outcome` 区分 `done` / `skipped` / `cancelled` —— 后两者不是失败，界面不该弹错误条。
+    pub async fn compress(this: Instance<Self>, session_id: String, mode: Option<String>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if running_ids(&state).contains(&session_id) {
+            return error_json("这个会话正在回复，先停止再压缩");
+        }
+        let session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        // 压缩必须基于**全量历史**（不是尾窗）：摘要要把整段历史压成一条
+        let repo = state.db.repo.clone();
+        let sid = session.id.clone();
+        let messages = match state.rt.spawn(async move { repo.get_messages(&sid).await }).await {
+            Ok(Ok(messages)) => messages,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("读取消息失败: {}", e)),
+        };
+        let window = agent_compress::window_tokens_from_settings(&state.settings);
+        let used = agent_compress::context_tokens(&messages);
+        if let Some(reason) = compress_skip_reason(used, window) {
+            return serde_json::json!({ "ok": true, "outcome": "skipped", "reason": reason })
+                .to_string();
+        }
+        let mode = match compress_mode_of(mode.as_deref(), &state.settings) {
+            Ok(mode) => mode,
+            Err(e) => return error_json(&e),
+        };
+        // 连接取会话自己记的那一对（与 `run_turn` 同口径）：本端不另立一套选模型的规则
+        let conn = session_connection(&state, &session);
+        // `ai` 摘要需要真 Provider：工厂与聊天同一个（gemini 一类桥接协议会得到一条可读的失败）
+        let provider_obj: Option<Box<dyn Provider>> = match mode {
+            CompressMode::Ai => {
+                let provider = HostFactory { demo: state.demo }.create(&conn);
+                // 重试次数同聊天：AI 摘要也是一次模型请求，上游抖一下不该直接失败
+                provider.set_retry_count(retry_count_from_map(&state.settings));
+                Some(provider)
+            }
+            CompressMode::Raw => None,
+        };
+        // 占位 + 取消令牌（同一会话只跑一次）。用户点「停止」后 `cancel_compress` 置位，
+        // provider 那次请求的 `select!` 立即返回（raw 纯本地，本来就不会卡）。
+        let slot = match state.engine.begin_compress(&session.id) {
+            Ok(slot) => slot,
+            Err(e) => return error_json(&e),
+        };
+        let cancel = slot.token();
+        // 图片引用还原：库里只有 `attachment://` 引用，上游拿到这个私有协议只会 400。
+        // 只还原**这次发给模型的那份副本**，且 `raw` 不还原（纯本地渲染、不发出去）。
+        let resolved;
+        let input_messages: &[Message] = if mode == CompressMode::Ai {
+            let mut copy = messages.clone();
+            AttachmentStore::new(&state.data_dir).resolve_messages(&mut copy);
+            resolved = copy;
+            &resolved
+        } else {
+            &messages
+        };
+        let started = now_ms();
+        let out = match agent_compress::compress(
+            CompressInput {
+                mode,
+                session: &session,
+                messages: input_messages,
+                tool_defs: &state.tool_defs,
+                provider: provider_obj.as_deref(),
+                // 插件要知道「这次压缩发到哪个端点」（不含 apiKey）
+                hook_provider: match mode {
+                    CompressMode::Ai => ProviderFacts::safe(&conn),
+                    CompressMode::Raw => Default::default(),
+                },
+            },
+            &cancel,
+        )
+        .await
+        {
+            Ok(out) => out,
+            // 取消不是失败：用 core 的统一文案（前端靠它把「已取消」从「失败」里分出来）
+            Err(_) if cancel.is_cancelled() => {
+                return serde_json::json!({
+                    "ok": true,
+                    "outcome": "cancelled",
+                    "reason": agent_compress::MSG_COMPRESS_CANCELLED,
+                })
+                .to_string()
+            }
+            Err(e) => return error_json(&e),
+        };
+        let elapsed_ms = now_ms() - started;
+        // AI 摘要那次请求的传输侧事实（raw 没有 provider → 未采集）
+        let request_metrics = provider_obj.as_ref().and_then(|p| p.take_request_metrics());
+        // 先落库、再让界面报成功（与引擎「先落库再 emit」同一条口径）
+        let repo = state.db.repo.clone();
+        let sid = session.id.clone();
+        let summary_message = out.message.clone();
+        match state
+            .rt
+            .spawn(async move { repo.append_messages(&sid, &[summary_message]).await })
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return error_json(&format!("压缩结果落库失败: {}", e)),
+            Err(e) => return error_json(&format!("压缩结果落库失败（任务结束）: {}", e)),
+        }
+        // 遮罩记录：区间 = 这次压缩实际盖掉的那一段（与 `compress` 内部同源）。
+        // 写失败不影响本次压缩：下次请求回退到「最后一条 summary」切片。
+        let slice = agent_compress::compress_slice(&messages);
+        if let (Some(first), Some(last)) = (slice.first(), slice.last()) {
+            let repo = state.db.repo.clone();
+            let (sid, first, last, summary_id) = (
+                session.id.clone(),
+                first.id.clone(),
+                last.id.clone(),
+                out.message.id.clone(),
+            );
+            match state
+                .rt
+                .spawn(async move { repo.record_compaction(&sid, &first, &last, &summary_id).await })
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("[session_db] 写入压缩记录失败（按旧规则切片）: {}", e),
+                Err(e) => eprintln!("[session_db] 写入压缩记录失败（任务结束）: {}", e),
+            }
+        }
+        // 记账：AI 摘要是一次真实消费（kind = compress，与桌面 / CLI 同一口径）；raw 没有模型调用
+        if let Some(llm) = &out.llm {
+            usage::record_usage(
+                state.db.repo.as_ref(),
+                &session.id,
+                &session,
+                &conn.provider_type,
+                &conn.provider_id,
+                "compress",
+                None,
+                None,
+                Some(llm.usage.clone()),
+                llm.estimated,
+                Some(llm.duration_ms),
+                request_metrics,
+            )
+            .await;
+        }
+        serde_json::json!({
+            "ok": true,
+            "outcome": "done",
+            "mode": out.mode.as_str(),
+            "beforeText": used.map(agent_compress::format_tokens),
+            "beforePercent": used.map(|n| agent_compress::context_percent(n, window)),
+            "afterText": agent_compress::format_tokens(out.context_tokens),
+            "afterPercent": agent_compress::context_percent(out.context_tokens, window),
+            "omittedChars": out.omitted_chars,
+            // 压缩不删消息：库里是「原历史 + 这条 summary」，请求组装时才按最后一条 summary 切片
+            "messageCount": messages.len() + 1,
+            "elapsedMs": elapsed_ms,
+            "usageText": out
+                .llm
+                .as_ref()
+                .map(|llm| agent_compress::format_tokens(llm.usage.total_tokens)),
+            "estimated": out.llm.as_ref().map(|llm| llm.estimated),
+            "message": out.message,
+        })
+        .to_string()
+    }
+
+    /// 取消正在跑的压缩（没有则 `cancelled:false`）。返回是否命中 —— 界面只在命中时提示「已取消」。
+    ///
+    /// 压缩是**旁路能力**，没有 run：令牌在引擎的 `compress_cancels` 表里，与 `cancel()` 的
+    /// `active_cancels` 是两张表（见 `AgentEngine::begin_compress`）。
+    pub fn cancel_compress(&mut self, session_id: String) -> String {
+        match self.state_of() {
+            Ok(state) => serde_json::json!({
+                "ok": true,
+                "cancelled": state.engine.cancel_compress(&session_id),
+            })
+            .to_string(),
+            Err(e) => error_json(&e),
+        }
+    }
+
     /// 停止这一轮（引擎侧取消：工具执行与模型流都会收到）。
     pub fn cancel(&mut self, session_id: String) -> String {
         match self.state_of() {
@@ -2238,16 +2495,7 @@ async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text:
     let mut messages = history;
     messages.push(user);
 
-    let conn = match &resolved.conn {
-        Some(conn) => conn.clone(),
-        None => ProviderConnection {
-            provider_type: "demo".to_owned(),
-            provider_id: "demo".to_owned(),
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: "演示模式".to_owned(),
-        },
-    };
+    let conn = resolved.conn.clone().unwrap_or_else(demo_connection);
 
     let max_tool_rounds = state
         .settings
@@ -2330,6 +2578,42 @@ fn parse_search_cursor(raw: Option<&str>) -> Result<Option<SearchCursor>, String
             .map_err(|e| format!("翻页游标无法解析: {}", e)),
         None => Ok(None),
     }
+}
+
+/// 压缩方式：显式传值必须认识（不认识就报错，不静默落回默认），不传取设置里的
+/// `contextCompressMode` —— 与桌面端 / CLI 读**同一个键**；设置里也没有时按桌面端口径 `ai`。
+fn compress_mode_of(
+    raw: Option<&str>,
+    settings: &Map<String, Value>,
+) -> Result<CompressMode, String> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => CompressMode::parse(raw).ok_or_else(|| format!("未知的压缩方式: {}", raw)),
+        None => Ok(settings
+            .get("contextCompressMode")
+            .and_then(Value::as_str)
+            .and_then(CompressMode::parse)
+            .unwrap_or(CompressMode::Ai)),
+    }
+}
+
+/// 「值不值得压」的拦截理由（`None` = 放行）。
+///
+/// 与桌面 token 环（`ratio < COMPRESS_MIN_RATIO`）和 CLI `compress_session` 同一条闸；
+/// 「还没有用量数据」同样拦 —— 没有数据就不该假设上下文快满了。
+/// 句子照抄 CLI：两处对同一个用户说同一件事，措辞分叉只会让人以为是两个问题。
+fn compress_skip_reason(used: Option<i64>, window: i64) -> Option<String> {
+    if agent_compress::should_compress(used, window) {
+        return None;
+    }
+    Some(match used {
+        Some(n) => format!(
+            "当前上下文很充裕（{}%，{} / {}），无需压缩",
+            agent_compress::context_percent(n, window),
+            agent_compress::format_tokens(n),
+            agent_compress::format_tokens(window)
+        ),
+        None => "该会话还没有用量数据（先发一条消息），暂时无法判断上下文占用".to_owned(),
+    })
 }
 
 fn running_ids(state: &HostState) -> HashSet<String> {    state
@@ -2824,5 +3108,37 @@ mod tests {
         assert_eq!(blocks[1]["image_url"]["url"], "attachment://aaa.png");
         assert_eq!(blocks[1]["image_url"]["detail"], "auto");
         assert_eq!(blocks[2]["image_url"]["url"], "attachment://bbb.jpg");
+    }
+
+    /// 压缩方式：显式值 > 设置里的 `contextCompressMode` > `ai`；显式传了但不认识必须报错
+    /// （与搜索游标同一条纪律：静默落回默认只会让用户以为「选的方式生效了」）。
+    #[test]
+    fn compress_mode_prefers_explicit_then_setting_then_ai() {
+        let mut settings = Map::new();
+        assert_eq!(compress_mode_of(None, &settings).unwrap(), CompressMode::Ai);
+
+        settings.insert("contextCompressMode".to_owned(), Value::String(" RAW ".to_owned()));
+        assert_eq!(compress_mode_of(None, &settings).unwrap(), CompressMode::Raw);
+        // 显式值优先于设置
+        assert_eq!(compress_mode_of(Some("ai"), &settings).unwrap(), CompressMode::Ai);
+
+        assert!(compress_mode_of(Some("summary"), &settings).is_err());
+        // 设置里是垃圾值 → 缺省 ai，不炸（那是别人的库，不该让面板打不开）
+        settings.insert("contextCompressMode".to_owned(), Value::String("??".to_owned()));
+        assert_eq!(compress_mode_of(None, &settings).unwrap(), CompressMode::Ai);
+    }
+
+    /// 压缩闸：< 40% 与「没有用量数据」都拦，且拦的理由要说清百分比与两个数。
+    #[test]
+    fn compress_gate_reports_percent_and_missing_usage() {
+        let missing = compress_skip_reason(None, 200_000).unwrap();
+        assert!(missing.contains("还没有用量数据"), "{missing}");
+
+        let low = compress_skip_reason(Some(40_000), 200_000).unwrap();
+        assert!(low.contains("20%") && low.contains("40k") && low.contains("200k"), "{low}");
+
+        // 阈值本身放行 —— 与 core `should_compress`（`>= 0.4`）同口径
+        assert!(compress_skip_reason(Some(80_000), 200_000).is_none());
+        assert!(compress_skip_reason(Some(199_000), 200_000).is_none());
     }
 }
