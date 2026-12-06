@@ -6,8 +6,12 @@
 
 import { expect, open, test } from 'nsh/test'
 
+// 桌面尺寸（1200×800，同 `nsh.json`）：本机模式是桌面端本身，
+// 无头默认的 390×844 会把工具栏挤到只剩前几颗按钮（§8.13 那个坑）。
+const DESKTOP = { width: 1200, height: 800 }
+
 test('Provider 面板：加一家 → 离开演示模式；删一家 → 两段确认', async () => {
-  const app = await open('./host-providers-harness.tsx')
+  const app = await open('./host-providers-harness.tsx', DESKTOP)
   await app.waitFor('id:host-settings', { timeout: 30_000 })
   await app.waitFor('id:host-demo', { timeout: 10_000 })
 

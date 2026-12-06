@@ -45,6 +45,24 @@ export interface HostSession {
   archived?: boolean
 }
 
+/**
+ * 一条检索命中。
+ *
+ * `text` 是引擎截好的**命中片段**（围绕首个命中处，过长已省略）：界面不自己截，
+ * 否则两边截法一差，用户看到的上下文就跟库里对不上。
+ */
+export interface HostSearchHit {
+  id: string
+  sessionId: string
+  /** `user` / `assistant` / `tool` / `system` */
+  role: string
+  text: string
+  timestamp: number
+  sessionTitle: string
+  workspace?: string | null
+  toolName?: string | null
+}
+
 /** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
 export interface HostInteraction {
   requestId: string
@@ -183,11 +201,23 @@ export class HostStore {
    * 切到别的会话时不该看见上一个会话没发出去的字。不落盘（桌面端也只放内存）。
    */
   readonly drafts = signal<Readonly<Record<string, string>>>({})
+  /** 当前这批检索命中（空 = 没搜过 / 没命中）；`searchMore` 说明只给了一页 */
+  readonly searchHits = signal<HostSearchHit[]>([])
+  readonly searchMore = signal(false)
+  readonly searching = signal(false)
+  /**
+   * 从检索结果跳过去要滚到的那条消息。
+   *
+   * 消息流滚到位后自己清掉（`clearJump`）：它是一次性的指令，不是持久状态。
+   */
+  readonly jump = signal<{ sessionId: string; messageId: string } | null>(null)
 
   private readonly engine: HostEngine
   private listener: number
   /** 当前会话 id 的镜像：事件回调里读 signal 会建立订阅，这里只需要值 */
   private currentId: string | null = null
+  /** 检索的序号：边打边查时，旧的回包不许盖掉新的 */
+  private searchSeq = 0
 
   constructor(options: HostStoreOptions = {}) {
     this.engine = options.engine ?? new HostEngine(options.dataDir ?? process.dataDir ?? '')
@@ -216,6 +246,47 @@ export class HostStore {
     await this.refreshSessions()
   }
 
+  /**
+   * 检索消息（`sessionId` = `null` 时跨会话）。
+   *
+   * 空关键词不查库（清空结果就好）；回包按序号丢弃过期的 —— 面板是边打边查的用法，
+   * 慢的那次不能盖掉快的那次（否则看到的是上一个关键词的结果）。
+   */
+  async searchMessages(query: string, sessionId: string | null): Promise<void> {
+    const body = query.trim()
+    const seq = ++this.searchSeq
+    if (!body) {
+      this.searchHits.set([])
+      this.searchMore.set(false)
+      this.searching.set(false)
+      return
+    }
+    this.searching.set(true)
+    const reply = parse(await this.engine.searchMessages(body, sessionId ?? undefined))
+    if (seq !== this.searchSeq) return
+    this.searching.set(false)
+    if (!reply.ok) {
+      this.searchHits.set([])
+      this.searchMore.set(false)
+      this.error.set(reply.error ?? copy.hostSearchFailed)
+      return
+    }
+    this.searchHits.set((reply.items ?? []) as HostSearchHit[])
+    this.searchMore.set(reply.hasMore === true)
+  }
+
+  /**
+   * 从一条命中跳到它所在的会话。
+   *
+   * 先拉会话再设跳转目标：消息没上屏就滚，只能滚到一份空列表。
+   * 目标一直留到下一次开会话（那时 `openSession` 会清），因为消息流还要用它在那一行上做高亮。
+   */
+  async jumpToHit(hit: HostSearchHit): Promise<void> {
+    if (this.current()?.id !== hit.sessionId) await this.openSession(hit.sessionId)
+    // 会话可能已被删：没打开就别设目标（否则消息流会去找一个不存在的 id）
+    if (this.current()?.id !== hit.sessionId) return
+    this.jump.set({ sessionId: hit.sessionId, messageId: hit.id })
+  }
   /** 某个会话的输入草稿（没有就是空串）。 */
   draftFor(key: string): string {
     return this.drafts()[key] ?? ''
@@ -261,6 +332,8 @@ export class HostStore {
     this.current.set(session)
     this.messages.set((opened.messages ?? []) as EngineMessage[])
     this.working.set(opened.working === true)
+    // 普通打开会话不带着上一次的跳转（`jumpToHit` 会在这之后自己再设上）
+    this.jump.set(null)
     await this.refreshSessions()
   }
 

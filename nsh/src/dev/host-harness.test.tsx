@@ -5,8 +5,11 @@
 
 import { expect, open, test } from 'nsh/test'
 
+/** 桌面尺寸（1200×800，同 `nsh.json`）：本机模式是桌面端本身，无头默认的 390×844 会挤掉工具栏。 */
+const DESKTOP = { width: 1200, height: 800 }
+
 test('本机模式页面：新建会话 → 输入 → 发送 → 工具卡与正文出现', async () => {
-  const app = await open('./host-harness.tsx')
+  const app = await open('./host-harness.tsx', DESKTOP)
 
   // 打开数据根是异步的：等「新会话」出现（它是 ready 之后才画的）
   await app.waitFor('id:host-new-session', { timeout: 30_000 })

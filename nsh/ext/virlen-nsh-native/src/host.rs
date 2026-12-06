@@ -45,6 +45,8 @@ use virlen_core::session_db::{open_session_db, SessionDb};
 const PROJECT_RULES_FILE: &str = "AGENTS.md";
 /// 超限**不注入**而非截断（与 CLI / TS 同一口径）
 const MAX_PROJECT_RULES_BYTES: u64 = 64 * 1024;
+/// 消息检索一页多少条（桌面端默认 40，上限 200；本端不支持翻页，所以只给一页）
+const SEARCH_LIMIT: usize = 40;
 
 /// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：主题 / 编辑器 / MCP / 小组件那一类
 /// 在 NSH 上没有消费方，搬过来只会让「这份配置到底谁说了算」变模糊。
@@ -1779,6 +1781,59 @@ impl HostEngine {
             return error_json(&e);
         }
         session_reply(&state, &session)
+    }
+
+    /// 检索消息（会话内 / 跨会话）。
+    ///
+    /// 直接调 core 的 `SessionRepo::search_messages`（桌面端 `cmd_search_messages` 用的也是它）：
+    /// 不在这边另写一份 LIKE / FTS 查询 —— 命中片段怎么截、哪些消息算可见，那是 core 的口径。
+    ///
+    /// 一页 40 条、不支持翻页（`hasMore` 只说「还有更多」）：搜索框边打边查，把翻页交互留到有需求时。
+    pub async fn search_messages(
+        this: Instance<Self>,
+        query: String,
+        session_id: Option<String>,
+        role: Option<String>,
+    ) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        // 空关键词不是「没结果」而是没意义的检索：回空表，不报错也不查库
+        if query.trim().is_empty() {
+            return serde_json::json!({ "ok": true, "items": [], "hasMore": false }).to_string();
+        }
+        let repo = state.db.repo.clone();
+        match state
+            .rt
+            .spawn(async move {
+                repo.search_messages(&query, session_id.as_deref(), role.as_deref(), SEARCH_LIMIT, None)
+                    .await
+            })
+            .await
+        {
+            Ok(Ok(page)) => serde_json::json!({
+                "ok": true,
+                "items": page
+                    .items
+                    .iter()
+                    .map(|item| serde_json::json!({
+                        "id": item.id,
+                        "sessionId": item.session_id,
+                        "role": item.role,
+                        "text": item.text,
+                        "timestamp": item.timestamp,
+                        "sessionTitle": item.session_title,
+                        "workspace": item.workspace,
+                        "toolName": item.tool_name,
+                    }))
+                    .collect::<Vec<_>>(),
+                "hasMore": page.has_more,
+            })
+            .to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("检索失败: {}", e)),
+        }
     }
 
     /// 改会话标题。

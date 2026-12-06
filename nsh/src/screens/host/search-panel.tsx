@@ -1,0 +1,145 @@
+// 本机模式的消息检索（桌面端 Ctrl+P 那个弹窗的等价物）：跨会话 / 会话内两种范围，命中按时间倒序。
+//
+// 它占主区（与模型 / Provider 面板同一套切法）而不是弹层：nsh 一期没有通用弹出层控件，
+// 而检索要一列可点的结果，塞进弹层反而要多写一套定位与关闭。
+//
+// 数据只从引擎来（`SessionRepo::search_messages`）：本页**不**在已加载的消息里自己找 ——
+// 那样只能搜到当前会话，而「上次在哪个会话里说过这件事」正是检索的主要用途。
+
+import { List, Text, View, signal } from 'nsh'
+import { timeFormat } from '../../copied/time'
+import { copy } from '../../domain/copy'
+import type { HostSearchHit, HostStore } from '../../state/host'
+import { Badge, Button, EmptyState, TextField } from '../../ui'
+import { RADIUS, color } from '../../ui/tokens'
+
+export interface HostSearchPanelProps {
+  store: HostStore
+  /** 点一条命中：打开它所在的会话并滚过去（由页面接，面板不管跳转细节）。 */
+  onOpen: (hit: HostSearchHit) => void
+}
+
+/** 范围：`all` = 跨会话，`session` = 只看当前会话（没有当前会话时这颗按钮不出现）。 */
+type Scope = 'all' | 'session'
+
+export function HostSearchPanel(props: HostSearchPanelProps) {
+  const store = props.store
+  const query = signal('')
+  const scope = signal<Scope>('all')
+
+  /** 真正的检索：关键词与范围都从当时的取值算，别把 signal 读进闭包里再延后执行。 */
+  const run = (): void => {
+    void store.searchMessages(query(), scope() === 'session' ? (store.current()?.id ?? null) : null)
+  }
+
+  const switchScope = (next: Scope): void => {
+    if (scope() === next) return
+    scope.set(next)
+    // 换了范围就重算（同一关键词下两种范围的答案不同，等用户再敲一次回车是多余动作）
+    if (query().trim()) run()
+  }
+
+  const roleLabel = (role: string): string => {
+    if (role === 'user') return copy.roleUser
+    if (role === 'assistant') return copy.roleAssistant
+    if (role === 'tool') return copy.toolFallbackName
+    return copy.roleSystem
+  }
+
+  const emptyTitle = (): string => {
+    if (store.searching()) return copy.hostSearching
+    if (!query().trim()) return copy.hostSearchIdle
+    return copy.hostSearchNoHits
+  }
+
+  return (
+    <View class="flex-1" testID="host-search-panel">
+      <View style={{ padding: 12, gap: 8 }}>
+        <TextField
+          testID="host-search-input"
+          value={query()}
+          placeholder={copy.hostSearchInputPlaceholder}
+          submitBehavior="submit"
+          onChange={(value) => query.set(value)}
+          onSubmit={() => run()}
+        />
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <Button
+            testID="host-search-all"
+            label={copy.hostSearchScopeAll}
+            size="sm"
+            variant={scope() === 'all' ? 'secondary' : 'ghost'}
+            onPress={() => switchScope('all')}
+          />
+          {store.current() ? (
+            <Button
+              testID="host-search-session"
+              label={copy.hostSearchScopeSession}
+              size="sm"
+              variant={scope() === 'session' ? 'secondary' : 'ghost'}
+              onPress={() => switchScope('session')}
+            />
+          ) : null}
+        </View>
+      </View>
+
+      {store.searchHits().length === 0 ? (
+        <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: 8 }} testID="host-search-empty">
+          <EmptyState title={emptyTitle()} />
+        </View>
+      ) : (
+        <List
+          class="flex-1"
+          contentClass="px-3 pb-3"
+          testID="host-search-list"
+          each={store.searchHits()}
+          keyExtractor={(hit) => `${hit.sessionId}:${hit.id}`}
+          children={(hit) => <HitRow hit={hit} roleLabel={roleLabel} onOpen={props.onOpen} />}
+        />
+      )}
+
+      {store.searchMore() ? (
+        <Text
+          testID="host-search-more"
+          class="text-muted-foreground"
+          style={{ fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 }}
+        >
+          {copy.hostSearchMore}
+        </Text>
+      ) : null}
+    </View>
+  )
+}
+
+/**
+ * 一条命中。
+ *
+ * 入参是 `List` 给的**取值函数**（单元格会被回收），与侧栏的行同一个纪律。
+ */
+function HitRow(props: {
+  hit: () => HostSearchHit
+  roleLabel: (role: string) => string
+  onOpen: (hit: HostSearchHit) => void
+}) {
+  return (
+    <View
+      onPress={() => props.onOpen(props.hit())}
+      style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4, borderRadius: RADIUS }}
+      hoverStyle={{ backgroundColor: color('accent') }}
+      activeStyle={{ opacity: 0.85 }}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Badge label={props.roleLabel(props.hit().role)} />
+        <Text
+          class="text-muted-foreground"
+          style={{ flex: 1, fontSize: 11, numberOfLines: 1 }}
+        >
+          {copy.hostSearchMeta(props.hit().sessionTitle, timeFormat(props.hit().timestamp))}
+        </Text>
+      </View>
+      <Text class="text-foreground" style={{ fontSize: 13, numberOfLines: 2 }}>
+        {props.hit().text}
+      </Text>
+    </View>
+  )
+}

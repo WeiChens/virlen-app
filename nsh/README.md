@@ -18,6 +18,7 @@ Virlen（未霖）的第二个前端：和手机端一样，是**连到桌面端
 > 还可以置顶（单独一组在最上）与归档（默认收起来，可开关找回），见 08 §8.12。
 > 侧栏本身可拖宽（180–500）/ 可收起，宽度与收起态跨启动保留（`Storage` 的 `host.sidebar`），见 08 §8.13。
 > 输入草稿按会话分开存（切走再切回不丢，也不串到别的会话），见 08 §8.14。
+> 消息可以检索（工具栏「搜索」→ 跨会话 / 当前会话），点一条命中就跳到那个会话的那条消息上，见 08 §8.15。
 
 方案与分步实施计划见 [`docs/nsh-client/`](../docs/nsh-client/README.md)。
 
@@ -52,7 +53,7 @@ nsh/
 │   ├── state/               应用状态：connection / sessions / chat（含发送与运行态）/ interactions（待应答）/ host（本机模式）/ ui-prefs（侧栏宽度与收起态）/ devices / identity / persist
 │   ├── ui/                  控件层：screen / app-bar / title-bar（窗口标题栏）/ button / icon-button / icon(+svg) / card / badge / banner / empty-state / text-field / motion / tokens
 │   ├── dev/                 无头 UI 用例的入口（不在 App 的模块图里，不打包；带一条内存链路当电脑端）
-│   └── screens/             connect / sessions / chat（composer、runtime-banner、streaming-tail）/ interactions（卡片）/ host（本机模式：sidebar / messages / composer / model-panel / provider-panel）/ probe / shell（单列与双栏骨架）
+│   └── screens/             connect / sessions / chat（composer、runtime-banner、streaming-tail）/ interactions（卡片）/ host（本机模式：sidebar / messages / composer / model-panel / provider-panel / search-panel）/ probe / shell（单列与双栏骨架）
 └── ext/virlen-nsh-native/   app 自带的 Rust（nshm）：信令 + WebRTC DataChannel + 本机引擎宿主
     ├── src/                  probe / signaling / ice / peer / transport / host（常驻宿主）
     ├── src/core_spike.rs     宿主可行性 spike（feature core-spike：core 链进来跑一轮引擎）

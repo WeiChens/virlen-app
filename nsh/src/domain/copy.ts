@@ -246,6 +246,23 @@ export const copy = {
   hostHideArchived: '隐藏已归档',
   hostArchivedBadge: '已归档',
   hostSessionFlagsFailed: '修改会话标记失败',
+
+  // ── 消息检索（会话内 / 跨会话）──
+  // 注意：`hostSearchPlaceholder` / `hostSearchEmpty` 已被侧栏的「搜索会话」占用（§8.11），
+  // 这里是搜**消息**，键名单独一组，不共用文案。
+  /** 工具栏那颗入口。 */
+  hostSearch: '搜索',
+  hostSearchInputPlaceholder: '搜索消息…（回车检索）',
+  hostSearchScopeAll: '全部会话',
+  hostSearchScopeSession: '当前会话',
+  hostSearching: '正在检索…',
+  hostSearchNoHits: '没有匹配的消息',
+  /** 没输入关键词时的空态：与「没命中」是两件事。 */
+  hostSearchIdle: '输入关键词后按回车',
+  hostSearchMore: '还有更多命中（只显示最新 40 条）',
+  hostSearchFailed: '检索消息失败',
+  /** 结果行的元信息：「会话标题 · 时间」，角色用单独一枚短标。 */
+  hostSearchMeta: (title: string, time: string) => `${title || '未命名会话'} · ${time}`,
   /** 侧栏是拖宽的（不是两档）：这两句是收起 / 展开那颗按钮的屏幕阅读器标签。 */
   hostSidebarShow: '显示侧栏',
   hostSidebarHide: '收起侧栏',

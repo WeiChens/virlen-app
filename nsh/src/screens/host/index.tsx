@@ -14,7 +14,7 @@ import {
   HOST_SIDEBAR_MIN_WIDTH,
   clampHostSidebarWidth,
 } from '../../domain/layout'
-import type { HostSession, HostStore } from '../../state/host'
+import type { HostSearchHit, HostSession, HostStore } from '../../state/host'
 import { DEFAULT_PREFS, loadPrefs, savePrefs, type UiPrefs } from '../../state/ui-prefs'
 import { Banner, Button, Card, EmptyState, IconButton, TextField, TitleBar } from '../../ui'
 import { color } from '../../ui/tokens'
@@ -22,10 +22,11 @@ import { HostComposer } from './composer'
 import { HostMessages } from './messages'
 import { HostModelPanel } from './model-panel'
 import { HostProviderPanel } from './provider-panel'
+import { HostSearchPanel } from './search-panel'
 import { HostSidebar } from './sidebar'
 
-/** 主区三种形态：对话 / 模型清单 / Provider 设置（没有弹出层控件，就在同一屏内切）。 */
-type Panel = 'chat' | 'models' | 'providers'
+/** 主区四种形态：对话 / 消息检索 / 模型清单 / Provider 设置（没有弹出层控件，就在同一屏内切）。 */
+type Panel = 'chat' | 'search' | 'models' | 'providers'
 
 export interface HostScreenProps {
   store: HostStore
@@ -84,6 +85,14 @@ export function HostScreen(props: HostScreenProps) {
     renaming.set(null)
     panel.set('chat')
     void store.openSession(null)
+  }
+
+  /** 点一条检索命中：回对话区，并把消息流滚到那一条（跳转细节在 store 里）。 */
+  const openHit = (hit: HostSearchHit): void => {
+    expandedKeys.set(new Set())
+    renaming.set(null)
+    panel.set('chat')
+    void store.jumpToHit(hit)
   }
 
   const showPanel = (next: Panel): void => {
@@ -177,6 +186,13 @@ export function HostScreen(props: HostScreenProps) {
                 {title()}
               </Text>
               <Button
+                testID="host-search"
+                label={copy.hostSearch}
+                size="sm"
+                variant={panel() === 'search' ? 'secondary' : 'ghost'}
+                onPress={() => showPanel('search')}
+              />
+              <Button
                 testID="host-models"
                 label={modelLabel()}
                 size="sm"
@@ -268,7 +284,7 @@ export function HostScreen(props: HostScreenProps) {
               <EmptyState
                 title={store.status() === 'error' ? copy.hostEngineError : copy.hostOpening}
               />
-            ) : panel() === 'providers' ? null : panel() === 'models' ? (
+            ) : panel() === 'providers' || panel() === 'search' ? null : panel() === 'models' ? (
               <HostModelPanel store={store} onOpenProviders={() => panel.set('providers')} />
             ) : store.current() ? (
               <HostMessages
@@ -286,6 +302,14 @@ export function HostScreen(props: HostScreenProps) {
                 </Text>
               </View>
             )}
+
+            {/*
+             * 检索面板单独一个绑定：它里面有输入框，挤在上面那串绑定里的话，
+             * 任何使 `store.current()` 变动的事（切会话 / 一轮跑完）都会把输入框连同已输入的关键词重插（§8.9）。
+             */}
+            {store.status() === 'ready' && panel() === 'search' ? (
+              <HostSearchPanel store={store} onOpen={openHit} />
+            ) : null}
 
             {/*
              * Provider 面板单独一个绑定：绑定重算是**整块重插**（见 provider-panel.tsx 文件头）。

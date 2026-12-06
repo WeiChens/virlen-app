@@ -663,3 +663,47 @@ cargo test --lib      24 passed（未新增）
 会跟着换（若它只认第一次的值，切会话就会看到上一个会话的旧字）。
 
 **仍未做**：草稿不带光标位置（桌面端连 `cursorPos` 一起存）· 切走时没有「这边还有草稿」的提示。
+
+### 8.15 消息检索（会话内 / 跨会话，2026-10）
+
+桌面端有 Ctrl+P 的消息检索弹窗（走 `cmd_search_messages` → `SessionRepo::search_messages`）。
+本端一直只能靠侧栏搜**会话标题**——「上次在哪个会话里说过这件事」却无从下手。
+
+| 项 | 做法 |
+|---|---|
+| 后端 | `HostEngine.search_messages(query, sessionId?, role?)`：直接调 core 的 `SessionRepo::search_messages`，**不在这边另写一份 LIKE / FTS 查询**（命中片段怎么截、哪些消息算可见，那是 core 的口径） |
+| 一页 40 条 | `SEARCH_LIMIT = 40`（桌面端默认值），不支持翻页：`hasMore` 只做一句提示。边打边查的用法下，翻页交互留到真有需求时 |
+| 空关键词 | 不查库，回空表也不算失败（它不是「没命中」，是没检索） |
+| 界面 | 工具栏「搜索」→ **主区面板**（不是弹层：nsh 一期没有通用弹出层控件，而结果是一列可点的行） |
+| 范围 | 「全部会话 / 当前会话」两颗开关；没有当前会话时后者不出现（搜不了不存在的东西） |
+| 触发 | 回车检索。`HostStore.searchMessages` 用**序号**丢弃过期回包，以后改成边打边查也不用改这里 |
+| 命中行 | 角色短标 + 「会话标题 · 时间」+ 引擎给的命中片段（两行斶断） |
+| 跳转 | 点一行 → 回对话区 + 打开那个会话 + `scrollToIndex({ index, viewPosition: 0.5 })` 居中，并把那一行底色换成 `bg-accent`（高亮留到下次开会话，否则用户不知道落到了哪） |
+
+验证：
+
+```
+nsh test              205 tests: 205 passed（原 202，+3）
+nsh check / nsh build / isolation   全绿（287.4 KB js / 767.7 KB bytecode / 8 assets）
+cargo test --lib      24 passed（未新增：检索逻辑在 core，本端只是转发）
+```
+
+新增用例：`state/host.test.ts` 2 条（**真引擎**：发一条再搜自己的正文 → 命中属于那个会话；换个会话搜同一词 → 0 条；空关键词 → 空表且不报错；
+以及 `jumpToHit` 打开会话并设目标、换会话时目标被清）、
+`dev/host-shell-harness.test.tsx` 1 条（搜到 → 行上有会话标题 → 点一条 → 面板关闭且消息流落在那个会话上）。
+
+真窗口（`--target windows`）截图核对了三态：未输入时空态说「输入关键词后按回车」、命中列表（两种会话各一条）、
+以及点击后的跳转（会话二打开，命中那行带高亮底色）。
+
+踩到的三个坑：
+
+1. **工具栏在 390 宽下会把后面的按钮挤出树**。加了「搜索」之后，`host-providers-harness` 的老用例红在
+   `id:host-settings showing never happened`——无头默认视口仍是手机尺寸，挤不下的按钮直接从树上消失
+   （§8.13 已经是同一类问题的第一次）。现在三个 host harness 的 `open()` 都显式给 `1200×800`。
+2. **`copy.ts` 键冲突**：`hostSearchPlaceholder` / `hostSearchEmpty` 已被侧栏的「搜索会话」（§8.11）占用，
+   TS 的重复键报错兜住了。改名 `hostSearchInputPlaceholder` / `hostSearchNoHits`（搜会话 ≠ 搜消息）。
+3. **检索面板必须单独一个绑定**（与 Provider 面板同理）：它里面有输入框，挤在 `panel()` 那串绑定里的话，
+   任何使 `store.current()` 变动的事都会把输入框连同已输入的关键词重插（§8.9）。
+
+**仍未做**：翻页（一页 40，滚动到底不会继续取）· 角色过滤（引擎已支持 `role`，界面只给了范围）·
+命中关键词在片段里的高亮（现在整段命中片段一样黑）· 快捷键（桌面端是 Ctrl+P，本端只能点工具栏）。

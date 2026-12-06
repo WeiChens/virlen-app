@@ -110,8 +110,7 @@ const engine = {
     sessionId: string,
     pinned?: boolean | null,
     archived?: boolean | null,
-  ) => {
-    sessions = sessions.map((item) =>
+  ) => {    sessions = sessions.map((item) =>
       item.id === sessionId
         ? {
             ...item,
@@ -122,6 +121,31 @@ const engine = {
     )
     const session = sessions.find((item) => item.id === sessionId)!
     return JSON.stringify({ ...summary(), session })
+  },
+  // 检索：真引擎查的是库，替身给定两条固定命中（一条属于会话二、一条属于会话一），
+  // UI 要钉的是「范围切了没切、点一条会去哪儿」，不是它怎么命中。
+  searchMessages: async (query: string, sessionId?: string) => {
+    const hits = [
+      {
+        id: 'u2',
+        sessionId: 's2',
+        role: 'user',
+        text: `命中：${query}`,
+        timestamp: NOW,
+        sessionTitle: '会话二',
+        workspace: 'E:\\code\\virlen',
+      },
+      {
+        id: 'm-s1',
+        sessionId: 's1',
+        role: 'user',
+        text: `命中：${query}`,
+        timestamp: NOW - 30 * DAY,
+        sessionTitle: '会话一',
+        workspace: 'E:\\notes',
+      },
+    ].filter((hit) => !sessionId || hit.sessionId === sessionId)
+    return JSON.stringify({ ok: true, items: hits, hasMore: false })
   },
 } as unknown as HostEngine
 

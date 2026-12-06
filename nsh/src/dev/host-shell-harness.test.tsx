@@ -164,6 +164,30 @@ test('侧栏：置顶进最上面一组；归档行消失，可被「显示已�
   expect(texts()).toContain('已归档')
 }, 60_000)
 
+test('消息检索：搜得到就跳得过去（并回到对话区）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  await app.press('id:host-search')
+  await app.waitFor('id:host-search-input', { timeout: 10_000 })
+  // 还没输入：说「输入关键词后按回车」，而不是「没有匹配」（两个不同的事实）
+  expect(texts()).toContain('输入关键词后按回车')
+
+  await app.type('id:host-search-input', '时间')
+  await app.submit('id:host-search-input')
+  await app.waitFor('id:host-search-list', { timeout: 10_000 })
+  expect(texts()).toContain('命中：时间')
+  // 命中行要说清「在哪条会话里」
+  expect(texts()).toContain('会话二')
+  expect(texts()).toContain('会话一')
+
+  // 点第一条（两条命中文本相同：按出现顺序取第 0 条 = 会话二那条）
+  await app.press('text:命中：时间 >> nth=0')
+  await app.waitUntil(() => app.layout('id:host-search-panel') === null, { timeout: 10_000 })
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+}, 60_000)
+
 test('输入区：草稿按会话分开（切走再切回来还在，且不串台）', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })

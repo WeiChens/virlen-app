@@ -644,6 +644,60 @@ test('本机模式：改名只换标题（不动 updatedAt，也不换模型）'
   store.dispose()
 })
 
+test('本机模式：消息检索（跨会话命中 / 会话内范围 / 空关键词不查库）', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+  await store.openSession(null)
+  const first = store.current()!.id
+  await store.send('检索用的关键词甲乙丙')
+  await waitUntil(() => !store.working())
+
+  // 跨会话：关键词是自己发过的正文，命中会话就是那一条
+  await store.searchMessages('关键词甲乙丙', null)
+  expect(store.searchHits().length > 0).toBe(true)
+  const hit = store.searchHits()[0]
+  expect(hit.sessionId).toBe(first)
+  expect(hit.role).toBe('user')
+  expect(hit.text.includes('关键词甲乙丙')).toBe(true)
+
+  // 会话内范围：换个会话搜同一个词 → 没命中（不是「检索坏了」）
+  await store.openSession(null)
+  const second = store.current()!.id
+  expect(second === first).toBe(false)
+  await store.searchMessages('关键词甲乙丙', second)
+  expect(store.searchHits().length).toBe(0)
+
+  // 空关键词：清空结果且不报错（它不是一次「失败」）
+  await store.searchMessages('   ', null)
+  expect(store.searchHits().length).toBe(0)
+  expect(store.error()).toBe(null)
+
+  store.dispose()
+}, 90_000)
+
+test('本机模式：从检索命中跳过去 → 打开那个会话并设好跳转目标', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+
+  await store.jumpToHit({
+    id: 'm9',
+    sessionId: 's1',
+    role: 'user',
+    text: '命中片段',
+    timestamp: 3,
+    sessionTitle: '新会话',
+  })
+
+  expect(store.current()?.id).toBe('s1')
+  expect(store.jump()?.messageId).toBe('m9')
+  // 换个会话本身就要把跳转目标清掉（否则消息流会去高亮一条不属于它的消息）
+  await store.openSession(null)
+  expect(store.jump()).toBe(null)
+
+  store.dispose()
+})
+
 test('本机模式：草稿按会话分开（各是各的，删会话时清掉）', async () => {
   const store = new HostStore({ engine: fakeEngine() })
   await store.open()

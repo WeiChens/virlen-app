@@ -35,6 +35,8 @@ export function HostMessages(props: HostMessagesProps) {
   let list: ListRef | null = null
   let lastSession: string | null = null
   let lastTail = ''
+  /** 上一次已经滚过去的跳转目标：流式追加会让下面的 effect 反复跑，不能每次都重滚。 */
+  let lastJump: { sessionId: string; messageId: string } | null = null
 
   const rows = (): ChatRow[] => buildRows(toMessageDTOs(store.messages()))
 
@@ -52,6 +54,21 @@ export function HostMessages(props: HostMessagesProps) {
     if (signature === lastTail) return
     lastTail = signature
     untracked(() => list?.scrollToEnd({ animated: false }))
+  })
+
+  // 从检索结果跳过来：滚到那一条（居中），并留着目标让那一行高亮。
+  effect(() => {
+    const jump = store.jump()
+    if (!jump || jump.sessionId !== (store.current()?.id ?? null)) return
+    if (lastJump && lastJump.messageId === jump.messageId) return
+    lastJump = jump
+    const index = rows().findIndex((row) =>
+      row.kind === 'message'
+        ? row.message.id === jump.messageId
+        : row.messages.some((message) => message.id === jump.messageId),
+    )
+    if (index < 0) return
+    untracked(() => list?.scrollToIndex({ index, animated: false, viewPosition: 0.5 }))
   })
 
   return (
@@ -77,7 +94,14 @@ export function HostMessages(props: HostMessagesProps) {
           <View />
         )
       }
-      children={(row) => <Row row={row} isExpanded={props.isExpanded} onToggle={props.onToggle} />}
+      children={(row) => (
+        <Row
+          row={row}
+          isExpanded={props.isExpanded}
+          onToggle={props.onToggle}
+          jumpId={() => store.jump()?.messageId ?? null}
+        />
+      )}
     />
   )
 }
@@ -87,6 +111,8 @@ function Row(props: {
   row: () => ChatRow
   isExpanded: (key: string) => boolean
   onToggle: (key: string) => void
+  /** 从检索结果跳过来的那条消息（命中行给一层底色，否则用户不知道落到了哪）。 */
+  jumpId: () => string | null
 }) {
   const message = (): MessageDTO | null => {
     const row = props.row()
@@ -102,9 +128,18 @@ function Row(props: {
   const isTool = (): boolean => role() === 'tool'
   const isUser = (): boolean => role() === 'user'
   const isSystem = (): boolean => role() === 'system'
+  /** 这一行是不是检索跳转的落脚点（工具组里任何一条命中都算）。 */
+  const jumped = (): boolean => {
+    const id = props.jumpId()
+    if (!id) return false
+    const row = props.row()
+    return row.kind === 'message'
+      ? row.message.id === id
+      : row.messages.some((message) => message.id === id)
+  }
 
   return (
-    <View style={{ paddingHorizontal: 20, paddingVertical: 5 }}>
+    <View class={jumped() ? 'bg-accent' : 'bg-transparent'} style={{ paddingHorizontal: 20, paddingVertical: 5 }}>
       {isTool() && message() ? (
         <ToolCard
           message={() => message()!}
