@@ -719,8 +719,54 @@ test('本机模式：草稿按会话分开（各是各的，删会话时清掉�
 
   // 删会话时一并丢掉它的草稿（列表里已经看不到它，再也不会被填回去）
   store.setDraft(id, '还在写')
+  store.setDraftCursor(id, 2)
   expect(await store.deleteSession(id)).toBe(true)
   expect(store.draftFor(id)).toBe('')
+  expect(store.draftCursorFor(id)).toBe(0)
+
+  store.dispose()
+})
+
+test('本机模式：草稿光标跟着文字存（越界夹取、清字即清光标、两格互不影响）', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.openSession(null)
+  const id = store.current()!.id
+
+  // 新建这一格时就是「刚打完」的样子：光标在末尾
+  store.setDraft(id, '写一半的字')
+  expect(store.draftCursorFor(id)).toBe(5)
+
+  store.setDraftCursor(id, 3)
+  expect(store.draftCursorFor(id)).toBe(3)
+
+  // 越界（历史脏数据 / 外部改了文字）→ 夹到正文内
+  store.setDraftCursor(id, 99)
+  expect(store.draftCursorFor(id)).toBe(5)
+  store.setDraftCursor(id, -5)
+  expect(store.draftCursorFor(id)).toBe(0)
+  store.setDraftCursor(id, 3)
+
+  // 文字变短 → 光标跟着夹（发送失败还原时也会走到这里）
+  store.setDraft(id, '短')
+  expect(store.draftCursorFor(id)).toBe(1)
+
+  // 两格各是各的：改一格的文字不动另一格的光标
+  store.setDraft('s2', 'abc')
+  store.setDraftCursor('s2', 2)
+  store.setDraft(id, '又写长了一点')
+  expect(store.draftCursorFor(id)).toBe(1)
+  expect(store.draftCursorFor('s2')).toBe(2)
+
+  // 没有这格草稿就没有光标可记：空串只有 0 一个位置
+  store.setDraftCursor('s3', 5)
+  expect(store.draftCursorFor('s3')).toBe(0)
+
+  // 清字即清光标：下次这格有新字时不会突然把光标放到上一次的位置
+  store.setDraft(id, '')
+  expect(store.draftCursorFor(id)).toBe(0)
+  store.setDraft(id, '新写的')
+  expect(store.draftCursorFor(id)).toBe(3)
 
   store.dispose()
 })

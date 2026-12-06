@@ -168,8 +168,15 @@ export function HostScreen(props: HostScreenProps) {
       <ResizablePanelGroup
         axis="horizontal"
         class="flex-1"
-        handleClass="bg-border"
+        handleClass="bg-border group"
         handleAccessibilityLabel={copy.hostSidebarResize}
+        /*
+         * 手柄拇指（§8.13 只画了 1pt 细线，用户没理由知道那里能拖）：静止完全透明，
+         * 指针进到这条带上才显形（`group` 在指示线上，拇指跟着它的 hover 亮）。
+         * 用框架自带的拇指而不是 `renderHandle`：后者的插槽是**内容尺寸**且贴在顶边，
+         * `flex: 1` 撑不开、`position: absolute` 会脱离指示线去对根容器定位（实测两轮）。
+         */
+        handleThumbClass="bg-muted-foreground rounded-full w-1 h-8 opacity-0 group-hover:opacity-40"
         onResize={(event) => {
           const width = event.sizes[0]
           if (typeof width === 'number') {
@@ -362,7 +369,10 @@ export function HostScreen(props: HostScreenProps) {
               <HostProviderPanel store={store} />
             ) : null}
 
-            {store.status() === 'ready' ? <HostComposer store={store} /> : null}
+            {/* 输入区一直在（与桌面端同）：面板开着的时候它也在下面，切会话时别把键盘从面板里抢走 */}
+            {store.status() === 'ready' ? (
+              <HostComposer store={store} focusOnSwitch={panel() === 'chat'} />
+            ) : null}
           </View>
         </ResizablePanel>
       </ResizablePanelGroup>

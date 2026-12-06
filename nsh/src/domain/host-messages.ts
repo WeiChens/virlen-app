@@ -10,6 +10,21 @@
 import type { MessageDTO } from '../shared/remote/index'
 import { formatToolArgs, summarizeToolArgs } from '../shared/remote/index'
 
+/**
+ * 本端内部的 `MessageDTO`：多带一份**原始工具入参**。
+ *
+ * 为什么不能只靠 `toolArgsFull`：那是格式化后的 JSON 字符串，带着两处损失 ——
+ * 超 5000 字符会中间省略（正好是 `write_file` 的大文件），路径也被缩短过。
+ * 而工具卡的 diff（`domain/tool-diff.ts`）要的就是原文。
+ *
+ * 为什么不给共享包的 `MessageDTO` 加字段：那是 vendored 快照（勿手改），
+ * 加一个只有本端用的字段只会让契约漂移。所以只在本地类型上加，
+ * 消费方一律走 `toolInputOf()`（唯一的取值口径，不直接转）。
+ */
+export interface HostMessageDTO extends MessageDTO {
+  toolInput?: unknown
+}
+
 /** `virlen-core` 的 `Message`（serde camelCase，见 `agent/types.rs`）。 */
 export interface EngineMessage {
   id: string
@@ -58,7 +73,7 @@ function callIndex(messages: readonly EngineMessage[]): Map<string, { name: stri
 function convert(
   message: EngineMessage,
   calls: Map<string, { name: string; input: unknown }>,
-): MessageDTO | null {
+): HostMessageDTO | null {
   if (message.role === 'vision_image') return null
   const role: MessageDTO['role'] | null =
     message.role === 'user'
@@ -74,7 +89,7 @@ function convert(
 
   const text = textOf(message.content)
   const call = message.toolCallId ? calls.get(message.toolCallId) : undefined
-  const dto: MessageDTO = {
+  const dto: HostMessageDTO = {
     id: message.id,
     role,
     text,
@@ -83,6 +98,7 @@ function convert(
   if (message.isError) dto.isError = true
   if (call) {
     dto.toolName = call.name
+    dto.toolInput = call.input
     const summary = summarizeToolArgs(call.name, call.input)
     if (summary) dto.toolArgs = summary
     const full = formatToolArgs(call.input)
@@ -91,14 +107,24 @@ function convert(
   return dto
 }
 
-export function toMessageDTOs(messages: readonly EngineMessage[]): MessageDTO[] {
+export function toMessageDTOs(messages: readonly EngineMessage[]): HostMessageDTO[] {
   const calls = callIndex(messages)
-  const out: MessageDTO[] = []
+  const out: HostMessageDTO[] = []
   for (const message of messages) {
     const dto = convert(message, calls)
     if (dto) out.push(dto)
   }
   return out
+}
+
+/**
+ * 工具调用的**原始入参**（没有就是 `undefined`）。
+ *
+ * 只有本端投影带这个字段（`HostMessageDTO`）；入参是 `MessageDTO` 的地方（行模型与客端共用）
+ * 取不到是正常的，所以转换只发生在这一个函数里。
+ */
+export function toolInputOf(message: MessageDTO): unknown {
+  return (message as HostMessageDTO).toolInput
 }
 
 /** 流式定稿判据：引擎在正文追加期间把 `streaming` 置 true。 */

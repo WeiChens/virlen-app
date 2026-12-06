@@ -137,6 +137,9 @@ virlen-app/
 | S0 第 8 步：输入草稿按会话保存 | ✅ | `HostStore.drafts`（键 = 会话 id，欢迎页一格）+ 切会话不串台、删会话清草稿、发送失败还原到当前格；用例 202 例（新增 store 1 + UI 1）；见 [S0 §8.14](08-host-spike.md) |
 | S0 第 9 步：消息检索 | ✅ | `HostEngine.search_messages` 转发 core 的 `SessionRepo::search_messages`（一页 40）+ 主区检索面板（全部会话 / 当前会话）+ 点命中跳到那个会话并高亮那一行；用例 205 例（新增 store 2 + UI 1）；同时把三条 host harness 的视口改成 1200×800；见 [S0 §8.15](08-host-spike.md) |
 | S0 第 10 步：快捷键（P0-1） | ✅ | `keymap.bind` 四颗（`mod+n` 新会话 / `mod+p` 检索 / `mod+b` 侧栏 / `mod+k` 侧栏搜索）+ `escape` 逐级退（面板开着才绑，检索面板先清词再关）+ `TextField.inputRef` 透传 + 输入区提示改成 `keymap.label()` 拼；键位表在 [`nsh/DESIGN.md`](../../nsh/DESIGN.md) §8；用例 208 例（新增 UI 3）；见 [S0 §8.16](08-host-spike.md) |
+| S0 第 11 步：侧栏握柄（P0-2） | ✅ | 拖宽带静止透明、悬停才显形（`handleThumbClass` + `handleClass` 上的 `group`）；真窗口两张截图验过，**无新增用例**（握柄是 class 不是元素，取不到 testID）；见 [S0 §8.17](08-host-spike.md) |
+| S0 第 12 步：草稿光标（P0-3） | ✅ | `HostStore.drafts` 的值长成 `HostDraft { text, cursor }`（同一格，越界夹取、清字即清光标）+ `TextField.onSelectionChange` 透传 + 切到另一格草稿时 `InputRef.setSelection` **只下一次**并把焦点送回输入区（主区在面板上时不抢）；用例 210 例（新增 store 1 + UI 焦点 1）；光标位置本身无头环境测不了，真窗口验的（见 [S0 §8.18](08-host-spike.md)） |
+| S1 第 1 步：工具卡 diff（P1-5） | ✅ | `domain/tool-diff.ts`（首尾折叠 + 中间逐行配对，不做 LCS）+ 展开态单栏 unified 块（`bg-diff-add` / `bg-diff-del` 行底 + `MONO_FONT` 等宽 + 行号）+ 有 diff 时不再摊入参 JSON；数据走本端 `HostMessageDTO.toolInput`（共享包不动）；用例 221 例（新增纯函数 10 + UI 1），真窗口截图核过配色；见 [S0 §8.19](08-host-spike.md) |
 
-`nsh test` 当前：**`208 tests: 208 passed`**（Rust 24 unit + 184 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
+`nsh test` 当前：**`221 tests: 221 passed`**（Rust 24 unit + 197 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

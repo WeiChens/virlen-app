@@ -28,3 +28,9 @@ export const RADIUS_INNER = Math.max(RADIUS - 2, 2)
 
 /** 单列内容列的最大宽度：平板与桌面右栏都封顶，一行才不会长到读不动。 */
 export const CONTENT_MAX_WIDTH = 720
+
+/**
+ * 等宽字体族（diff 块、需要对齐的代码片段用）：从本机常见等宽字体往下落，
+ * 最后落到通用的 `monospace`。**别在页面里手写字体名** —— 换字体只改这一处。
+ */
+export const MONO_FONT = "Cascadia Mono, Consolas, Menlo, 'DejaVu Sans Mono', monospace"

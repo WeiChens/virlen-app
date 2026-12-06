@@ -14,14 +14,18 @@ import { TextView } from 'nsh/base'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
 import { buildRows, systemLabel, tailSignature, toolGroupView, toolView, type ChatRow } from '../../domain/message-rows'
-import { toMessageDTOs } from '../../domain/host-messages'
+import { toMessageDTOs, toolInputOf } from '../../domain/host-messages'
+import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../domain/tool-diff'
 import type { MessageDTO } from '../../shared/remote/index'
 import type { HostStore } from '../../state/host'
 import { EmptyState, Icon } from '../../ui'
-import { RADIUS, color } from '../../ui/tokens'
+import { MONO_FONT, RADIUS, color } from '../../ui/tokens'
 
 /** 单条气泡的最大宽度：一行正文在 1280 上不读到串行（桌面端是 90% 且列表封顶）。 */
 const BUBBLE_MAX_WIDTH = 660
+
+/** diff 的展示上限：它是逐行 `Text`，几千行会把单元格撑爆（省略的总是尾部）。 */
+const DIFF_MAX_LINES = 200
 
 export interface HostMessagesProps {
   store: HostStore
@@ -267,6 +271,13 @@ function ToolCard(props: {
  */
 function ToolDetail(props: { message: () => MessageDTO }) {
   const view = () => toolView(props.message())
+  /**
+   * 改文件的工具：展开后先看「改了哪几行」。
+   *
+   * 有 diff 时**不再画入参 JSON**：同一份 old/new 摆两遍只会互相挤（JSON 里还全是被转义的
+   * `\n`），而路径与改动规模已经在折叠态那一行里。
+   */
+  const diff = (): ToolDiff | null => toolDiff(view().name ?? undefined, toolInputOf(props.message()))
   return (
     <View style={{ gap: 8 }}>
       {view().deferred ? (
@@ -274,7 +285,7 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           {copy.toolDeferred}
         </Text>
       ) : null}
-      {view().argsFull ? (
+      {diff() ? <ToolDiffBlock diff={diff()!} /> : view().argsFull ? (
         <View style={{ gap: 4 }}>
           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {copy.toolArgsTitle}
@@ -300,6 +311,80 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           {copy.toolNoOutput}
         </Text>
       ) : null}
+    </View>
+  )
+}
+
+/**
+ * 工具卡的 diff 块（`edit_file` / `write_file`，见 `domain/tool-diff.ts`）。
+ *
+ * 单栏 unified：一行一条，增 / 删各一档底色，行号取「改完之后」的那侧
+ * （删除行没有新行号，就用旧行号 —— 两列挤在卡片宽度里会更难读）。
+ */
+function ToolDiffBlock(props: { diff: ToolDiff }) {
+  return (
+    <View style={{ gap: 6 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        {props.diff.path ? `${copy.toolDiffTitle} · ${props.diff.path}` : copy.toolDiffTitle}
+      </Text>
+      {props.diff.hunks.map((hunk, index) => (
+        <View style={{ gap: 2 }}>
+          {props.diff.hunks.length > 1 ? (
+            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+              {copy.toolDiffHunk(index + 1, props.diff.hunks.length, hunk.added, hunk.removed)}
+            </Text>
+          ) : null}
+          <DiffHunkView hunk={hunk} />
+        </View>
+      ))}
+      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+        {copy.toolDiffLineHint}
+      </Text>
+    </View>
+  )
+}
+
+/** 一块改动：行逐条画，超上限只画头部并如实说还有多少行。 */
+function DiffHunkView(props: { hunk: DiffHunk }) {
+  const shown = (): readonly DiffLine[] => props.hunk.lines.slice(0, DIFF_MAX_LINES)
+  const hidden = (): number => Math.max(props.hunk.lines.length - DIFF_MAX_LINES, 0)
+  return (
+    <View class="bg-card" style={{ borderRadius: RADIUS, paddingVertical: 4 }}>
+      {shown().map((line) => (
+        <DiffRow line={line} />
+      ))}
+      {hidden() > 0 ? (
+        <Text class="text-muted-foreground" style={{ fontSize: 11, paddingHorizontal: 6, paddingTop: 2 }}>
+          {copy.toolDiffMore(hidden())}
+        </Text>
+      ) : null}
+    </View>
+  )
+}
+
+/** 一行：行号 | 符号 + 正文（等宽，空行也占一行的高度）。 */
+function DiffRow(props: { line: DiffLine }) {
+  const sign = (): string => (props.line.kind === 'add' ? '+' : props.line.kind === 'del' ? '-' : ' ')
+  const band = (): string =>
+    props.line.kind === 'add' ? 'bg-diff-add' : props.line.kind === 'del' ? 'bg-diff-del' : 'bg-transparent'
+  const tone = (): string =>
+    props.line.kind === 'add'
+      ? 'text-success'
+      : props.line.kind === 'del'
+        ? 'text-destructive'
+        : 'text-foreground'
+  const number = (): string => String(props.line.newLine ?? props.line.oldLine ?? '')
+  return (
+    <View class={band()} style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 6 }}>
+      <Text
+        class="text-muted-foreground"
+        style={{ fontSize: 11, fontFamily: MONO_FONT, minWidth: 18, textAlign: 'right' }}
+      >
+        {number()}
+      </Text>
+      <Text class={tone()} style={{ fontSize: 12, fontFamily: MONO_FONT, flex: 1 }}>
+        {`${sign()}${props.line.text || ' '}`}
+      </Text>
     </View>
   )
 }

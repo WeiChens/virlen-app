@@ -26,6 +26,7 @@
 | `success` / `success-soft` | `#2e7d32` / `#dafbe1` | `#a6e3a1` / `#1a3a1a` | 工具成功标记、「工作中」 |
 | `warning` / `warning-strong` / `warning-soft` | `#f59e0b` / `#b45309` / `#fffbeb` | `#f9e2af` / `#f9e2af` / `#3a3a1a` | 风险等级、压缩中 |
 | `tool` / `tool-foreground` | `#fef9c3` / 跟随正文 | `#2a2a2a` / 跟随正文 | 工具卡（语义沿用桌面端 `--tool-bubble-bg`） |
+| `diff-add` / `diff-del` | `#f0fdf4` / `#fef2f2` | `#152a15` / `#2a1515` | 工具卡 diff 的行底（值取桌面端 `--diff-new-line-bg` / `--diff-old-line-bg`） |
 | `code` / `code-foreground` | `#e8e8ed` / `#642dd1` | `#45475a` / `#cba6f7` | 行内代码（`TextView` 内） |
 | `bar-hover` / `bar-close-hover` | `#ffffff26` / `#e81123` | 同左 | 标题栏按钮悬停（品牌底上只这两个例外） |
 | `radius` | `0.625rem` | 同 | 圆角唯一源（`token('radius')`） |
@@ -49,6 +50,10 @@
 间距只用 2 的倍数（`gap: 2/4/6/8/12/16`，内距 `6/8/10/12/16/20/24`）；
 控件内距由变体决定，**页面不再自己写内距**。
 
+等宽字体只有一个源：[`src/ui/tokens.ts`](src/ui/tokens.ts) 的 `MONO_FONT`
+（`Cascadia Mono → Consolas → Menlo → DejaVu Sans Mono → monospace`）。
+diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
+
 ## 3. 控件（`src/ui/`）
 
 | 控件 | 变体 / 参数 | 用在哪 |
@@ -63,15 +68,27 @@
 | `Badge` | `variant: neutral\|warn\|danger\|success`，**不可点** | 状态标记（工作中、风险、置顶、全局） |
 | `Banner` | `variant: error\|info`，`action` | 错误条（重试）、运行态提示 |
 | `EmptyState` | `title` / `hint` | 无会话、无消息、右栏未选中 |
-| `TextField` | `multiline` / `submitBehavior` / 高度 / `stretch` | 输入区、提问卡的自定义回复、改名条、侧栏搜索 |
+| `TextField` | `multiline` / `submitBehavior` / 高度 / `stretch` / `inputRef` / `onSelectionChange` | 输入区、提问卡的自定义回复、改名条、侧栏搜索 |
 
 语义控件（`Input` / `List` / `Scroll` / `TextView`）直接用 `nsh/base`——那是 nsh 的实现，
 包一层只会多一份要同步的代码。侧栏拖宽同理：`ResizablePanelGroup` / `ResizablePanel`（`nsh/base`，
 与 `List` / `Scroll` 同类的布局原语）—— 拖动由核心逐帧处理，包一层只会把 `size` / `onResize` 藏起来。
+拖宽带上的握柄用 `handleThumbClass`（框架负责把它居中在 1pt 指示线上）：
+`bg-muted-foreground rounded-full w-1 h-8 opacity-0 group-hover:opacity-40`，`group` 放在 `handleClass` 上。
+**不要改用 `renderHandle` 画握柄**：它的插槽是内容尺寸且贴顶边，`flex: 1` 与 `position: absolute` 都定不到中心
+（实测记录见 `docs/nsh-client/08-host-spike.md` §8.17）。
 
 ⚠️ **输入框不要放进 `{cond() ? <子树/> : null}` 这类绑定里**：绑定重算时是整块**重插**、不是 diff 复用，
 原生 `Input` 会被换掉 —— 表现为「每敲一个字就丢焦，只有第一个字符落上」。带输入的表单要写成**真组件**，
 且父组件的绑定不能依赖输入自身的 signal（见 [`src/screens/host/provider-panel.tsx`](src/screens/host/provider-panel.tsx) 文件头）。
+
+⚠️ **光标要挪就一次性下命令（`InputRef.setSelection`），不要用受控 `selectedRange` 一直喂**：
+实测每帧回灌会跟打字抢光标，连打 10 个字被排成 `acjihgfedb`（`docs/nsh-client/08` §8.18）。
+
+工具卡的 **diff 块**不是控件（就在 `screens/host/messages.tsx` 里，不另外抽）：
+单栏 unified、一行一条、`MONO_FONT` 等宽，增 / 删分别用 `bg-diff-add` / `bg-diff-del` 行底
++ `text-success` / `text-destructive` 文字，行号用 `text-muted-foreground`。
+行算法（不做 LCS）与「有 diff 就不画入参 JSON」两条口径在 [`docs/nsh-client/08-host-spike.md`](../docs/nsh-client/08-host-spike.md) §8.19。
 
 ## 4. 自适应
 
@@ -121,14 +138,19 @@
 1. **`motion.exit`（卡片淡出 160ms）未做**：卡片的生命周期在 `state/interactions.ts`，
    要淡出就得让「电脑已处理」的卡片在屏幕上多留 160ms（还要防重连时复活）。收益不抵复杂度，一期不做。
 2. **工具卡展开没有高度动画**：`Collapsible` 的高度动画需要固定高度，而这里是任意长度的 Markdown。
-3. **本机模式的桌面骨架是简化版**：侧栏可拖宽（180–500）/ 可收起（也能用 `mod+b`），但宽度的热区只是一条 1pt 的细线
-   （没有桌面端那种悬停变粗的拇柄），快捷键只做了四颗（见 §8，不是桌面端全套）；会话列表有搜索与时间分组但**没有右键菜单**
+3. **本机模式的桌面骨架是简化版**：侧栏可拖宽（180–500）/ 可收起（也能用 `mod+b`），拖宽带上有握柄（静止透明、
+   悬停才显形，§3），快捷键只做了四颗（见 §8，不是桌面端全套）；会话列表有搜索与时间分组但**没有右键菜单**
    （重命名 / 删除 / 置顶 / 归档收在侧栏底部），归档的会话默认收起；工具栏只有「模型」与「设置」
    （前者只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮）；关闭按钮 = 退出
-   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.16。
-4. **无头用例的视口要自己给**：`nsh test` 默认 390×844（手机），而本机模式是桌面端本身，
-   用例里必顶 `open(…, { width: 1200, height: 800 })` —— 否则工具栏会被挤成 0 宽、文本从树上消失。
-5. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
+   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.18。
+4. **草稿光标只记得住「最后一次上报的位置」**：`Input` 的 `onSelectionChange` 在打字 / 程序设定时会报，
+   **方向键挪光标不报**（真窗口实测）。所以用方向键挪完就切走的话，切回来落在上一次上报的位置。
+   另：有选区（start ≠ end）时只记起点，切回来给一个光标而不还原选区。
+5. **草稿光标没有无头用例**：无头 runner 的输入框没有光标模型（方向键 / `home` / `end` 都不动，
+   `selectedRange` 不生效，选区永远报在末尾），只有真窗口验得了（§8.18 记了验法）。
+6. **无头用例的视口要自己给**：`nsh test` 默认 390×844（手机），而本机模式是桌面端本身，
+   用例里必须 `open(…, { width: 1200, height: 800 })` —— 否则工具栏会被挤成 0 宽、文本从树上消失。
+7. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
    `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。
 
 ## 8. 键盘快捷键（唯一源）

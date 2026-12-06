@@ -273,6 +273,28 @@ test('Escape：检索面板先清关键词再关；改名条 Esc = 取消', asyn
   expect(texts).not.toContain('不保存的名字')
 }, 60_000)
 
+test('工具卡：改文件的调用展开后是 diff（不再摊一份入参 JSON）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 折叠态不出 diff：先按掉「没展开就没细节」这条
+  expect(app.texts().join('\n')).not.toContain('let mut total')
+  await app.press('text:edit_file')
+  await app.waitUntil(() => app.texts().join('\n').includes('let mut total'), { timeout: 10_000 })
+
+  const shown = app.texts().join('\n')
+  // 上下一行没动 → keep；改的那行 → 一删一增；尾部多的那行 → 新增
+  expect(shown).toContain('fn step() {')
+  expect(shown).toContain('-    let total = 0;')
+  expect(shown).toContain('+    let mut total = 0;')
+  expect(shown).toContain('+    retry();')
+  // 有 diff 就不再画入参 JSON（同一份 old/new 摆两遍只会互相挤）
+  expect(shown).not.toContain('expected_hash')
+}, 60_000)
+
 test('输入区：草稿按会话分开（切走再切回来还在，且不串台）', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
@@ -292,4 +314,26 @@ test('输入区：草稿按会话分开（切走再切回来还在，且不串�
   await app.press('text:会话一')
   await app.waitFor('text:这是会话一的消息', { timeout: 10_000 })
   expect(app.value('id:host-input')).toBe('会话一的草稿')
+}, 60_000)
+
+test('输入区：切会话后键盘回到输入区（焦点没留在侧栏里）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  await app.press('text:会话一')
+  await app.waitFor('text:这是会话一的消息', { timeout: 10_000 })
+  await app.type('id:host-input', 'abcd')
+
+  // 把焦点先送到侧栏搜索框，再点一行换会话：键盘应该跟着回输入区，而不是留在搜索框里
+  await app.type('id:host-session-search', '会话')
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.keyboard.press('q')
+  expect(app.value('id:host-input')).toBe('q')
+  expect(app.value('id:host-session-search')).toBe('会话')
+
+  await app.press('text:会话一')
+  await app.waitFor('text:这是会话一的消息', { timeout: 10_000 })
+  await app.keyboard.press('y')
+  expect(app.value('id:host-input')).toBe('abcdy')
 }, 60_000)

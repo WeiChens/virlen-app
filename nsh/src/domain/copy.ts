@@ -57,6 +57,15 @@ export const copy = {
   /** 展开态的两块标题。 */
   toolArgsTitle: '入参',
   toolOutputTitle: '输出',
+  /** 改文件的工具：展开后画 diff，标题写清「这是改动」。 */
+  toolDiffTitle: '改动',
+  /** 多处改动时每块的牌子（序号 / 总数 / 增删行数）。 */
+  toolDiffHunk: (index: number, total: number, added: number, removed: number) =>
+    `第 ${index}/${total} 处 · 新增 ${added} 行、删除 ${removed} 行`,
+  /** diff 超过展示上限时的尾行（省略的总是**尾部**，与中间的改动无关）。 */
+  toolDiffMore: (n: number) => `…还有 ${n} 行未显示`,
+  /** diff 只给行号、没有文件绝对行号：入参里没有起始行，不编。 */
+  toolDiffLineHint: '行号是这一段的，不是文件里的绝对行号',
   expand: '展开',
   collapse: '收起',
 

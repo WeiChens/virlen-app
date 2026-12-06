@@ -153,6 +153,18 @@ export type HostStatus = 'idle' | 'opening' | 'ready' | 'error'
  */
 export const WELCOME_DRAFT_KEY = ''
 
+/**
+ * 一格输入草稿：文字 + 光标（UTF-16 位置）。
+ *
+ * 两者**存同一格**：分开存（各一个映射）迟早出现「A 的字 + B 的光标」，
+ * 而那种错只表现为「切回来光标在别处」，很难查。
+ */
+export interface HostDraft {
+  text: string
+  /** 光标位置；有选区时取起点（切回来给一个光标，不还原选区，见 08 §8.18）。 */
+  cursor: number
+}
+
 export interface HostStoreOptions {
   /** 数据根；不传用 `process.dataDir`（无头用例里是 null → Rust 侧用临时目录） */
   dataDir?: string | null
@@ -199,8 +211,9 @@ export class HostStore {
    *
    * 与桌面端同口径（那边是 `getSessionInput(sessionId)`）：切走再切回来字还在，
    * 切到别的会话时不该看见上一个会话没发出去的字。不落盘（桌面端也只放内存）。
+   * 文字与光标在同一格里（见 `HostDraft`）。
    */
-  readonly drafts = signal<Readonly<Record<string, string>>>({})
+  readonly drafts = signal<Readonly<Record<string, HostDraft>>>({})
   /** 当前这批检索命中（空 = 没搜过 / 没命中）；`searchMore` 说明只给了一页 */
   readonly searchHits = signal<HostSearchHit[]>([])
   readonly searchMore = signal(false)
@@ -289,21 +302,43 @@ export class HostStore {
   }
   /** 某个会话的输入草稿（没有就是空串）。 */
   draftFor(key: string): string {
-    return this.drafts()[key] ?? ''
+    return this.drafts()[key]?.text ?? ''
   }
 
-  /** 记一格草稿；空串即删掉这一格（不留一堆空键）。 */
+  /** 这格草稿上次留下的光标（没有草稿就是 0；用之前按正文长度夹一次）。 */
+  draftCursorFor(key: string): number {
+    return this.drafts()[key]?.cursor ?? 0
+  }
+
+  /** 记一格草稿的文字；空串即删掉这一格（连同光标，不留一堆空键）。 */
   setDraft(key: string, text: string): void {
     const current = this.drafts()
+    const previous = current[key]
     if (!text) {
-      if (!(key in current)) return
+      if (!previous) return
       const next = { ...current }
       delete next[key]
       this.drafts.set(next)
       return
     }
-    if (current[key] === text) return
-    this.drafts.set({ ...current, [key]: text })
+    // 文字变短（发送失败还原 / 外部改了内容）时把光标拉回正文内
+    const cursor = Math.min(previous?.cursor ?? text.length, text.length)
+    if (previous && previous.text === text && previous.cursor === cursor) return
+    this.drafts.set({ ...current, [key]: { text, cursor } })
+  }
+
+  /**
+   * 记光标（用户挪了 / 刚切回来）。
+   *
+   * 没有这格草稿就不动：空串只有 0 一个位置，先有字才有「位置」这回事。
+   */
+  setDraftCursor(key: string, cursor: number): void {
+    const current = this.drafts()
+    const entry = current[key]
+    if (!entry) return
+    const clamped = Math.max(0, Math.min(cursor, entry.text.length))
+    if (entry.cursor === clamped) return
+    this.drafts.set({ ...current, [key]: { text: entry.text, cursor: clamped } })
   }
 
   async refreshSessions(): Promise<void> {

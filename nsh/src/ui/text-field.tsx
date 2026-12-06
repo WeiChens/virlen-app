@@ -27,6 +27,8 @@ export interface TextFieldProps {
   onSubmit?: (text: string) => void
   /** 输入法组合期（组合中的拼音不是正文）。 */
   onComposition?: (composing: boolean) => void
+  /** 用户挪了光标 / 改了选区（UTF-16）。只有按会话记光标时才需要，纯透传。 */
+  onSelectionChange?: (start: number, end: number) => void
   /** 内容变大 / 变小时报高度，页面据此调整 `height`。 */
   onContentHeight?: (height: number) => void
   /** 原生输入框的 ref（`focus()` / `setSelection()`）：页面要把焦点送进来时用。 */
@@ -59,6 +61,7 @@ export function TextField(props: TextFieldProps) {
       onChange={({ value }) => props.onChange(value)}
       onSubmit={({ text }) => props.onSubmit?.(text)}
       onCompositionChange={({ composing }) => props.onComposition?.(composing)}
+      onSelectionChange={({ start, end }) => props.onSelectionChange?.(start, end)}
       onContentSizeChange={({ size }) => props.onContentHeight?.(size.height)}
     />
   )

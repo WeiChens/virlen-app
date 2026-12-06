@@ -630,8 +630,7 @@ cargo test --lib      24 passed（未新增）
 与收起后主区占满、开关还在原位。**拖动过程没有自动化**：`app.drag` 的起点只能是元素中点，
 够不到那条 1pt 的带；拖宽这件事本身是 nsh 核心的能力，本端代码只负责 `size` / `onResize` 与落盘。
 
-**仍未做**：手柄只有 1pt 的 `bg-border` 细线（`handleThumbClass` 的悬停拇指留着没配）·
-收起 / 展开没有键盘快捷键。
+**仍未做**：收起 / 展开没有键盘快捷键（已在 §8.16 补上）。手柄本身原来只有 1pt 细线，握柄见 §8.17。
 
 ### 8.14 输入草稿按会话保存（2026-10）
 
@@ -742,3 +741,114 @@ nsh check / nsh build / isolation   全绿（290.5 KB js / 773.4 KB bytecode / 8
 
 **仍未做**：`escape` 在检索面板里不判输入法组合期（组合中按 Esc 会直接清词）·
 没有键位自定义 / 帮助浮层 · 模型 / Provider 面板的 Escape 只做到「关」，没有逐级退（它们没有可清的输入）。
+
+### 8.17 侧栏手柄的握柄（2026-10）
+
+§8.13 落地时只画了 1pt 的 `bg-border` 细线 —— 用户没有理由知道那里能拖。这不是功能缺口，
+而是「功能是否被发现」的区别。
+
+| 项 | 做法 |
+|---|---|
+| 握柄 | `handleThumbClass="bg-muted-foreground rounded-full w-1 h-8 opacity-0 group-hover:opacity-40"`：静止完全透明（常态就是那条线），指针进到分隔带上才显形 |
+| hover 判据 | `group` 放在 `handleClass`（指示线）上 → 只有指针真落在那个带上才亮；放到整组上会变成「鼠标在侧栏任意位置都亮」 |
+| 为何不用 `renderHandle` | 它的插槽是**内容尺寸**（实测 0.8×24，贴在顶边）：`flex: 1` 撑不开，`position: absolute` 会脱离指示线去对根容器定位（y 变成 18.4，跑到标题栏上面）。框架自带的拇指才是「居中在指示线上」的那个 |
+| 量到的事实 | 手柄带 `x=256 / width=8.8 / height=769.6`（热区比 1pt 的线宽得多，不用瞄） |
+
+验证：真窗口（`--target windows`）两张截图 —— 悬停前只有分隔线，悬停后**竖直中点**出现一枚圆头短握柄。
+
+```
+nsh test              208 tests: 208 passed（未新增）
+nsh check / nsh build / isolation   全绿（290.6 KB js / 773.7 KB bytecode / 8 assets）
+```
+
+⚠️ **这一项没有自动化用例，不要写成「用例覆盖」**：握柄是 `handleThumbClass`（class 而非元素），
+没有 testID，`app.viewStyle` / `app.layout` 都够不到它；能断言的只有 `label:调整侧栏宽度` 存在，
+而那已经由 `handleAccessibilityLabel` 覆盖。
+
+### 8.18 草稿光标（切回会话时光标在原来那里，2026-10）
+
+§8.14 让草稿按会话存了，但只存文字：在 A 的正文中间改了一半、切去 B 再回来，光标落在末尾，
+接着打字就打到错的地方。桌面端其实也只存了 `cursorPos` 却从不写回（`session-input-store.ts`），
+所以这一项比桌面端多做一步。
+
+| 项 | 做法 |
+|---|---|
+| 存哪 | `HostStore.drafts` 的值从 `string` 长成 `HostDraft { text, cursor }` —— **两者同一格**，分开存迟早出现「A 的字 + B 的光标」，而那种错只表现为「光标在别处」，很难查。`setDraftCursor` 夹到 `[0, text.length]`；空串即连光标一起删（否则这一格下次有字时会把光标搬到旧位置） |
+| 怎么拿到光标 | `TextField` 新增 `onSelectionChange` 透传（`Input` 原生就有）。有选区时只记起点：切回来给一个光标，不还原选区 |
+| 怎么放回去 | `InputRef.setSelection(cursor)` **只在切到另一格草稿的那一轮调一次**，然后归原生 |
+| 焦点 | 一并送回输入区（`InputRef.focus()`），否则这一项等于没做 —— 见下面第 4 条 |
+| 发送失败还原 | `before` 里连 `cursor` 一起记，还原时文字与光标一起放回 |
+
+四条实测出来的事（都花了探针才弄清，别再踩）：
+
+1. ⚠️ **受控选区（`selectedRange`）不能一直喂**。写一个 `value` + `selectedRange` 都从 signal 来的输入框，
+   真窗口里连打 `abcdefghij` 得到的是 `acjihgfedb` —— 每帧把（已经落后的）选区回灌给输入框，
+   原生刚挪好的光标又被推回去，字就插错位置。命令式只下一次没有这个回路。
+2. **`onSelectionChange` 在打字与程序设定时会报，方向键挪光标不报**（真窗口测：打完 8 个字报 `8-8`，
+   按三次左箭头仍报 `8-8`，但接着打的字确实插在位置 5）。所以记住的只能是「最后一次上报的位置」；
+   纯方向键挪完就切走的话，切回来落在旧位置（已写进 DESIGN §7 偏差）。
+3. **无头 runner 的输入框没有光标模型**：方向键 / `home` / `end` 都不动光标，`selectedRange` 不生效，
+   `onSelectionChange` 永远报末尾。计划文档里那条「在 A 的第 3 个字处切走、切回后字落在第 3 个字后」
+   的 UI 用例**在无头环境写不出来**，别硬凑一个看起来绿的。
+4. **点一下普通 View（侧栏的会话行）在真窗口会把焦点从输入框拿走，无头 runner 不会**。
+   两条影响：① 不把焦点送回去的话「切回来接着改」不成立（用户还得再点一下输入框，
+   而一点就把光标放到了点击处）；② 想把焦点这件事钉进无头用例，必须先显式把焦点送到别处（侧栏搜索框），
+   否则用例会在「本来就没丢焦」的情况下也绿。
+
+验证（真窗口 `--target windows`，临时探针跑完即删）：会话一里打 `abcd` → 左移两次 → 打 `z`
+（得到 `abzcd`，光标 3）→ 点会话二（直接敲 `q` 得 `q`：**焦点确实回来了**）→ 点回会话一，
+不点输入框直接敲 `y` → 得 **`abzycd`**：光标回到了原来那里（没有这一项时是 `abzcdy`）。
+
+```
+nsh test              210 tests: 210 passed（原 208，+2：store 光标 1 + UI 焦点 1）
+nsh check / nsh build / isolation   全绿（293.1 KB js / 779.6 KB bytecode / 8 assets）
+```
+
+新增的两条用例：`state/host.test.ts` 一条（文字与光标同格、越界夹取、清字即清光标、两格互不影响）；
+`dev/host-shell-harness.test.tsx` 一条（先把焦点送进侧栏搜索框再点一行换会话，接着敲的键必须落在
+**输入区**而不是搜索框里，且切回来接着打的字还落在原来那格草稿上）。去掉 `focus()` 这行，
+第二条会红（变异验过）；**光标位置本身无头环境测不了**，只有上面那段真窗口验法。
+
+### 8.19 工具卡的 diff（改了什么，2026-10）
+
+改文件的工具（`edit_file` / `write_file`）展开后原来只摊一份**入参 JSON** —— 里面 `old_string` /
+`new_string` 是被转义的 `\n` 长串，「改了哪几行」要用户自己在脑袋里还原。桌面端有真 diff
+（Monaco 左右对比），本端这一步只做**能看懂的最小版本**：单栏 unified + 行底两档色。
+
+| 项 | 做法 |
+|---|---|
+| 算法 | `src/domain/tool-diff.ts` 纯函数：**首尾公共行折叠 + 中间逐行配对**（同一位置相同 → `keep`，不同 → 一删一增）。不做 LCS |
+| 为何不做 LCS | 成本（算法 + 结果难解释）不值。代价写在明处：中间插一行又碰上另一处改动时，后面未变的行会被拆成删/增对（见下一条「不做」） |
+| 上下文 | 首/尾公共行**照常显示**为 `keep` —— 它们才是看懂改动的上下文（不显示「…省略 N 行」） |
+| `write_file` | 整份覆盖，旧内容不在入参里 → 全部按 `add` 画（**不伪造旧内容**） |
+| 多段改动 | `edits[]` 每段各一块，各带自己的上下文（拼成一份会伪造中间那些没显示的行） |
+| 行号 | 片段内行号（1 起），取「改完之后」那侧（删除行用旧侧）；入参里没有起始行，**不编绝对行号**（块下面有一行说明） |
+| 何时不画 | 拿不到 `content` / `edits` 就是 `null` → 回退到入参 JSON（不猜） |
+| 展示 | 展开时才画；有 diff 时**不再画入参 JSON**（同一份 old/new 摆两遍只会互相挤，路径与规模已在折叠行）；每块上限 200 行，多的如实说「还有 N 行未显示」 |
+| 颜色 | 行底 `bg-diff-add` / `bg-diff-del`（值取桌面 `--diff-new-line-bg` / `--diff-old-line-bg`），文字 `text-success` / `text-destructive`，等宽字体 `ui/tokens.ts::MONO_FONT` |
+
+**数据路径上的两个坑**（都不改共享包）：
+
+1. `MessageDTO.toolArgsFull` **不能反解析**：它是 `JSON.stringify(input, null, 2)`，但超 5000 字符会
+   中间省略（`…（中间省略 N 字符）…`）、路径也被缩短过 —— 正好是 `write_file` 大文件那种情形。
+2. `MessageDTO` 是 vendored 快照（勿手改）。于是本端在自己那层加了个字段：
+   `HostMessageDTO extends MessageDTO { toolInput?: unknown }`（`domain/host-messages.ts`），
+   消费方一律走 `toolInputOf(message)` —— 转换只在那一个函数里，行模型与客端照旧只看 `MessageDTO`。
+
+验证：
+
+```
+nsh test              221 tests: 221 passed（原 210，+10 纯函数 + 1 UI）
+nsh check / nsh build / isolation   全绿（303.7 KB js / 800.1 KB bytecode / 8 assets）
+```
+
+- `domain/tool-diff.test.ts` 10 条：纯增 / 纯删 / 中间改 / 无公共前后缀 / 中间插入 / 末尾换行与 CRLF /
+  多段 `edits[]` / `write_file` / 不该画的情形一律 `null` / 入参是 JSON 字符串（含坏 JSON 不抛）。
+- `dev/host-shell-harness.test.tsx` 1 条：替身引擎的 `edit_file` 卡片展开后，`texts()` 里出现
+  `-    let total = 0;` / `+    let mut total = 0;` / `+    retry();`，且**不再出现** `expected_hash`
+  （变异验过：把 `diff()` 临时改成 `null`，用例红）。
+- 真窗口（`--target windows`）截图核对：行底两档色、等宽对齐、行号列都在，输出块照旧接在下面。
+
+**不做**：不做完整 LCS（中间插行 + 另一处改动会成对显示成删/增，这是有意的取舍）·
+不做词级（行内）高亮 · 不折叠中间大段未改动行（只限制每块 200 行）· 不做左右对比 / 点行跳文件
+（桌面端那套靠 Monaco，本端一期不引）。

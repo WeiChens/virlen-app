@@ -56,6 +56,36 @@ function messagesOf(sessionId: string): unknown[] {
       timestamp: NOW + 200,
     },
     { id: 'a3', role: 'assistant', content: '现在是 **下午 3:14:42**。', timestamp: NOW + 300 },
+    // 改文件的工具卡（diff 展开态）：中间改一行 + 尾部插一行，首尾都还有上下文
+    {
+      id: 'a4',
+      role: 'assistant',
+      content: '这一行我改一下。',
+      toolCalls: [
+        {
+          id: 'call-2',
+          name: 'edit_file',
+          input: {
+            path: 'src/agent/loop.rs',
+            edits: [
+              {
+                old_string: 'fn step() {\n    let total = 0;\n    done();\n}',
+                new_string: 'fn step() {\n    let mut total = 0;\n    done();\n    retry();\n}',
+              },
+            ],
+            expected_hash: 'ab12cd34ef',
+          },
+        },
+      ],
+      timestamp: NOW + 400,
+    },
+    {
+      id: 't3',
+      role: 'tool',
+      content: '已更新 src/agent/loop.rs（hash10: 9f8e7d6c5b）',
+      toolCallId: 'call-2',
+      timestamp: NOW + 500,
+    },
   ]
 }
 

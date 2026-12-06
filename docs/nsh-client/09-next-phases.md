@@ -1,8 +1,8 @@
 # S1 — 后续实现计划（本机模式）
 
 > 对象：`nsh` 的**本机模式**（引擎在进程内，`docs/nsh-client/08-host-spike.md` §8 系列）。
-> 现状基线：2026-10，`nsh test` **205** 例、`cargo test --lib` **24** 例、`assert-isolation` 通过，
-> 分支 `dev-nsh`（`c9c9c08` 之后）。
+> 现状基线：2026-10，`nsh test` **221** 例、`cargo test --lib` **24** 例、`assert-isolation` 通过，
+> 分支 `dev-nsh`（P0-1 已提交 `8c3fb2b` 之后；P0-2 / P0-3 / P1-5 待提交）。
 >
 > 这份文档回答三件事：**还差什么**、**每件怎么落地（落点与 API 事实）**、**什么算做完**。
 > 排序依据是「单位成本换来的手感」而不是「桌面端有什么」—— 桌面端的某些面板在本端没有对应后端，
@@ -37,11 +37,11 @@
 
 | # | 项 | 层 | 成本 | 依赖 | 前置 |
 |---|---|---|---|---|---|
-| P0-1 | 快捷键层 | 手感 | 1–2 天 | — | 无 |
-| P0-2 | 侧栏手柄可见性 | 手感 | 0.5 天 | — | 无 |
-| P0-3 | 草稿光标位置 | 手感 | 1–1.5 天 | — | 无 |
+| P0-1 | 快捷键层 | 手感 | 1–2 天 | — | ✅ 已做（`8c3fb2b`，见 08 §8.16） |
+| P0-2 | 侧栏手柄可见性 | 手感 | 0.5 天 | — | ✅ 已做（见 08 §8.17） |
+| P0-3 | 草稿光标位置 | 手感 | 1–1.5 天 | — | ✅ 已做（见 08 §8.18） |
 | P1-4 | 检索三项补齐（翻页 / 角色过滤 / 片段高亮） | 能力 | 2–3 天 | Rust + TS | 无 |
-| P1-5 | 工具卡 diff 视图 | 能力 | 2–3 天 | 纯前端 | 无 |
+| P1-5 | 工具卡 diff 视图 | 能力 | 2–3 天 | 纯前端 | ✅ 已做（见 08 §8.19） |
 | P1-6 | 图片 / 附件发送 | 能力 | 5–8 天 | Rust + 消息结构 | **侦察先行** |
 | P1-7 | 手动压缩 | 能力 | 2–3 天 | Rust | **侦察先行** |
 | P1-8 | 会话工作目录选择 | 能力 | 1–2 天 | — | 已核实：无目录选择 API（走手填方案） |
@@ -103,7 +103,7 @@
 
 **风险**：`escape` 与输入法的组合期可能互相干扰；组合中（`onCompositionChange({composing:true})`）不响应 `escape`。
 
-### P0-2 侧栏手柄可见性
+### P0-2 侧栏手柄可见性（✅ 已落地 2026-10，见 [`08` §8.17](08-host-spike.md)；下方留作口径备忘）
 
 **为什么**：§8.13 落地时只画了 1pt 的 `bg-border` 细线，用户没有理由知道那里能拖。
 这是一行配置的事，但它决定「拖宽」这个功能是否被发现。
@@ -122,27 +122,33 @@
 `app.hover(selector)` 是有的，但手柄是 `ResizablePanelGroup` 的**内部视图**，没有 testID 也挂不上，
 选不中它就 hover 不到。所以这一项写「仅手验」，不要写「已验证」。
 
-### P0-3 草稿光标位置
+### P0-3 草稿光标位置（✅ 已落地 2026-10，见 [`08` §8.18](08-host-spike.md)；下方留作口径备忘，两处已被实测推翻）
 
 **为什么**：§8.14 让草稿按会话存了，但只存文字。用户在会话 A 的正文中间改了一半，切去 B 再回来，
-光标落在末尾 —— 接着打字就打到错的地方。
+光标落在末尾 —— 接着打字就打到错的地方。（桌面端也只存 `cursorPos` 从不写回，所以这一项比桌面端多做一步。）
 
-**API 事实（已核实，`InputHostProps`）**
+**API 事实（已核实，`InputHostProps` / `InputRef`）**
 
-- 受控选区：`selectedRange?: { start: number; end?: number }`（UTF-16 单位，`end` 省略 = 光标）。
-- 上报选区：`onSelectionChange?: (e: { start: number; end: number }) => void`。
-- 命令式兜底：`InputRef.setSelection(start, end?)`。
+- 上报选区：`onSelectionChange?: (e: { start: number; end: number }) => void` —— 打字与程序设定时会报，
+  **方向键挪光标不报**（真窗口实测）。
+- 命令式：`InputRef.setSelection(start, end?)` 与 `InputRef.focus()`（`TextField.inputRef` 透传）。
+  ✅ **这才是要用的那个**。
+- 受控选区：`selectedRange?: { start: number; end?: number }` —— 但它 ❌ **不能一直喂**：
+  每帧回灌会跟打字抢光标（实测连打 `abcdefghij` 得 `acjihgfedb`）。
 - 组合期：`onCompositionChange`（组合中不覆盖选区，否则中文输入会被打断）。
 
-**做法**
+**做法（落地后的）**
 
-- `HostStore.drafts` 的值从 `string` 扩成 `{ text: string; cursor: number }`（或并列一个 `cursors` 映射；
-  前者更不容易漏改 —— **两个字段必须一起写，否则切会话时文字与光标会来自不同会话**）。
-- `src/ui/text-field.tsx` 透出 `selectedRange` 与 `onSelectionChange`（它现在只管外观，加这两个是纯透传）。
-- 恢复时 `cursor` 夹到 `[0, text.length]`（历史脏数据 / 外部改了文本）。
+- `HostStore.drafts` 的值从 `string` 扩成 `HostDraft { text, cursor }`：**同一格存**，
+  否则切会话时会出现「A 的字 + B 的光标」。`setDraftCursor` 夹到 `[0, text.length]`；空串连光标一起删。
+- `src/ui/text-field.tsx` 透出 `onSelectionChange` 与 `inputRef`（纯透传，不管逻辑）。
+- 切到另一格草稿时 `setSelection(cursor)` **只调一次**，同时 `focus()` 把键盘送回输入区
+  （不送的话这一项等于没做：点侧栏行会把焦点拿走）。
 
-**验收**：`state/host.test.ts` 1 条（切回恢复光标、越界夹取）+ UI 1 条（在 A 的第 3 个字处切走，
-切回后 `app.press` 再输入，字落在第 3 个字后）。**这条 UI 用例同时钉住「`Input` 认受控选区」这个前提**。
+**验收（实际做法）**：`state/host.test.ts` 1 条（文字与光标同格、越界夹取、清字即清光标、两格互不影响）+
+UI 1 条（焦点回到输入区）。❌ 原计划的「在 A 的第 3 个字处切走」无头环境写不出来 ——
+无头 runner 的输入框没有光标模型（方向键 / `selectedRange` 都不生效，选区永远报末尾），
+**光标位置本身只有真窗口验**（验法见 08 §8.18）。
 
 ## 5. P1 — 能力层
 
@@ -161,23 +167,27 @@
 
 **验收**：`state/host.test.ts` 2 条（游标续页不重复、`role` 生效）+ UI 1 条（分段切换后结果变化）。
 
-### P1-5 工具卡 diff 视图
+### P1-5 工具卡 diff 视图（✅ 已落地 2026-10，见 [`08` §8.19](08-host-spike.md)；下方留作口径备忘，两处已被改动）
 
-**为什么能做**：数据**不缺**。`src/domain/host-messages.ts` 已经把 `toolArgs`（摘要）与 `toolArgsFull`（全文）
-从工具调用输入里投影出来；`edit_file` / `write_file` 的 `old_string` / `new_string` 就在输入里。
-桌面端 `EditFileMessage.tsx` 也是从同一处取（`props.useContent?.input`），可作为**口径参照**（不 import）。
+**为什么能做**：数据**不缺**。`edit_file` / `write_file` 的 `old_string` / `new_string` 就在工具入参里。
+桌面端 `EditFileMessage.tsx` 从同一处取（`props.useContent?.input`），已当口径参照（未 import）。
 
-**做法**
+**做法（落地后的）**
 
-- 新增 `src/domain/tool-diff.ts`：纯函数。**只做「公共前后缀折叠 + 中间逐行标记」**，不做完整 LCS
-  （成本不值，且结果差异很难向用户解释）。输出 `{ kind: 'keep'|'add'|'del', text, oldLine?, newLine? }[]`。
-- `messages.tsx`：工具卡**展开时**，若工具名 ∈ {`edit_file`, `write_file`} 且有 old/new → 画单栏 unified 块
-  （等宽字体，字体族取 DESIGN 的 token，不写裸字体名；加/删两档底色 token）。收起态不变（保持摘要，与 §8.8 一致）。
-- **口径要写进文档**：中间段落里未变的行也标 `keep` 但**不折叠**（只折叠首尾公共部分），
-  否则「改了 3 处」看起来像「改了 30 行」。
+- 新增 `src/domain/tool-diff.ts`：纯函数。**只做「首尾公共行折叠 + 中间逐行配对」**，不做完整 LCS
+  （成本不值，且结果差异很难向用户解释）。输出 `DiffHunk { lines: { kind, text, oldLine?, newLine? }[], added, removed }`。
+- `messages.tsx`：工具卡**展开时**且工具名 ∈ {`edit_file`, `write_file`} → 单栏 unified 块
+  （`MONO_FONT` 等宽、`bg-diff-add` / `bg-diff-del` 行底、`text-success` / `text-destructive` 文字、行号列）。
+  收起态不变（仍是一行摘要）。
+- ✅ **首尾公共行照常显示，不折叠**：它们是看懂改动的上下文；折叠的是「中间未变行合并成 `…`」这件事
+  （不做）。每块只限 200 行，多了如实说「还有 N 行未显示」。
+- ✅ **数据不从 `toolArgsFull` 反解析**：那是格式化后的 JSON，超 5000 字符会中间省略、路径也被缩过 ——
+  正好把 `write_file` 的关键内容丢掉。改为本端加一层 `HostMessageDTO.toolInput`（共享包不动），
+  取值只走 `toolInputOf()`。
 
-**验收**：`domain/tool-diff.test.ts` 4–5 条（纯新增 / 纯删除 / 中间改 / 无公共前后缀 / 空 old（新建文件））
-+ UI 1 条（展开后出现加删两类行，收起后不出现）。
+**验收（实际做法）**：`domain/tool-diff.test.ts` **10 条**（比原计划多 5 条：行号归属、中间插入、
+CRLF / 末尾换行、多段 `edits[]`、入参是 JSON 字符串）+ UI 1 条（展开后出现加删两类行、且不再出现
+入参 JSON 里的 `expected_hash`；收起时不出现）。真窗口截图核过配色与等宽对齐。
 
 ### P1-6 图片 / 附件发送（唯一要动消息结构的一项）
 
@@ -294,21 +304,21 @@ UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口必须验一次
 
 ```
 P0-1 快捷键（✅ 已做）──┐
-P0-2 手柄     ├─ 一起做也可，但分三个提交
-P0-3 光标     ┘
+P0-2 手柄（✅ 已做）    ├─ 一起做也可，但分三个提交
+P0-3 光标（✅ 已做）    ┘
       │
       ├→ P1-4 检索补齐（只动检索面板 + Rust 一个入参）
-      ├→ P1-5 工具卡 diff（纯前端，风险最低、可见收益最高）
+      ├→ P1-5 工具卡 diff（✅ 已做）
       │
       └→ 侦察 → P1-6 附件 / P1-7 压缩（各自独立排期，不要合并）
 P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
 ```
 
 **若只能做一件**：做 P1-5（工具卡 diff）。它是纯前端、无新后端、每天都被看见，
-而且它验证的是「本端能不能自己把引擎的原始数据渲染好」这条主线。
+而且它验证的是「本端能不能自己把引擎的原始数据渲染好」这条主线。（✅ 已落地。）
 
 **若目标是「能长期用下去」**：先做 P0-1（快捷键）+ P0-3（光标），这两项决定了「顺手」——功能再多，
-输入体验不好也不会被日常使用。
+输入体验不好也不会被日常使用。（三项 P0 已全部落地，下一件按上面的顺序取。）
 
 ## 12. 附录 A：改动面索引（排期时看冲突）
 
@@ -320,8 +330,8 @@ P2-9 通知 → P2-10 托盘 → P2-11 安装包 → P2-12 i18n
 | `nsh/src/screens/host/messages.tsx` | P1-5（diff 块）、P1-6（气泡里的图） |
 | `nsh/src/screens/host/search-panel.tsx` | P1-4（翻页 / 分段 / 高亮） |
 | `nsh/src/screens/host/composer.tsx` | P0-3（光标）、P1-6（附件缩略图） |
-| `nsh/src/ui/text-field.tsx` | P0-3（selectedRange 透传） |
-| `nsh/src/domain/tool-diff.ts`（新） | P1-5 |
+| `nsh/src/ui/text-field.tsx` | P0-3（`onSelectionChange` 透传） |
+| `nsh/src/domain/tool-diff.ts`（新） | P1-5（✅ 已落地） |
 | `nsh/src/domain/copy.ts` | 全部新增文案都会落到这里（先 grep 键名） |
 | `nsh/DESIGN.md` | P0-1（键位表）、P0-2（手柄外观） |
 
