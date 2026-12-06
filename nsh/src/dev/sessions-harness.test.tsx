@@ -175,3 +175,74 @@ test("提问：选项可选中，提交后卡片消失", async () => {
   await app.press("id:c1-choose");
   await app.waitUntil(() => !app.texts().some((text) => text.includes("先改哪一处")));
 });
+
+// ── M7：自适应骨架与控件层 ──
+
+test("桌面 1280：左栏列表常驻，右栏是选中的会话", async () => {
+  const app = await open("./sessions-harness.tsx", { platform: "windows", width: 1280, height: 800 });
+
+  // 没选会话：左栏列表在，右栏是空态
+  expect(app.shows("id:shell-sidebar")).toBe(true);
+  expect(app.shows("id:screen-no-session")).toBe(true);
+  expect(app.texts()).toContain("没有选中的会话");
+
+  await app.press("text:正在跑的会话");
+
+  // 选中后：列表**仍然在屏上**（双栏的意义），右栏换成对话
+  expect(app.shows("id:shell-sidebar")).toBe(true);
+  expect(app.shows("id:screen-chat")).toBe(true);
+  expect(app.shows("id:screen-no-session")).toBe(false);
+  expect(app.texts()).toContain("看看 a.ts 写了什么");
+  // 两栏的标题同时可见
+  expect(app.texts()).toContain("会话");
+
+  // 桌面上的「返回」= 清掉当前会话（右栏回空态），不是换页
+  await app.press("text:返回");
+  expect(app.shows("id:screen-no-session")).toBe(true);
+  expect(app.shows("id:screen-chat")).toBe(false);
+});
+
+test("手机 390：单列翻页（进会话后列表不在屏上）", async () => {
+  const app = await open("./sessions-harness.tsx");
+
+  expect(app.shows("id:shell-sidebar")).toBe(false);
+  expect(app.shows("id:screen-sessions")).toBe(true);
+
+  await app.press("text:正在跑的会话");
+  expect(app.shows("id:screen-sessions")).toBe(false);
+  expect(app.shows("id:screen-chat")).toBe(true);
+
+  await app.press("text:返回");
+  expect(app.shows("id:screen-sessions")).toBe(true);
+});
+
+test("窗口拖窄到 700 以下：桌面双栏退回单列", async () => {
+  const app = await open("./sessions-harness.tsx", { platform: "windows", width: 1280, height: 800 });
+  await app.press("text:正在跑的会话");
+  expect(app.shows("id:shell-sidebar")).toBe(true);
+
+  // 660 < 700：侧栏 220 + 正文放不下一行 → 单列（列表要靠「返回」回去）
+  await app.setViewport(660, 800);
+  expect(app.shows("id:shell-sidebar")).toBe(false);
+  expect(app.shows("id:screen-chat")).toBe(true);
+});
+
+test("选项行：选中与否是 ui/Card 的两个变体（底色真的变了）", async () => {
+  const app = await open("./sessions-harness.tsx", { platform: "windows", width: 1280, height: 800 });
+  await app.press("text:正在跑的会话");
+
+  const before = app.viewStyle("id:c1-option-0")?.backgroundColor;
+  await app.press("id:c1-option-0");
+  const after = app.viewStyle("id:c1-option-0")?.backgroundColor;
+  // 不写死颜色：断言「选中前后不是同一个底色」就够了
+  expect(before === after).toBe(false);
+});
+
+test("ui/Button 保留了按钮语义（role=button）", async () => {
+  const app = await open("./sessions-harness.tsx");
+  await app.press("text:正在跑的会话");
+
+  // 卡片上的「允许」是 ui/Button（nsh/base 的底座）：屏幕阅读器读得到它是按钮
+  const node = app.accessibility("id:h1-allow");
+  expect(node?.role).toBe("button");
+});

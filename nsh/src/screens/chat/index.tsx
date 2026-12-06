@@ -25,6 +25,7 @@ import { sessionTitle } from '../../domain/session-view'
 import type { ChatStore } from '../../state/chat'
 import type { InteractionsStore } from '../../state/interactions'
 import { AppBar, Banner, Button, Card, Icon, Screen } from '../../ui'
+import { color } from '../../ui/tokens'
 import { InteractionCards } from '../interactions'
 import { Composer } from './composer'
 import { RuntimeBanners } from './runtime-banner'
@@ -141,7 +142,7 @@ export function ChatScreen(props: ChatScreenProps) {
       <RuntimeBanners runtime={runtimeOf} />
 
       {store.messages().length === 0 && store.pendingVisible().length === 0 && !store.streaming() ? (
-        <Text style={{ flex: 1, padding: 20, color: 'var(--muted-foreground)', fontSize: 14 }}>
+        <Text class="text-muted-foreground" style={{ flex: 1, padding: 20, fontSize: 14 }}>
           {store.loading() ? copy.loadingMessages : copy.noMessages}
         </Text>
       ) : (
@@ -160,7 +161,7 @@ export function ChatScreen(props: ChatScreenProps) {
           header={() =>
             store.hasMore() ? (
               <View style={{ paddingHorizontal: 16, paddingVertical: 8 }} onPress={() => void loadOlder()}>
-                <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
                   {store.loadingOlder() ? copy.loadingOlder : copy.loadOlder}
                 </Text>
               </View>
@@ -253,10 +254,14 @@ function MessageCard(props: { message: () => MessageDTO }) {
   return (
     <Card variant={role() === 'user' ? 'bubble' : 'flat'}>
       <View style={{ gap: 4 }}>
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{roleLabel()}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          {roleLabel()}
+        </Text>
         {text().trim() ? <TextView markdown={text()} selectable={true} /> : null}
         {extra() ? (
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{extra()}</Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+            {extra()}
+          </Text>
         ) : null}
       </View>
     </Card>
@@ -277,20 +282,22 @@ function ToolCard(props: {
           <Icon
             name={view().status === 'ok' ? 'check' : 'close'}
             size={14}
-            color={view().status === 'ok' ? 'var(--success)' : 'var(--destructive)'}
+            color={view().status === 'ok' ? color('success') : color('destructive')}
           />
-          <Text style={{ color: 'var(--foreground)', fontSize: 14 }}>
+          <Text class="text-foreground" style={{ fontSize: 14 }}>
             {view().name ?? copy.toolFallbackName}
           </Text>
           {view().size ? (
-            <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{view().size}</Text>
+            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              {view().size}
+            </Text>
           ) : null}
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {props.expanded() ? copy.collapse : copy.expand}
           </Text>
         </View>
         {view().args ? (
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12, numberOfLines: 1 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: 12, numberOfLines: 1 }}>
             {view().args}
           </Text>
         ) : null}
@@ -311,27 +318,35 @@ function ToolDetail(props: { message: () => MessageDTO }) {
   return (
     <View style={{ gap: 8 }}>
       {view().deferred ? (
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.toolDeferred}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          {copy.toolDeferred}
+        </Text>
       ) : null}
       {view().argsFull ? (
         <View style={{ gap: 4 }}>
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.toolArgsTitle}</Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+            {copy.toolArgsTitle}
+          </Text>
           <TextView markdown={fenced(view().argsFull!)} selectable={true} codeBlockLanguageLabel={false} />
         </View>
       ) : null}
       {view().omitted ? (
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.toolOmittedDetail}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          {copy.toolOmittedDetail}
+        </Text>
       ) : null}
       {!view().omitted && props.message().text.trim() ? (
         <View style={{ gap: 4 }}>
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
           </Text>
           <TextView markdown={fenced(props.message().text)} selectable={true} codeBlockLanguageLabel={false} />
         </View>
       ) : null}
       {!view().omitted && !props.message().text.trim() && !view().deferred ? (
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.toolNoOutput}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          {copy.toolNoOutput}
+        </Text>
       ) : null}
     </View>
   )
@@ -349,15 +364,16 @@ function ToolGroup(props: {
   return (
     <Card variant="flat">
       <View style={{ gap: 4 }}>
-        <View
-          style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-          onPress={props.onToggle}
-        >
-          <Text style={{ color: 'var(--foreground)', fontSize: 14 }}>{view().label}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }} onPress={props.onToggle}>
+          <Text class="text-foreground" style={{ fontSize: 14 }}>
+            {view().label}
+          </Text>
           {view().size ? (
-            <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{view().size}</Text>
+            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              {view().size}
+            </Text>
           ) : null}
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {props.expanded() ? copy.collapse : copy.expand}
           </Text>
         </View>
@@ -374,4 +390,3 @@ function ToolGroup(props: {
     </Card>
   )
 }
-

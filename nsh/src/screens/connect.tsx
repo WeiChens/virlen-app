@@ -21,10 +21,12 @@ const DEFAULT_SIGNAL_URL = 'https://virlen.cn/api/rtc/'
 export interface ConnectScreenProps {
   store: ConnectionStore
   onOpenDiagnostics: () => void
+  /** 进本机模式（引擎跑在本进程里，不连电脑）。 */
+  onOpenHost: () => void
 }
 
 export function ConnectScreen(props: ConnectScreenProps) {
-  const { store, onOpenDiagnostics } = props
+  const { store, onOpenDiagnostics, onOpenHost } = props
   const draft = signal('')
   const localError = signal('')
   // 首页要显示已保存的电脑（否则「重开 app 不用重新配对」这条看不出来）
@@ -69,8 +71,10 @@ export function ConnectScreen(props: ConnectScreenProps) {
     <Screen testID="screen-connect">
       <View style={{ flex: 1, padding: 24, gap: 16 }}>
         <View style={{ gap: 4 }}>
-          <Text style={{ color: 'var(--foreground)', fontSize: 26, fontWeight: 700 }}>{copy.appName}</Text>
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 14 }}>{copy.connectTagline}</Text>
+          <Text class="text-foreground" style={{ fontSize: 26, fontWeight: 700 }}>
+            {copy.appName}
+          </Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 14 }}>{copy.connectTagline}</Text>
         </View>
 
         <TextField
@@ -88,12 +92,12 @@ export function ConnectScreen(props: ConnectScreenProps) {
         {store.state().status === 'error' ? (
           <Banner variant="error" text={status()} testID="connect-error" />
         ) : (
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 13 }}>{status()}</Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 13 }}>{status()}</Text>
         )}
 
         {store.devices().length > 0 ? (
           <View style={{ gap: 8 }}>
-            <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.savedDevices}</Text>
+            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>{copy.savedDevices}</Text>
             {store.devices().map((device) => (
               <View style={{ flexDirection: 'row' }}>
                 <Button label={device.name} onPress={() => connectSaved(device)} />
@@ -105,6 +109,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
         {localError() ? <Banner variant="error" text={localError()} testID="connect-local-error" /> : null}
 
         <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Button label={copy.hostTitle} variant="ghost" size="sm" testID="open-host" onPress={onOpenHost} />
           <Button label={copy.diagnostics} variant="ghost" size="sm" onPress={onOpenDiagnostics} />
         </View>
       </View>

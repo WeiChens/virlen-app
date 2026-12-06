@@ -11,6 +11,12 @@ mod ice;
 mod peer;
 mod signaling;
 mod transport;
+// spike：把 virlen-core 链进来验「NSH 能不能当宿主」（见 core_spike.rs）
+#[cfg(feature = "core-spike")]
+mod core_spike;
+// 本机模式：常驻宿主（S0 第 1 步，见 host.rs 文件头）
+#[cfg(feature = "core-spike")]
+mod host;
 
 // 端到端：本地假信令 + 真实 PeerConnection（只在 `cargo test` 里编入）
 #[cfg(test)]
@@ -27,6 +33,13 @@ fn native(registry: &mut Registry) {
         .class::<probe::Probe>()
         // 真实链路：TSX 的 Transport 实现（见 transport.rs）
         .class::<transport::RtcTransport>();
+
+    // spike：宿主能力的验证面（不带 core-spike 时这块整个不在）
+    #[cfg(feature = "core-spike")]
+    registry
+        .class::<core_spike::CoreSpike>()
+        // 本机模式：引擎在进程内（见 host.rs）
+        .class::<host::HostEngine>();
 }
 
 // A component: `<Badge label="…" onPress={…} />`. The function's doc comment

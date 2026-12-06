@@ -164,6 +164,105 @@ export const copy = {
   noSessionSelected: '没有选中的会话',
   noSessionSelectedHint: '从左侧选一个会话开始',
 
+  // ── 本机模式（S0 第 1 步）──
+  hostTitle: '本机模式',
+  /** 桌面端是「一进来就是对话」：没有选中会话时工具栏显示这个标题。 */
+  hostWelcomeTitle: '新对话',
+  hostWelcomeHint: '在下面输入，直接开始一个新会话',
+  /** 侧栏底部的出口：本机模式是首页之后，客端（手机控制）只能从这里进。 */
+  hostConnectDesktop: '连接电脑',
+  /** 输入区下面那行提示（Enter / Shift+Enter 的分工）。 */
+  composerHint: 'Enter 发送 · Shift+Enter 换行',
+  hostDemoShort: '演示模式',
+  /** 没有可用模型配置时必须说清「不会出网」，否则用户会以为那是模型回复。 */
+  hostDemoNotice: '演示模式：这台机器上没有可用的模型配置，回复由脚本产生，不会出网。',
+  hostEmptyHint: '发一条消息，引擎会在本机建库并落盘',
+  hostNewSession: '新会话',
+  hostSendPlaceholder: '说点什么…',
+  hostNoMessages: '还没有消息',
+  hostEngineError: '本机引擎出错',
+  /** 引擎还在开库 / 迁移：这时候说「没有会话」是不成立的结论。 */
+  hostOpening: '正在打开本机引擎…',
+  hostApproval: '需要确认',
+  hostWorking: '引擎正在跑…',
+  hostModelLine: (provider: string, model: string) => `${provider} · ${model}`,
+  hostNoSessions: '本机还没有会话',
+  /** 从桌面端数据根把配置搬过来（只在库为空时能成）。 */
+  hostImport: '导入桌面端配置',
+  hostImportDone: (count: number, provider: string, model: string) =>
+    `已导入 ${count} 项配置 · ${provider} · ${model}`,
+  /** 导入成功但仍然没有 Provider：桌面端自己也没配，得先去桌面端配一个。 */
+  hostImportStillDemo: '导入完成，但没有可用的 Provider（桌面端也没配？）',
+  hostImportFailed: '导入配置失败',
+  /** 提示条的「知道了」（错误条不自动消失也不带关闭，提示条是同一套控件）。 */
+  dismiss: '知道了',
+
+  // ── 模型面板 ──
+  hostModels: '模型',
+  hostModelsEmpty: '没有可选的模型',
+  hostModelsEmptyHint: '先配置一家 Provider（或从桌面端导入），再回来选模型',
+  hostProviderDisabled: '已停用',
+  hostProviderNoKey: '没有密钥',
+  /** 模型面板 / Provider 面板里的「当前使用」标记（与「已选中」同一件事，措辞取面板的语境）。 */
+  hostProviderCurrent: '当前使用',
+  hostModelSwitched: (provider: string, model: string) => `已切换到 ${provider} · ${model}`,
+  hostModelsFailed: '读取模型清单失败',
+  hostUseModelFailed: '切换模型失败',
+
+  // ── Provider 面板（改 key / 加 Provider）──
+  /** 顶栏那颗入口：桌面端是「设置」里的模型服务。 */
+  hostSettings: '设置',
+  hostProviders: '模型服务',
+  hostProvidersHint: '密钥只写本机库，界面上只显示尾号；改密钥时留空 = 不修改。',
+  hostProviderAdd: '添加 Provider',
+  hostProviderEdit: '编辑',
+  hostProviderCancel: '取消',
+  hostProviderSave: '保存',
+  hostProviderSaving: '正在保存…',
+  hostProviderDelete: '删除',
+  /** 删除是破坏性的：第一次点只变成这句话，第二次才真删。 */
+  hostProviderDeleteConfirm: '再点一次删除',
+  hostProviderName: '名称',
+  hostProviderNamePlaceholder: '留空用供应商名',
+  hostProviderType: '协议',
+  hostProviderBaseUrl: 'Base URL',
+  hostProviderBaseUrlPlaceholder: 'https://api.example.com/v1',
+  hostProviderKey: 'API Key',
+  hostProviderKeyPlaceholder: '粘贴密钥',
+  hostProviderKeyStored: (hint: string) => `已保存 ${hint}（留空不修改）`,
+  hostProviderModels: '模型（每行一个）',
+  hostProviderModelCount: (n: number) => `${n} 个模型`,
+  hostProviderModelsPlaceholder: 'deepseek-chat',
+  hostProviderEnabled: '已启用',
+  hostProviderDisabledToggle: '已停用',
+  hostProviderFetchModels: '获取模型列表',
+  hostProviderFetching: '正在获取…',
+  /** 拉列表会真出网；验证会真发一次极小请求（计费）。要提前说。 */
+  hostProviderVerify: '验证连接',
+  hostProviderVerifying: '正在验证…',
+  hostProviderTemplate: '供应商模板',
+  /** 没有 Provider 时的空态：说清「怎么开始」而不是只说「没有」。 */
+  hostProvidersEmpty: '还没有配置 Provider',
+  hostProvidersEmptyHint: '选一个供应商模板，填密钥，就能离开演示模式',
+  hostProviderSaved: (name: string) => `已保存 ${name}`,
+  hostProviderDeleted: (name: string) => `已删除 ${name}`,
+  hostProviderSaveFailed: '保存 Provider 失败',
+  hostProviderDeleteFailed: '删除 Provider 失败',
+  hostProvidersFailed: '读取 Provider 清单失败',
+  hostProviderCatalogFailed: '读取供应商目录失败',
+  hostFetchModelsFailed: '获取模型列表失败',
+  hostFetchModelsDone: (n: number) => `已获取 ${n} 个模型`,
+  hostVerifyFailed: '验证连接失败',
+  hostVerifyDone: (text: string) => (text.trim() ? `连接可用 · 回复：${text.trim()}` : '连接可用'),
+  hostVerifyNeedsModel: '先填一个模型再验证',
+  /** 演示条的入口：打开 Provider 面板（里面同时有「从桌面端导入」）。 */
+  hostConfigureProvider: '配置 Provider',
+
+  // ── 窗口标题栏 ──
+  windowMinimize: '最小化',
+  windowMaximize: '最大化',
+  windowClose: '关闭',
+
   // ── 一期只按文本显示的结构化字段（引用条 / 文件条是二期）──
   quoteCount: (n: number) => `引用了 ${n} 条消息`,
   fileCount: (n: number) => `附了 ${n} 个文件`,

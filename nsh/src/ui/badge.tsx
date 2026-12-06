@@ -10,11 +10,11 @@ import { RADIUS } from './tokens'
 
 export type BadgeVariant = 'neutral' | 'warn' | 'danger' | 'success'
 
-const LOOK: Record<BadgeVariant, { background: string; foreground: string }> = {
-  neutral: { background: 'var(--muted)', foreground: 'var(--muted-foreground)' },
-  warn: { background: 'var(--warning-soft)', foreground: 'var(--warning-strong)' },
-  danger: { background: 'var(--destructive-soft)', foreground: 'var(--destructive)' },
-  success: { background: 'var(--success-soft)', foreground: 'var(--success)' },
+const LOOK: Record<BadgeVariant, string> = {
+  neutral: 'bg-muted text-muted-foreground',
+  warn: 'bg-warning-soft text-warning-strong',
+  danger: 'bg-destructive-soft text-destructive',
+  success: 'bg-success-soft text-success',
 }
 
 export interface BadgeProps {
@@ -26,10 +26,10 @@ export interface BadgeProps {
 }
 
 export function Badge(props: BadgeProps) {
-  const look = LOOK[props.variant ?? 'neutral']
   return (
     <View
       testID={props.testID}
+      class={LOOK[props.variant ?? 'neutral']}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
@@ -38,11 +38,10 @@ export function Badge(props: BadgeProps) {
         paddingHorizontal: 8,
         paddingVertical: 2,
         borderRadius: RADIUS,
-        backgroundColor: look.background,
       }}
     >
       {props.children}
-      <Text style={{ color: look.foreground, fontSize: 11 }}>{props.label}</Text>
+      <Text style={{ fontSize: 11 }}>{props.label}</Text>
     </View>
   )
 }

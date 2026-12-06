@@ -1,30 +1,29 @@
 // 卡片（M7 §5）：消息行、工具卡、会话行、选项行都用它，变体决定底色 / 描边 / 内距。
 //
-// 底色一律走变量：`flat` 是页面底上的分隔块，`bubble` 是用户气泡（比页面底深一档），
-// `tool` 是那块「浅黄的工具卡」（语义保留自桌面端的 --tool-bubble-bg），
-// `selected` 给「已选中」的行（桌面的当前会话、已选的选项），`option` 是未选中的选项行。
+// 底色一律走类名（`tokens.ts` 里有为什么不能写 `var(...)`）：`flat` 是页面底上的分隔块，
+// `bubble` 是用户气泡（比页面底深一档），`tool` 是那块「浅黄的工具卡」（语义保留自桌面端的
+// --tool-bubble-bg），`selected` 给「已选中」（桌面的当前会话、已选的选项），`option` 是未选中的选项行。
+//
+// ⚠️ 变体**不许**先取成局部常量（`const look = LOOK[variant]`）：组件体只跑一次，
+// 常量会被冻住 —— 表现为「选中了但底色不变」，且不报任何错。写成 `lookOf()`。
 
 import { View } from 'nsh'
 import type { JSX } from 'nsh'
 import { enterMotion } from './motion'
-import { RADIUS } from './tokens'
+import { RADIUS, color, type ColorToken } from './tokens'
 
 export type CardVariant = 'flat' | 'bubble' | 'tool' | 'selected' | 'option' | 'plain'
 
-const BACKGROUND: Record<CardVariant, string> = {
-  flat: 'var(--card)',
-  bubble: 'var(--muted)',
-  tool: 'var(--tool)',
-  selected: 'var(--accent)',
-  option: 'transparent',
-  plain: 'transparent',
+const LOOK: Record<CardVariant, { class: string; border?: ColorToken }> = {
+  flat: { class: 'bg-card' },
+  bubble: { class: 'bg-muted' },
+  tool: { class: 'bg-tool' },
+  selected: { class: 'bg-accent', border: 'primary' },
+  option: { class: 'bg-transparent', border: 'border' },
+  plain: { class: 'bg-transparent' },
 }
 
-/** 需要描边的两种：未选中的选项（透明底上的边界）与选中（强调色边界）。 */
-const BORDER: Partial<Record<CardVariant, string>> = {
-  option: 'var(--border)',
-  selected: 'var(--primary)',
-}
+const PADDING = { none: 0, sm: 8, md: 12 } as const
 
 export interface CardProps {
   variant?: CardVariant
@@ -36,24 +35,21 @@ export interface CardProps {
   children?: JSX.Element
 }
 
-const PADDING = { none: 0, sm: 8, md: 12 } as const
-
 export function Card(props: CardProps) {
   // 动效在组件体里建一次（组件只跑一次），绑定到 style 上
   const motion = props.animateIn ? enterMotion() : null
-  const variant = props.variant ?? 'flat'
-  const border = BORDER[variant]
+  const lookOf = () => LOOK[props.variant ?? 'flat']
   return (
     <View
       testID={props.testID}
       onPress={props.onPress}
       // 可点的卡片要有按下反馈（会话行 / 选项行）；不可点的卡片不动
       activeStyle={props.onPress ? { opacity: 0.88 } : undefined}
+      class={lookOf().class}
       style={{
         padding: PADDING[props.padding ?? 'md'],
         borderRadius: RADIUS,
-        backgroundColor: BACKGROUND[variant],
-        ...(border ? { borderWidth: 1, borderColor: border } : {}),
+        ...(lookOf().border ? { borderWidth: 1, borderColor: color(lookOf().border!) } : {}),
         ...(motion ? motion.style : {}),
       }}
     >

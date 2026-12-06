@@ -5,11 +5,13 @@
 // 它不接管任何逻辑（提交、组合期、内容高度仍是页面的事），只统一外观。
 
 import { Input } from 'nsh/base'
-import { RADIUS } from './tokens'
+import { RADIUS, color } from './tokens'
 
 export interface TextFieldProps {
   value: string
   placeholder?: string
+  /** `plain`：不要底色与描边（塞进带边框的输入容器里时用）。 */
+  variant?: 'default' | 'plain'
   multiline?: boolean
   /** `submit`：Enter 提交、Shift+Enter 换行（多行输入几乎总是要这个）。 */
   submitBehavior?: 'submit' | 'blurAndSubmit' | 'newline'
@@ -27,7 +29,7 @@ export interface TextFieldProps {
 }
 
 export function TextField(props: TextFieldProps) {
-  const minHeight = props.minHeight ?? 36
+  const plain = (): boolean => props.variant === 'plain'
   return (
     <Input
       testID={props.testID}
@@ -35,18 +37,17 @@ export function TextField(props: TextFieldProps) {
       submitBehavior={props.submitBehavior}
       value={props.value}
       placeholder={props.placeholder}
+      class={plain() ? 'bg-transparent text-foreground' : 'bg-input text-foreground'}
       style={{
         height: props.height,
-        minHeight,
+        minHeight: props.minHeight ?? 36,
         maxHeight: props.maxHeight,
-        paddingHorizontal: 10,
-        paddingVertical: 8,
+        paddingHorizontal: plain() ? 6 : 10,
+        paddingVertical: plain() ? 6 : 8,
         borderRadius: RADIUS,
-        backgroundColor: 'var(--input)',
-        color: 'var(--foreground)',
         fontSize: 14,
-        placeholderColor: 'var(--muted-foreground)',
-        caretColor: 'var(--primary)',
+        placeholderColor: color('muted-foreground'),
+        caretColor: color('primary'),
       }}
       onChange={({ value }) => props.onChange(value)}
       onSubmit={({ text }) => props.onSubmit?.(text)}

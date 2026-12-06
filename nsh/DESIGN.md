@@ -1,0 +1,126 @@
+# Virlen NSH · 设计系统（DESIGN.md）
+
+> M7 的产出物之一。它回答三件事：**有哪些颜色/字号/间距**、**控件长什么样**、**什么该动、什么不该动**。
+> 动手改 UI 之前先读这里；要加一个新外观，先在这里加一行，再去 `src/ui/` 实现。
+
+一期只有中文文案，全部集中在 [`src/domain/copy.ts`](src/domain/copy.ts)（二期接 `nsh/i18n` 只换数据源）。
+
+## 1. 颜色 token
+
+唯一色源是 [`theme.json`](theme.json)（值与桌面端 `src/ui/styles/theme.scss` 对齐，
+品牌基色 `#4f46e5`，深色档不用手挑）。
+
+| token | 亮色 | 深色 | 用在哪 |
+|---|---|---|---|
+| `background` | `#ffffff` | `#1e1e2e` | 页面底 |
+| `card` | `#fafafa` | `#262635` | 卡片、顶部条、输入区底 |
+| `muted` | `#f1f1f3` | `#313244` | 用户气泡、提示条、中性徽章底 |
+| `accent` | `#f0f0f0` | `#313244` | 「已选中」的行 / 选项 |
+| `foreground` | `#1a1a1a` | `#cdd6f4` | 主文字、图标 |
+| `muted-foreground` | `#666666` | `#a6adc8` | 次要文字（时间、角色标签、元信息） |
+| `border` | `#e5e5e5` | `#2c2c30` | 分隔线、未选中选项的描边 |
+| `input` | `#f1f1f3` | `#313244` | 输入框底 |
+| `primary` / `primary-foreground` | `#4f46e5` / `#ffffff` | `#6f67ea` / `#ffffff` | 主按钮、发送、强调 |
+| `secondary` / `secondary-foreground` | `#f7f7f8` / `inherit` | `#181825` / `inherit` | 次按钮（拒绝、停止） |
+| `destructive` / `destructive-foreground` / `destructive-soft` | `#c0392b` / `#fff` / `#ffebe9` | `#975668` 系 / `#fff` / `#3a1a1a` | 错误条、危险按钮、高风险标记 |
+| `success` / `success-soft` | `#2e7d32` / `#dafbe1` | `#a6e3a1` / `#1a3a1a` | 工具成功标记、「工作中」 |
+| `warning` / `warning-strong` / `warning-soft` | `#f59e0b` / `#b45309` / `#fffbeb` | `#f9e2af` / `#f9e2af` / `#3a3a1a` | 风险等级、压缩中 |
+| `tool` / `tool-foreground` | `#fef9c3` / 跟随正文 | `#2a2a2a` / 跟随正文 | 工具卡（语义沿用桌面端 `--tool-bubble-bg`） |
+| `code` / `code-foreground` | `#e8e8ed` / `#642dd1` | `#45475a` / `#cba6f7` | 行内代码（`TextView` 内） |
+| `bar-hover` / `bar-close-hover` | `#ffffff26` / `#e81123` | 同左 | 标题栏按钮悬停（品牌底上只这两个例外） |
+| `radius` | `0.625rem` | 同 | 圆角唯一源（`token('radius')`） |
+
+**写颜色的三条口径**（违反任一条都会静默失效，见 §7）：
+
+1. 页面与控件里**不许出现十六进制 / RGBA**；缺一个角色 → 先加进 `theme.json`。
+2. 静态外观用**类名**（`bg-card` / `text-muted-foreground`）。
+3. 类名表达不了的（图标 `tintColor`、描边色、光标色）用 `color('token')` —— 它返回**已解析**颜色。
+   **不要写 `var(--x)`**：nsh 把样式值按颜色解析，`var(...)` 属非法值，会被丢弃且只留一行 warning。
+
+## 2. 字号与间距
+
+| 场景 | 字号 | 说明 |
+|---|---|---|
+| 页面标题 | 16 / 26（登录页字标） | `fontWeight: 600` / `700` |
+| 正文 | 14 | 消息正文由 `TextView` 自己排版 |
+| 次要文字 | 12 | 时间、角色、元信息、运行态 |
+| 徽章 | 11 | 只在 `Badge` 里出现 |
+
+间距只用 2 的倍数（`gap: 2/4/6/8/12/16`，内距 `6/8/10/12/16/20/24`）；
+控件内距由变体决定，**页面不再自己写内距**。
+
+## 3. 控件（`src/ui/`）
+
+| 控件 | 变体 / 参数 | 用在哪 |
+|---|---|---|
+| `TitleBar` | `title`（只传名字，不传窗口标题） | **本机模式的窗口标题栏**（桌面端 `WindowLayout` 的顶条）：品牌底 30pt + logo + 右侧最小/最大/关闭；`desktop={{ windowDrag }}` 拖动、`desktop={{ windowControl }}` 直接当系统按钮 |
+| `Screen` | `maxWidth`（默认 720，`undefined` 不封顶） | 每个页面的骨架（底色 + 安全区 + 单列内容列） |
+| `AppBar` | `title` / `subtitle` / `leading` / `trailing` | 会话列表、会话页、诊断页 |
+| `Button` | `variant: primary\|secondary\|ghost\|danger`，`size: sm\|md`，`icon` | 全局动作 |
+| `IconButton` | `name` / `label`（必填，屏幕阅读器） | 返回 |
+| `Icon` | 6 个 SVG：`back/check/close/expand/send/stop` | 按钮与工具状态 |
+| `Card` | `variant: flat\|bubble\|tool\|selected\|option\|plain`，`padding`，`animateIn` | 消息行、工具卡、会话行、选项行 |
+| `Badge` | `variant: neutral\|warn\|danger\|success`，**不可点** | 状态标记（工作中、风险、置顶、全局） |
+| `Banner` | `variant: error\|info`，`action` | 错误条（重试）、运行态提示 |
+| `EmptyState` | `title` / `hint` | 无会话、无消息、右栏未选中 |
+| `TextField` | `multiline` / `submitBehavior` / 高度 | 输入区、提问卡的自定义回复 |
+
+语义控件（`Input` / `List` / `Scroll` / `TextView`）直接用 `nsh/base`——那是 nsh 的实现，
+包一层只会多一份要同步的代码。
+
+⚠️ **输入框不要放进 `{cond() ? <子树/> : null}` 这类绑定里**：绑定重算时是整块**重插**、不是 diff 复用，
+原生 `Input` 会被换掉 —— 表现为「每敲一个字就丢焦，只有第一个字符落上」。带输入的表单要写成**真组件**，
+且父组件的绑定不能依赖输入自身的 signal（见 [`src/screens/host/provider-panel.tsx`](src/screens/host/provider-panel.tsx) 文件头）。
+
+## 4. 自适应
+
+| 窗口 | 骨架 | 判据 |
+|---|---|---|
+| 桌面且 ≥ 700 | 双栏：左列表（280，窗口 < 1000 时 220）+ 右对话 | `layoutFor(true, width) === 'two-column'` |
+| 桌面但 < 700 | 退回单列翻页 | 同上 |
+| 手机 / 平板 | 单列，列表与对话是两个页面；内容列封顶 720 | `layoutFor(false, …) === 'single'` |
+
+**本机模式例外（§8.8）**：它是桌面端本身，侧栏常驻 260，不走上面的自适应；窗口尺寸也按桌面端
+定（`nsh.json` 1200×800 / 最小 1000×600），标题栏自绘（`titleBar: hidden`，高 30）。
+
+判据是纯函数（[`src/domain/layout.ts`](src/domain/layout.ts)），用例钉住；
+骨架只有一份（[`src/screens/shell.tsx`](src/screens/shell.tsx)），`App.tsx` 与无头用例共用。
+
+**为什么读 `windowSize()`**：nsh 没有 Tailwind 的响应式前缀（`md:` 一类不会生效），
+断点只能由代码算。计划里「只用 platform.desktop 与断点」在这里落成「platform.desktop + 纯函数断点」。
+
+## 5. 动效
+
+| 场景 | 实现 | 令牌 |
+|---|---|---|
+| 按钮按下 | `scale` 0.96（90ms）/ 回 1（120ms），另加 `activeStyle` 透明度 | `motion.press` |
+| 审批 / 提问卡出现 | 淡入 120ms + 上移 6pt | `motion.enter` |
+| 错误条 / 提示条 | 同 `motion.enter`，且不自动消失 | `motion.enter` |
+| 工具卡展开 | 无动画（`expandedKeys` 直接换渲染） | — |
+| 流式正文追加 | **无动画**（每帧都在变，动画只会抖） | — |
+| 上滑回补 | **无动画**，靠 `scrollToIndex` 保持阅读位置 | — |
+| 新消息入流 | **无动画**（`List` 会回收单元格，动画会在往回滚时重播） | — |
+| 卡片被电脑处理 | 无退场动画（见 §7 偏差） | `motion.exit`（未做） |
+
+**减动效**：`createMotion` / `motion.play` 默认尊重系统「减少动效」设置（值直接落到终点），
+按钮的按压缩放另外用 `reduceMotion()` 显式挡掉。任何地方都不许写 `ignoreReduceMotion: true`。
+
+## 6. 文案
+
+集中在 [`src/domain/copy.ts`](src/domain/copy.ts)，按功能分组：
+会话列表 / 消息流 / 工具卡 / 运行态 / 输入区 / 待应答交互 / 登录页 / 页面标题与空态。
+
+两条口径：
+
+- **失败要说「我该做什么」**（不是「被拒绝」）；
+- **两种「没有」不许混**：还没拉到（`正在读取…`）与确实没有（`这个会话还没有消息`）。
+
+## 7. 已知偏差与未验证
+
+1. **`motion.exit`（卡片淡出 160ms）未做**：卡片的生命周期在 `state/interactions.ts`，
+   要淡出就得让「电脑已处理」的卡片在屏幕上多留 160ms（还要防重连时复活）。收益不抵复杂度，一期不做。
+2. **工具卡展开没有高度动画**：`Collapsible` 的高度动画需要固定高度，而这里是任意长度的 Markdown。
+3. **本机模式的桌面骨架是简化版**：侧栏不能拖宽 / 收起，会话列表没有搜索与时间分组，工具栏只有「模型」与「设置」
+   （后者只管 Provider）；关闭按钮 = 退出（桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8 / §8.9。
+4. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
+   `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。

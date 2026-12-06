@@ -18,9 +18,13 @@ export function EmptyState(props: EmptyStateProps) {
       testID={props.testID}
       style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, gap: 6 }}
     >
-      <Text style={{ color: 'var(--muted-foreground)', fontSize: 14 }}>{props.title}</Text>
+      <Text class="text-muted-foreground" style={{ fontSize: 14 }}>
+        {props.title}
+      </Text>
       {props.hint ? (
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{props.hint}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          {props.hint}
+        </Text>
       ) : null}
     </View>
   )

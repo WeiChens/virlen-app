@@ -38,19 +38,19 @@ export function StreamingTail(props: StreamingTailProps) {
       {view().kind === 'running-tools' ? (
         <View style={{ gap: 4 }}>
           {view().rows.map((row) => (
-            <Text style={{ color: 'var(--muted-foreground)', fontSize: 12, numberOfLines: 1 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: 12, numberOfLines: 1 }}>
               {row.label}
             </Text>
           ))}
           {view().more > 0 ? (
-            <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
               {copy.runningMore(view().more)}
             </Text>
           ) : null}
         </View>
       ) : null}
       {view().text ? (
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{view().text}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>{view().text}</Text>
       ) : null}
     </View>
   )
@@ -70,12 +70,12 @@ function PendingRow(props: { store: ChatStore; row: PendingMessage }) {
       onPress={failed() ? () => void props.store.retry(props.row.localId) : undefined}
     >
       <View style={{ gap: 4 }}>
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.roleUser}</Text>
-        <Text style={{ color: 'var(--foreground)', fontSize: 14 }}>{props.row.text}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>{copy.roleUser}</Text>
+        <Text class="text-foreground" style={{ fontSize: 14 }}>{props.row.text}</Text>
         {failed() ? (
           <Badge label={copy.sendFailedRow} variant="danger" />
         ) : props.row.status === 'sending' ? (
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.sending}</Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>{copy.sending}</Text>
         ) : null}
       </View>
     </Card>

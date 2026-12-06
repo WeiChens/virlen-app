@@ -141,11 +141,11 @@ export function AuthorizationCard(props: AuthorizationCardProps) {
 
           {props.ui().confirming && high() ? (
             <View
+              class="bg-destructive-soft"
               style={{
                 padding: 8,
                 gap: 8,
                 borderRadius: RADIUS_INNER,
-                backgroundColor: 'var(--destructive-soft)',
               }}
             >
               <Text class="text-xs text-destructive">{copy.highRiskTitle}</Text>

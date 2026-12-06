@@ -1,0 +1,2199 @@
+//! 本机模式：**引擎跑在 NSH 进程里**（S0 第 1 步的落地，见 docs/nsh-client/08-host-spike.md §6）。
+//!
+//! 与 `core_spike.rs` 的差别：那个是一次性证明，这个是一个**常驻宿主** —— 一个 tokio runtime、
+//! 一个会话库（`<dataDir>/virlen.db`）、一个引擎实例，跨多次调用复用。
+//!
+//! 线程模型同 transport.rs：引擎跑在 tokio 线程，事件经 channel 回 NSH 引擎线程，再由
+//! `Callback::post` 交给 TSX（`Callback` 内部是 `Rc`，只能在本线程调用）。
+//!
+//! 设置解析（providers / workspace / 权限 / 沙盒规则 / 系统提示词）照
+//! `virlen-cli/src/session_rt/resources.rs` 的口径逐条搬：那份是 headless 宿主的唯一参考实现，
+//! 两边分叉会让「同一份设置，CLI 与 NSH 跑出不同行为」。
+//!
+//! 配置来源：本机库的 `app_settings` 由 `import_settings` 从桌面端数据根**只读复制**一份
+//!（白名单键、只在空表时写一次），见 docs/nsh-client/08-host-spike.md §8.6。
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use nsh_core::prelude::*;
+use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use virlen_core::agent::{
+    bridge::{handle_user_interaction_response, AgentBridgeState},
+    cancellation::CancellationToken,
+    engine::AgentEngine,
+    event_sink::EventSink,
+    host::{compile_time_resource_root, HostEnv},
+    prompts::assemble::{compose_system_prompt, PromptParts},
+    provider::{create_native_provider, Provider, ProviderFactory},
+    types::{
+        AgentEvent, ChatRequest, Message, NativeToolSecurity, ProviderConnection, SendMessageOptions,
+        Session, SessionParams, StreamEvent, ToolUseContent,
+    },
+};
+use virlen_core::session_db::{open_session_db, SessionDb};
+
+/// 项目规则文件（与 CLI `PROJECT_RULES_FILE` / 桌面端 `DEFAULT_PROJECT_RULES_FILE` 同名）
+const PROJECT_RULES_FILE: &str = "AGENTS.md";
+/// 超限**不注入**而非截断（与 CLI / TS 同一口径）
+const MAX_PROJECT_RULES_BYTES: u64 = 64 * 1024;
+
+/// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：主题 / 编辑器 / MCP / 小组件那一类
+/// 在 NSH 上没有消费方，搬过来只会让「这份配置到底谁说了算」变模糊。
+///
+/// 每条都有消费方，删掉任何一条都会让某个能力静默退化：
+/// - 模型与请求：`providers` / `defaultSelectModel`（本机装配 Provider）、`modelRequestRetryCount`
+///   （`agent/provider/retry.rs`）、`maxTokens` / `maxIterations` / `maxToolRounds`（`SendMessageOptions`）、
+///   `contextWindowTokens`（`agent/compress` 的阈值）
+/// - 工作目录与安全：`defaultWorkspace` / `permissions` / `sandboxMode` / `allowEnvPrompt` / `sandboxIgnoreRules`
+/// - 工具依赖：`searchProviders` / `defaultSearchProviderId`（`web_search`）、
+///   `imageMaxDimension` / `imageConvertFormat` / `imageVisionAnalyzeOptimize`（视觉工具）
+/// - 记忆：`memoryEnabled` / `memoryNormalTopK` / `memoryRedistillEnabled`（记忆注入）
+const IMPORTED_SETTINGS: &[&str] = &[
+    "providers",
+    "defaultSelectModel",
+    "modelRequestRetryCount",
+    "maxTokens",
+    "maxIterations",
+    "maxToolRounds",
+    "contextWindowTokens",
+    "defaultWorkspace",
+    "permissions",
+    "sandboxMode",
+    "allowEnvPrompt",
+    "sandboxIgnoreRules",
+    "searchProviders",
+    "defaultSearchProviderId",
+    "imageMaxDimension",
+    "imageConvertFormat",
+    "imageVisionAnalyzeOptimize",
+    "memoryEnabled",
+    "memoryNormalTopK",
+    "memoryRedistillEnabled",
+];
+
+// ==================== 宿主抽象 ====================
+
+struct HostFs {
+    data_dir: PathBuf,
+}
+
+impl HostEnv for HostFs {
+    fn resource_candidates(&self) -> Vec<PathBuf> {
+        // 与 GUI / CLI 同口径：编译期资源根打头（视觉模型 / 分词表都在那儿）
+        vec![compile_time_resource_root()]
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+}
+
+// ==================== 事件出口 ====================
+
+struct ChanSink {
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl EventSink for ChanSink {
+    fn emit_agent_event(&self, session_id: &str, event: &AgentEvent) {
+        let line = serde_json::json!({ "kind": "event", "sessionId": session_id, "event": event });
+        let _ = self.tx.send(line.to_string());
+    }
+
+    fn emit_raw(&self, event_name: &str, payload: Value) {
+        // `agent:user-interaction-request` 也走这里：TSX 据此画审批卡，回执走 `answer()`
+        let line =
+            serde_json::json!({ "kind": "raw", "name": event_name, "payload": payload });
+        let _ = self.tx.send(line.to_string());
+    }
+}
+
+// ==================== Provider ====================
+
+/// 演示 Provider：没有可用配置时也能把「引擎 → 工具 → 落库 → 上屏」跑通。
+///
+/// ⚠️ 它只在 `open()` 报 `demo: true` 时启用，界面必须显示「演示模式」—— 否则用户会以为
+/// 自己拿到的是模型回复，而实际上一个字都没出网。
+struct DemoProvider {
+    turn: Mutex<u32>,
+}
+
+#[async_trait]
+impl Provider for DemoProvider {
+    async fn chat(
+        &self,
+        _request: &ChatRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<Message, String> {
+        Err("演示模式只走 chat_stream".to_owned())
+    }
+
+    async fn chat_stream(
+        &self,
+        _request: &ChatRequest,
+        _cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<(), String> {
+        let turn = {
+            let mut turn = self.turn.lock().map_err(|e| e.to_string())?;
+            *turn += 1;
+            *turn
+        };
+        if turn == 1 {
+            on_event(StreamEvent::TextDelta("（演示模式）我查一下现在的时间。".to_owned()));
+            // 工具名取真实定义：走的是引擎的真调度、真沙盒、真落库
+            on_event(StreamEvent::ToolUse(ToolUseContent {
+                type_: "tool_use".to_owned(),
+                id: format!("demo-call-{turn}"),
+                name: "get_current_time".to_owned(),
+                input: serde_json::json!({ "timezone": "Asia/Shanghai" }),
+            }));
+        } else {
+            on_event(StreamEvent::TextDelta(
+                "（演示模式）工具已经跑完了。接入真实模型后，这里会是模型的回复。".to_owned(),
+            ));
+        }
+        on_event(StreamEvent::MessageStop {
+            reasoning_content: None,
+            usage: None,
+        });
+        Ok(())
+    }
+}
+
+/// 配置不可用时的出口：**明确报错**，不悄悄退回演示模式（那会让用户以为模型答了）
+struct FailingProvider {
+    message: String,
+}
+
+#[async_trait]
+impl Provider for FailingProvider {
+    async fn chat(
+        &self,
+        _request: &ChatRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<Message, String> {
+        Err(self.message.clone())
+    }
+
+    async fn chat_stream(
+        &self,
+        _request: &ChatRequest,
+        _cancel: &CancellationToken,
+        _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> Result<(), String> {
+        Err(self.message.clone())
+    }
+}
+
+struct HostFactory {
+    demo: bool,
+}
+
+impl ProviderFactory for HostFactory {
+    fn create(&self, conn: &ProviderConnection) -> Box<dyn Provider> {
+        if self.demo {
+            return Box::new(DemoProvider {
+                turn: Mutex::new(0),
+            });
+        }
+        match create_native_provider(conn) {
+            Ok(provider) => provider,
+            // gemini 一类的桥接协议：headless 没有 JS 宿主，直说而不是挂住
+            Err(message) => Box::new(FailingProvider { message }),
+        }
+    }
+}
+
+// ==================== 设置解析（照 CLI 口径） ====================
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawProvider {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "type")]
+    type_: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DefaultModel {
+    #[serde(default)]
+    provider_config_id: String,
+    #[serde(default)]
+    model_id: String,
+}
+
+/// 一次运行要用的连接信息（`None` = 没配置 → 演示模式）
+struct Resolved {
+    conn: Option<ProviderConnection>,
+    model_id: String,
+    provider_name: String,
+}
+
+fn providers_from_settings(settings: &Map<String, Value>) -> Vec<RawProvider> {
+    settings
+        .get("providers")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// 选中哪一家：`defaultSelectModel` 指定的（仍启用且存在）→ 第一个启用的 → 没有。
+///
+/// 模型名以 `defaultSelectModel` 为准、**原样**下发；取不到才退回该 Provider 的第一个模型。
+fn resolve_provider(settings: &Map<String, Value>) -> Resolved {
+    let list = providers_from_settings(settings);
+    let default_model: DefaultModel = settings
+        .get("defaultSelectModel")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    let matched = list
+        .iter()
+        .find(|p| p.enabled && p.id == default_model.provider_config_id);
+    let matched_current = matched.is_some();
+    let picked = matched.or_else(|| list.iter().find(|p| p.enabled));
+
+    let Some(p) = picked else {
+        return Resolved {
+            conn: None,
+            model_id: String::new(),
+            provider_name: String::new(),
+        };
+    };
+    // 模型名**原样**取 `defaultSelectModel.modelId`：桌面端就是把它直接下发的，而 `provider.models`
+    // 只是配置时的目录、会落后于实际选中的模型（实测桌面库有一例：列表里没有 `deepseek-v4-flash`，
+    // 但默认选中的正是它）。
+    // ⚠️ 只在「选中的就是这家」时原样用：退回另一家时拿它的模型名去问另一家只会 400（本机没有跨供应商的模型表）。
+    let model_id = if matched_current && !default_model.model_id.is_empty() {
+        default_model.model_id.clone()
+    } else {
+        p.models.first().cloned().unwrap_or_default()
+    };
+    Resolved {
+        conn: Some(ProviderConnection {
+            provider_type: p.type_.clone(),
+            provider_id: p.id.clone(),
+            api_key: p.api_key.clone(),
+            base_url: p.base_url.clone(),
+            provider_name: p.name.clone(),
+        }),
+        model_id,
+        provider_name: p.name.clone(),
+    }
+}
+
+// ==================== 模型清单 ====================
+
+/// 模型清单（回给界面的那份）—— **不回传密钥**：只报 `hasKey`，界面不需要知道它是什么。
+///
+/// 返回 `(当前生效的 (providerId, modelId), 目录)`。当前值由 `resolve_provider` 算 —— 那才是
+/// 真的会被拿去发请求的那一对（可能因为 Provider 被禁用而与 `defaultSelectModel` 不同），
+/// 界面按 `defaultSelectModel` 标「当前」就会骗人。
+fn catalog_of(settings: &Map<String, Value>) -> (Option<(String, String)>, Vec<Value>) {
+    let resolved = resolve_provider(settings);
+    let current = resolved
+        .conn
+        .as_ref()
+        .map(|c| (c.provider_id.clone(), resolved.model_id.clone()));
+    let providers = providers_from_settings(settings)
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                // 名字为空时用协议名（界面上总得有个可读的字）
+                "name": if p.name.trim().is_empty() { p.type_.clone() } else { p.name },
+                "type": p.type_,
+                "enabled": p.enabled,
+                "hasKey": !p.api_key.trim().is_empty(),
+                "models": p.models,
+            })
+        })
+        .collect();
+    (current, providers)
+}
+
+/// 换模型前的校验：Provider 必须存在且启用，模型名不能空。
+///
+/// 不接受「拼错的 Provider」：那会在下一次请求时变成一条服务端 400，界面上看不出原因。
+fn validate_choice(settings: &Map<String, Value>, provider_id: &str, model_id: &str) -> Result<(), String> {
+    if model_id.trim().is_empty() {
+        return Err("模型名为空".to_owned());
+    }
+    let known = providers_from_settings(settings)
+        .into_iter()
+        .any(|p| p.id == provider_id && p.enabled);
+    if !known {
+        return Err("这个 Provider 不存在或已停用".to_owned());
+    }
+    Ok(())
+}
+
+// ==================== Provider 编辑（改 key / 加 Provider） ====================
+
+/// 本端能**原生跑**的协议。
+///
+/// gemini 一类要走前端 JS 桥，headless 宿主上没有桥 —— 放进来只会得到一个「每次发消息都报同一句错」
+/// 的 Provider，所以在入口处就不给选（fail-closed）。
+const NATIVE_PROVIDER_TYPES: &[(&str, &str)] = &[
+    ("openai", "OpenAI 兼容"),
+    ("anthropic", "Anthropic"),
+    ("responses", "OpenAI Responses"),
+];
+
+/// 密钥的掩码：只留末四位。
+///
+/// ⚠️ 界面上永远只显示它，**原文不下发**（清单回包、错误文案、日志都不许出现密钥）。
+fn key_hint(key: &str) -> String {
+    let chars: Vec<char> = key.trim().chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    // 短密钥露四位就接近全文了：只给省略号
+    if chars.len() <= 8 {
+        return "…".to_owned();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("…{}", tail)
+}
+
+/// 编辑用的 Provider 清单：字段与桌面端 `ProviderConfig` 同名同层，密钥换成 `keyHint`。
+fn providers_detail(settings: &Map<String, Value>) -> Vec<Value> {
+    let Some(list) = settings.get("providers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .map(|p| {
+            let api_key = p.get("apiKey").and_then(Value::as_str).unwrap_or("");
+            let type_name = p.get("type").and_then(Value::as_str).unwrap_or("");
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            serde_json::json!({
+                "id": p.get("id").cloned().unwrap_or(Value::String(String::new())),
+                // 名字为空时用协议名（界面上总得有个可读的字）
+                "name": if name.is_empty() { type_name } else { name },
+                "templateName": p.get("templateName").and_then(Value::as_str).unwrap_or(""),
+                "type": type_name,
+                "baseUrl": p.get("baseUrl").and_then(Value::as_str).unwrap_or(""),
+                "enabled": p.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                "hasKey": !api_key.trim().is_empty(),
+                "keyHint": key_hint(api_key),
+                "models": p.get("models").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+            })
+        })
+        .collect()
+}
+
+/// 一份 Provider 草稿（界面提交的那份）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderDraft {
+    /// 空 = 新增
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    template_name: String,
+    #[serde(rename = "type", default)]
+    type_: String,
+    #[serde(default)]
+    base_url: String,
+    /// `None` = **保持原密钥**（编辑时输入框留空 = 不修改）；`Some("")` = 清空
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+/// 探测（拉模型列表 / 验连接）的入参。字段留空时按 `providerId` 从库里取。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderProbeInput {
+    #[serde(default)]
+    provider_id: String,
+    #[serde(rename = "type", default)]
+    type_: String,
+    #[serde(default)]
+    base_url: String,
+    /// 空 = 用库里已存的那个（否则每改一次别的字段都得重敲一遍密钥）
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    model: String,
+}
+
+fn dedup_models(models: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for model in models {
+        let model = model.trim();
+        if model.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|m| m == model) {
+            out.push(model.to_owned());
+        }
+    }
+    out
+}
+
+fn template_label(template_name: &str) -> Option<String> {
+    virlen_core::agent::provider::catalog::provider_catalog()
+        .ok()?
+        .find_template(template_name)
+        .map(|t| t.label.clone())
+}
+
+/// 把一份草稿并入 `providers`（纯函数，便于单测）。
+///
+/// 回 `(新数组, 新的 defaultSelectModel)`；第二个是 `None` = 不动默认模型。
+///
+/// ⚠️ 默认模型只在它「已经不能用」时才被改写：用户手选过的那一对在编辑名字 / 换密钥之后必须原样留着。
+fn merge_provider(
+    settings: &Map<String, Value>,
+    draft: &ProviderDraft,
+) -> Result<(Vec<Value>, Option<Value>), String> {
+    let type_name = draft.type_.trim();
+    if !NATIVE_PROVIDER_TYPES.iter().any(|(t, _)| *t == type_name) {
+        return Err(format!(
+            "不支持的协议：{}（本机只能跑 openai / anthropic / responses）",
+            if type_name.is_empty() { "（空）" } else { type_name }
+        ));
+    }
+    let base_url = draft.base_url.trim();
+    if base_url.is_empty() {
+        return Err("Base URL 不能为空".to_owned());
+    }
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        return Err(format!("Base URL 必须是 http(s) 地址：{}", base_url));
+    }
+    let models = dedup_models(&draft.models);
+    if draft.enabled && models.is_empty() {
+        return Err("启用中的 Provider 至少要有一个模型（可先点「获取模型列表」）".to_owned());
+    }
+
+    let mut list: Vec<Value> = settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let id = draft.id.trim();
+    let found = if id.is_empty() {
+        None
+    } else {
+        list.iter()
+            .position(|p| p.get("id").and_then(Value::as_str) == Some(id))
+    };
+    if !id.is_empty() && found.is_none() {
+        return Err("这个 Provider 不存在（可能已被删除）".to_owned());
+    }
+    let old = found.map(|index| list[index].clone());
+    let stored_key = old
+        .as_ref()
+        .and_then(|p| p.get("apiKey"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let api_key = match &draft.api_key {
+        Some(key) => key.trim().to_owned(),
+        None => stored_key.clone(),
+    };
+
+    let new_id = if id.is_empty() {
+        format!("prov-{}", uuid::Uuid::new_v4())
+    } else {
+        id.to_owned()
+    };
+    let now = now_ms();
+    let name = draft.name.trim();
+    let mut entry = Map::new();
+    entry.insert("id".into(), Value::String(new_id.clone()));
+    entry.insert(
+        "name".into(),
+        Value::String(
+            if name.is_empty() {
+                template_label(draft.template_name.trim())
+                    .unwrap_or_else(|| type_name.to_owned())
+            } else {
+                name.to_owned()
+            },
+        ),
+    );
+    entry.insert(
+        "templateName".into(),
+        Value::String(if draft.template_name.trim().is_empty() {
+            old.as_ref()
+                .and_then(|p| p.get("templateName"))
+                .and_then(Value::as_str)
+                .unwrap_or("custom")
+                .to_owned()
+        } else {
+            draft.template_name.trim().to_owned()
+        }),
+    );
+    entry.insert("type".into(), Value::String(type_name.to_owned()));
+    entry.insert("apiKey".into(), Value::String(api_key));
+    entry.insert("baseUrl".into(), Value::String(base_url.to_owned()));
+    entry.insert(
+        "models".into(),
+        Value::Array(models.iter().cloned().map(Value::String).collect()),
+    );
+    entry.insert("enabled".into(), Value::Bool(draft.enabled));
+    entry.insert(
+        "createdAt".into(),
+        Value::from(
+            old.as_ref()
+                .and_then(|p| p.get("createdAt"))
+                .and_then(Value::as_i64)
+                .unwrap_or(now),
+        ),
+    );
+    entry.insert("updatedAt".into(), Value::from(now));
+    // 本端不编辑的字段原样带着走：丢掉 `reasoningEffortList` 会静默改变桌面端配好的行为
+    if let Some(old) = old.as_ref().and_then(Value::as_object) {
+        for key in ["reasoningEffortList", "reasoningEffort"] {
+            if let Some(value) = old.get(key) {
+                entry.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+
+    let entry = Value::Object(entry);
+    match found {
+        Some(index) => list[index] = entry,
+        None => list.push(entry),
+    }
+
+    let default = if !draft.enabled || models.is_empty() {
+        None
+    } else {
+        let current: DefaultModel = settings
+            .get("defaultSelectModel")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        // 「还能用」= 指向的那家还在且启用；此时一律不动用户的选择
+        let usable = list.iter().any(|p| {
+            p.get("id").and_then(Value::as_str) == Some(current.provider_config_id.as_str())
+                && p.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+        });
+        if usable {
+            None
+        } else {
+            // 逐条回退：沿用同一家的旧模型名（在列表里才用），否则取第一个
+            let model_id = if current.provider_config_id == new_id
+                && models.iter().any(|m| *m == current.model_id)
+            {
+                current.model_id.clone()
+            } else {
+                models[0].clone()
+            };
+            Some(serde_json::json!({ "providerConfigId": new_id, "modelId": model_id }))
+        }
+    };
+
+    Ok((list, default))
+}
+
+/// 从 `providers` 里删掉一家（纯函数）。默认模型指向它时清空，让 `resolve_provider` 退回第一家启用的。
+fn drop_provider(
+    settings: &Map<String, Value>,
+    provider_id: &str,
+) -> Result<(Vec<Value>, Option<Value>), String> {
+    let list = settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !list
+        .iter()
+        .any(|p| p.get("id").and_then(Value::as_str) == Some(provider_id))
+    {
+        return Err("这个 Provider 不存在（可能已被删除）".to_owned());
+    }
+    let kept: Vec<Value> = list
+        .into_iter()
+        .filter(|p| p.get("id").and_then(Value::as_str) != Some(provider_id))
+        .collect();
+    let current: DefaultModel = settings
+        .get("defaultSelectModel")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let default = (current.provider_config_id == provider_id)
+        .then(|| Value::Object(Map::new()));
+    Ok((kept, default))
+}
+
+/// 探测入参落成 `(type, apiKey, baseUrl)`：草稿里没填的字段按 `providerId` 从库里补。
+fn probe_target(
+    settings: &Map<String, Value>,
+    input: &ProviderProbeInput,
+) -> Result<(String, String, String), String> {
+    let stored = settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .find(|p| p.get("id").and_then(Value::as_str) == Some(input.provider_id.trim()))
+                .cloned()
+        });
+    let from_stored = |key: &str| {
+        stored
+            .as_ref()
+            .and_then(|p| p.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let pick = |draft: &str, key: &str| {
+        let draft = draft.trim();
+        if draft.is_empty() { from_stored(key) } else { draft.to_owned() }
+    };
+    let type_name = pick(&input.type_, "type");
+    let base_url = pick(&input.base_url, "baseUrl");
+    let api_key = match &input.api_key {
+        Some(key) if !key.trim().is_empty() => key.trim().to_owned(),
+        _ => from_stored("apiKey").trim().to_owned(),
+    };
+    if base_url.trim().is_empty() {
+        return Err("Base URL 不能为空".to_owned());
+    }
+    Ok((type_name, api_key, base_url))
+}
+
+/// 本端的供应商目录：协议白名单 + 模板（gemini 那类要 JS 桥的已剔除）。
+fn catalog_for_host() -> String {
+    let templates = virlen_core::agent::provider::catalog::provider_catalog()
+        .map(|catalog| {
+            catalog
+                .templates
+                .into_iter()
+                .filter(|t| NATIVE_PROVIDER_TYPES.iter().any(|(name, _)| *name == t.type_name))
+                .map(|t| {
+                    serde_json::json!({
+                        "templateName": t.template_name,
+                        "label": t.label,
+                        "type": t.type_name,
+                        "baseUrl": t.base_url,
+                        "officialLink": t.official_link,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "ok": true,
+        "types": NATIVE_PROVIDER_TYPES
+            .iter()
+            .map(|(name, label)| serde_json::json!({ "type": name, "label": label }))
+            .collect::<Vec<_>>(),
+        "templates": templates,
+    })
+    .to_string()
+}
+
+/// 写回 `providers`（必要时连同 `defaultSelectModel`）—— 只动这两个键，其它配置保持不变。
+async fn write_providers(
+    state: &Arc<HostState>,
+    providers: Vec<Value>,
+    default: Option<Value>,
+) -> Result<(), String> {
+    let mut patch = Map::new();
+    patch.insert("providers".into(), Value::Array(providers));
+    if let Some(default) = default {
+        patch.insert("defaultSelectModel".into(), default);
+    }
+    let settings = state.db.settings.clone();
+    state
+        .rt
+        .spawn(async move { settings.upsert(patch).await })
+        .await
+        .map_err(|e| format!("写入配置失败：{}", e))?
+}
+
+/// 写完配置后重建引擎（库 / runtime / bridge / 事件通道全部复用）。
+async fn reload_from(state: &Arc<HostState>) -> Result<Arc<HostState>, String> {
+    let st = state.clone();
+    match state.rt.spawn(async move { reload_state(&st).await }).await {
+        Ok(Ok(next)) => Ok(next),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(format!("重建引擎失败：{}", e)),
+    }
+}
+
+/// `summary` + 编辑用的清单与当前那对：写操作成功后就地刷新界面，不必再问一轮。
+fn summary_full(state: &HostState) -> String {
+    let (current, _) = catalog_of(&state.settings);
+    let mut reply: Value = serde_json::from_str(&summary(state)).unwrap_or_default();
+    if let Some(map) = reply.as_object_mut() {
+        map.insert(
+            "current".into(),
+            current
+                .map(|(provider_id, model_id)| {
+                    serde_json::json!({ "providerId": provider_id, "modelId": model_id })
+                })
+                .unwrap_or(Value::Null),
+        );
+        map.insert(
+            "providers".into(),
+            Value::Array(providers_detail(&state.settings)),
+        );
+    }
+    reply.to_string()
+}
+
+/// 工作目录：设置里的 `defaultWorkspace` → 用户主目录 → 数据根。
+///
+/// 与 CLI 的唯一差别是第三档：CLI 用 `cwd`（命令行在哪敲的），NSH 是图形应用，没有「当前目录」
+/// 这回事，退到数据根（一定存在且可写）比退到 exe 所在目录更稳。
+fn workspace_of(settings: &Map<String, Value>, data_dir: &PathBuf) -> String {
+    let from_settings = settings
+        .get("defaultWorkspace")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(dir) = from_settings {
+        return dir.to_string();
+    }
+    for key in ["USERPROFILE", "HOME"] {
+        if let Ok(home) = std::env::var(key) {
+            if !home.trim().is_empty() {
+                return home;
+            }
+        }
+    }
+    data_dir.to_string_lossy().into_owned()
+}
+
+fn security_of(
+    settings: &Map<String, Value>,
+    workspace: &str,
+    skills_dir: Option<String>,
+    sandbox_ignore_rules: Vec<virlen_core::security::SandboxIgnoreRule>,
+) -> NativeToolSecurity {
+    let permissions: std::collections::BTreeMap<String, String> = settings
+        .get("permissions")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    NativeToolSecurity {
+        workspace: workspace.to_owned(),
+        // 旧单一审批模式不传：空串 → 走 permissions 表 → 缺失项回退注册表默认值
+        approval_mode: String::new(),
+        // 桌面的 skipDirs / blacklist / whitelist 存在 localStorage，这里读不到 → 空。
+        // 路径安全仍由「工作目录 + 沙盒 + 权限三态」兜底。
+        skip_dirs: Vec::new(),
+        blacklist: Vec::new(),
+        whitelist: Vec::new(),
+        skills_dir,
+        sandbox_mode: settings
+            .get("sandboxMode")
+            .and_then(Value::as_str)
+            .unwrap_or("on")
+            .to_owned(),
+        permissions,
+        sandbox_ignore_rules,
+    }
+}
+
+fn system_prompt_of(workspace: &str, allow_env: bool) -> String {
+    let env_prompt = if allow_env {
+        Some(format!(
+            "# Current Environment\n- OS: {} ({})\n- Current working directory: {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            workspace
+        ))
+    } else {
+        None
+    };
+    let project_rules = read_project_rules(workspace);
+    compose_system_prompt(&PromptParts {
+        env_prompt: env_prompt.as_deref(),
+        project_rules: project_rules.as_deref(),
+        ..Default::default()
+    })
+}
+
+fn read_project_rules(workspace: &str) -> Option<String> {
+    let path = PathBuf::from(workspace).join(PROJECT_RULES_FILE);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_PROJECT_RULES_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(&path).ok()
+}
+
+// ==================== 配置导入（桌面端 → 本机） ====================
+
+/// 桌面端的数据根：`<平台数据根>/<identifier>`，与 GUI 的 `app_data_dir()` 同一口径。
+///
+/// 复用 core 的 `CliHost` 而不是另拼一份平台路径：identifier 常量只存在那一份。
+fn desktop_settings_path() -> PathBuf {
+    virlen_core::host::CliHost::from_env().data_dir()
+}
+
+/// 只读打开**别人**的库，只取白名单里的键。
+///
+/// ⚠️ 三条不许：不许跑迁移（`SqliteSessionRepo::open` 会建表 / 改表，那是写）、不许改任何一行、
+/// 不许把读到的值写进日志 —— 源库里有用户的密钥。
+fn read_foreign_settings(path: &Path) -> Result<Map<String, Value>, String> {
+    if !path.is_file() {
+        return Err(format!("找不到配置文件：{}", path.display()));
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("打开配置文件失败（{}）：{}", path.display(), e))?;
+    // 源库可能正被桌面端写着：等一小会儿就放弃，绝不拖住对方
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+
+    let placeholders = (1..=IMPORTED_SETTINGS.len())
+        .map(|i| format!("?{}", i))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT key, value FROM app_settings WHERE key IN ({})",
+        placeholders
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| {
+        if e.to_string().contains("no such table") {
+            format!(
+                "{} 里没有 app_settings 表（不是 Virlen 的数据根？）",
+                path.display()
+            )
+        } else {
+            format!("读取配置失败（{}）：{}", path.display(), e)
+        }
+    })?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(IMPORTED_SETTINGS.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| format!("读取配置失败（{}）：{}", path.display(), e))?;
+
+    let mut out = Map::new();
+    for row in rows {
+        let (key, raw) = row.map_err(|e| format!("读取配置失败（{}）：{}", path.display(), e))?;
+        // 单行坏掉不让整次导入失败：退化成原始字符串（与 `session_db::settings::read_all` 同一口径）
+        let value = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+        out.insert(key, value);
+    }
+    Ok(out)
+}
+
+/// 把源库的配置搬进本机库，返回搬了哪些键。
+///
+/// 只在**目标表为空**时写（`import_if_empty` 的语义）：用户在本机改过以后再点一次导入，
+/// 不能把他的改动顶掉。
+async fn import_settings_from(
+    dst: &dyn virlen_core::session_db::SettingsRepo,
+    source: &Path,
+) -> Result<Vec<String>, String> {
+    let picked = read_foreign_settings(source)?;
+    if picked.is_empty() {
+        return Err("源数据根里没有可导入的配置（providers 等都没有）".to_owned());
+    }
+    let keys: Vec<String> = picked.keys().cloned().collect();
+    if !dst.import_if_empty(picked).await? {
+        return Err("本机库已有配置，未覆盖（要重导请先清空本机 app_settings）".to_owned());
+    }
+    Ok(keys)
+}
+
+// ==================== 常驻状态 ====================
+
+struct HostState {
+    /// 引擎自己的线程池。**进程内只有这一个** —— 一次运行建一个 runtime 是 spike 的临时做法。
+    /// `Arc` 只为一件事：配置变更后重建状态要复用同一个线程池（不能同时存在两个）。
+    rt: Arc<tokio::runtime::Runtime>,
+    db: SessionDb,
+    engine: AgentEngine,
+    bridge: Arc<AgentBridgeState>,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    settings: Map<String, Value>,
+    provider: Resolved,
+    /// 没有可用 Provider 配置 → 演示模式（界面必须显示）
+    demo: bool,
+    workspace: String,
+    system_prompt: String,
+    tool_defs: Vec<virlen_core::agent::types::ToolDefinition>,
+    security: NativeToolSecurity,
+    data_dir: PathBuf,
+    /// 正在跑的会话（`working` 标记的本地权威；引擎侧另有并发闸）
+    running: Mutex<HashSet<String>>,
+}
+
+struct Built {
+    db: SessionDb,
+    engine: AgentEngine,
+    bridge: Arc<AgentBridgeState>,
+    settings: Map<String, Value>,
+    provider: Resolved,
+    demo: bool,
+    workspace: String,
+    system_prompt: String,
+    tool_defs: Vec<virlen_core::agent::types::ToolDefinition>,
+    security: NativeToolSecurity,
+    data_dir: PathBuf,
+}
+
+async fn build_state(data_dir: PathBuf, tx: tokio::sync::mpsc::UnboundedSender<String>) -> Result<Built, String> {
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("创建数据目录失败 ({}): {}", data_dir.display(), e))?;
+
+    let host: Arc<dyn HostEnv> = Arc::new(HostFs {
+        data_dir: data_dir.clone(),
+    });
+    // 迁移 / 孤儿回收 / 附件外置 / 启动修复这四条后台任务要有 reactor —— 调用点在 `block_on` 里
+    let db = open_session_db(host.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })?;
+
+    let settings = db.settings.get_all().await.unwrap_or_default();
+    let provider = resolve_provider(&settings);
+    let demo = provider.conn.is_none();
+    let workspace = workspace_of(&settings, &data_dir);
+    let sandbox_ignore_rules =
+        virlen_core::security::load_sandbox_ignore_rules(db.settings.as_ref()).await;
+    let skills_dir = {
+        let dir = data_dir.join("skills");
+        dir.is_dir().then(|| dir.to_string_lossy().into_owned())
+    };
+    let security = security_of(&settings, &workspace, skills_dir, sandbox_ignore_rules);
+    let allow_env = settings
+        .get("allowEnvPrompt")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let system_prompt = system_prompt_of(&workspace, allow_env);
+
+    let bridge = Arc::new(AgentBridgeState::default());
+    let engine = AgentEngine::with_deps(
+        bridge.clone(),
+        Arc::new(ChanSink { tx }),
+        db.repo.clone(),
+        Arc::new(HostFactory { demo }),
+        host.clone(),
+        db.settings.clone(),
+        db.memory.clone(),
+    );
+
+    Ok(Built {
+        db,
+        engine,
+        bridge,
+        settings,
+        provider,
+        demo,
+        workspace,
+        system_prompt,
+        tool_defs: virlen_core::agent::tool_defs::list_tool_definitions(),
+        security,
+        data_dir,
+    })
+}
+
+/// 重建状态（配置变了之后）：库 / runtime / 事件通道 / bridge 全部复用，只重算
+/// 「读设置 → 解析 Provider → 安全策略 → 系统提示词」这一层，并换一个新引擎。
+///
+/// ⚠️ `AgentBridgeState` 必须复用同一个：它承载待应答交互，换掉就收不到旧审批卡的回执。
+async fn reload_state(state: &Arc<HostState>) -> Result<Arc<HostState>, String> {
+    let db = &state.db;
+    let settings = db
+        .settings
+        .get_all()
+        .await
+        .map_err(|e| format!("读取配置失败：{}", e))?;
+    let provider = resolve_provider(&settings);
+    let demo = provider.conn.is_none();
+    let workspace = workspace_of(&settings, &state.data_dir);
+    let sandbox_ignore_rules =
+        virlen_core::security::load_sandbox_ignore_rules(db.settings.as_ref()).await;
+    let skills_dir = {
+        let dir = state.data_dir.join("skills");
+        dir.is_dir().then(|| dir.to_string_lossy().into_owned())
+    };
+    let security = security_of(&settings, &workspace, skills_dir, sandbox_ignore_rules);
+    let allow_env = settings
+        .get("allowEnvPrompt")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let system_prompt = system_prompt_of(&workspace, allow_env);
+    let host: Arc<dyn HostEnv> = Arc::new(HostFs {
+        data_dir: state.data_dir.clone(),
+    });
+    let engine = AgentEngine::with_deps(
+        state.bridge.clone(),
+        Arc::new(ChanSink {
+            tx: state.tx.clone(),
+        }),
+        db.repo.clone(),
+        Arc::new(HostFactory { demo }),
+        host,
+        db.settings.clone(),
+        db.memory.clone(),
+    );
+
+    Ok(Arc::new(HostState {
+        rt: state.rt.clone(),
+        db: SessionDb {
+            repo: db.repo.clone(),
+            settings: db.settings.clone(),
+            memory: db.memory.clone(),
+            maintenance: db.maintenance.clone(),
+        },
+        engine,
+        bridge: state.bridge.clone(),
+        tx: state.tx.clone(),
+        settings,
+        provider,
+        demo,
+        workspace,
+        system_prompt,
+        tool_defs: virlen_core::agent::tool_defs::list_tool_definitions(),
+        security,
+        data_dir: state.data_dir.clone(),
+        running: Mutex::new(HashSet::new()),
+    }))
+}
+
+fn now_ms() -> i64 {
+    virlen_core::telemetry::now_ms()
+}
+
+/// 新会话的标题：首行截取（与 CLI `title_from_prompt` 同一口径：空则「新会话」）。
+fn title_of(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let title: String = line.chars().take(24).collect();
+    if title.is_empty() {
+        "新会话".to_owned()
+    } else {
+        title
+    }
+}
+
+fn new_session(
+    id: &str,
+    title: &str,
+    provider: &Resolved,
+    demo: bool,
+    workspace: &str,
+    system_prompt: &str,
+) -> Session {
+    let now = now_ms();
+    Session {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        messages: Vec::new(),
+        provider_config_id: provider.conn.as_ref().map(|c| c.provider_id.clone()).unwrap_or_default(),
+        model_id: if demo {
+            "demo".to_owned()
+        } else {
+            provider.model_id.clone()
+        },
+        system_prompt: system_prompt.to_owned(),
+        params: SessionParams {
+            temperature: 0.7,
+            top_p: 1.0,
+            max_tokens: 8192,
+            stream: true,
+            reasoning_effort: None,
+        },
+        created_at: now,
+        updated_at: now,
+        pinned: false,
+        archived: false,
+        tags: Vec::new(),
+        workspace: Some(workspace.to_owned()),
+        agent_id: None,
+        allowed_tools: None,
+        skills: None,
+        system_prompt_manually_edited: None,
+    }
+}
+
+fn user_message(text: &str) -> Message {
+    Message {
+        id: format!("msg-{}", uuid::Uuid::new_v4()),
+        role: "user".to_owned(),
+        content: Value::String(text.to_owned()),
+        timestamp: now_ms(),
+        ..Default::default()
+    }
+}
+
+// ==================== 对外类 ====================
+
+/// 本机模式（引擎在进程内）。TSX 只看得到这一层。
+///
+/// 生命周期：`open()` 一次 → `sessions()` / `openSession()` / `send()` / `cancel()` / `answer()`。
+/// 事件走 `onEvent`（JSON 行，`kind` = `event` / `raw` / `run-end`）。
+#[class]
+pub struct HostEngine {
+    data_dir: String,
+    state: Option<Arc<HostState>>,
+    /// 索引即句柄、注销置 `None` 不重排（同 probe.rs / transport.rs）
+    listeners: Vec<Option<Callback<String>>>,
+}
+
+impl HostEngine {
+    fn dispatch(&mut self, line: String) {
+        for listener in self.listeners.iter().flatten() {
+            listener.post(line.clone());
+        }
+    }
+
+    fn state_of(&self) -> Result<Arc<HostState>, String> {
+        self.state
+            .clone()
+            .ok_or_else(|| "本机模式尚未打开（先调用 open）".to_owned())
+    }
+}
+
+#[class]
+impl HostEngine {
+    /// `dataDir` 传 `process.dataDir`；传空串时用系统临时目录（无头用例没有可写目录）。
+    pub fn new(data_dir: String) -> Self {
+        HostEngine {
+            data_dir,
+            state: None,
+            listeners: Vec::new(),
+        }
+    }
+
+    /// Whether `open` has run and the engine is usable.
+    #[getter]
+    pub fn ready(&self) -> bool {
+        self.state.is_some()
+    }
+
+    /// 打开数据根：建库、读设置、装配引擎。重复调用无副作用。
+    pub async fn open(this: Instance<Self>) -> String {
+        if let Some(state) = this.with(|h| h.state.clone()) {
+            return summary(&state);
+        }
+
+        let raw = this.with(|h| h.data_dir.clone());
+        let data_dir = if raw.trim().is_empty() {
+            std::env::temp_dir().join("virlen-nsh-host")
+        } else {
+            PathBuf::from(raw)
+        };
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(Built, tokio::runtime::Runtime), String>>();
+
+        let dir = data_dir.clone();
+        let sink_tx = tx.clone();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("建 tokio runtime 失败: {}", e)));
+                    return;
+                }
+            };
+            let built = rt.block_on(build_state(dir, sink_tx));
+            let _ = ready_tx.send(built.map(|b| (b, rt)));
+        });
+
+        let built = match ready_rx.await {
+            Ok(Ok(built)) => built,
+            Ok(Err(e)) => return serde_json::json!({ "ok": false, "error": e }).to_string(),
+            Err(_) => {
+                return serde_json::json!({ "ok": false, "error": "打开数据根时线程结束" }).to_string()
+            }
+        };
+        let (b, rt) = built;
+
+        let state = Arc::new(HostState {
+            rt: Arc::new(rt),
+            db: b.db,
+            engine: b.engine,
+            bridge: b.bridge,
+            tx,
+            settings: b.settings,
+            provider: b.provider,
+            demo: b.demo,
+            workspace: b.workspace,
+            system_prompt: b.system_prompt,
+            tool_defs: b.tool_defs,
+            security: b.security,
+            data_dir: b.data_dir,
+            running: Mutex::new(HashSet::new()),
+        });
+        this.with_mut(|h| h.state = Some(state.clone()));
+
+        // 引擎线程的泵：channel → Callback::post
+        spawn(async move {
+            while let Some(line) = rx.recv().await {
+                this.with_mut(|h| h.dispatch(line));
+            }
+        });
+
+        summary(&state)
+    }
+
+    /// 从桌面端数据根导入配置（`sourceDir` 省略 → 本平台上桌面端的数据根）。
+    ///
+    /// 只在**本机库为空**时写一次；成功后立刻重建引擎 —— 新 Provider 当轮生效，不必重开。
+    /// 回包在 `summary` 之上多两个字段：`imported`（搬了哪些键）/ `source`（从哪搬的）。
+    pub async fn import_settings(this: Instance<Self>, source_dir: Option<String>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if !running_ids(&state).is_empty() {
+            return error_json("有会话正在回复，先停止再导入配置");
+        }
+
+        let source = source_dir
+            .map(|dir| dir.trim().to_owned())
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(desktop_settings_path);
+        let db_path = source.join("virlen.db");
+
+        let dst = state.db.settings.clone();
+        let src = db_path.clone();
+        let imported = match state
+            .rt
+            .spawn(async move { import_settings_from(dst.as_ref(), &src).await })
+            .await
+        {
+            Ok(Ok(keys)) => keys,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("导入失败：{}", e)),
+        };
+
+        let st = state.clone();
+        let reloaded = match state.rt.spawn(async move { reload_state(&st).await }).await {
+            Ok(Ok(state)) => state,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("重建引擎失败：{}", e)),
+        };
+        this.with_mut(|h| h.state = Some(reloaded.clone()));
+
+        let mut reply: Value = serde_json::from_str(&summary(&reloaded)).unwrap_or_default();
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("imported".into(), serde_json::json!(imported));
+            map.insert("source".into(), serde_json::json!(db_path.to_string_lossy()));
+        }
+        reply.to_string()
+    }
+
+    /// 可选的模型清单（**不含密钥**，只报 `hasKey`）：界面用它画 Provider / 模型列表。
+    /// `current` 是**当前真的会被拿去发请求**的那一对（不是 `defaultSelectModel` 的原值）。
+    pub async fn models(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let (current, providers) = catalog_of(&state.settings);
+        serde_json::json!({
+            "ok": true,
+            "demo": state.demo,
+            "current": current.map(|(provider_id, model_id)| serde_json::json!({
+                "providerId": provider_id,
+                "modelId": model_id,
+            })),
+            "providers": providers,
+        })
+        .to_string()
+    }
+
+    /// Provider 目录（新建 Provider 用）：协议白名单 + 供应商模板。
+    ///
+    /// 与 `virlen-core` 的 `provider_catalog.json` 同一份数据：**不另写模板表**（那是第二个权威源）。
+    /// gemini 这类要走前端 JS 桥的模板已被剔除 —— 本端造出来只会「一用就报错」。
+    pub fn provider_catalog(&mut self) -> String {
+        catalog_for_host()
+    }
+
+    /// 编辑用的 Provider 清单：**密钥只给掩码**（`keyHint` = 末四位），原文永不下发。
+    /// `current` 与 `models()` 同一口径（引擎真会拿去发请求的那一对）。
+    pub async fn providers(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let (current, _) = catalog_of(&state.settings);
+        serde_json::json!({
+            "ok": true,
+            "demo": state.demo,
+            "current": current.map(|(provider_id, model_id)| serde_json::json!({
+                "providerId": provider_id,
+                "modelId": model_id,
+            })),
+            "providers": providers_detail(&state.settings),
+        })
+        .to_string()
+    }
+
+    /// 保存一家 Provider（`id` 空 = 新增）→ 立刻重建引擎。
+    ///
+    /// `apiKey` 传 `null` 表示**保持原密钥**（编辑时输入框留空 = 不修改）；回写的是整份 provider 对象。
+    /// 回包在 `summary` 之上带 `providers` / `current`，界面刷一次就到位。
+    pub async fn save_provider(this: Instance<Self>, provider: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if !running_ids(&state).is_empty() {
+            return error_json("有会话正在回复，先停止再改配置");
+        }
+        let draft: ProviderDraft = match serde_json::from_str(&provider) {
+            Ok(draft) => draft,
+            Err(e) => return error_json(&format!("配置参数不合法：{}", e)),
+        };
+        let (list, default) = match merge_provider(&state.settings, &draft) {
+            Ok(pair) => pair,
+            Err(e) => return error_json(&e),
+        };
+        if let Err(e) = write_providers(&state, list, default).await {
+            return error_json(&e);
+        }
+        let reloaded = match reload_from(&state).await {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        this.with_mut(|h| h.state = Some(reloaded.clone()));
+        summary_full(&reloaded)
+    }
+
+    /// 删除一家 Provider（默认模型指向它时一并清空）。
+    pub async fn delete_provider(this: Instance<Self>, provider_id: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if !running_ids(&state).is_empty() {
+            return error_json("有会话正在回复，先停止再改配置");
+        }
+        let (list, default) = match drop_provider(&state.settings, provider_id.trim()) {
+            Ok(pair) => pair,
+            Err(e) => return error_json(&e),
+        };
+        if let Err(e) = write_providers(&state, list, default).await {
+            return error_json(&e);
+        }
+        let reloaded = match reload_from(&state).await {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        this.with_mut(|h| h.state = Some(reloaded.clone()));
+        summary_full(&reloaded)
+    }
+
+    /// 拉这家 Provider 的模型列表（填模型时用；**会真出网**，不存任何东西）。
+    ///
+    /// `config` 形如 `{providerId, type, baseUrl, apiKey}`；留空的字段按 `providerId` 从库里取。
+    pub async fn fetch_models(this: Instance<Self>, config: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let input: ProviderProbeInput = match serde_json::from_str(&config) {
+            Ok(input) => input,
+            Err(e) => return error_json(&format!("参数不合法：{}", e)),
+        };
+        let (type_name, api_key, base_url) = match probe_target(&state.settings, &input) {
+            Ok(target) => target,
+            Err(e) => return error_json(&e),
+        };
+        match state
+            .rt
+            .spawn(async move {
+                virlen_core::agent::provider::list_models(&type_name, &api_key, &base_url).await
+            })
+            .await
+        {
+            Ok(Ok(models)) => serde_json::json!({ "ok": true, "models": models }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("拉取模型列表失败：{}", e)),
+        }
+    }
+
+    /// 验证 key + baseUrl + model 真的能用：**一次极小的真实请求（会计费）**。
+    ///
+    /// `config` 形如 `{providerId, type, baseUrl, apiKey, model}`；留空的字段同上从库里取。
+    pub async fn verify_provider(this: Instance<Self>, config: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let input: ProviderProbeInput = match serde_json::from_str(&config) {
+            Ok(input) => input,
+            Err(e) => return error_json(&format!("参数不合法：{}", e)),
+        };
+        let model = input.model.trim().to_owned();
+        if model.is_empty() {
+            return error_json("先填一个模型再验证");
+        }
+        let (type_name, api_key, base_url) = match probe_target(&state.settings, &input) {
+            Ok(target) => target,
+            Err(e) => return error_json(&e),
+        };
+        let conn = ProviderConnection {
+            provider_type: type_name,
+            provider_id: input.provider_id.trim().to_owned(),
+            api_key,
+            base_url,
+            provider_name: String::new(),
+        };
+        match state
+            .rt
+            .spawn(async move {
+                virlen_core::agent::provider::verify_connection(&conn, &model).await
+            })
+            .await
+        {
+            Ok(Ok(text)) => serde_json::json!({ "ok": true, "text": text }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("验证失败：{}", e)),
+        }
+    }
+
+    /// 换默认连接与模型（写 `app_settings.defaultSelectModel`）→ 立刻重建引擎。
+    ///
+    /// 不写会话：本机这一端没有会话级选模型，`run_turn` 每轮按当前解析出的连接覆盖，
+    /// 所以换完对旧会话同样生效。
+    pub async fn use_model(this: Instance<Self>, provider_id: String, model_id: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if !running_ids(&state).is_empty() {
+            return error_json("有会话正在回复，先停止再换模型");
+        }
+        let model_id = model_id.trim().to_owned();
+        if let Err(e) = validate_choice(&state.settings, &provider_id, &model_id) {
+            return error_json(&e);
+        }
+
+        let mut patch = Map::new();
+        patch.insert(
+            "defaultSelectModel".into(),
+            serde_json::json!({ "providerConfigId": provider_id, "modelId": model_id }),
+        );
+        let settings = state.db.settings.clone();
+        let written = state
+            .rt
+            .spawn(async move { settings.upsert(patch).await })
+            .await
+            .unwrap_or_else(|e| Err(format!("写入配置失败：{}", e)));
+        if let Err(e) = written {
+            return error_json(&e);
+        }
+
+        let st = state.clone();
+        let reloaded = match state.rt.spawn(async move { reload_state(&st).await }).await {
+            Ok(Ok(state)) => state,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("重建引擎失败：{}", e)),
+        };
+        // 回包用重建后的那份：界面拿它刷新「标题栏的模型行」
+        let reply = reloaded.clone();
+        this.with_mut(|h| h.state = Some(reloaded));
+        summary(&reply)
+    }
+
+    /// 会话列表（库里已有的，按 `updated_at` 降序；`working` 是本进程的实时标记）。
+    pub async fn sessions(this: Instance<Self>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let repo = state.db.repo.clone();
+        let running = running_ids(&state);
+        let rt = state.rt.handle().clone();
+        match rt.spawn(async move { repo.list_sessions().await }).await {
+            Ok(Ok(sessions)) => serde_json::json!({
+                "ok": true,
+                "sessions": sessions
+                    .into_iter()
+                    .map(|s| serde_json::json!({
+                        "id": s.id,
+                        "title": s.title,
+                        "createdAt": s.created_at,
+                        "updatedAt": s.updated_at,
+                        "pinned": s.pinned,
+                        "workspace": s.workspace,
+                        "model": s.model_id,
+                        "working": running.contains(&s.id),
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("读取会话列表失败: {}", e)),
+        }
+    }
+
+    /// 打开（或新建）一个会话，连同消息一起返回。
+    pub async fn open_session(this: Instance<Self>, session_id: Option<String>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+
+        let id = session_id.unwrap_or_default();
+        let existing = if id.is_empty() {
+            None
+        } else {
+            let repo = state.db.repo.clone();
+            let id_for_task = id.clone();
+            match state
+                .rt
+                .spawn(async move { repo.get_session(&id_for_task).await })
+                .await
+            {
+                Ok(Ok(session)) => session,
+                Ok(Err(e)) => return error_json(&e),
+                Err(e) => return error_json(&format!("读取会话失败: {}", e)),
+            }
+        };
+
+        let session = match existing {
+            Some(session) => {
+                // 旧会话可能是别的 Provider 建的：会话记录才是权威（照 CLI `align_resources` 的结论，
+                // 拿默认连接发会话里的模型名会静默发错）；对不上的在 `run_turn` 里统一对齐
+                session
+            }
+            None => {
+                let session = new_session(
+                    &format!("sess-{}", uuid::Uuid::new_v4()),
+                    "新会话",
+                    &state.provider,
+                    state.demo,
+                    &state.workspace,
+                    &state.system_prompt,
+                );
+                let repo = state.db.repo.clone();
+                let row = session.clone();
+                match state.rt.spawn(async move { repo.upsert_session(&row).await }).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => return error_json(&e),
+                    Err(e) => return error_json(&format!("新建会话失败: {}", e)),
+                }
+                session
+            }
+        };
+
+        let repo = state.db.repo.clone();
+        let id_for_task = session.id.clone();
+        let messages = match state
+            .rt
+            .spawn(async move { repo.get_messages(&id_for_task).await })
+            .await
+        {
+            Ok(Ok(messages)) => messages,
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("读取消息失败: {}", e)),
+        };
+
+        let working = running_ids(&state).contains(&session.id);
+        serde_json::json!({
+            "ok": true,
+            "demo": state.demo,
+            "session": {
+                "id": session.id,
+                "title": session.title,
+                "workspace": session.workspace,
+                "model": session.model_id,
+                "providerName": state.provider.provider_name,
+                "updatedAt": session.updated_at,
+            },
+            "messages": messages,
+            "working": working,
+        })
+        .to_string()
+    }
+
+    /// 发一条消息：立刻返回，进度看事件（`run-end` 表示这一轮结束）。
+    pub async fn send(this: Instance<Self>, session_id: String, text: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return error_json("消息为空");
+        }
+        {
+            let mut running = match state.running.lock() {
+                Ok(running) => running,
+                Err(e) => return error_json(&e.to_string()),
+            };
+            if !running.insert(session_id.clone()) {
+                return error_json("这个会话正在回复中");
+            }
+        }
+
+        let st = state.clone();
+        let sid = session_id.clone();
+        // 用户消息与历史一起交给引擎：它落库（按 id upsert，历史不会重复）后开始跑
+        let user = user_message(&text);
+        state.rt.spawn(async move {
+            let result = run_turn(&st, &sid, user, text).await;
+            if let Ok(mut running) = st.running.lock() {
+                running.remove(&sid);
+            }
+            let line = match result {
+                Ok(()) => serde_json::json!({ "kind": "run-end", "sessionId": sid }),
+                Err(e) => serde_json::json!({ "kind": "run-end", "sessionId": sid, "error": e }),
+            };
+            let _ = st.tx.send(line.to_string());
+        });
+
+        serde_json::json!({ "ok": true }).to_string()
+    }
+
+    /// 停止这一轮（引擎侧取消：工具执行与模型流都会收到）。
+    pub fn cancel(&mut self, session_id: String) -> String {
+        match self.state_of() {
+            Ok(state) => {
+                state.engine.cancel(&session_id);
+                if let Ok(mut running) = state.running.lock() {
+                    running.remove(&session_id);
+                }
+                serde_json::json!({ "ok": true }).to_string()
+            }
+            Err(e) => error_json(&e),
+        }
+    }
+
+    /// 回执一次用户交互（审批卡）：`value` 是 JSON 字符串，形如 `{"value":"允许"}`。
+    pub async fn answer(this: Instance<Self>, request_id: String, value: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let payload: Value = match serde_json::from_str(&value) {
+            Ok(payload) => payload,
+            Err(e) => return error_json(&format!("回执不是合法 JSON: {}", e)),
+        };
+        let bridge = state.bridge.clone();
+        match state
+            .rt
+            .spawn(async move {
+                handle_user_interaction_response(&bridge, &request_id, payload).await
+            })
+            .await
+        {
+            Ok(()) => serde_json::json!({ "ok": true }).to_string(),
+            Err(e) => error_json(&format!("回执失败: {}", e)),
+        }
+    }
+
+    /// 订阅事件行（JSON）。返回的句柄交给 `removeListener`。
+    pub fn on_event(&mut self, #[args(line)] listener: Callback<String>) -> u64 {
+        self.listeners.push(Some(listener));
+        (self.listeners.len() - 1) as u64
+    }
+
+    /// 注销 `onEvent` 的订阅。重复注销无副作用。
+    pub fn remove_listener(&mut self, id: u64) {
+        if let Some(slot) = self.listeners.get_mut(id as usize) {
+            *slot = None;
+        }
+    }
+}
+
+// ==================== 一轮对话 ====================
+
+async fn run_turn(state: &Arc<HostState>, session_id: &str, user: Message, text: String) -> Result<(), String> {
+    let repo = state.db.repo.clone();
+    let sid = session_id.to_owned();
+    let mut session = repo
+        .get_session(&sid)
+        .await?
+        .ok_or_else(|| "会话不存在（可能已被删除）".to_owned())?;
+    let history = repo.get_messages(&sid).await?;
+
+    // 标题：首轮（还没有历史）才用首行覆盖；已有标题的不动
+    if history.is_empty() && (session.title.trim().is_empty() || session.title == "新会话") {
+        session.title = title_of(&text);
+    }
+    session.updated_at = now_ms();
+    if session.system_prompt.trim().is_empty() {
+        session.system_prompt = state.system_prompt.clone();
+    }
+    // 请求里的模型名取自 `session.model_id`（core `llm_loop.rs`）。本机这一端没有会话级选模型，
+    // 所以每次都按**当前解析出的**连接覆盖：否则「导入配置后接着用演示期建的会话」会拿 "demo"
+    // 去发请求（400），「换了模型继续用旧会话」也还是老模型 —— 两处都是界面上看不出原因的静默错。
+    if let Some(conn) = &state.provider.conn {
+        if state.provider.model_id.trim().is_empty() {
+            return Err("没有可选模型：这个 Provider 没配模型，也没有默认模型".to_owned());
+        }
+        session.provider_config_id = conn.provider_id.clone();
+        session.model_id = state.provider.model_id.clone();
+    }
+
+    let mut messages = history;
+    messages.push(user);
+
+    let conn = match &state.provider.conn {
+        Some(conn) => conn.clone(),
+        None => ProviderConnection {
+            provider_type: "demo".to_owned(),
+            provider_id: "demo".to_owned(),
+            api_key: String::new(),
+            base_url: String::new(),
+            provider_name: "演示模式".to_owned(),
+        },
+    };
+
+    let max_tool_rounds = state
+        .settings
+        .get("maxToolRounds")
+        .and_then(Value::as_i64)
+        .unwrap_or(30);
+    let max_iterations = state
+        .settings
+        .get("maxIterations")
+        .and_then(Value::as_i64)
+        .unwrap_or(5);
+    let max_tokens = state
+        .settings
+        .get("maxTokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(8192);
+
+    let options = SendMessageOptions {
+        session,
+        messages,
+        provider: Some(conn),
+        tool_defs: state.tool_defs.clone(),
+        enable_tools: true,
+        max_tokens: Some(max_tokens),
+        resume_from_snapshot: None,
+        reasoning_effort: None,
+        max_tool_rounds,
+        iteration_goal: None,
+        max_iterations,
+        session_id: sid.clone(),
+        // 缺了它原生工具会去等一个不存在的 JS 宿主并永久挂起
+        security: Some(state.security.clone()),
+        trace_id: None,
+    };
+
+    state.engine.send_message(options).await
+}
+
+fn running_ids(state: &HostState) -> HashSet<String> {
+    state
+        .running
+        .lock()
+        .map(|running| running.clone())
+        .unwrap_or_default()
+}
+
+fn summary(state: &HostState) -> String {
+    serde_json::json!({
+        "ok": true,
+        "dbPath": state.data_dir.join("virlen.db").to_string_lossy(),
+        "demo": state.demo,
+        "workspace": state.workspace,
+        "providerName": state.provider.provider_name,
+        "model": if state.demo { "demo".to_owned() } else { state.provider.model_id.clone() },
+    })
+    .to_string()
+}
+
+fn error_json(message: &str) -> String {
+    serde_json::json!({ "ok": false, "error": message }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use virlen_core::session_db::{SettingsRepo, SqliteSettingsRepo};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("virlen-nsh-{}-{}", tag, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 造一份「桌面端的库」：只有 `app_settings` 一张表，绝不跑 core 的迁移
+    fn source_db(dir: &Path, rows: &[(&str, &str)]) -> PathBuf {
+        let path = dir.join("src.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        for (key, value) in rows {
+            conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, 0)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+        path
+    }
+
+    /// 目标（本机）库：同样是空表，后续由 `SqliteSettingsRepo` 写
+    fn dst_repo(dir: &Path) -> SqliteSettingsRepo {
+        let conn = Connection::open(dir.join("dst.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        SqliteSettingsRepo::new(Arc::new(Mutex::new(conn)))
+    }
+
+    #[test]
+    fn only_whitelisted_keys_are_read_and_corrupt_rows_degrade() {
+        let dir = temp_dir("import-read");
+        let providers = r#"[{"id":"p1","name":"DeepSeek","type":"openai","apiKey":"sk-x","baseUrl":"https://api.deepseek.com","models":["m1"],"enabled":true}]"#;
+        let path = source_db(
+            &dir,
+            &[
+                ("providers", providers),
+                ("defaultSelectModel", r#"{"providerConfigId":"p1","modelId":"m2"}"#),
+                // 白名单里的坏行 → 退化成原文，不炸整次导入
+                ("maxTokens", "{not json"),
+                // 不在白名单：主题 / 编辑器
+                ("theme", "\"dark\""),
+                ("editorOpenConfigs", "{}"),
+            ],
+        );
+
+        let got = read_foreign_settings(&path).unwrap();
+        assert_eq!(got["providers"][0]["name"], Value::String("DeepSeek".into()));
+        assert_eq!(got["maxTokens"], Value::String("{not json".into()), "坏行应降级为原文");
+        assert!(!got.contains_key("theme"), "主题类配置不该被搬");
+        assert!(!got.contains_key("editorOpenConfigs"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn missing_source_and_missing_table_report_readable_errors() {
+        let dir = temp_dir("import-missing");
+        let err = read_foreign_settings(&dir.join("nope.db")).unwrap_err();
+        assert!(err.contains("找不到配置文件"), "{err}");
+
+        let empty = dir.join("empty.db");
+        Connection::open(&empty).unwrap(); // 空库：没有 app_settings 表
+        let err = read_foreign_settings(&empty).unwrap_err();
+        assert!(err.contains("没有 app_settings 表"), "{err}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn import_writes_once_and_never_overwrites() {
+        let dir = temp_dir("import-write");
+        let src = source_db(
+            &dir,
+            &[("providers", "[]"), ("defaultWorkspace", "\"C:\\\\work\"")],
+        );
+        let repo = dst_repo(&dir);
+
+        let keys = import_settings_from(&repo, &src).await.unwrap();
+        assert_eq!(keys.len(), 2);
+        let all = repo.get_all().await.unwrap();
+        assert_eq!(all["defaultWorkspace"], Value::String("C:\\work".into()));
+
+        // 用户在本机改过之后又点一次导入：不覆盖
+        let err = import_settings_from(&repo, &src).await.unwrap_err();
+        assert!(err.contains("已有配置"), "{err}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn import_refuses_empty_source() {
+        let dir = temp_dir("import-empty");
+        let src = source_db(&dir, &[("theme", "\"dark\"")]);
+        let repo = dst_repo(&dir);
+        let err = import_settings_from(&repo, &src).await.unwrap_err();
+        assert!(err.contains("没有可导入的配置"), "{err}");
+        assert!(repo.get_all().await.unwrap().is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 默认模型不在 `provider.models` 里（实测桌面库有一例）时必须**原样**下发：
+    /// 静默换成另一个模型名，服务端要么 400、要么回了另一个模型的回答，界面上都看不出来。
+    #[test]
+    fn resolve_provider_keeps_default_model_verbatim() {
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "providers": [{"id":"p1","name":"DeepSeek","type":"openai","apiKey":"sk-x","models":["deepseek-flash","deepseek-v4-pro"],"enabled":true}],
+                "defaultSelectModel": {"providerConfigId":"p1","modelId":"deepseek-v4-flash"}
+            }"#,
+        )
+        .unwrap();
+        let resolved = resolve_provider(&settings);
+        assert_eq!(resolved.model_id, "deepseek-v4-flash");
+        assert_eq!(resolved.provider_name, "DeepSeek");
+    }
+
+    #[test]
+    fn resolve_provider_falls_back_to_first_model_and_demo_when_absent() {
+        let no_default: Map<String, Value> = serde_json::from_str(
+            r#"{"providers": [{"id":"p1","type":"openai","apiKey":"sk-x","models":["m1","m2"],"enabled":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_provider(&no_default).model_id, "m1");
+
+        // 一个启用项都没有 → 演示模式
+        assert!(resolve_provider(&Map::new()).conn.is_none());
+    }
+
+    /// 模型清单**不回传密钥**（只报 `hasKey`），且 `current` 是「真的会被拿去发请求」的那一对：
+    /// p1 被停用时，生效的是 p2 的第一个模型 —— 界面若按 `defaultSelectModel` 标「当前」就会骗人。
+    #[test]
+    fn catalog_hides_keys_and_reports_the_effective_current() {
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "providers": [
+                  {"id":"p1","name":"","type":"openai","apiKey":"sk-secret","models":["m1"],"enabled":false},
+                  {"id":"p2","name":"openCode","type":"openai","apiKey":"sk-other","models":["a","b"],"enabled":true}
+                ],
+                "defaultSelectModel": {"providerConfigId":"p1","modelId":"m1"}
+            }"#,
+        )
+        .unwrap();
+
+        let (current, providers) = catalog_of(&settings);
+        assert_eq!(current, Some(("p2".to_owned(), "a".to_owned())));
+        let dumped = serde_json::to_string(&providers).unwrap();
+        assert!(
+            !dumped.contains("sk-secret") && !dumped.contains("sk-other"),
+            "清单不得携带密钥：{dumped}"
+        );
+        assert_eq!(
+            providers[0]["name"],
+            Value::String("openai".into()),
+            "名字为空时退回协议名"
+        );
+        assert_eq!(providers[0]["hasKey"], Value::Bool(true));
+        assert_eq!(providers[0]["enabled"], Value::Bool(false));
+    }
+
+    // ==================== Provider 编辑（改 key / 加 Provider） ====================
+
+    fn draft_json(raw: &str) -> ProviderDraft {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    fn probe_json(raw: &str) -> ProviderProbeInput {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    fn settings_of(raw: &str) -> Map<String, Value> {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    /// 密钥只能以尾号出现：短密钥连尾号也不给（露四位就接近全文）
+    #[test]
+    fn key_hint_never_leaks_the_key() {
+        assert_eq!(key_hint(""), "");
+        assert_eq!(key_hint("   "), "");
+        assert_eq!(key_hint("sk-1234567890abcd"), "…abcd");
+        assert_eq!(key_hint("sk-1234"), "…");
+        // 清单里塞的是掩码：整份 JSON 不许出现原文
+        let settings = settings_of(
+            r#"{"providers":[{"id":"p1","type":"openai","apiKey":"sk-secret-value","models":["m1"]}]}"#,
+        );
+        let dumped = serde_json::to_string(&providers_detail(&settings)).unwrap();
+        assert!(!dumped.contains("sk-secret-value"), "{dumped}");
+        assert!(dumped.contains("…alue"), "{dumped}");
+    }
+
+    /// 新增 → 写进清单、默认模型跟上；改名 / 换模型时**不动**密钥（`apiKey: null` = 保持）
+    #[test]
+    fn merge_provider_adds_then_keeps_the_key() {
+        let empty = Map::new();
+        let (list, default) = merge_provider(
+            &empty,
+            &draft_json(
+                r#"{"name":"My DeepSeek","templateName":"deepseek","type":"openai",
+                    "baseUrl":"https://api.deepseek.com","apiKey":"sk-1234567890abcd",
+                    "models":["m1"," m1 ","m2"],"enabled":true}"#,
+            ),
+        )
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["apiKey"], Value::String("sk-1234567890abcd".into()));
+        // 模型去重且去空白
+        assert_eq!(list[0]["models"], serde_json::json!(["m1", "m2"]));
+        // 首次配置 → 默认模型自动指向它（否则界面一直停在演示模式）
+        let default = default.unwrap();
+        assert_eq!(default["providerConfigId"], list[0]["id"]);
+        assert_eq!(default["modelId"], Value::String("m1".into()));
+
+        // 改名：apiKey 传 null → 沿用旧密钥
+        let mut settings = Map::new();
+        settings.insert("providers".into(), Value::Array(list.clone()));
+        settings.insert("defaultSelectModel".into(), default.clone());
+        let id = list[0]["id"].as_str().unwrap().to_owned();
+        let (edited, same_default) = merge_provider(
+            &settings,
+            &draft_json(&format!(
+                r#"{{"id":"{id}","name":"Renamed","type":"openai",
+                    "baseUrl":"https://api.deepseek.com","models":["m1"],"enabled":true}}"#
+            )),
+        )
+        .unwrap();
+        assert_eq!(edited.len(), 1);
+        assert_eq!(edited[0]["name"], Value::String("Renamed".into()));
+        assert_eq!(edited[0]["apiKey"], Value::String("sk-1234567890abcd".into()));
+        // 默认模型指向的这家仍然启用 → 用户手选过的那一对不动
+        assert!(same_default.is_none());
+
+        // 显式给新密钥 → 覆盖
+        let (rekeyed, _) = merge_provider(
+            &settings,
+            &draft_json(&format!(
+                r#"{{"id":"{id}","name":"Renamed","type":"openai",
+                    "baseUrl":"https://api.deepseek.com","apiKey":"sk-new-key-0","models":["m1"],"enabled":true}}"#
+            )),
+        )
+        .unwrap();
+        assert_eq!(rekeyed[0]["apiKey"], Value::String("sk-new-key-0".into()));
+    }
+
+    #[test]
+    fn merge_provider_rejects_unusable_input() {
+        let empty = Map::new();
+        let bad = |raw: &str| merge_provider(&empty, &draft_json(raw)).unwrap_err();
+        assert!(bad(
+            r#"{"type":"gemini","baseUrl":"https://x.y","apiKey":"k","models":["m1"]}"#
+        )
+        .contains("不支持的协议"));
+        assert!(bad(r#"{"type":"openai","baseUrl":"","apiKey":"k","models":["m1"]}"#)
+            .contains("Base URL 不能为空"));
+        assert!(bad(
+            r#"{"type":"openai","baseUrl":"api.deepseek.com","apiKey":"k","models":["m1"]}"#
+        )
+        .contains("http(s)"));
+        // 启用中的 Provider 没有模型 → 拒（否则会在下次发消息时变成一句看不懂的错）
+        assert!(bad(
+            r#"{"type":"openai","baseUrl":"https://x.y","apiKey":"k","models":[],"enabled":true}"#
+        )
+        .contains("至少要有一个模型"));
+        // 停用的可以没有模型
+        assert!(merge_provider(
+            &empty,
+            &draft_json(r#"{"type":"openai","baseUrl":"https://x.y","enabled":false}"#)
+        )
+        .is_ok());
+        // id 对不上 → 报「不存在」，不悄悄当成新增
+        assert!(bad(
+            r#"{"id":"nope","type":"openai","baseUrl":"https://x.y","apiKey":"k","models":["m1"]}"#
+        )
+        .contains("不存在"));
+
+        // 没有密钥也能存（本地推理服务就是空 key），只是界面上会标「没有密钥」
+        let (list, _) = merge_provider(
+            &empty,
+            &draft_json(r#"{"type":"openai","baseUrl":"http://127.0.0.1:8080/v1","models":["m1"]}"#),
+        )
+        .unwrap();
+        assert_eq!(list[0]["apiKey"], Value::String(String::new()));
+    }
+
+    /// 删除指向默认模型的那家 → 默认模型清空（`resolve_provider` 会退回第一家启用的）
+    #[test]
+    fn drop_provider_clears_the_default_only_when_it_points_at_it() {
+        let settings = settings_of(
+            r#"{"providers":[{"id":"p1","enabled":true},{"id":"p2","enabled":true}],
+                "defaultSelectModel":{"providerConfigId":"p2","modelId":"m2"}}"#,
+        );
+        let (kept, default) = drop_provider(&settings, "p1").unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!(default.is_none(), "默认指向 p2，删 p1 不该动它");
+
+        let (kept, default) = drop_provider(&settings, "p2").unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(default.unwrap(), Value::Object(Map::new()));
+
+        assert!(drop_provider(&settings, "nope").unwrap_err().contains("不存在"));
+    }
+
+    /// 探测入参：草稿留空的字段按 providerId 从库里补（改地址时不必重敲密钥）
+    #[test]
+    fn probe_target_falls_back_to_the_stored_provider() {
+        let settings = settings_of(
+            r#"{"providers":[{"id":"p1","type":"anthropic","baseUrl":"https://api.anthropic.com/v1",
+                "apiKey":"sk-stored-key","models":["m1"]}]}"#,
+        );
+        let (type_name, api_key, base_url) =
+            probe_target(&settings, &probe_json(r#"{"providerId":"p1"}"#)).unwrap();
+        assert_eq!(type_name, "anthropic");
+        assert_eq!(api_key, "sk-stored-key");
+        assert_eq!(base_url, "https://api.anthropic.com/v1");
+
+        // 草稿里给了新 Base URL / 新密钥 → 优先
+        let (_, api_key, base_url) = probe_target(
+            &settings,
+            &probe_json(r#"{"providerId":"p1","baseUrl":"http://127.0.0.1:1","apiKey":"sk-new"}"#),
+        )
+        .unwrap();
+        assert_eq!(api_key, "sk-new");
+        assert_eq!(base_url, "http://127.0.0.1:1");
+
+        assert!(probe_target(&settings, &probe_json(r#"{"providerId":"nope"}"#))
+            .unwrap_err()
+            .contains("Base URL"));
+    }
+
+    /// 目录里只留本端能原生跑的协议：gemini 要前端 JS 桥，放进来就是「一用就报错」
+    #[test]
+    fn host_catalog_drops_bridge_only_providers() {
+        let reply: Value = serde_json::from_str(&catalog_for_host()).unwrap();
+        let templates = reply["templates"].as_array().unwrap();
+        assert!(templates.iter().all(|t| t["type"] != "gemini"), "{reply}");
+        assert!(templates.iter().any(|t| t["templateName"] == "deepseek"));
+        assert!(templates.iter().any(|t| t["templateName"] == "custom"));
+        assert_eq!(reply["types"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn validate_choice_rejects_unknown_provider_and_empty_model() {
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{"providers":[
+                {"id":"p1","type":"openai","apiKey":"k","models":["m1"],"enabled":true},
+                {"id":"p2","type":"openai","apiKey":"k","models":["m2"],"enabled":false}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(validate_choice(&settings, "p1", "m1").is_ok());
+        assert!(validate_choice(&settings, "p1", "  ").is_err());
+        assert!(validate_choice(&settings, "nope", "m1")
+            .unwrap_err()
+            .contains("不存在"));
+        assert!(validate_choice(&settings, "p2", "m2")
+            .unwrap_err()
+            .contains("已停用"));
+    }
+}

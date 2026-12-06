@@ -8,12 +8,20 @@ import { ConnectScreen } from "./src/screens/connect";
 import { SessionsScreen } from "./src/screens/sessions";
 import { ChatScreen } from "./src/screens/chat";
 import { ProbeScreen } from "./src/screens/probe";
+import { HostScreen } from "./src/screens/host";
+import { HostStore } from "./src/state/host";
+import { Shell } from "./src/screens/shell";
 import { describeConnection } from "./src/domain/connection-copy";
-import { copy } from "./src/domain/copy";
-import { EmptyState, Screen } from "./src/ui";
+import { layoutFor, sidebarWidthFor } from "./src/domain/layout";
+import { TITLE_BAR_HEIGHT } from "./src/ui";
 import type { SessionSummaryDTO } from "./src/shared/remote/index";
 
-// 三份状态都放在模块级：页面挂载/卸载不该丢链路、会话列表或已加载的消息窗口。
+// 本机模式是首页（与桌面端一致：一开就是对话），所以引擎跟着 app 一起起来，
+// 不懒建 —— 懒建的话首屏会先闪一下空白再变成「正在打开本机引擎」。
+const host = new HostStore();
+void host.open();
+
+// 客端（连电脑）的三份状态仍放模块级：页面挂载/卸载不该丢链路、会话列表或已加载的消息窗口。
 // `process.dataDir` 是设备记录与凭证的落点（nsh 没有 data_dir()，由 host 给，见 docs/nsh-client/01 §9.8）。
 const sessions = new SessionsStore();
 // 待应答交互是**全局**的（不属于某个会话，也不随会话窗口重建）
@@ -34,21 +42,13 @@ const chat = new ChatStore({
   can: (capability) => store.state().capabilities.indexOf(capability) >= 0,
 });
 
-/**
- * 桌面双栏的断点。
- *
- * NSH 没有 Tailwind 的响应式前缀（实测 `md:` 一类不会生效），窗口尺寸只能读
- * `windowSize()`。计划里写的「只用 platform.desktop 与断点」在这里落到一件事上：
- * **桌面且够宽**才双栏；窗口被拖到 700 以下就退回手机那套翻页（否则右栏放不下一行正文）。
- */
-const SPLIT_MIN_WIDTH = 700;
-/** 侧栏宽度：窗口 ≥1000 用 280，更窄时收一档（给正文留位置）。 */
-const SIDEBAR_WIDE = 280;
-const SIDEBAR_NARROW = 220;
-const SIDEBAR_WIDE_FROM = 1000;
-
 function App() {
-  const page = signal<"sessions" | "chat" | "diagnostics">("sessions");
+  const page = signal<"host" | "sessions" | "chat" | "diagnostics">("host");
+  /**
+   * 诊断页的返回落点：它有两个入口（本机模式的侧栏 / 登录页），
+   * 固定回某一页会让另一处的用户多跳一次。
+   */
+  const probeBack = signal<"host" | "sessions">("host");
   /**
    * 「上线后自动进入该进的会话」只做一次。
    *
@@ -92,10 +92,14 @@ function App() {
     return id ? sessions.sessions().find((item) => item.id === id) : undefined;
   };
 
-  /** 双栏：桌面并且窗口够宽（见 `SPLIT_MIN_WIDTH`）。 */
-  const twoColumn = (): boolean => platform.desktop && windowSize().width >= SPLIT_MIN_WIDTH;
-  const sidebarWidth = (): number =>
-    windowSize().width >= SIDEBAR_WIDE_FROM ? SIDEBAR_WIDE : SIDEBAR_NARROW;
+  const online = (): boolean => store.state().status === "online" && store.state().link === "open";
+  /**
+   * 双栏判据：桌面 + 窗口够宽。
+   *
+   * NSH 没有 Tailwind 的响应式前缀（`md:` 一类不会生效），所以断点只能读 `windowSize()`。
+   * 判据本身是纯函数（`domain/layout.ts`），用例能直接钉住。
+   */
+  const split = (): boolean => layoutFor(platform.desktop, windowSize().width) === "two-column";
 
   const openSession = (session: SessionSummaryDTO): void => {
     sessions.open(session.id);
@@ -107,7 +111,7 @@ function App() {
       store={sessions}
       interactions={interactions}
       subtitle={describeConnection(store.state())}
-      selectedId={twoColumn() ? () => sessions.currentId() : undefined}
+      selectedId={split() ? () => sessions.currentId() : undefined}
       onOpen={openSession}
       onDisconnect={() => {
         store.disconnect();
@@ -116,57 +120,57 @@ function App() {
     />
   );
 
+  const chatPage = () =>
+    currentSession() ? (
+      <ChatScreen
+        store={chat}
+        interactions={interactions}
+        session={currentSession()!}
+        online={online}
+        onBack={() => {
+          sessions.close();
+          page.set("sessions");
+        }}
+      />
+    ) : null;
+
+  const openDiagnostics = (from: "host" | "sessions"): void => {
+    probeBack.set(from);
+    page.set("diagnostics");
+  };
+
   return (
     <View class="flex-1 bg-background">
-      {page() === "diagnostics" ? (
-        <ProbeScreen onBack={() => page.set("sessions")} />
+      {page() === "host" ? (
+        <HostScreen
+          store={host}
+          onOpenConnect={() => page.set("sessions")}
+          onOpenDiagnostics={() => openDiagnostics("host")}
+        />
+      ) : page() === "diagnostics" ? (
+        <ProbeScreen onBack={() => page.set(probeBack())} />
       ) : store.state().status !== "online" ? (
-        <ConnectScreen store={store} onOpenDiagnostics={() => page.set("diagnostics")} />
-      ) : twoColumn() ? (
-        // 桌面：左列表（常驻）+ 右对话。此时「返回」= 清掉当前会话，右栏回到空态。
-        <View style={{ flex: 1, flexDirection: "row" }}>
-          <View
-            style={{
-              width: sidebarWidth(),
-              backgroundColor: "var(--card)",
-              borderRightWidth: 1,
-              borderColor: "var(--border)",
-            }}
-          >
-            {sessionList()}
-          </View>
-          <View style={{ flex: 1 }}>
-            {currentSession() ? (
-              <ChatScreen
-                store={chat}
-                interactions={interactions}
-                session={currentSession()!}
-                online={() => store.state().status === "online" && store.state().link === "open"}
-                onBack={() => sessions.close()}
-              />
-            ) : (
-              <Screen testID="screen-no-session">
-                <EmptyState title={copy.noSessionSelected} hint={copy.noSessionSelectedHint} />
-              </Screen>
-            )}
-          </View>
-        </View>
-      ) : page() === "chat" && currentSession() ? (
-        <ChatScreen
-          store={chat}
-          interactions={interactions}
-          session={currentSession()!}
-          online={() => store.state().status === "online" && store.state().link === "open"}
-          onBack={() => {
-            sessions.close();
-            page.set("sessions");
-          }}
+        <ConnectScreen
+          store={store}
+          onOpenDiagnostics={() => openDiagnostics("sessions")}
+          onOpenHost={() => page.set("host")}
         />
       ) : (
-        sessionList()
+        <Shell
+          split={split}
+          sidebarWidth={() => sidebarWidthFor(windowSize().width)}
+          onChatPage={() => page() === "chat"}
+          list={sessionList}
+          chat={chatPage}
+        />
       )}
     </View>
   );
 }
 
-mount(() => <Window id="main">{App}</Window>);
+// 自绘标题栏（与桌面端一致）：系统标题栏不再画，右上角三颗按钮由 `ui/title-bar` 提供
+mount(() => (
+  <Window id="main" titleBar={{ style: "hidden", height: TITLE_BAR_HEIGHT }}>
+    {App}
+  </Window>
+));

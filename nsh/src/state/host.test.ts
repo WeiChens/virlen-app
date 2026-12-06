@@ -1,0 +1,485 @@
+// 本机模式（S0 第 1 步）的闭环验收：**真的**起引擎、真的落库、事件真的回到 TSX。
+//
+// 没有模型 key 也能跑：没有可用 Provider 配置时走演示 Provider（一轮工具调用 + 一轮正文），
+// 换掉的只有那一次 HTTP —— 引擎轮次、工具调度、SQLite、事件出口全走真路径（同 core-spike）。
+//
+// `dataDir: ''` → Rust 侧用系统临时目录：无头 runner 不授予任何可写目录（见 08-host-spike §4.6）。
+
+import { expect, test } from 'nsh/test'
+import type { HostEngine } from 'virlen-nsh-native'
+import { HostStore } from './host'
+import { textOf } from '../domain/host-messages'
+
+async function waitUntil(check: () => boolean, timeoutMs = 60_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+test('本机模式：发一条 → 引擎跑完（工具 + 正文）→ 落库并上屏', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+  expect(store.status()).toBe('ready')
+  expect(store.info()?.demo).toBe(true)
+
+  await store.openSession(null)
+  const session = store.current()
+  expect(session !== null).toBe(true)
+
+  await store.send('现在几点？')
+  await waitUntil(() => !store.working())
+
+  const roles = store.messages().map((message) => message.role)
+  expect(roles).toContain('user')
+  expect(roles).toContain('assistant')
+  expect(roles).toContain('tool')
+
+  const tools = store.messages().filter((message) => message.role === 'tool')
+  expect(tools.length).toBe(1)
+  expect(textOf(tools[0].content).trim().length > 0).toBe(true)
+
+  // 以库为权威重拉：重开同一个会话，消息还在（落库不是内存幻觉）
+  const id = session!.id
+  await store.openSession(id)
+  const assistants = store.messages().filter((message) => message.role === 'assistant')
+  expect(assistants.length > 0).toBe(true)
+  expect(
+    assistants.some((message) => textOf(message.content).trim().length > 0),
+  ).toBe(true)
+
+  store.dispose()
+}, 90_000)
+
+test('本机模式：两个新会话各自独立，列表按更新时间给出', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+
+  await store.openSession(null)
+  const first = store.current()
+  await store.openSession(null)
+  const second = store.current()
+  expect(first !== null && second !== null).toBe(true)
+  expect(first!.id === second!.id).toBe(false)
+  expect(store.sessions().some((session) => session.id === first!.id)).toBe(true)
+
+  store.dispose()
+}, 60_000)
+
+/**
+ * 配置导入 / 模型切换的**回包驱动的状态翻转**（真导入会用桌面端的真实配置，不适合进用例）。
+ *
+ * 引擎换替身：这里要钉的是「回包 → info / catalog / notice / error」这一段接线，
+ * 不是 Rust 侧怎么读库（那个由 host.rs 的单测钉）。
+ */
+interface FakeReplies {
+  importSettings?: string
+  models?: string
+  useModel?: string
+  send?: string
+  saveProvider?: string
+  deleteProvider?: string
+  fetchModels?: string
+  verifyProvider?: string
+}
+
+/** 替身里的一份 Provider 清单（形状与本机接口一致：有 `keyHint`、没有密钥原文）。 */
+interface FakeProvider {
+  id: string
+  name: string
+  templateName: string
+  type: string
+  baseUrl: string
+  enabled: boolean
+  hasKey: boolean
+  keyHint: string
+  models: string[]
+}
+
+function fakeEngine(replies: FakeReplies = {}): HostEngine {
+  // 引擎是**有状态的**：`useModel` 之后 `models()` 回的 `current` 会跟着变。
+  // 替身若无状态，就会把「切完之后重新拉清单」误报成「没切成功」（第一次就这么红的）。
+  let current: { providerId: string; modelId: string } | null = { providerId: 'p1', modelId: 'm1' }
+  let demo = true
+  let providers: FakeProvider[] = [
+    {
+      id: 'p1',
+      name: 'DeepSeek',
+      templateName: 'deepseek',
+      type: 'openai',
+      baseUrl: 'https://api.deepseek.com',
+      enabled: true,
+      hasKey: true,
+      keyHint: '…abcd',
+      models: ['m1', 'm2'],
+    },
+    {
+      id: 'p2',
+      name: 'openCode',
+      templateName: 'custom',
+      type: 'openai',
+      baseUrl: 'https://localhost:1/v1',
+      enabled: false,
+      hasKey: false,
+      keyHint: '',
+      models: [],
+    },
+  ]
+  /** 写操作的回包：summary + `providers` / `current` */
+  const summary = (extra: Record<string, unknown> = {}): string => {
+    const picked = providers.find((provider) => provider.id === current?.providerId)
+    return JSON.stringify({
+      ok: true,
+      dbPath: 'x.db',
+      demo,
+      workspace: '/w',
+      providerName: picked?.name ?? '',
+      model: current?.modelId ?? 'demo',
+      current,
+      providers,
+      ...extra,
+    })
+  }
+  const engine = {
+    ready: true,
+    onEvent: () => 1,
+    removeListener: () => {},
+    open: async () =>
+      JSON.stringify({
+        ok: true,
+        dbPath: 'x.db',
+        demo: true,
+        workspace: '/w',
+        providerName: '',
+        model: 'demo',
+      }),
+    sessions: async () => JSON.stringify({ ok: true, sessions: [] }),
+    openSession: async () => JSON.stringify({ ok: true, session: { id: 's1' }, messages: [] }),
+    send: async () => replies.send ?? JSON.stringify({ ok: true }),
+    cancel: () => JSON.stringify({ ok: true }),
+    answer: async () => JSON.stringify({ ok: true }),
+    importSettings: async () => replies.importSettings ?? JSON.stringify({ ok: true, demo: true }),
+    models: async () =>
+      replies.models ??
+      JSON.stringify({
+        ok: true,
+        demo,
+        current,
+        providers: providers.map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+          type: provider.type,
+          enabled: provider.enabled,
+          hasKey: provider.hasKey,
+          models: provider.models,
+        })),
+      }),
+    useModel: async (providerId: string, modelId: string) => {
+      if (replies.useModel) return replies.useModel
+      current = { providerId, modelId }
+      return JSON.stringify({
+        ok: true,
+        dbPath: 'x.db',
+        demo: false,
+        workspace: '/w',
+        providerName: 'DeepSeek',
+        model: modelId,
+      })
+    },
+    providerCatalog: () =>
+      JSON.stringify({
+        ok: true,
+        types: [
+          { type: 'openai', label: 'OpenAI 兼容' },
+          { type: 'anthropic', label: 'Anthropic' },
+          { type: 'responses', label: 'OpenAI Responses' },
+        ],
+        templates: [
+          { templateName: 'custom', label: '自定义', type: 'openai', baseUrl: '' },
+        ],
+      }),
+    providers: async () => summary(),
+    saveProvider: async (raw: string) => {
+      if (replies.saveProvider) return replies.saveProvider
+      const draft = JSON.parse(raw) as {
+        id: string
+        name: string
+        templateName: string
+        type: string
+        baseUrl: string
+        apiKey: string | null
+        models: string[]
+        enabled: boolean
+      }
+      const id = draft.id || 'prov-new'
+      const old = providers.find((provider) => provider.id === id)
+      const entry: FakeProvider = {
+        id,
+        name: draft.name || draft.type,
+        templateName: draft.templateName,
+        type: draft.type,
+        baseUrl: draft.baseUrl,
+        enabled: draft.enabled,
+        // `null` = 不修改：替身也按这个语义走（否则「改名字丢密钥」这条错就不会被发现）
+        hasKey: draft.apiKey !== null || (old?.hasKey ?? false),
+        keyHint: draft.apiKey !== null ? '…1234' : (old?.keyHint ?? ''),
+        models: draft.models,
+      }
+      providers = [...providers.filter((provider) => provider.id !== id), entry]
+      demo = false
+      current = { providerId: id, modelId: draft.models[0] ?? '' }
+      return summary()
+    },
+    deleteProvider: async (id: string) => {
+      if (replies.deleteProvider) return replies.deleteProvider
+      providers = providers.filter((provider) => provider.id !== id)
+      if (current?.providerId === id) {
+        current = null
+        demo = providers.length === 0
+      }
+      return summary()
+    },
+    fetchModels: async () =>
+      replies.fetchModels ?? JSON.stringify({ ok: true, models: ['m9', 'm10'] }),
+    verifyProvider: async () =>
+      replies.verifyProvider ?? JSON.stringify({ ok: true, text: 'pong' }),
+  }
+  return engine as unknown as HostEngine
+}
+
+test('本机模式：没有选中会话时直接发送 → 先建会话再发', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  // 欢迎态：还没选会话
+  expect(store.current()).toBe(null)
+
+  const accepted = await store.send('你好')
+
+  expect(accepted).toBe(true)
+  expect(store.current()?.id).toBe('s1')
+  expect(store.messages().some((message) => message.role === 'user')).toBe(true)
+
+  store.dispose()
+})
+
+test('本机模式：发送被拒 → 回 false 并撤掉乐观气泡（草稿由输入区还原）', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({ send: JSON.stringify({ ok: false, error: '引擎没接' }) }),
+  })
+  await store.open()
+  await store.openSession(null)
+  const before = store.messages().length
+
+  const accepted = await store.send('你好')
+
+  expect(accepted).toBe(false)
+  expect(store.messages().length).toBe(before)
+  expect((store.error() ?? '').includes('引擎没接')).toBe(true)
+
+  store.dispose()
+})
+
+test('本机模式：导入桌面端配置 → 演示模式解除，模型行换成真配置', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({
+      importSettings: JSON.stringify({
+        ok: true,
+        dbPath: 'x.db',
+        demo: false,
+        workspace: '/w',
+        providerName: 'DeepSeek',
+        model: 'deepseek-v4-flash',
+        imported: ['providers', 'defaultSelectModel'],
+        source: 'C:/Users/x/AppData/Roaming/JianWeichen.virlen/virlen.db',
+      }),
+    }),
+  })
+  await store.open()
+  expect(store.info()?.demo).toBe(true)
+
+  await store.importSettings()
+
+  expect(store.info()?.demo).toBe(false)
+  expect(store.info()?.providerName).toBe('DeepSeek')
+  expect(store.info()?.model).toBe('deepseek-v4-flash')
+  expect((store.notice() ?? '').includes('DeepSeek')).toBe(true)
+  expect((store.notice() ?? '').includes('2 项')).toBe(true)
+  expect(store.error()).toBe(null)
+
+  store.dispose()
+})
+
+test('本机模式：导入失败如实报错，不悄悄抹掉演示模式', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({
+      importSettings: JSON.stringify({
+        ok: false,
+        error: '本机库已有配置，未覆盖（要重导请先清空本机 app_settings）',
+      }),
+    }),
+  })
+  await store.open()
+
+  await store.importSettings()
+
+  expect(store.info()?.demo).toBe(true)
+  expect((store.error() ?? '').includes('已有配置')).toBe(true)
+  expect(store.notice()).toBe(null)
+
+  store.dispose()
+})
+
+test('本机模式：模型清单只报「有没有密钥」，当前值取引擎的那一对', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadCatalog()
+
+  expect(store.catalog().length).toBe(2)
+  expect(store.catalog()[1].enabled).toBe(false)
+  expect(store.catalog()[1].hasKey).toBe(false)
+  // 当前值以引擎回的 `current` 为准（不是设置里的 defaultSelectModel）
+  expect(store.selected()?.providerId).toBe('p1')
+  expect(store.selected()?.modelId).toBe('m1')
+
+  store.dispose()
+})
+
+test('本机模式：换模型 → 标题行 / 高亮 / 提示都跟着变', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadCatalog()
+
+  await store.useModel('p1', 'm2')
+
+  expect(store.info()?.model).toBe('m2')
+  expect(store.selected()?.modelId).toBe('m2')
+  expect((store.notice() ?? '').includes('DeepSeek')).toBe(true)
+  expect((store.notice() ?? '').includes('m2')).toBe(true)
+  expect(store.error()).toBe(null)
+
+  store.dispose()
+})
+
+test('本机模式：换模型失败报错，不动标题行', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({
+      useModel: JSON.stringify({ ok: false, error: '这个 Provider 不存在或已停用' }),
+    }),
+  })
+  await store.open()
+  await store.loadCatalog()
+  const before = store.info()?.model
+
+  await store.useModel('p2', 'm9')
+
+  expect(store.info()?.model).toBe(before)
+  expect((store.error() ?? '').includes('已停用')).toBe(true)
+
+  store.dispose()
+})
+
+// ==================== 改 key / 加 Provider ====================
+
+const NEW_PROVIDER = {
+  id: '',
+  name: 'MyLocal',
+  templateName: 'custom',
+  type: 'anthropic',
+  baseUrl: 'http://127.0.0.1:8080/v1',
+  apiKey: 'sk-test-1234',
+  models: ['m9'],
+  enabled: true,
+}
+
+test('本机模式：保存一家 Provider → 演示模式解除、清单与当前模型都跟着换', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadProviderCatalog()
+  await store.loadProviders()
+  expect(store.providers().length).toBe(2)
+  expect(store.providerCatalog()?.types.length).toBe(3)
+  expect(store.info()?.demo).toBe(true)
+
+  const saved = await store.saveProvider(NEW_PROVIDER)
+
+  expect(saved).toBe(true)
+  expect(store.info()?.demo).toBe(false)
+  expect(store.info()?.providerName).toBe('MyLocal')
+  expect(store.providers().some((provider) => provider.name === 'MyLocal')).toBe(true)
+  // 新增后默认模型指向它的第一个模型（否则还会停在演示期那个 "demo"）
+  expect(store.selected()?.modelId).toBe('m9')
+  expect((store.notice() ?? '').includes('MyLocal')).toBe(true)
+  expect(store.error()).toBe(null)
+
+  store.dispose()
+})
+
+test('本机模式：保存被拒 → 回 false，演示模式与清单都不变', async () => {
+  const store = new HostStore({
+    engine: fakeEngine({
+      saveProvider: JSON.stringify({
+        ok: false,
+        error: '启用中的 Provider 至少要有一个模型（可先点「获取模型列表」）',
+      }),
+    }),
+  })
+  await store.open()
+  await store.loadProviders()
+  const before = store.providers().length
+
+  const saved = await store.saveProvider({ ...NEW_PROVIDER, models: [] })
+
+  expect(saved).toBe(false)
+  expect(store.info()?.demo).toBe(true)
+  expect(store.providers().length).toBe(before)
+  expect((store.error() ?? '').includes('至少')).toBe(true)
+  expect(store.notice()).toBe(null)
+
+  store.dispose()
+})
+
+test('本机模式：删除一家 Provider → 清单少一条、提示条报名字', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+  await store.loadProviders()
+
+  const removed = await store.deleteProvider('p1')
+
+  expect(removed).toBe(true)
+  expect(store.providers().length).toBe(1)
+  expect(store.providers().some((provider) => provider.id === 'p1')).toBe(false)
+  expect((store.notice() ?? '').includes('DeepSeek')).toBe(true)
+
+  store.dispose()
+})
+
+test('本机模式：拉模型列表 / 验证连接 → 提示条说事实，失败如实报错', async () => {
+  const store = new HostStore({ engine: fakeEngine() })
+  await store.open()
+
+  const models = await store.fetchModels({ providerId: 'p1', type: 'openai', baseUrl: 'https://x.y' })
+  expect(models).toEqual(['m9', 'm10'])
+  expect((store.notice() ?? '').includes('2 个模型')).toBe(true)
+
+  const text = await store.verifyProvider({ providerId: 'p1', model: 'm1' })
+  expect(text).toBe('pong')
+  expect((store.notice() ?? '').includes('pong')).toBe(true)
+
+  store.dispose()
+
+  // 401 一类必须原样带回（界面要能告诉用户「是 key 不对」而不是「操作失败」）
+  const failing = new HostStore({
+    engine: fakeEngine({
+      fetchModels: JSON.stringify({ ok: false, error: 'API Error (401): invalid api key' }),
+      verifyProvider: JSON.stringify({ ok: false, error: 'API Error (401): invalid api key' }),
+    }),
+  })
+  await failing.open()
+
+  expect(await failing.fetchModels({ providerId: 'p1' })).toBe(null)
+  expect((failing.error() ?? '').includes('401')).toBe(true)
+  expect(await failing.verifyProvider({ providerId: 'p1', model: 'm1' })).toBe(null)
+  expect((failing.error() ?? '').includes('invalid api key')).toBe(true)
+
+  failing.dispose()
+})

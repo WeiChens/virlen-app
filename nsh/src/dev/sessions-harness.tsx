@@ -9,7 +9,7 @@
 // `send` / `cancel` 真的会有应答，`message.added` 也真的会推回来，
 // 于是「输入 → 流尾 → 定稿」这条路径在无头环境里能整段跑通。
 
-import { mount, signal, View } from 'nsh'
+import { mount, platform, signal, View, windowSize } from 'nsh'
 import { Window } from 'nsh/desktop'
 import {
   createMemoryPair,
@@ -20,9 +20,11 @@ import {
 import { openEndpoint } from '../shared/endpoint'
 import { ChatScreen } from '../screens/chat'
 import { SessionsScreen } from '../screens/sessions'
+import { Shell } from '../screens/shell'
 import { ChatStore } from '../state/chat'
 import { InteractionsStore } from '../state/interactions'
 import { SessionsStore } from '../state/sessions'
+import { layoutFor, sidebarWidthFor } from '../domain/layout'
 
 const TOOL_OUTPUT = '第一行输出\n第二行输出\n第三行输出'
 
@@ -147,37 +149,51 @@ function Harness() {
     return id ? sessions.sessions().find((item) => item.id === id) : undefined
   }
   const online = (): boolean => current()?.id !== 'offline'
+  // 与 App.tsx 同一份判据（`domain/layout.ts`）：用例里的双栏就是页面上的双栏
+  const split = (): boolean => layoutFor(platform.desktop, windowSize().width) === 'two-column'
+
+  const list = () => (
+    <SessionsScreen
+      store={sessions}
+      interactions={interactions}
+      subtitle="已连接 · 测试电脑 · 链路正常"
+      selectedId={split() ? () => sessions.currentId() : undefined}
+      onOpen={(session) => {
+        sessions.open(session.id)
+        // 外壳代替电脑端：给这个会话一份假窗口 + 一份假运行态
+        chat.sessionId.set(session.id)
+        chat.messages.set(WINDOWS[session.id] ?? [])
+        chat.runtimeKnown.set(true)
+        chat.runtime.set({ working: session.id === 'busy' })
+        page.set('chat')
+      }}
+      onDisconnect={() => undefined}
+    />
+  )
+
+  const conversation = () =>
+    current() ? (
+      <ChatScreen
+        store={chat}
+        interactions={interactions}
+        session={current()!}
+        online={online}
+        onBack={() => {
+          sessions.close()
+          page.set('sessions')
+        }}
+      />
+    ) : null
 
   return (
     <View class="flex-1 bg-background">
-      {page() === 'chat' && current() ? (
-        <ChatScreen
-          store={chat}
-          interactions={interactions}
-          session={current()!}
-          online={online}
-          onBack={() => {
-            sessions.close()
-            page.set('sessions')
-          }}
-        />
-      ) : (
-        <SessionsScreen
-          store={sessions}
-          interactions={interactions}
-          subtitle="已连接 · 测试电脑 · 链路正常"
-          onOpen={(session) => {
-            sessions.open(session.id)
-            // 外壳代替电脑端：给这个会话一份假窗口 + 一份假运行态
-            chat.sessionId.set(session.id)
-            chat.messages.set(WINDOWS[session.id] ?? [])
-            chat.runtimeKnown.set(true)
-            chat.runtime.set({ working: session.id === 'busy' })
-            page.set('chat')
-          }}
-          onDisconnect={() => undefined}
-        />
-      )}
+      <Shell
+        split={split}
+        sidebarWidth={() => sidebarWidthFor(windowSize().width)}
+        onChatPage={() => page() === 'chat'}
+        list={list}
+        chat={conversation}
+      />
     </View>
   )
 }

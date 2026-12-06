@@ -1,9 +1,16 @@
 {
-  "name": "Virlen NSH",
-  "id": "JianWeichen.virlen.nsh",
+  "name": "Virlen",
+  "id": "cn.virlen.remote",
   "version": "0.1.0",
   "build": 1,
+  "nsh": ">=0.5",
   "theme": "theme.json",
+  "singleInstance": true,
+  "window": {
+    "title": "Virlen",
+    "defaultSize": { "width": 1200, "height": 800 },
+    "minSize": { "width": 1000, "height": 600 }
+  },
   "dependencies": {
     "virlen-nsh-native": {
       "path": "ext/virlen-nsh-native"

@@ -87,19 +87,16 @@ function SessionRow(props: {
         style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 10 }}
       >
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={{ color: 'var(--foreground)', fontSize: 14, numberOfLines: 1 }}>
+          <Text class="text-foreground" style={{ fontSize: 14, numberOfLines: 1 }}>
             {sessionTitle(props.session())}
           </Text>
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {timeFormat(props.session().updatedAt)}
           </Text>
         </View>
         {props.session().working ? (
           // 「工作中」用电脑侧权威的 working，不用本地推测；圆点本身没有文字，靠 accessibilityLabel 说清
-          <Text
-            style={{ color: 'var(--primary)', fontSize: 12 }}
-            accessibilityLabel={copy.working}
-          >
+          <Text class="text-primary" style={{ fontSize: 12 }} accessibilityLabel={copy.working}>
             ●
           </Text>
         ) : null}

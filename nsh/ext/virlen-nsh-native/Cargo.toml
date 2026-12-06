@@ -6,7 +6,32 @@ publish = false
 
 [workspace]
 
+[features]
+# spike：把 virlen-core 当普通 Rust 库链进 nshm，验证「NSH 能不能当宿主」。
+# ⚠️ 现在是 default：spike 期间 `nsh check` / `nsh build` / `nsh test` 都要看得到 CoreSpike。
+#    定性之后按结论决定默认值（见 docs/nsh-client/08-host-spike.md）。
+core-spike = ["dep:virlen-core", "dep:ort", "dep:allocator-api2", "dep:quasivision", "dep:office_oxide", "dep:rusqlite"]
+default = ["core-spike"]
+
 [dependencies]
+# spike 专用（feature core-spike）：零 `tauri::` 的引擎 / 持久化 / 工具唯一实现。
+# 路径依赖跨 workspace：本 crate 自带空 `[workspace]`，virlen-core 属于 src-tauri 的 workspace ——
+# cargo 允许按路径引别的 workspace 成员（它按自己的 workspace 根解析 `[lints]`）。
+virlen-core = { path = "../../../src-tauri/virlen-core", optional = true }
+# 配置导入（host.rs）要**只读**打开桌面端的库：core 的 `SqliteSessionRepo::open` 会跑迁移，
+# 而迁移是写 —— 对待别人的库只能用 `open_with_flags(READ_ONLY)`。
+# 版本与 core 钉成同一条：解析图里只能有一份 rusqlite，否则 bundled SQLite 会被链两遍。
+rusqlite = { version = "=0.32.1", features = ["bundled"], optional = true }
+# spike：把 core 的**传递依赖**钉回 App 用的版本。不钉就不行 —— nsh 会给 app 生成一个 shim
+# workspace（`.nsh/rust`）并**重新解析整张图**，拿到的是最新版：实测 `ort` 解到 rc.15 后，
+# `oar-ocr-core` 的 `Session::builder()` 少一个参数，core 整条链直接编不过。
+# 写在我们自己的 manifest 里而不去改 shim 锁：`.nsh/` 是生成物，nsh 重新生成就丢。
+ort = { version = "=2.0.0-rc.12", optional = true }
+allocator-api2 = { version = "=0.2.21", optional = true }
+quasivision = { version = "=0.2.1", optional = true }
+# 0.x 的 patch 会改 API：office_oxide 0.1.17 把 `pic.data` 从 `Vec<u8>` 改成了 `Arc<[u8]>`，
+# 而 core 的 `doc_parse/office/images.rs` 按 0.1.13 写的。
+office_oxide = { version = "=0.1.13", optional = true }
 nsh-core = "0.8.1"
 nsh-base = "0.8.1"
 # 链路（门 B）：webrtc-rs 的 guest 实现。默认特征 = runtime-tokio + crypto-ring，
@@ -23,5 +48,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 会话 / 消息 id（与 core 用同一代版本，features 自动合流）
+uuid = { version = "1", features = ["v4"] }
 # DataChannel 的 `send` / 消息体都是 `BytesMut`
 bytes = "1"

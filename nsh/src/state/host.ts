@@ -1,0 +1,593 @@
+// 本机模式的状态（S0 第 1 步）：一个 `HostEngine`（Rust 侧常驻引擎）+ 它的会话 / 消息 / 事件。
+//
+// 与客端的 `ChatStore` 的分工：那份管的是**远端窗口**（两阶段加载 / 回补 / 重连 resync），
+// 这里管的是**本机引擎**—— 消息由引擎直落 SQLite，事件经 `onEvent` 回来。
+// 因此这里不做增量拼装以外的事：`assistant_message_updated` 带的是**全文**（`patch.content`），
+// 收到就整条替换，不需要 delta 对齐那套（那是给窄带链路用的）。
+//
+// ⚠️ 事件里的 `sessionId` 必须与当前会话一致才应用：用户在跑的同时切到别的会话时，
+// 旧会话的事件不能写进新会话的消息表。
+
+import { signal } from 'nsh'
+import { HostEngine } from 'virlen-nsh-native'
+import { copy } from '../domain/copy'
+import type { EngineMessage } from '../domain/host-messages'
+
+export interface HostInfo {
+  dbPath: string
+  /** 没有可用的 Provider 配置 → 演示模式（界面必须显示） */
+  demo: boolean
+  workspace: string
+  providerName: string
+  model: string
+}
+
+export interface HostSession {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  workspace?: string | null
+  model?: string
+  working?: boolean
+}
+
+/** 一次待应答的用户交互（审批卡）。`data` 的形状由 `type` 决定（引擎侧权威）。 */
+export interface HostInteraction {
+  requestId: string
+  sessionId: string
+  type: string
+  data: unknown
+}
+
+/** 一家 Provider 的可选项（`hasKey` 只报有没有，**不回传密钥**）。 */
+export interface HostProviderInfo {
+  id: string
+  name: string
+  type: string
+  enabled: boolean
+  hasKey: boolean
+  models: string[]
+}
+
+/** 当前生效的 Provider / 模型（引擎侧解析出来的，不是设置里的原值）。 */
+export interface HostModelSelection {
+  providerId: string
+  modelId: string
+}
+
+/**
+ * 编辑用的一家 Provider：字段与桌面端 `ProviderConfig` 同名同层。
+ *
+ * ⚠️ **没有** `apiKey` 原文 —— 只有 `hasKey` 与掩码 `keyHint`（`sk-…ab12`）。回写时 `apiKey` 传
+ * `null` 就是「不修改」：密钥从头到尾没上过界面。
+ */
+export interface HostProviderDetail {
+  id: string
+  name: string
+  templateName: string
+  /** `openai` / `anthropic` / `responses`（gemini 要 JS 桥，本端不给） */
+  type: string
+  baseUrl: string
+  enabled: boolean
+  hasKey: boolean
+  /** 密钥尾号掩码；没有密钥时是空串 */
+  keyHint: string
+  models: string[]
+}
+
+/** 新建 Provider 时的供应商模板（与桌面端同一份 `provider_catalog.json`）。 */
+export interface HostProviderTemplate {
+  templateName: string
+  label: string
+  type: string
+  baseUrl: string
+  officialLink?: string | null
+}
+
+/** 本端的目录：协议白名单 + 模板（已剔除要 JS 桥的 gemini）。 */
+export interface HostProviderCatalog {
+  types: { type: string; label: string }[]
+  templates: HostProviderTemplate[]
+}
+
+/** 提交给引擎的一份 Provider 草稿。`apiKey: null` = 保持原密钥。 */
+export interface HostProviderDraft {
+  /** 空串 = 新增 */
+  id: string
+  name: string
+  templateName: string
+  type: string
+  baseUrl: string
+  apiKey: string | null
+  models: string[]
+  enabled: boolean
+}
+
+/** 探测（拉模型列表 / 验连接）的入参：留空的字段按 `providerId` 从库里取。 */
+export interface HostProviderProbe {
+  providerId?: string
+  type?: string
+  baseUrl?: string
+  apiKey?: string
+  model?: string
+}
+
+export type HostStatus = 'idle' | 'opening' | 'ready' | 'error'
+
+export interface HostStoreOptions {
+  /** 数据根；不传用 `process.dataDir`（无头用例里是 null → Rust 侧用临时目录） */
+  dataDir?: string | null
+  /** 注入引擎（用例可换成替身） */
+  engine?: HostEngine
+}
+
+interface Envelope {
+  kind?: string
+  sessionId?: string
+  event?: { type?: string; data?: unknown; error?: string }
+  name?: string
+  payload?: unknown
+  error?: string
+}
+
+/** `HostEngine` 各方法的 JSON 回包（`ok` + 各自字段）。 */
+interface HostReply {
+  ok?: boolean
+  error?: string
+  [key: string]: unknown
+}
+
+export class HostStore {
+  readonly status = signal<HostStatus>('idle')
+  readonly info = signal<HostInfo | null>(null)
+  readonly sessions = signal<HostSession[]>([])
+  readonly current = signal<HostSession | null>(null)
+  readonly messages = signal<EngineMessage[]>([])
+  readonly working = signal(false)
+  readonly interactions = signal<HostInteraction[]>([])
+  readonly error = signal<string | null>(null)
+  /** 「成事了」的一句话（导入配置之类）；错误走 `error`，两者不同时存在 */
+  readonly notice = signal<string | null>(null)
+  /** 可选的 Provider / 模型（面板打开时拉） */
+  readonly catalog = signal<HostProviderInfo[]>([])
+  readonly selected = signal<HostModelSelection | null>(null)
+  /** 编辑用的 Provider 清单（密钥只有掩码） */
+  readonly providers = signal<HostProviderDetail[]>([])
+  /** 供应商目录：协议白名单 + 模板（只拉一次） */
+  readonly providerCatalog = signal<HostProviderCatalog | null>(null)
+
+  private readonly engine: HostEngine
+  private listener: number
+  /** 当前会话 id 的镜像：事件回调里读 signal 会建立订阅，这里只需要值 */
+  private currentId: string | null = null
+
+  constructor(options: HostStoreOptions = {}) {
+    this.engine = options.engine ?? new HostEngine(options.dataDir ?? process.dataDir ?? '')
+    this.listener = this.engine.onEvent((line) => this.apply(line))
+  }
+
+  /** 打开数据根并拉一次会话列表。重复调用无副作用。 */
+  async open(): Promise<void> {
+    if (this.status() === 'opening') return
+    this.status.set('opening')
+    this.error.set(null)
+    const opened = parse(await this.engine.open())
+    if (!opened.ok) {
+      this.status.set('error')
+      this.error.set(opened.error ?? '打开本机引擎失败')
+      return
+    }
+    this.info.set({
+      dbPath: String(opened.dbPath ?? ''),
+      demo: opened.demo === true,
+      workspace: String(opened.workspace ?? ''),
+      providerName: String(opened.providerName ?? ''),
+      model: String(opened.model ?? ''),
+    })
+    this.status.set('ready')
+    await this.refreshSessions()
+  }
+
+  async refreshSessions(): Promise<void> {
+    if (this.status() !== 'ready') return
+    const listed = parse(await this.engine.sessions())
+    if (!listed.ok) {
+      this.error.set(listed.error ?? '读取会话列表失败')
+      return
+    }
+    this.sessions.set((listed.sessions ?? []) as HostSession[])
+  }
+
+  /** 打开（`null` = 新建）一个会话，连同消息一起取回。 */
+  async openSession(sessionId: string | null): Promise<void> {
+    const opened = parse(await this.engine.openSession(sessionId))
+    if (!opened.ok) {
+      this.error.set(opened.error ?? '打开会话失败')
+      return
+    }
+    const session = opened.session as HostSession | undefined
+    if (!session) {
+      this.error.set('打开会话失败：返回里没有会话')
+      return
+    }
+    this.currentId = session.id
+    this.current.set(session)
+    this.messages.set((opened.messages ?? []) as EngineMessage[])
+    this.working.set(opened.working === true)
+    await this.refreshSessions()
+  }
+
+  /**
+   * 发一条消息；回「引擎收下了吗」—— 输入区据此决定失败时要不要把草稿放回去。
+   *
+   * 没有当前会话时先建一个：桌面端就是「在欢迎页直接输入 = 开新对话」，
+   * 多一步「先点新会话」在桌面上是多余动作。
+   *
+   * 乐观把用户气泡放上屏（引擎随后 upsert 它自己那条同文本消息）；失败只撤这一条。
+   */
+  async send(text: string): Promise<boolean> {
+    const body = text.trim()
+    if (!body) return false
+    if (!this.current()) {
+      await this.openSession(null)
+      if (!this.current()) return false
+    }
+    const session = this.current()!
+    const optimistic: EngineMessage = {
+      id: `local-${Date.now()}`,
+      role: 'user',
+      content: body,
+      timestamp: Date.now(),
+    }
+    this.messages.set([...this.messages(), optimistic])
+    this.working.set(true)
+    this.error.set(null)
+    const sent = parse(await this.engine.send(session.id, body))
+    if (!sent.ok) {
+      this.messages.set(this.messages().filter((m) => m.id !== optimistic.id))
+      this.working.set(false)
+      this.error.set(sent.error ?? '发送失败')
+      return false
+    }
+    return true
+  }
+
+  cancel(): void {
+    const session = this.current()
+    if (!session) return
+    parse(this.engine.cancel(session.id))
+    this.working.set(false)
+  }
+
+  /** 回执一次审批卡。`payload` 是引擎侧认识的形状（如 `{"value":"允许"}`）。 */
+  async answer(requestId: string, payload: unknown): Promise<void> {
+    const answered = parse(await this.engine.answer(requestId, JSON.stringify(payload)))
+    if (!answered.ok) {
+      this.error.set(answered.error ?? '回执失败')
+      return
+    }
+    this.interactions.set(this.interactions().filter((item) => item.requestId !== requestId))
+  }
+
+  clearError(): void {
+    this.error.set(null)
+  }
+
+  clearNotice(): void {
+    this.notice.set(null)
+  }
+
+  /**
+   * 拉可选的 Provider / 模型（面板打开时、以及每次切换后）。
+   *
+   * `selected` 用引擎回的那一对，而不是设置里的 `defaultSelectModel`：选中的 Provider
+   * 被停用时两者会不同，界面标错一个就会让人以为自己在用另一个模型。
+   */
+  async loadCatalog(): Promise<void> {
+    if (this.status() !== 'ready') return
+    const reply = parse(await this.engine.models())
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostModelsFailed)
+      return
+    }
+    this.catalog.set((reply.providers ?? []) as HostProviderInfo[])
+    const current = reply.current as { providerId?: string; modelId?: string } | null
+    this.selected.set(
+      current?.providerId
+        ? { providerId: current.providerId, modelId: String(current.modelId ?? '') }
+        : null,
+    )
+  }
+
+  /** 换默认模型：写库 → Rust 侧重建引擎 → 这里刷新标题行与清单。 */
+  async useModel(providerId: string, modelId: string): Promise<void> {
+    const reply = parse(await this.engine.useModel(providerId, modelId))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostUseModelFailed)
+      return
+    }
+    this.error.set(null)
+    this.applySummary(reply)
+    const info = this.info()!
+    this.selected.set({ providerId, modelId: info.model })
+    const name =
+      this.catalog().find((provider) => provider.id === providerId)?.name ?? info.providerName
+    this.notice.set(copy.hostModelSwitched(name, info.model))
+    await this.loadCatalog()
+    await this.refreshSessions()
+  }
+
+  /**
+   * 拉编辑用的 Provider 清单（密钥只回掩码）。
+   *
+   * 同时刷 `info` / `selected`：删掉 / 停用一家之后「当前生效的连接」会变，侧栏那行模型名
+   * 要跟着变，否则界面上会继续显示一个已经不在清单里的模型。
+   */
+  async loadProviders(): Promise<void> {
+    if (this.status() !== 'ready') return
+    const reply = parse(await this.engine.providers())
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostProvidersFailed)
+      return
+    }
+    this.applyProviders(reply)
+  }
+
+  /** 供应商目录（模板 / 协议），只拉一次；拉不到不挡保存（用户可以手填 Base URL）。 */
+  async loadProviderCatalog(): Promise<void> {
+    if (this.status() !== 'ready' || this.providerCatalog()) return
+    const reply = parse(this.engine.providerCatalog())
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostProviderCatalogFailed)
+      return
+    }
+    this.providerCatalog.set({
+      types: (reply.types ?? []) as HostProviderCatalog['types'],
+      templates: (reply.templates ?? []) as HostProviderTemplate[],
+    })
+  }
+
+  /**
+   * 保存一家 Provider（`id` 空 = 新增）；回「引擎收下了吗」。
+   *
+   * `apiKey: null` = 保持原密钥（编辑时输入框留空）：界面上从来没有密钥原文可回传。
+   */
+  async saveProvider(draft: HostProviderDraft): Promise<boolean> {
+    const reply = parse(
+      await this.engine.saveProvider(
+        JSON.stringify({
+          id: draft.id,
+          name: draft.name,
+          templateName: draft.templateName,
+          type: draft.type,
+          baseUrl: draft.baseUrl,
+          apiKey: draft.apiKey,
+          models: draft.models,
+          enabled: draft.enabled,
+        }),
+      ),
+    )
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostProviderSaveFailed)
+      return false
+    }
+    this.error.set(null)
+    this.applySummary(reply)
+    this.applyProviders(reply)
+    this.notice.set(copy.hostProviderSaved(draft.name || draft.type))
+    // 模型面板与侧栏那行都读 `catalog` / `info`：保存后一并刷，否则要重开面板才看到新家
+    await this.loadCatalog()
+    await this.refreshSessions()
+    return true
+  }
+
+  /** 删除一家 Provider（默认模型指向它时引擎会一并清掉）。 */
+  async deleteProvider(id: string): Promise<boolean> {
+    const name = this.providers().find((provider) => provider.id === id)?.name ?? id
+    const reply = parse(await this.engine.deleteProvider(id))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostProviderDeleteFailed)
+      return false
+    }
+    this.error.set(null)
+    this.applySummary(reply)
+    this.applyProviders(reply)
+    this.notice.set(copy.hostProviderDeleted(name))
+    await this.loadCatalog()
+    await this.refreshSessions()
+    return true
+  }
+
+  /** 拉一家的模型列表（真出网）；失败回 `null` 并把原因放 `error`。 */
+  async fetchModels(input: HostProviderProbe): Promise<string[] | null> {
+    const reply = parse(await this.engine.fetchModels(JSON.stringify(input)))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostFetchModelsFailed)
+      return null
+    }
+    this.error.set(null)
+    const models = (reply.models ?? []) as string[]
+    // 拉到 0 个也是一条事实（有人把 Base URL 填到别的服务上，接口会回一个空表）
+    this.notice.set(copy.hostFetchModelsDone(models.length))
+    return models
+  }
+
+  /** 验一次连接（一次极小的真实请求，会计费）；成功回模型的回答文本，失败回 `null`。 */
+  async verifyProvider(input: HostProviderProbe): Promise<string | null> {
+    const reply = parse(await this.engine.verifyProvider(JSON.stringify(input)))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostVerifyFailed)
+      return null
+    }
+    this.error.set(null)
+    const text = String(reply.text ?? '')
+    this.notice.set(copy.hostVerifyDone(text))
+    return text
+  }
+
+  /**
+   * 从桌面端数据根导入配置（`sourceDir` 省略 = 本平台上桌面端的数据根）。
+   *
+   * 只在**本机库为空时**能成（Rust 侧 `import_if_empty`）：重复导入会明确报错而不是覆盖。
+   * 成功后引擎已经重建，这里只把新的一份 info 换上（不必重开页面）。
+   */
+  async importSettings(sourceDir?: string | null): Promise<void> {
+    const reply = parse(await this.engine.importSettings(sourceDir ?? null))
+    if (!reply.ok) {
+      this.error.set(reply.error ?? copy.hostImportFailed)
+      return
+    }
+    this.error.set(null)
+    const info = this.applySummary(reply)
+    const count = Array.isArray(reply.imported) ? reply.imported.length : 0
+    this.notice.set(
+      info.demo ? copy.hostImportStillDemo : copy.hostImportDone(count, info.providerName, info.model),
+    )
+    await this.refreshSessions()
+  }
+
+  dispose(): void {
+    this.engine.removeListener(this.listener)
+  }
+
+  // ==================== 内部：回包 → 状态 ====================
+
+  /** 各写操作的回包都带同一份 `summary`：`info` 只从这里落，避免四处各拼一遍字段。 */
+  private applySummary(reply: HostReply): HostInfo {
+    const info: HostInfo = {
+      dbPath: String(reply.dbPath ?? ''),
+      demo: reply.demo === true,
+      workspace: String(reply.workspace ?? ''),
+      providerName: String(reply.providerName ?? ''),
+      model: String(reply.model ?? 'demo'),
+    }
+    this.info.set(info)
+    // 写操作的回包带 `current`（`summary_full`）才动 `selected`：导入那种空 Provider 的回包没有它
+    if ('current' in reply) this.applySelected(reply)
+    return info
+  }
+
+  private applySelected(reply: HostReply): void {
+    const current = reply.current as { providerId?: string; modelId?: string } | null | undefined
+    this.selected.set(
+      current && current.providerId
+        ? { providerId: current.providerId, modelId: String(current.modelId ?? '') }
+        : null,
+    )
+  }
+
+  private applyProviders(reply: HostReply): void {
+    this.providers.set((reply.providers ?? []) as HostProviderDetail[])
+    if ('current' in reply) this.applySelected(reply)
+  }
+
+  // ==================== 事件 ====================
+
+  private apply(line: string): void {
+    const envelope = parse(line)
+    if (envelope.kind === 'raw') {
+      this.applyRaw(envelope)
+      return
+    }
+    if (envelope.kind === 'run-end') {
+      void this.finishRun(envelope)
+      return
+    }
+    if (envelope.kind !== 'event') return
+    this.applyEvent(envelope)
+  }
+
+  private applyRaw(envelope: Envelope): void {
+    if (envelope.name !== 'agent:user-interaction-request') return
+    const payload = envelope.payload as
+      | { requestId?: string; sessionId?: string; type?: string; data?: unknown }
+      | undefined
+    if (!payload?.requestId) return
+    const item: HostInteraction = {
+      requestId: payload.requestId,
+      sessionId: String(payload.sessionId ?? ''),
+      type: String(payload.type ?? ''),
+      data: payload.data,
+    }
+    // 别的会话的审批不在这里展示：本页只处理当前会话（切过去时引擎会重发/仍挂着）
+    if (item.sessionId && item.sessionId !== this.currentId) return
+    this.interactions.set([...this.interactions(), item])
+  }
+
+  private applyEvent(envelope: Envelope): void {
+    const sessionId = String(envelope.sessionId ?? '')
+    if (sessionId && sessionId !== this.currentId) return
+    const event = envelope.event
+    if (!event || !event.type) return
+    if (event.type === 'error' && event.error) {
+      this.error.set(event.error)
+      return
+    }
+    const data = (event.data ?? {}) as Record<string, unknown>
+    if (event.type === 'assistant_message_created' || event.type === 'tool_result_created') {
+      const message = (data.message ?? data) as EngineMessage | undefined
+      if (message && typeof message.id === 'string') this.upsert(message)
+      return
+    }
+    if (event.type === 'assistant_message_updated') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : ''
+      const patch = (data.patch ?? {}) as Record<string, unknown>
+      if (messageId) this.patch(messageId, patch)
+    }
+  }
+
+  private upsert(message: EngineMessage): void {
+    const list = this.messages()
+    const index = list.findIndex((item) => item.id === message.id)
+    if (index < 0) {
+      this.messages.set([...list, message])
+      return
+    }
+    const next = list.slice()
+    next[index] = message
+    this.messages.set(next)
+  }
+
+  private patch(messageId: string, patch: Record<string, unknown>): void {
+    const list = this.messages()
+    const index = list.findIndex((item) => item.id === messageId)
+    if (index < 0) {
+      // 创建事件还没到（或这条不在本会话窗口）→ 不凭空造一条缺 role 的消息
+      return
+    }
+    const current = list[index]
+    const next = list.slice()
+    next[index] = {
+      ...current,
+      ...(typeof patch.content === 'string' || Array.isArray(patch.content)
+        ? { content: patch.content }
+        : {}),
+      ...(typeof patch.streaming === 'boolean' ? { streaming: patch.streaming } : {}),
+      ...(Array.isArray(patch.toolCalls) ? { toolCalls: patch.toolCalls as EngineMessage['toolCalls'] } : {}),
+      ...(typeof patch.reasoningContent === 'string'
+        ? { reasoningContent: patch.reasoningContent }
+        : {}),
+    }
+    this.messages.set(next)
+  }
+
+  private async finishRun(envelope: Envelope): Promise<void> {
+    if (envelope.error) this.error.set(envelope.error)
+    const sessionId = String(envelope.sessionId ?? '')
+    await this.refreshSessions()
+    if (!sessionId || sessionId !== this.currentId) return
+    this.working.set(false)
+    // 以库为权威重拉：流式期间的 patch 是「尽量及时」，定稿顺序才是真的
+    await this.openSession(sessionId)
+  }
+}
+
+function parse(text: string): HostReply {
+  try {
+    const value = JSON.parse(text) as unknown
+    return (value && typeof value === 'object' ? value : {}) as HostReply
+  } catch {
+    return {}
+  }
+}

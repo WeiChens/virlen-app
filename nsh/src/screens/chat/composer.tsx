@@ -14,6 +14,7 @@ import { decideSubmit } from '../../domain/composer'
 import { canStop } from '../../domain/runtime-view'
 import type { ChatStore } from '../../state/chat'
 import { Button, TextField } from '../../ui'
+import { color } from '../../ui/tokens'
 
 /** 输入框高度：一行的高度与六行的上限（再多就内部滚动，不把消息窗口挤没）。 */
 const MIN_HEIGHT = 36
@@ -58,21 +59,21 @@ export function Composer(props: ComposerProps) {
 
   return (
     <View
+      class="bg-card"
       style={{
         paddingHorizontal: 12,
         paddingVertical: 10,
         gap: 6,
-        backgroundColor: 'var(--card)',
         borderTopWidth: 1,
-        borderColor: 'var(--border)',
+        borderColor: color('border'),
       }}
     >
       {props.store.notice() ? (
-        <Text style={{ color: 'var(--destructive)', fontSize: 12 }}>{props.store.notice()}</Text>
+        <Text class="text-destructive" style={{ fontSize: 12 }}>{props.store.notice()}</Text>
       ) : null}
       {/* 离线是持续状态，不是一次性提示：只要链路不通，这句话就该一直挂在这儿 */}
       {props.online() ? null : (
-        <Text style={{ color: 'var(--muted-foreground)', fontSize: 12 }}>{copy.offlineCannotSend}</Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>{copy.offlineCannotSend}</Text>
       )}
 
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>

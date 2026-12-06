@@ -5,6 +5,7 @@
 
 import { Text, View } from 'nsh'
 import type { JSX } from 'nsh'
+import { color } from './tokens'
 
 export interface AppBarProps {
   title: string
@@ -21,24 +22,24 @@ export function AppBar(props: AppBarProps) {
   return (
     <View
       testID={props.testID}
+      class="bg-card"
       style={{
         flexDirection: 'row',
         alignItems: 'center',
         gap: 12,
         paddingHorizontal: 16,
         paddingVertical: 12,
-        backgroundColor: 'var(--card)',
         borderBottomWidth: 1,
-        borderColor: 'var(--border)',
+        borderColor: color('border'),
       }}
     >
       {props.leading}
       <View style={{ flex: 1, gap: 2 }}>
-        <Text style={{ color: 'var(--foreground)', fontSize: 16, fontWeight: 600, numberOfLines: 1 }}>
+        <Text class="text-foreground" style={{ fontSize: 16, fontWeight: 600, numberOfLines: 1 }}>
           {props.title}
         </Text>
         {props.subtitle ? (
-          <Text style={{ color: 'var(--muted-foreground)', fontSize: 12, numberOfLines: 1 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: 12, numberOfLines: 1 }}>
             {props.subtitle}
           </Text>
         ) : null}

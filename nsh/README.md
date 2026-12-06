@@ -1,7 +1,17 @@
-# Virlen NSH —— Virlen 的 NSH 客户端（guest 端）
+# Virlen NSH —— Virlen 的 NSH 客户端（guest 端 + 本机模式）
 
 Virlen（未霖）的第二个前端：和手机端一样，是**连到桌面端**（`virlen-app` Tauri 宿主）的 guest。
 它不是桌面端的替代品，也不复用桌面端的 UI：桌面端那 68.9k 行 React + MobX + SCSS 在这里全部作废。
+
+> 「NSH 当宿主（替换 Tauri）」的前置未知项已单独验过：`virlen-core` 未改一行就能在 nsh 进程内跑完
+> 一轮引擎（工具 / SQLite / 事件回投全通），见 [`docs/nsh-client/08-host-spike.md`](../docs/nsh-client/08-host-spike.md)。
+> 第 1 步（「引擎 + 会话」最小闭环）已落地为**本机模式**：现在是**首页**（一开就是对话），引擎、库、事件全在
+> 当前进程（见 08 §8）。那段代码在本 crate 的 `core-spike` feature 下（默认**开**，见下方「跑」）。
+> 配置来源：演示条上的「导入桌面端配置」—— 只读复制桌面端数据根里的白名单键，空表才写（见 08 §8.6）。
+> 导入之后顶栏「模型」还能换（清单不回传密钥，见 08 §8.7）。
+> 界面按「和 Tauri 客户端同形」做：自绘标题栏 + 左侧栏 + 主区（气泡 / 工具卡 / 输入区），见 08 §8.8。
+> 配置不再只能靠导入：顶栏「设置」→ Provider 面板可以加一家 / 改密钥 / 删一家（清单只给尾号掩码，
+> 还可以拉模型列表与验证连接），见 08 §8.9。
 
 方案与分步实施计划见 [`docs/nsh-client/`](../docs/nsh-client/README.md)。
 
@@ -21,6 +31,7 @@ Virlen（未霖）的第二个前端：和手机端一样，是**连到桌面端
 nsh/
 ├── nsh.json                 app 根（"theme" 指 theme.json；Rust 侧网络不受 capabilities 约束）
 ├── App.tsx                  入口：mount(<Window id="main">…)
+├── DESIGN.md                设计系统：token 表 / 控件表 / 自适应 / 动效清单 / 已知偏差
 ├── theme.json               设计令牌（light/dark；值抄自桌面端 src/ui/styles/theme.scss）
 ├── tsconfig.json            只覆盖 nsh/（.nsh/tsconfig.json 由 nsh 生成，别手改）
 ├── scripts/
@@ -32,12 +43,13 @@ nsh/
 │   ├── shared/transport/    Transport 的 Rust 适配（M1b）
 │   ├── copied/              从 /src 拷来的逻辑（带来源戳，拷贝即分叉）
 │   ├── domain/              纯函数：行拼装 / delta 对齐 / 窗口运算 / 运行态视图 / Enter 判定 / 交互文案 / 会话入口 / 文案
-│   ├── state/               应用状态：connection / sessions / chat（含发送与运行态）/ interactions（待应答）/ devices / identity / persist
-│   ├── ui/                  app 自己的控件层
+│   ├── state/               应用状态：connection / sessions / chat（含发送与运行态）/ interactions（待应答）/ host（本机模式）/ devices / identity / persist
+│   ├── ui/                  控件层：screen / app-bar / title-bar（窗口标题栏）/ button / icon-button / icon(+svg) / card / badge / banner / empty-state / text-field / motion / tokens
 │   ├── dev/                 无头 UI 用例的入口（不在 App 的模块图里，不打包；带一条内存链路当电脑端）
-│   └── screens/             connect / sessions / chat（composer、runtime-banner、streaming-tail）/ interactions（卡片）/ probe
-└── ext/virlen-nsh-native/   app 自带的 Rust（nshm）：信令 + WebRTC DataChannel
-    ├── src/                  probe / signaling / ice / peer / transport
+│   └── screens/             connect / sessions / chat（composer、runtime-banner、streaming-tail）/ interactions（卡片）/ host（本机模式：sidebar / messages / composer / model-panel / provider-panel）/ probe / shell（单列与双栏骨架）
+└── ext/virlen-nsh-native/   app 自带的 Rust（nshm）：信令 + WebRTC DataChannel + 本机引擎宿主
+    ├── src/                  probe / signaling / ice / peer / transport / host（常驻宿主）
+    ├── src/core_spike.rs     宿主可行性 spike（feature core-spike：core 链进来跑一轮引擎）
     └── src/e2e/              本地假信令服务 + 端到端用例（仅 test 编入）
 ```
 
@@ -48,9 +60,28 @@ nsh check        # cargo check + tsc（唯一的类型检查）
 nsh build        # 打包器的错误（check 看不到 View 里的文本）
 nsh test         # 先 cargo test，再 *.test.tsx（无头）
 nsh run          # 真窗口；--target ios / android / web / macos / linux / windows
+nsh package --target windows   # 产物在 .nsh/out（安装包需要 Inno Setup 6，见 docs/nsh-client/07 §11.4）
 ```
 
 首次 `check` / `test` 会编译 nsh-core 与宿主，一分钟以上；之后复用。
+
+### 带不带 `virlen-core`（feature `core-spike`）
+
+`ext/virlen-nsh-native` 的 `core-spike` feature **默认开着**：它把 `src-tauri/virlen-core` 链进来，
+用来验证「NSH 能不能当宿主」（见上面那份 spike 文档）。代价很实在——依赖图从 ~60 个 crate 涨到
+**413 个**，`nsh check` 首次要 **1m 23s**，debug 产物多 ~90MB，而且 `ort` / `office_oxide` /
+`allocator-api2` / `quasivision` 必须钉在 App 用过的版本（否则 nsh 的 shim 工作区会解析到新版直接编不过）。
+
+只想跑客端时关掉它 —— 但**本机模式与它同一个 feature**，关掉要一并拆掉这几处（否则 TSX 拿不到 `HostEngine`）：
+
+```sh
+# ext/virlen-nsh-native/Cargo.toml → default = []
+# 删：src/dev/core-spike.test.tsx、src/dev/host-harness{,.test}.tsx、src/dev/host-models-harness{,.test}.tsx、
+#     src/dev/host-shell-harness{,.test}.tsx、src/dev/host-providers-harness{,.test}.tsx、src/state/host{,.test}.ts、
+#     src/domain/host-messages.ts、src/screens/host/、ext/.../src/host.rs
+# 改：App.tsx（host 页与 HostStore、Window 的 titleBar）、screens/connect.tsx（「本机模式」按钮）、
+#     ui/index.ts（TitleBar 导出）、ui/title-bar.tsx
+```
 
 ## 升级 vendored 协议层（`src/shared/remote/`）
 
@@ -82,3 +113,6 @@ nsh check                        # 协议层有 breaking change 时从这里暴�
 3. **不搬会变成第 N 份实现的逻辑**：消息折叠判据（已有三份）、虚拟列表（依赖 DOM 实测）。
 4. `nsh/` 下不许出现 `package.json`（根 `pnpm-workspace.yaml` 会把它当候选包）。
 5. 文案一期中文硬编码在 `src/domain/copy.ts`，不搬桌面端 223KB 的 i18n JSON。
+6. **页面只 import `ui/`**，不直接用 `nsh/base` 的 `Button`，也不在页面里拼颜色 / 圆角；
+   缺一个外观 → 先在 `ui/` 加变体。颜色只许写类名或 `color('token')`（**不许写 `var(--x)`**，
+   它会被当成非法值静默丢弃 —— 见 `nsh/DESIGN.md` §1）。

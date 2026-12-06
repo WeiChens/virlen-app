@@ -9,9 +9,9 @@ import { enterMotion } from './motion'
 
 export type BannerVariant = 'error' | 'info'
 
-const LOOK: Record<BannerVariant, { background: string; foreground: string }> = {
-  error: { background: 'var(--destructive-soft)', foreground: 'var(--destructive)' },
-  info: { background: 'var(--muted)', foreground: 'var(--muted-foreground)' },
+const LOOK: Record<BannerVariant, string> = {
+  error: 'bg-destructive-soft text-destructive',
+  info: 'bg-muted text-muted-foreground',
 }
 
 export interface BannerProps {
@@ -19,28 +19,27 @@ export interface BannerProps {
   variant?: BannerVariant
   /** 右侧的动作（如「重试」）。 */
   action?: { label: string; onPress: () => void }
-  /** 入场动效（`motion.enter`）。 */
+  /** 入场动效（`motion.enter`）；`false` 关掉（列表里逐条出现的提示不必动）。 */
   animateIn?: boolean
   testID?: string
 }
 
 export function Banner(props: BannerProps) {
-  const look = LOOK[props.variant ?? 'info']
   const motion = props.animateIn === false ? null : enterMotion()
   return (
     <View
       testID={props.testID}
+      class={LOOK[props.variant ?? 'info']}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
         paddingHorizontal: 16,
         paddingVertical: 8,
-        backgroundColor: look.background,
         ...(motion ? motion.style : {}),
       }}
     >
-      <Text style={{ flex: 1, color: look.foreground, fontSize: 12 }}>{props.text}</Text>
+      <Text style={{ flex: 1, fontSize: 12 }}>{props.text}</Text>
       {props.action ? (
         <Button label={props.action.label} size="sm" variant="ghost" onPress={props.action.onPress} />
       ) : null}
