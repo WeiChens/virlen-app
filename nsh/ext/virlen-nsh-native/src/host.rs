@@ -39,6 +39,7 @@ use virlen_core::agent::{
         Session, SessionParams, StreamEvent, ToolUseContent,
     },
 };
+use virlen_core::attachment::{parse_ref, AttachmentStore, PREFIX as ATTACHMENT_PREFIX};
 use virlen_core::session_db::{open_session_db, SearchCursor, SessionDb};
 
 /// 项目规则文件（与 CLI `PROJECT_RULES_FILE` / 桌面端 `DEFAULT_PROJECT_RULES_FILE` 同名）
@@ -47,6 +48,8 @@ const PROJECT_RULES_FILE: &str = "AGENTS.md";
 const MAX_PROJECT_RULES_BYTES: u64 = 64 * 1024;
 /// 消息检索一页多少条（桌面端默认 40、上限 200）：翻页走 `search_messages` 的 keyset 游标
 const SEARCH_LIMIT: usize = 40;
+/// 输入区单张图的上限：core 的外置上限是 32MB，界面侧更早拒 —— 大图搬过 IPC 一次就很贵
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：主题 / 编辑器 / MCP / 小组件那一类
 /// 在 NSH 上没有消费方，搬过来只会让「这份配置到底谁说了算」变模糊。
@@ -1279,11 +1282,28 @@ fn new_session(
     }
 }
 
-fn user_message(text: &str) -> Message {
+/// 一条用户消息。
+///
+/// 没有图片时 `content` 是**字符串**（与桌面端一致：`buildUserContent` 无块时也是纯文本）；
+/// 有图片时是块数组，图片块的形状逐字对齐 `src/utils/messageContent.ts`：
+/// `{ "type": "image_url", "image_url": { "url": …, "detail": "auto" } }`。
+fn user_message(text: &str, images: &[String]) -> Message {
+    let content = if images.is_empty() {
+        Value::String(text.to_owned())
+    } else {
+        let mut blocks = vec![serde_json::json!({ "type": "text", "text": text })];
+        for url in images {
+            blocks.push(serde_json::json!({
+                "type": "image_url",
+                "image_url": { "url": url, "detail": "auto" },
+            }));
+        }
+        Value::Array(blocks)
+    };
     Message {
         id: format!("msg-{}", uuid::Uuid::new_v4()),
         role: "user".to_owned(),
-        content: Value::String(text.to_owned()),
+        content,
         timestamp: now_ms(),
         ..Default::default()
     }
@@ -2010,15 +2030,45 @@ impl HostEngine {
     }
 
     /// 发一条消息：立刻返回，进度看事件（`run-end` 表示这一轮结束）。
-    pub async fn send(this: Instance<Self>, session_id: String, text: String) -> String {
+    ///
+    /// `attachments` 是 `attach_image` 回的那些 `attachment://` 引用：**只认本模块产出的引用**
+    /// （别的 url 一律拒绝 —— 那等于给前端一个「让引擎读任意文件 / 任意远程地址」的口子），
+    /// 且引用必须真有文件（死引用交给 Provider 只会得到一句「图片无法加载」）。
+    pub async fn send(
+        this: Instance<Self>,
+        session_id: String,
+        text: String,
+        attachments: Option<Vec<String>>,
+    ) -> String {
         let state = match this.with(|h| h.state_of()) {
             Ok(state) => state,
             Err(e) => return error_json(&e),
         };
+        let store = AttachmentStore::new(&state.data_dir);
+        let mut images = Vec::new();
+        for url in attachments.unwrap_or_default() {
+            let Some(name) = parse_ref(&url) else {
+                return error_json(&format!("不认识的图片引用: {}", url));
+            };
+            if !store.root().join(name).is_file() {
+                return error_json("图片已不在附件目录里（可能被清理过），请重新选一张");
+            }
+            images.push(url);
+        }
         let text = text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && images.is_empty() {
             return error_json("消息为空");
         }
+        // 只发了图：补一句提示（与桌面端 `buildUserContent` 同一句），标题也从它来
+        let text = if text.is_empty() {
+            if images.len() > 1 {
+                format!("分析这 {} 张图片", images.len())
+            } else {
+                "分析这张图片".to_owned()
+            }
+        } else {
+            text
+        };
         {
             let mut running = match state.running.lock() {
                 Ok(running) => running,
@@ -2032,7 +2082,7 @@ impl HostEngine {
         let st = state.clone();
         let sid = session_id.clone();
         // 用户消息与历史一起交给引擎：它落库（按 id upsert，历史不会重复）后开始跑
-        let user = user_message(&text);
+        let user = user_message(&text, &images);
         state.rt.spawn(async move {
             let result = run_turn(&st, &sid, user, text).await;
             if let Ok(mut running) = st.running.lock() {
@@ -2046,6 +2096,51 @@ impl HostEngine {
         });
 
         serde_json::json!({ "ok": true }).to_string()
+    }
+
+    /// 把一张图落成附件，返回 `attachment://<sha256>.<ext>` 引用（`send` 的 `attachments` 传它）。
+    ///
+    /// 落盘走 core 的 `AttachmentStore::write`：与 data URL 外置共用同一条内容寻址路径，
+    /// 所以库里只会留引用，引擎组装请求前再还原成真图。
+    pub async fn attach_image(this: Instance<Self>, mime: String, bytes: Vec<u8>) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return error_json(&format!("图片太大（最多 {} MB）", MAX_IMAGE_BYTES / 1024 / 1024));
+        }
+        let store = AttachmentStore::new(&state.data_dir);
+        // 写盘不能占着 JS 线程：一张大图落盘在慢盘上是几十毫秒
+        match state.rt.spawn_blocking(move || store.write(&mime, &bytes)).await {
+            Ok(Ok(name)) => serde_json::json!({
+                "ok": true,
+                "url": format!("{}{}", ATTACHMENT_PREFIX, name),
+            })
+            .to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("落盘图片失败: {}", e)),
+        }
+    }
+
+    /// 读一个附件引用 → `data:` URL（本端没有桌面端的自定义协议，气泡里的历史图片只能这样显示）。
+    ///
+    /// 前端按附件名缓存结果：同一张图每条消息只搬一次。
+    pub async fn read_attachment(this: Instance<Self>, url: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let Some(name) = parse_ref(&url) else {
+            return error_json("不认识的图片引用");
+        };
+        let name = name.to_owned();
+        let store = AttachmentStore::new(&state.data_dir);
+        match state.rt.spawn_blocking(move || store.read_data_url(&name)).await {
+            Ok(Ok(data_url)) => serde_json::json!({ "ok": true, "dataUrl": data_url }).to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("读取图片失败: {}", e)),
+        }
     }
 
     /// 停止这一轮（引擎侧取消：工具执行与模型流都会收到）。
@@ -2708,5 +2803,26 @@ mod tests {
 
         assert!(parse_search_cursor(Some(r#"{"timestamp":1}"#)).is_err());
         assert!(parse_search_cursor(Some("nope")).is_err());
+    }
+
+    /// 用户消息的 content：无图是**字符串**（与桌面端同口径），有图是块数组，且图片块的形状
+    /// 逐字对齐 `src/utils/messageContent.ts` 的 `buildUserContent`。
+    #[test]
+    fn user_message_carries_images_in_the_desktop_block_shape() {
+        assert_eq!(user_message("你好", &[]).content, Value::String("你好".to_owned()));
+
+        let refs = [
+            "attachment://aaa.png".to_owned(),
+            "attachment://bbb.jpg".to_owned(),
+        ];
+        let message = user_message("看图", &refs);
+        let blocks = message.content.as_array().unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "看图");
+        assert_eq!(blocks[1]["type"], "image_url");
+        assert_eq!(blocks[1]["image_url"]["url"], "attachment://aaa.png");
+        assert_eq!(blocks[1]["image_url"]["detail"], "auto");
+        assert_eq!(blocks[2]["image_url"]["url"], "attachment://bbb.jpg");
     }
 }

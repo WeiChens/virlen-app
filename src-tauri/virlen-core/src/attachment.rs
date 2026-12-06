@@ -247,6 +247,22 @@ impl AttachmentStore {
         }
     }
 
+    /// 直接落一份图片字节（内容寻址）→ 附件名 `<sha256>.<ext>`。
+    ///
+    /// 给「宿主自己组装的消息」用：nsh 的输入区把 `Uint8Array` 先落成附件，再把
+    /// `attachment://` 引用拼进 content —— 落库时的 [`Self::externalize_message`] 对引用不做任何改动。
+    /// 写口与 data URL 外置共用同一个 `write_bytes`，所以两条路对同一份字节交同一个名字。
+    pub fn write(&self, mime: &str, bytes: &[u8]) -> Result<String, String> {
+        let ext = ext_for_mime(mime).ok_or_else(|| format!("不支持的图片类型: {}", mime))?;
+        if bytes.is_empty() {
+            return Err("图片是空的".to_string());
+        }
+        if bytes.len() > MAX_BYTES {
+            return Err(format!("图片太大（最多 {} MB）", MAX_BYTES / 1024 / 1024));
+        }
+        self.write_bytes(bytes, ext)
+    }
+
     /// 把一个 `content` 块里的内联图片外置（就地改写）。
     /// 返回 true 表示这一块真的被改写了。
     fn externalize_block(&self, block: &mut Value) -> bool {
@@ -331,6 +347,15 @@ impl AttachmentStore {
         let bytes =
             std::fs::read(self.root.join(name)).map_err(|e| format!("读取附件失败: {}", e))?;
         Ok((bytes, mime))
+    }
+
+    /// 读一份附件 → `data:<mime>;base64,…`。
+    ///
+    /// 与 [`Self::resolve_block`] 还原出来的是同一种 URL：两条路走同一份编码，
+    /// 不会出现「引擎看到的图」与「界面看到的图」不一样。宿主没有自定义协议时（nsh）靠它显图。
+    pub fn read_data_url(&self, name: &str) -> Result<String, String> {
+        let (bytes, mime) = self.read(name)?;
+        Ok(format!("data:{};base64,{}", mime, STANDARD.encode(bytes)))
     }
 
     /// 把一个块里的引用还原成内联 data URL。
@@ -637,6 +662,39 @@ mod tests {
 
     fn url_of(message: &Message) -> &str {
         message.content[1]["image_url"]["url"].as_str().unwrap()
+    }
+
+    /// 宿主的写口（nsh 输入区）：落盘 → 引用能被 `read` 读回，且与同字节的 data URL 去重。
+    #[test]
+    fn write_then_read_roundtrip_and_deduplicates_with_data_urls() {
+        let dir = temp_dir("write");
+        let store = AttachmentStore::new(&dir);
+        let bytes = b"\x89PNG\r\n\x1a\nwritten";
+
+        let name = store.write("image/png", bytes).unwrap();
+        let (read, mime) = store.read(&name).unwrap();
+        assert_eq!(read, bytes);
+        assert_eq!(mime, "image/png");
+        // 界面那条路（data URL）与引擎那条路（`resolve_block`）必须给同一种 URL
+        assert_eq!(store.read_data_url(&name).unwrap(), png_data_url(bytes));
+
+        // 同一份字节走 data URL 外置 → 同一个名字（内容寻址，两条路共用一份文件）
+        let mut message = message_with_image(&png_data_url(bytes));
+        assert_eq!(store.externalize_message(&mut message), 1);
+        assert_eq!(url_of(&message), format!("{}{}", PREFIX, name));
+    }
+
+    /// 写口的拒绝项：类型不认识 / 空字节 / 超上限 —— 都必须报错，且一个文件也不该落地。
+    #[test]
+    fn write_rejects_unknown_type_empty_and_oversize() {
+        let dir = temp_dir("write-reject");
+        let store = AttachmentStore::new(&dir);
+
+        assert!(store.write("text/plain", b"x").unwrap_err().contains("不支持"));
+        assert!(store.write("image/png", b"").unwrap_err().contains("空"));
+        let big = vec![0u8; MAX_BYTES + 1];
+        assert!(store.write("image/png", &big).unwrap_err().contains("太大"));
+        assert_eq!(store.list_names().unwrap().len(), 0);
     }
 
     #[test]

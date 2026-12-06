@@ -196,30 +196,51 @@ CRLF / 末尾换行、多段 `edits[]`、入参是 JSON 字符串）+ UI 1 条�
 
 ### P1-6 图片 / 附件发送（唯一要动消息结构的一项）
 
-**API 事实**
+**API 事实（2026-10 逐条核过 `.nsh/types` 与 core 源码，与初版计划有三处出入）**
 
-- 选图：`Picker.pickImages({ format?, maxDimension? })` → `PickedImage[]`（name / type / size / bytes）。
+- 选图：`Picker.pickImages({ multiple?, limit?, maxDimension?, quality?, format? })` → `PickedImage[]`，
+  每一项是 **`{ file: File; size: PixelSize }`**（不是计划写的 name / type / size / bytes —— 名字与 mime 从
+  `file.name` / `file.type` 取，字节走 `file.bytes()`）。
 - 选文件：`Picker.pickFiles({ filters?, maxSize? })` → `PickedFile[]`；超过 `maxSize`（默认 512MiB）只给名字与大小。
 - 粘贴：`Input` 的 `onPaste` 会把粘贴的图片给成 `File`（`pasteBehavior` 只管文本）。
-- core 侧**已有附件存储**：`virlen-core::attachment::AttachmentStore`（字节落 `<库目录>/attachments/`，
-  与 `virlen.db` 一起搬迁；`session_db` 有对应测试与 GC）。
+- 预览：`URL.createObjectURL(file)` 给 `blob:` URL（`Image` 能显示），用完 `revokeObjectURL`。
+  **没有 `FileReader.readAsDataURL`** —— TS 侧要 data URL 得自己分块 `btoa`，不值得。
+- core 侧已有附件存储：`virlen-core::attachment::AttachmentStore`（`<库目录>/attachments/`，内容寻址、
+  与 `virlen.db` 一起搬迁；`read` / `externalize_message` / `resolve_messages` 是 pub）。
 
-**缺口**：`HostEngine.send(session_id, text)` 只收 `text: String`；`run_turn` 组装的 `Message` 也没有图片。
+**侦察结论（前置条件，已做）**
+
+1. **落库路径会自动外置图片**：`append_messages` / `replace_messages` 在写前调
+   `attachments.externalize_messages(...)`（`session_db/sqlite.rs`），库里只会是
+   `attachment://<sha256>.<ext>` —— **不需要在本端另写一套落盘逻辑**。
+2. 引擎组装请求前 `resolve_messages` 把引用还原成 `data:` URL（`agent/engine.rs`）：交给 Provider 的是真图。
+3. 用户消息的 content 只按桌面端 `buildUserContent` 的形状组装（已核对 `src/utils/messageContent.ts`）：
+   块顺序 quote → skill → text → **image** → file，图片块是
+   `{ "type": "image_url", "image_url": { "url": …, "detail": "auto" } }`。
+4. **写口缺一个**：`AttachmentStore::write_bytes` 与 `ext_for_mime` 都是**私有** —— 本端要把 `Uint8Array`
+   落成附件，只能在 core 加一个 pub `write(mime, bytes) -> Result<name>`（内部就是这两步）。
+   这是 P1-6 唯一要动的 core 代码（新增 pub 方法，不改现有行为）。
+5. **显示侧是原计划没写的缺口**：库里存的是 `attachment://` 引用，桌面端靠自定义协议加载，
+   **nsh 没有那个协议** —— 本端要加 `read_attachment(url) -> data:` URL（`AttachmentStore::read` + base64，
+   core 已有 base64 依赖），前端按附件名缓存，气泡里的 `<Image>` 才显得出历史图。
+6. `Vec<u8>` ↔ `Uint8Array` 是框架支持的（`transport.send(bytes: Uint8Array)` 已在用）——
+   `attach_image` 直接收字节，不必 base64 过 IPC。
+
+**缺口（侦察后）**：`send` 只收 `text`；core 的 `AttachmentStore` 缺 pub 写口；本端缺读附件的通道（第 4 / 5 条）。
 
 **实施顺序（必须分两个提交）**
 
-1. **Rust**：`attach_image(sessionId, name, mime, bytesB64)` → 走 `AttachmentStore` 落盘并回引用；
-   `send` 增加 `attachments` 入参；`run_turn` 把附件拼进用户消息的 content。
-   ⚠️ **这一步的前置是读代码，不是读本文**：`virlen-core` 的用户消息 content 结构（桌面端
-   `buildUserContent` 组装的那份）必须逐项对齐，否则落库的消息桌面端读不出来。
-2. **UI**：输入区下方一排缩略图（`URL.createObjectURL` 或 base64 预览）+ 单张删除；发送成功后清空；
-   失败保留（与草稿同一约定）。
+1. **core + Rust**：`AttachmentStore::write`（pub）+ `attach_image(mime, bytes) -> "attachment://…"`
+   + `send(session_id, text, attachments: Vec<String>)` 把引用拼进 content + `read_attachment(url)`。
+2. **UI**：输入区下方一排缩略图（`URL.createObjectURL`）+ 单张删除；发送成功后清空；失败保留（与草稿同一约定）。
+   气泡里按 `HostMessageDTO.images` 渲染（本端字段，同 `toolInput` 的手法，共享包不动）。
 
 **明确不做**：目录上传、大图（上限自定，建议 8MB，超过就提示而不是静默拒），
 以及远端文件浏览（那是「工作目录文件域」，S0 一期已列不做）。
 
 **验收**：Rust 单测（落盘路径 + 引用可读回 + 超限拒绝）+ `state/host.test.ts` 1 条 +
-UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口必须验一次真图**（缩略图渲染是最容易只写不测的地方）。
+UI 1 条（选图 → 发送 → 气泡里带图）。**真窗口要验三件**（都是无头测不到的）：
+本地缩略图（`blob:`）、历史消息里的图（`data:` 且要过 capability）、以及真实 Provider 收到图后的回复。
 
 ### P1-7 手动压缩
 
