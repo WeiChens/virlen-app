@@ -2,24 +2,27 @@
 //
 // 与桌面端 `chat-view` 的分工一样：左栏只放「有哪些会话」与出口，主区放工具栏、消息流、
 // 输入区。与客端的 `Shell` 不是一份东西 —— 那边是「手机连电脑」的两种自适应骨架（单列 / 双栏），
-// 这里就是桌面端本身，侧栏常驻。
-//
-// 一期的取舍：没有侧栏拖宽、没有右侧面板、没有欢迎页的推荐问题；这些都要新的状态与用例，
-// 与「先把桌面形态立起来」不是一件事。
+// 这里就是桌面端本身，侧栏常驻（可拖宽 / 可收起，见 §8.13）。
 
 import { Text, View, signal } from 'nsh'
+// 拖宽侧栏用的是 base 的布局原语（与 `List` / `Scroll` 同类，不是我们重包一层的那种控件）：
+// 拖动由核心逐帧处理，不复回 JS（§8.13）
+import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { copy } from '../../domain/copy'
+import {
+  HOST_SIDEBAR_MAX_WIDTH,
+  HOST_SIDEBAR_MIN_WIDTH,
+  clampHostSidebarWidth,
+} from '../../domain/layout'
 import type { HostSession, HostStore } from '../../state/host'
-import { Banner, Button, Card, EmptyState, TextField, TitleBar } from '../../ui'
+import { DEFAULT_PREFS, loadPrefs, savePrefs, type UiPrefs } from '../../state/ui-prefs'
+import { Banner, Button, Card, EmptyState, IconButton, TextField, TitleBar } from '../../ui'
 import { color } from '../../ui/tokens'
 import { HostComposer } from './composer'
 import { HostMessages } from './messages'
 import { HostModelPanel } from './model-panel'
 import { HostProviderPanel } from './provider-panel'
 import { HostSidebar } from './sidebar'
-
-/** 侧栏宽度：与桌面端 `getStoredWidth()` 的默认值（260）同一个数。 */
-const SIDEBAR_WIDTH = 260
 
 /** 主区三种形态：对话 / 模型清单 / Provider 设置（没有弹出层控件，就在同一屏内切）。 */
 type Panel = 'chat' | 'models' | 'providers'
@@ -39,6 +42,27 @@ export function HostScreen(props: HostScreenProps) {
   const expandedKeys = signal<ReadonlySet<string>>(new Set<string>())
   /** 正在改名的会话（`null` = 没有改名条）。 */
   const renaming = signal<HostSession | null>(null)
+  /**
+   * 侧栏宽度与收起态（存进 nsh 的 `Storage`，见 `state/ui-prefs.ts`）。
+   *
+   * 先给默认值再异步读：读存储不该挡住首帧，读出值到了就换（宽 260 → 上回拖到的宽度）。
+   */
+  const prefs = signal<UiPrefs>(DEFAULT_PREFS)
+  void loadPrefs().then((loaded) => prefs.set(loaded))
+
+  /**
+   * 写偏好：先改 signal（界面立即跟手）再落盘。
+   *
+   * 落盘失败不往上抛：侧栏宽度存不下来不影响对话，把它变成弹窗只会挡住真正要报的错。
+   */
+  const savePrefsQuietly = (next: UiPrefs): void => {
+    prefs.set(next)
+    void savePrefs(next).catch(() => {})
+  }
+
+  const toggleSidebar = (): void => {
+    savePrefsQuietly({ ...prefs(), sidebarCollapsed: !prefs().sidebarCollapsed })
+  }
 
   const isExpanded = (key: string): boolean => expandedKeys().has(key)
   const toggle = (key: string): void => {
@@ -89,161 +113,193 @@ export function HostScreen(props: HostScreenProps) {
   return (
     <View class="flex-1 bg-background" testID="host-screen">
       <TitleBar title={copy.appName} />
-      <View style={{ flex: 1, flexDirection: 'row' }}>
-        <HostSidebar
-          store={store}
-          width={SIDEBAR_WIDTH}
-          currentId={() => store.current()?.id ?? null}
-          onOpen={openSession}
-          onNewSession={newSession}
-          onRename={(session) => renaming.set(session)}
-          onOpenConnect={props.onOpenConnect}
-          onOpenDiagnostics={props.onOpenDiagnostics}
-        />
+      {/*
+       * 侧栏拖宽：`ResizablePanelGroup` 把拖动放在核心逐帧做（不回 JS），松手才 `onResize` 一次；
+       * 收起不是「宽 0」，是面板 `visible=false` —— 那才是真不占位置（拖到 0 还留着一条可拖的带）。
+       */}
+      <ResizablePanelGroup
+        axis="horizontal"
+        class="flex-1"
+        handleClass="bg-border"
+        handleAccessibilityLabel={copy.hostSidebarResize}
+        onResize={(event) => {
+          const width = event.sizes[0]
+          if (typeof width === 'number') {
+            savePrefsQuietly({ ...prefs(), sidebarWidth: clampHostSidebarWidth(width) })
+          }
+        }}
+      >
+        <ResizablePanel
+          size={prefs().sidebarWidth}
+          minSize={HOST_SIDEBAR_MIN_WIDTH}
+          maxSize={HOST_SIDEBAR_MAX_WIDTH}
+          visible={!prefs().sidebarCollapsed}
+          testID="host-sidebar-panel"
+        >
+          <HostSidebar
+            store={store}
+            currentId={() => store.current()?.id ?? null}
+            onOpen={openSession}
+            onNewSession={newSession}
+            onRename={(session) => renaming.set(session)}
+            onOpenConnect={props.onOpenConnect}
+            onOpenDiagnostics={props.onOpenDiagnostics}
+          />
+        </ResizablePanel>
 
-        <View style={{ flex: 1 }} testID="host-main">
-          <View
-            class="bg-background"
-            style={{
-              height: 44,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8,
-              paddingHorizontal: 16,
-              borderBottomWidth: 1,
-              borderColor: color('border'),
-            }}
-          >
-            <Text
-              testID="host-title"
-              class="text-foreground"
-              style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
-            >
-              {title()}
-            </Text>
-            <Button
-              testID="host-models"
-              label={modelLabel()}
-              size="sm"
-              variant={panel() === 'models' ? 'secondary' : 'ghost'}
-              onPress={() => showPanel('models')}
-            />
-            <Button
-              testID="host-settings"
-              label={copy.hostSettings}
-              size="sm"
-              variant={panel() === 'providers' ? 'secondary' : 'ghost'}
-              onPress={() => showPanel('providers')}
-            />
-          </View>
-
-          {/* 改名条：输入框写成独立组件、且父绑定不读它的 signal —— 否则每敲一个字就重插原生 Input */}
-          {renaming() ? (
-            <RenameBar
-              store={store}
-              session={renaming()!}
-              onDone={() => renaming.set(null)}
-            />
-          ) : null}
-
-          {/* 演示模式：说清「回复不出网」，并给一条通向真模型的路（配置 Provider；里面也有导入） */}
-          {store.info()?.demo ? (
-            <Banner
-              text={copy.hostDemoNotice}
-              variant="info"
-              animateIn={false}
-              testID="host-demo"
-              action={{
-                label: copy.hostConfigureProvider,
-                onPress: () => showPanel('providers'),
+        <ResizablePanel>
+          <View class="flex-1" testID="host-main">
+            <View
+              class="bg-background"
+              style={{
+                height: 44,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                paddingHorizontal: 16,
+                borderBottomWidth: 1,
+                borderColor: color('border'),
               }}
-            />
-          ) : null}
-          {store.notice() ? (
-            <Banner
-              text={store.notice() ?? ''}
-              variant="info"
-              animateIn={false}
-              testID="host-notice"
-              action={{ label: copy.dismiss, onPress: () => store.clearNotice() }}
-            />
-          ) : null}
-          {store.error() ? (
-            <Banner
-              text={store.error() ?? ''}
-              variant="error"
-              testID="host-error"
-              action={{ label: copy.dismiss, onPress: () => store.clearError() }}
-            />
-          ) : null}
+            >
+              {/* 收起后唯一能把它叫回来的入口：它在主区工具栏，平时一直在 */}
+              <IconButton
+                testID="host-sidebar-toggle"
+                name="panel"
+                label={prefs().sidebarCollapsed ? copy.hostSidebarShow : copy.hostSidebarHide}
+                size={28}
+                onPress={toggleSidebar}
+              />
+              <Text
+                testID="host-title"
+                class="text-foreground"
+                style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
+              >
+                {title()}
+              </Text>
+              <Button
+                testID="host-models"
+                label={modelLabel()}
+                size="sm"
+                variant={panel() === 'models' ? 'secondary' : 'ghost'}
+                onPress={() => showPanel('models')}
+              />
+              <Button
+                testID="host-settings"
+                label={copy.hostSettings}
+                size="sm"
+                variant={panel() === 'providers' ? 'secondary' : 'ghost'}
+                onPress={() => showPanel('providers')}
+              />
+            </View>
 
-          {/* 待应答的审批：AI 就卡在它上面等着，放在消息之上、且不随面板切换消失 */}
-          {store.interactions().length > 0 ? (
-            <View style={{ paddingHorizontal: 20, paddingVertical: 8, gap: 8 }}>
-              {store.interactions().map((item) => (
-                <Card variant="tool" padding="sm">
-                  <View style={{ gap: 4 }}>
-                    <Text class="text-foreground" style={{ fontSize: 13, fontWeight: 600 }}>
-                      {copy.hostApproval} · {item.type}
-                    </Text>
-                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                      {previewOf(item.data)}
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <Button
-                        label={copy.allow}
-                        size="sm"
-                        variant="primary"
-                        onPress={() => void store.answer(item.requestId, { value: '允许' })}
-                      />
-                      <Button
-                        label={copy.deny}
-                        size="sm"
-                        variant="danger"
-                        onPress={() => void store.answer(item.requestId, { value: '拒绝' })}
-                      />
+            {/* 改名条：输入框写成独立组件、且父绑定不读它的 signal —— 否则每敲一个字就重插原生 Input */}
+            {renaming() ? (
+              <RenameBar
+                store={store}
+                session={renaming()!}
+                onDone={() => renaming.set(null)}
+              />
+            ) : null}
+
+            {/* 演示模式：说清「回复不出网」，并给一条通向真模型的路（配置 Provider；里面也有导入） */}
+            {store.info()?.demo ? (
+              <Banner
+                text={copy.hostDemoNotice}
+                variant="info"
+                animateIn={false}
+                testID="host-demo"
+                action={{
+                  label: copy.hostConfigureProvider,
+                  onPress: () => showPanel('providers'),
+                }}
+              />
+            ) : null}
+            {store.notice() ? (
+              <Banner
+                text={store.notice() ?? ''}
+                variant="info"
+                animateIn={false}
+                testID="host-notice"
+                action={{ label: copy.dismiss, onPress: () => store.clearNotice() }}
+              />
+            ) : null}
+            {store.error() ? (
+              <Banner
+                text={store.error() ?? ''}
+                variant="error"
+                testID="host-error"
+                action={{ label: copy.dismiss, onPress: () => store.clearError() }}
+              />
+            ) : null}
+
+            {/* 待应答的审批：AI 就卡在它上面等着，放在消息之上、且不随面板切换消失 */}
+            {store.interactions().length > 0 ? (
+              <View style={{ paddingHorizontal: 20, paddingVertical: 8, gap: 8 }}>
+                {store.interactions().map((item) => (
+                  <Card variant="tool" padding="sm">
+                    <View style={{ gap: 4 }}>
+                      <Text class="text-foreground" style={{ fontSize: 13, fontWeight: 600 }}>
+                        {copy.hostApproval} · {item.type}
+                      </Text>
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        {previewOf(item.data)}
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <Button
+                          label={copy.allow}
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void store.answer(item.requestId, { value: '允许' })}
+                        />
+                        <Button
+                          label={copy.deny}
+                          size="sm"
+                          variant="danger"
+                          onPress={() => void store.answer(item.requestId, { value: '拒绝' })}
+                        />
+                      </View>
                     </View>
-                  </View>
-                </Card>
-              ))}
-            </View>
-          ) : null}
+                  </Card>
+                ))}
+              </View>
+            ) : null}
 
-          {store.status() !== 'ready' ? (
-            <EmptyState
-              title={store.status() === 'error' ? copy.hostEngineError : copy.hostOpening}
-            />
-          ) : panel() === 'providers' ? null : panel() === 'models' ? (
-            <HostModelPanel store={store} onOpenProviders={() => panel.set('providers')} />
-          ) : store.current() ? (
-            <HostMessages
-              store={store}
-              isExpanded={isExpanded}
-              onToggle={toggle}
-            />
-          ) : (
-            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-              <Text class="text-foreground" style={{ fontSize: 20, fontWeight: 600 }}>
-                {copy.appName}
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                {copy.hostWelcomeHint}
-              </Text>
-            </View>
-          )}
+            {store.status() !== 'ready' ? (
+              <EmptyState
+                title={store.status() === 'error' ? copy.hostEngineError : copy.hostOpening}
+              />
+            ) : panel() === 'providers' ? null : panel() === 'models' ? (
+              <HostModelPanel store={store} onOpenProviders={() => panel.set('providers')} />
+            ) : store.current() ? (
+              <HostMessages
+                store={store}
+                isExpanded={isExpanded}
+                onToggle={toggle}
+              />
+            ) : (
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                <Text class="text-foreground" style={{ fontSize: 20, fontWeight: 600 }}>
+                  {copy.appName}
+                </Text>
+                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                  {copy.hostWelcomeHint}
+                </Text>
+              </View>
+            )}
 
-          {/*
-           * Provider 面板单独一个绑定：绑定重算是**整块重插**（见 provider-panel.tsx 文件头）。
-           * 跟上面那串挤在一起的话，任何使 `store.current()` 变动的事（后台一轮跑完、切会话）
-           * 都会把正在填的表单连同密钥一起换掉。
-           */}
-          {store.status() === 'ready' && panel() === 'providers' ? (
-            <HostProviderPanel store={store} />
-          ) : null}
+            {/*
+             * Provider 面板单独一个绑定：绑定重算是**整块重插**（见 provider-panel.tsx 文件头）。
+             * 跟上面那串挤在一起的话，任何使 `store.current()` 变动的事（后台一轮跑完、切会话）
+             * 都会把正在填的表单连同密钥一起换掉。
+             */}
+            {store.status() === 'ready' && panel() === 'providers' ? (
+              <HostProviderPanel store={store} />
+            ) : null}
 
-          {store.status() === 'ready' ? <HostComposer store={store} /> : null}
-        </View>
-      </View>
+            {store.status() === 'ready' ? <HostComposer store={store} /> : null}
+          </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
     </View>
   )
 }

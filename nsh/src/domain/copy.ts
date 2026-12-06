@@ -246,6 +246,11 @@ export const copy = {
   hostHideArchived: '隐藏已归档',
   hostArchivedBadge: '已归档',
   hostSessionFlagsFailed: '修改会话标记失败',
+  /** 侧栏是拖宽的（不是两档）：这两句是收起 / 展开那颗按钮的屏幕阅读器标签。 */
+  hostSidebarShow: '显示侧栏',
+  hostSidebarHide: '收起侧栏',
+  /** 拖动那条竖线的手柄：只说「拖它能干什么」。 */
+  hostSidebarResize: '调整侧栏宽度',
 
   // ── Provider 面板（改 key / 加 Provider）──
   /** 顶栏那颗入口：桌面端是「设置」里的模型服务。 */

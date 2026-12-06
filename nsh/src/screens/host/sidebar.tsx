@@ -19,7 +19,6 @@ import { RADIUS, color } from '../../ui/tokens'
 
 export interface HostSidebarProps {
   store: HostStore
-  width: number
   /** 当前会话 id（`null` = 停在欢迎态）。 */
   currentId: () => string | null
   onOpen: (session: HostSession) => void
@@ -95,8 +94,9 @@ export function HostSidebar(props: HostSidebarProps) {
     <View
       testID="host-sidebar"
       class="bg-card"
+      // 宽度由外层 `ResizablePanel` 给（拖动在核心做）：这里只要求填满那一格
       style={{
-        width: props.width,
+        flex: 1,
         borderRightWidth: 1,
         borderColor: color('border'),
       }}

@@ -16,6 +16,7 @@ Virlen（未霖）的第二个前端：和手机端一样，是**连到桌面端
 > 见 08 §8.10。
 > 侧栏可以搜索、按时间分组，并能改名 / 删除会话（入口在侧栏底部，删除两段确认），见 08 §8.11；
 > 还可以置顶（单独一组在最上）与归档（默认收起来，可开关找回），见 08 §8.12。
+> 侧栏本身可拖宽（180–500）/ 可收起，宽度与收起态跨启动保留（`Storage` 的 `host.sidebar`），见 08 §8.13。
 
 方案与分步实施计划见 [`docs/nsh-client/`](../docs/nsh-client/README.md)。
 
@@ -47,7 +48,7 @@ nsh/
 │   ├── shared/transport/    Transport 的 Rust 适配（M1b）
 │   ├── copied/              从 /src 拷来的逻辑（带来源戳，拷贝即分叉）
 │   ├── domain/              纯函数：行拼装 / delta 对齐 / 窗口运算 / 运行态视图 / Enter 判定 / 交互文案 / 会话入口 / 侧栏分组与搜索 / 文案
-│   ├── state/               应用状态：connection / sessions / chat（含发送与运行态）/ interactions（待应答）/ host（本机模式）/ devices / identity / persist
+│   ├── state/               应用状态：connection / sessions / chat（含发送与运行态）/ interactions（待应答）/ host（本机模式）/ ui-prefs（侧栏宽度与收起态）/ devices / identity / persist
 │   ├── ui/                  控件层：screen / app-bar / title-bar（窗口标题栏）/ button / icon-button / icon(+svg) / card / badge / banner / empty-state / text-field / motion / tokens
 │   ├── dev/                 无头 UI 用例的入口（不在 App 的模块图里，不打包；带一条内存链路当电脑端）
 │   └── screens/             connect / sessions / chat（composer、runtime-banner、streaming-tail）/ interactions（卡片）/ host（本机模式：sidebar / messages / composer / model-panel / provider-panel）/ probe / shell（单列与双栏骨架）

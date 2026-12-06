@@ -4,8 +4,24 @@
 
 import { expect, open, test } from 'nsh/test'
 
+/**
+ * 开屏就是桌面尺寸（1200×800，同 `nsh.json`）。
+ *
+ * 无头引擎默认给的是手机尺寸（390×844）：本机模式是**桌面端本身**，在 390 宽下
+ * 侧栏 260 一占，主区只剩 130 —— 工具栏里的标题被挤成 0 宽、直接从树上消失，
+ * 测出来的失败与真窗口无关。尺寸在 `open` 时给，免得多一次先按手机宽的布局。
+ */
+async function openDesktop(options: { storage?: Record<string, string> } = {}) {
+  const app = await open('./host-shell-harness.tsx', {
+    width: 1200,
+    height: 800,
+    storage: options.storage ?? null,
+  })
+  return app
+}
+
 test('桌面骨架：侧栏两条会话 → 点一下标题与消息都换', async () => {
-  const app = await open('./host-shell-harness.tsx')
+  const app = await openDesktop()
   await app.waitFor('text:会话二', { timeout: 30_000 })
 
   const texts = (): string => app.texts().join('\n')
@@ -22,7 +38,7 @@ test('桌面骨架：侧栏两条会话 → 点一下标题与消息都换', asy
 }, 60_000)
 
 test('侧栏：搜索只留匹配行、组标题跟着走', async () => {
-  const app = await open('./host-shell-harness.tsx')
+  const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
 
   const texts = (): string => app.texts().join('\n')
@@ -44,7 +60,7 @@ test('侧栏：搜索只留匹配行、组标题跟着走', async () => {
 }, 60_000)
 
 test('侧栏：重命名 → 标题真的换；删除 → 两段确认后行消失并回欢迎态', async () => {
-  const app = await open('./host-shell-harness.tsx')
+  const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   const texts = (): string => app.texts().join('\n')
 
@@ -82,8 +98,39 @@ test('侧栏：重命名 → 标题真的换；删除 → 两段确认后行消�
   expect(texts()).toContain('新对话')
 }, 60_000)
 
+test('侧栏：宽度与收起态从存储读回；开关能收起 / 叫回', async () => {
+  // 预置一份偏好：既让用例不依赖上一条留下的状态，也验证「启动时按上一次的宽度排」
+  const app = await openDesktop({
+    storage: {
+      'host.sidebar': JSON.stringify({ sidebarWidth: 320, sidebarCollapsed: false }),
+    },
+  })
+  await app.waitFor('id:host-sidebar', { timeout: 30_000 })
+
+  // 判据用 `layout`（`null` = 没排上）而不是 `shows` / `texts`：面板 `visible={false}` 时
+  // 子视图仍在树上，且 `texts()` 会滞后一帧左右才不再报它们（会随机假阳）
+  const shown = (): boolean => app.layout('id:host-sidebar') !== null
+
+  // 启动就按 320 排（不是默认 260）—— 宽度是持久化的
+  await app.waitUntil(() => app.layout('id:host-main')?.x === 320, { timeout: 10_000 })
+
+  expect(shown()).toBe(true)
+  await app.press('id:host-sidebar-toggle')
+  await app.waitUntil(() => !shown(), { timeout: 10_000 })
+  // 收起 = 真不占位置；主区与那颗开关必须在（否则没路把它叫回来）
+  expect(app.shows('id:host-main')).toBe(true)
+  // 收起态是落盘的（`Storage` 的 `host.sidebar`）：重启后不该又展开
+  expect(JSON.parse(app.storage()['host.sidebar'] ?? '{}').sidebarCollapsed).toBe(true)
+
+  await app.press('id:host-sidebar-toggle')
+  await app.waitUntil(() => shown(), { timeout: 10_000 })
+  expect(JSON.parse(app.storage()['host.sidebar'] ?? '{}').sidebarCollapsed).toBe(false)
+  // 展开后回到 320（收起不写宽度 0）
+  expect(app.layout('id:host-main')?.x).toBe(320)
+}, 60_000)
+
 test('侧栏：置顶进最上面一组；归档行消失，可被「显示已归档」找回', async () => {
-  const app = await open('./host-shell-harness.tsx')
+  const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   const texts = (): string => app.texts().join('\n')
 

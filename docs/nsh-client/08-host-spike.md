@@ -555,7 +555,7 @@ nsh check / nsh build / isolation   全绿（269.1 KB js / 697.7 KB bytecode）
 删除后列表少一条；再打开被删的 id → `会话不存在（可能已被删除）`。真窗口截图核对了搜索框、
 「今天 / 更早」两个组标题、底部「重命名 · 删除」与模型行。
 
-**仍未做**：侧栏拖宽 / 收起 · 会话置顶与归档（库里有 `pinned` / `archived`，界面没入口）·
+**仍未做**：会话置顶与归档（库里有 `pinned` / `archived`，界面没入口）·
 批量选择与清理。
 
 ### 8.12 置顶 / 归档（2026-10）
@@ -587,4 +587,48 @@ cargo test --lib       24 passed（未新增：标记位逻辑太薄，靠真库
 只传 `archived` 时 `pinned` 不被清掉；真窗口截图核对了「置顶」组、置顶小圆点、
 底部两行操作（取消置顶 · 归档 / 重命名 · 删除）。
 
-**仍未做**：侧栏拖宽 / 收起 · 批量选择与清理 · 归档会话的自动分类（现在只能手动查找）。
+**仍未做**：批量选择与清理 · 归档会话的自动分类（现在只能手动查找）。
+
+### 8.13 侧栏拖宽 / 收起（2026-10）
+
+§8.8 的骨架把侧栏宽度写死成 `SIDEBAR_WIDTH = 260`：长标题一律省略、正文也换不来全宽。
+这一步换成可拖宽 + 可收起，宽度与收起态跨启动保留。
+
+| 项 | 做法 |
+|---|---|
+| 拖宽 | `nsh/base` 的 `ResizablePanelGroup` + `ResizablePanel`：**拖动由核心逐帧处理**（不回 JS），松手才 `onResize` 一次；范围 180–500、默认 260（与桌面端 `getStoredWidth()` 同一组数，见 `domain/layout.ts`） |
+| 收起 | 面板 `visible={false}`，**不是**把宽度拖到 0：收起的格子真不占位置，也不会在边上留一条还能拖的带 |
+| 开关 | 主区工具栏最左一颗 `IconButton`（新图标 `ui/icons/panel.svg`）。收起后它仍在——这是唯一能把它叫回来的入口 |
+| 落盘 | `state/ui-prefs.ts`：nsh 的 `Storage`（设备级键值，跨启动）里一个键 `host.sidebar`（JSON：`sidebarWidth` / `sidebarCollapsed`）。**不写进 core 的 settings**：那份是 CLI / 桌面端 / NSH 共用的模型与 Provider 配置，把某一端的外观塞进去，别的端下次读到的就是不认识的键 |
+| 宽度与收起分开 | 收起不把宽度写成 0：再展开要回到上一次的宽度 |
+| 读回时机 | 先按默认值渲染，`loadPrefs()` 到了再换（读存储不该挡住首帧）；越界值由 `clampHostSidebarWidth` 收回 180–500，坏值（`NaN`）回默认 |
+
+侧栏自己不再定宽（`HostSidebar` 的 `width` 参数删掉），那一格由面板给。
+
+验证：
+
+```
+nsh test              200 tests: 200 passed（原 196，+4）
+nsh check / nsh build / isolation   全绿（277.2 KB js / 739.5 KB bytecode / 8 assets）
+cargo test --lib      24 passed（未新增）
+```
+
+新增用例：`domain/layout.test.ts` 1 条（夹取：下限 / 上限 / 取整 / `NaN` 回默认）、
+`state/ui-prefs.test.ts` 2 条（坏 JSON 与非对象回默认；越界宽度、非数字、`collapsed` 只认 `true`）、
+`dev/host-shell-harness.test.tsx` 1 条（预置 `host.sidebar` = 320 + 展开 → 启动就按 320 排 →
+点开关后侧栏不再占位置、主区还在、`app.storage()` 里 `sidebarCollapsed: true` → 再点回到 320）。
+
+踩到的两个坑（都写在用例注释里）：
+
+1. **无头引擎默认视口是手机尺寸 390×844**。本机模式是桌面端本身：390 宽下侧栏 260 一占，
+   主区只剩 130，工具栏标题被挤成 0 宽、直接从树上消失 —— 三条老用例因此变红。
+   修法是在 `open()` 时就给 `width / height` 1200×800（不用 `setViewport`：那会先按手机宽排一次再重排）。
+2. **判「侧栏可见」不能用 `shows` / `texts`**：面板 `visible={false}` 时子视图仍在树上（`shows` 恒 `true`），
+   `texts()` 还会滞后一帧左右（随机假阳）。可靠判据是 `app.layout('id:host-sidebar') === null`（那一格没排上）。
+
+真窗口（`--target windows`）截图核对了两种形态：按存下来的 320 宽排（侧栏 + 分隔线 + 工具栏那颗开关）
+与收起后主区占满、开关还在原位。**拖动过程没有自动化**：`app.drag` 的起点只能是元素中点，
+够不到那条 1pt 的带；拖宽这件事本身是 nsh 核心的能力，本端代码只负责 `size` / `onResize` 与落盘。
+
+**仍未做**：手柄只有 1pt 的 `bg-border` 细线（`handleThumbClass` 的悬停拇指留着没配）·
+收起 / 展开没有键盘快捷键。

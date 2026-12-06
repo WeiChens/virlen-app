@@ -132,6 +132,7 @@ virlen-app/
 | S0 第 4 步：会话级选模型 + 推理强度 | ✅ | `HostEngine.set_session_model` / `set_session_effort` + `run_turn` 改取**会话自己**记的连接（对不上才回退端级默认）；模型面板同步可切强度（第 0 档「默认」，与桌面端 `reasoning-effort-slider` 同口径）；用例 183 例（新增 store 3 + UI 1 + cargo 3）；见 [S0 §8.10](08-host-spike.md) |
 | S0 第 5 步：侧栏补齐（搜索 / 分组 / 重命名 / 删除） | ✅ | `domain/session-group.ts`（本地日历日分档 + 搜索，纯函数有用例）+ 侧栏搜索框与组标题 + 主区改名条 + 两段式删除；顺带修 `openSession(已删 id)` 静默新建；用例 191 例（新增 domain 3 + store 2 + UI 2 + cargo 1）；见 [S0 §8.11](08-host-spike.md) |
 | S0 第 6 步：置顶 / 归档 | ✅ | `HostEngine.update_session_flags`（`null` = 不改那一项）+ 置顶在界面侧单独成组（不改共用 SQL）+ 归档默认隐藏并可用「显示已归档（N）」找回；用例 196 例（新增 domain 2 + store 2 + UI 1）；见 [S0 §8.12](08-host-spike.md) |
+| S0 第 7 步：侧栏拖宽 / 收起 | ✅ | `nsh/base` 的 `ResizablePanelGroup`（拖动在核心逐帧做）+ 面板 `visible=false` 收起 + 主区工具栏那颗开关 + `state/ui-prefs.ts` 把宽度 / 收起态存进 nsh `Storage`；用例 200 例（新增 domain 1 + prefs 2 + UI 1）；见 [S0 §8.13](08-host-spike.md) |
 
-`nsh test` 当前：**`196 tests: 196 passed`**（Rust 24 unit + 172 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
+`nsh test` 当前：**`200 tests: 200 passed`**（Rust 24 unit + 176 TS/TSX）—— 其中含 `cargo test` 的 24 条（native 链路 6 + 本机模式 18）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。

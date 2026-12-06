@@ -1,4 +1,4 @@
-// 图标（M7 §5）：只有本期用到的 6 个，不搬桌面端那 100+ 个 svg 组件。
+// 图标（M7 §5）：只有本期用到的 7 个，不搬桌面端那 100+ 个 svg 组件。
 //
 // 走 SVG 资源而不是字符（`←` / `✓` / `⌄`）：Windows 的 CJK 字体对 `⌄`(U+2304)、
 // `✕`(U+2715) 这类符号的覆盖并不齐，缺字形会画成豆腐块 —— 而 SVG 在 nsh 的桌面后端
@@ -11,12 +11,13 @@ import back from './icons/back.svg'
 import check from './icons/check.svg'
 import close from './icons/close.svg'
 import expand from './icons/expand.svg'
+import panel from './icons/panel.svg'
 import send from './icons/send.svg'
 import stop from './icons/stop.svg'
 
-const GLYPHS: Record<string, ImageAsset> = { back, check, close, expand, send, stop }
+const GLYPHS: Record<string, ImageAsset> = { back, check, close, expand, panel, send, stop }
 
-export type IconName = 'back' | 'check' | 'close' | 'expand' | 'send' | 'stop'
+export type IconName = 'back' | 'check' | 'close' | 'expand' | 'panel' | 'send' | 'stop'
 
 export interface IconProps {
   name: IconName

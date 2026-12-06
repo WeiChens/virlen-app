@@ -58,7 +58,7 @@
 | `AppBar` | `title` / `subtitle` / `leading` / `trailing` | 会话列表、会话页、诊断页 |
 | `Button` | `variant: primary\|secondary\|ghost\|danger`，`size: sm\|md`，`icon` | 全局动作 |
 | `IconButton` | `name` / `label`（必填，屏幕阅读器） | 返回 |
-| `Icon` | 6 个 SVG：`back/check/close/expand/send/stop` | 按钮与工具状态 |
+| `Icon` | 7 个 SVG：`back/check/close/expand/panel/send/stop` | 按钮与工具状态 |
 | `Card` | `variant: flat\|bubble\|tool\|selected\|option\|plain`，`padding`，`animateIn` | 消息行、工具卡、会话行、选项行 |
 | `Badge` | `variant: neutral\|warn\|danger\|success`，**不可点** | 状态标记（工作中、风险、置顶、全局） |
 | `Banner` | `variant: error\|info`，`action` | 错误条（重试）、运行态提示 |
@@ -66,7 +66,8 @@
 | `TextField` | `multiline` / `submitBehavior` / 高度 / `stretch` | 输入区、提问卡的自定义回复、改名条、侧栏搜索 |
 
 语义控件（`Input` / `List` / `Scroll` / `TextView`）直接用 `nsh/base`——那是 nsh 的实现，
-包一层只会多一份要同步的代码。
+包一层只会多一份要同步的代码。侧栏拖宽同理：`ResizablePanelGroup` / `ResizablePanel`（`nsh/base`，
+与 `List` / `Scroll` 同类的布局原语）—— 拖动由核心逐帧处理，包一层只会把 `size` / `onResize` 藏起来。
 
 ⚠️ **输入框不要放进 `{cond() ? <子树/> : null}` 这类绑定里**：绑定重算时是整块**重插**、不是 diff 复用，
 原生 `Input` 会被换掉 —— 表现为「每敲一个字就丢焦，只有第一个字符落上」。带输入的表单要写成**真组件**，
@@ -80,8 +81,8 @@
 | 桌面但 < 700 | 退回单列翻页 | 同上 |
 | 手机 / 平板 | 单列，列表与对话是两个页面；内容列封顶 720 | `layoutFor(false, …) === 'single'` |
 
-**本机模式例外（§8.8）**：它是桌面端本身，侧栏常驻 260，不走上面的自适应；窗口尺寸也按桌面端
-定（`nsh.json` 1200×800 / 最小 1000×600），标题栏自绘（`titleBar: hidden`，高 30）。
+**本机模式例外（§8.8）**：它是桌面端本身，侧栏默认 260、可拖到 180–500 或收起（§8.13），不走上面的自适应；
+窗口尺寸也按桌面端定（`nsh.json` 1200×800 / 最小 1000×600），标题栏自绘（`titleBar: hidden`，高 30）。
 
 判据是纯函数（[`src/domain/layout.ts`](src/domain/layout.ts)），用例钉住；
 骨架只有一份（[`src/screens/shell.tsx`](src/screens/shell.tsx)），`App.tsx` 与无头用例共用。
@@ -120,9 +121,12 @@
 1. **`motion.exit`（卡片淡出 160ms）未做**：卡片的生命周期在 `state/interactions.ts`，
    要淡出就得让「电脑已处理」的卡片在屏幕上多留 160ms（还要防重连时复活）。收益不抵复杂度，一期不做。
 2. **工具卡展开没有高度动画**：`Collapsible` 的高度动画需要固定高度，而这里是任意长度的 Markdown。
-3. **本机模式的桌面骨架是简化版**：侧栏不能拖宽 / 收起，会话列表有搜索与时间分组但**没有右键菜单**
+3. **本机模式的桌面骨架是简化版**：侧栏可拖宽（180–500）/ 可收起，但宽度的热区只是一条 1pt 的细线
+   （没有桌面端那种悬停变粗的拇柄），也没配快捷键；会话列表有搜索与时间分组但**没有右键菜单**
    （重命名 / 删除 / 置顶 / 归档收在侧栏底部），归档的会话默认收起；工具栏只有「模型」与「设置」
-   （后者只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮）；关闭按钮 = 退出
-   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.12。
-4. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
+   （前者只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮）；关闭按钮 = 退出
+   （桌面端是收进托盘，nsh 没有托盘）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.13。
+4. **无头用例的视口要自己给**：`nsh test` 默认 390×844（手机），而本机模式是桌面端本身，
+   用例里必顶 `open(…, { width: 1200, height: 800 })` —— 否则工具栏会被挤成 0 宽、文本从树上消失。
+5. 打包：`nsh package --target windows` 产出 `.nsh/out/Virlen/`（`Virlen.exe` + 运行时）与
    `Virlen.zip`，**安装包没生成** —— 本机没有 Inno Setup 6（详见 `docs/nsh-client/07` §11.4）。
