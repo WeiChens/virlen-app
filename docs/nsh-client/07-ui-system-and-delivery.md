@@ -164,3 +164,83 @@ M1–M6 全绿。
 | `TextView` markdown 每帧重解析开销 | 已拍板：不换方案，只带数字进报告；真需要优化时按 M4 §6.6 的三档顺序做 |
 | 打包签名证书 / Android keystore 不在本机 | 明确记录为交付阻塞项，不用「先不签」糊过去 |
 | TURN 中继画质/延迟在弱网下不如直连 | 登录页/设置页展示当前链路类型（直连/中继），让用户能判断而不是把卡归为 bug |
+
+## 11. 落地情况（2026-10）
+
+### 11.1 产物
+
+| 文件 / 目录 | 内容 |
+|---|---|
+| [`nsh/DESIGN.md`](../../nsh/DESIGN.md) | token 表 · 控件表 · 自适应 · 动效清单 · 文案口径 · 已知偏差 |
+| `nsh/theme.json` | 新增 `tool` / `warning*` / `success*` / `destructive-soft` / `destructive-foreground` / `code*`（值取自桌面端 `theme.scss`） |
+| `nsh/src/ui/` | `screen` · `app-bar` · `button` · `icon-button` · `icon`(+6 个 SVG) · `card` · `badge` · `banner` · `empty-state` · `text-field` · `motion` · `tokens` · `index` |
+| `nsh/src/domain/layout.ts` | 双栏判据（纯函数）+ 侧栏两档宽度 |
+| `nsh/src/screens/shell.tsx` | 单列 / 双栏骨架（`App.tsx` 与无头用例**共用同一份**） |
+| `nsh/src/dev/ui-probe.tsx` | 控件层的两条运行时假设（class 能变、语义色类存在） |
+| `nsh/nsh.json` | `id` 改为 `cn.virlen.remote`；加 `nsh` / `singleInstance` / `window`（`1100×760`，最小 `380×560`） |
+
+五个页面（登录 / 列表 / 会话 / 卡片 / 诊断）已全部改用 `ui/`：不再拿 nshm 的 `Badge`
+当按钮（动作归 `Button`、状态归 `Badge`），不再用十六进制字面量与行内圆角/内距。
+
+### 11.2 三个框架事实（不写下来一定会再踩）
+
+1. **`var(--token)` 不是合法的样式值**。nsh 按颜色解析样式值，`var(...)` 被当作非法值
+   **静默丢弃**（只在无头日志里留 `warn invalid value for style`），表现是「什么都没上色」。
+   合法写法只有类名与 `token()`（已解析颜色）。
+2. **组件体只跑一次，props 不是响应式的**。把 `props.variant` 先取成局部常量再进 JSX，
+   值会冻在第一次：实测 `Card` 的 `option → selected` 不换底色，且不报任何错。
+   一律写成 `lookOf()` 这种函数，让属性表达式每次现读。
+3. **`class` 的表达式重算真的会改外观**（`flat → tool` 实测生效），`classList` 不存在。
+   第 3 条是控件层的前提，`src/dev/ui-probe.test.tsx` 专门钉住它。
+
+### 11.3 与计划的偏差（9 条）
+
+1. **`motion.exit`（卡片淡出 160ms）没做**：卡片生命周期在 `state/interactions.ts`，
+   要淡出就得让「电脑已处理」的卡片多留 160ms，还要防重连时复活 —— 收益不抵复杂度。
+2. **工具卡展开无高度动画**：`Collapsible` 需要固定高度，而这里是任意长度的 Markdown。
+3. **新消息逐行淡入没做**：`List` 回收单元格，动画会在往回滚时重播（比不做更差）。
+4. **审批卡片仍内联，没走 Sheet / Overlay**：① 卡片区已有 280pt 封顶（M6 实测：盖住输入区
+   就发不出去）；② Sheet 是模态，而 AI 卡住等审批时用户还要读上下文；③ 一次常连着来几张，
+   模态会变成「关一张开一张」。计划里「避免遮挡正文」这个目的已由封顶 + 内部滚动达成。
+5. **断点不用 Tailwind**：nsh 没有响应式前缀（`md:` 一类不生效），改为 `platform.desktop` +
+   `windowSize()` + 纯函数 `layoutFor()`（用例可钉住）。
+6. **`ui/` 多了一个 `TextField`**（计划是 9 个）：输入框的外观原本在会话页与提问卡各写一遍。
+7. **`Badge` 换成自绘**：nshm 的 `Badge` 带 `onPress`，被当按钮用了半个项目；现在它是纯状态。
+8. **桌面侧栏不折叠**：只做两档宽度（280 / 220），窗口 < 700 时整页退回单列 —— 折叠按钮
+   需要「布局状态」这个概念，一期没有设置页承载它。
+9. **`capabilities.network` 没写**：RTC / 信令 / ICE 全在 nshm（原生，不受该门约束），
+   TS 侧没有任何网络请求；按最小授权不声明（计划里也是「现在甚至可以不写」）。
+
+### 11.4 打包实测（Windows）
+
+```
+nsh package --target windows
+✓ built the release runner for Windows (5m 34s)
+✓ packaged .nsh\out\Virlen and .nsh\out\Virlen.zip
+warn wrote .nsh\out\Virlen.iss but not the installer: install Inno Setup 6 …
+```
+
+- 产物：`.nsh/out/Virlen/`（`Virlen.exe` 59MB + 运行时目录）、`.nsh/out/Virlen.zip`（24MB）、`Virlen.iss`。
+- **安装包（.exe）没生成**：本机没有 Inno Setup 6（`winget install JRSoftware.InnoSetup`），
+  退出码因此是 1。这是**交付阻塞项**，不能用「先不签」糊过去。
+- Android：本机没有 SDK / keystore，未跑（`--target android` 需要设备与签名）。
+- 链上 `virlen-core` 之后的体积与原生 DLL 口径见 [`08-host-spike.md`](08-host-spike.md) §3.1（exe 59 → 93 MB，且 `DirectML.dll` 不进包）。
+
+### 11.5 用例（新增 10，总 144）
+
+| 面 | 用例 |
+|---|---|
+| `domain/layout.test.ts`（3） | 只有「桌面 + ≥700」才双栏；手机/平板永远单列；侧栏两档宽度 |
+| `dev/ui-probe.test.tsx`（2） | class 重算真的改外观；`accent` / `warning-soft` 能当类名用 |
+| `dev/sessions-harness.test.tsx`（+5） | 桌面 1280 双栏（列表常驻 + 右栏对话 + 返回回空态）· 手机 390 单列翻页 · 拖窄到 660 退回单列 · 选项行选中前后底色不同 · `ui/Button` 仍是 `role=button` |
+
+### 11.6 仍未验证（据实）
+
+1. **真窗口从没跑过**：`nsh run` 需要人工看。三种字号 × 中英混排、深浅色两套截图、
+   `TextView` 里中文长命令的折行 —— 全部未看（与 M4 §8 同一条手验项）。
+2. **SVG 图标的 tint 只在无头环境验过**（模板色取自 `token()`）；Windows Direct2D 下的实际
+   渲染（尤其深色档）没看过。
+3. **安装包没生成**（§11.4），所以「安装 → 启动即连」这条验收没走过。
+4. **深色档的取色**：`destructive` 在深色用 `color-mix` 派生（照搬桌面端），nsh 是否支持
+   `color-mix` 未单独验证 —— 无头日志里没有对应的告警，但也没有截图。
+5. 真机手验的唯一大风险未变：**真信令 + 真电脑端从未连过**（M2 遗留）。

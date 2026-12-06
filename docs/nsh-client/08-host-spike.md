@@ -1,0 +1,472 @@
+# S0 — 宿主可行性 spike（把 `virlen-core` 链进 nshm）
+
+> **一句话结论**：**技术上成立**。`virlen-core` 未改一行，就在 nsh 进程内跑完了「一轮引擎 → 原生工具执行 → SQLite 落库 → 事件回投 TSX」整条链（145/145 测试通过）。
+> **但它证明的是「引擎能进来」，不是「替换已经可行」**：真正的成本在宿主功能面（204 个 `#[tauri::command]` + 68.9k 行 UI + 四块自研缺口），本 spike 没有触及。
+
+## 1. 为什么做这一步
+
+两条路线在成本上不是量级差而是**性质差**：
+
+| 路线 | 定位 | 状态 |
+|---|---|---|
+| 客端（M0–M7） | 连到**正在运行的**桌面端，走 `virlen-remote` 协议 | 已落地 144 测试；`/nsh` 的全部代码 |
+| 宿主（替换 Tauri） | NSH 进程内跑 `virlen-core`，自己拥有会话 / 工具 / 配置 | 未开工；评估 800–1400 人日 |
+
+「替换」路线上最容易翻车、且**翻车就没得救**的一件事，是引擎能不能作为库活在一个**非 Tauri、非 CLI 的宿主进程**里。其余（UI 重写、命令重接）是量的工作，不是可能性的问题。所以先花 3–5 人日钉死这一块。
+
+## 2. 四道判据与实测结果
+
+| # | 判据 | 结果 | 证据 |
+|---|---|---|---|
+| S1 | `virlen-core` 能作为 path 依赖链进 nshm crate 并构建 | ✅ | `nsh check` exit 0；`cargo check --all-targets` 0 错 0 警告 |
+| S2 | rusqlite（bundled SQLite）能在该进程内建库 / 迁移 / 写读 | ✅ | `C:\Users\wei\AppData\Local\Temp\virlen-nsh-spike\virlen.db` 被创建，4 条消息读回 |
+| S3 | 原生工具调度能在无 JS 宿主的环境跑 | ✅ | `get_current_time` 返回 `Sunday, 12/06/2026, 02:18:34 PM` |
+| S4 | 引擎事件能经 `EventSink` → 线程 → `Callback` 回到 TSX | ✅ | 17 条 `AgentEvent` + 2 条 raw 事件被 TSX 侧收到 |
+
+`nsh test` 输出（一串真实数字，不是示意）：
+
+```
+✓ src\dev\core-spike.test.tsx › 引擎在 NSH 进程内跑完一轮：工具执行 + 落库 + 事件回投 (10.0s)
+[core-spike] {
+  "ok": true,
+  "dbPath": "C:\\Users\\wei\\AppData\\Local\\Temp\\virlen-nsh-spike\\virlen.db",
+  "messageCount": 4,
+  "roles": ["user", "assistant", "tool", "assistant"],
+  "toolCalls": 1,
+  "toolResultHead": "Sunday, 12/06/2026, 02:18:34 PM",
+  "lastAssistantText": "已经拿到时间了。",
+  "events": {
+    "assistant_message_created": 2, "assistant_message_updated": 8, "stream_end": 1,
+    "stream_event": 2, "tool_call": 3, "tool_result_created": 1
+  },
+  "rawEvents": 2,
+  "elapsedMs": 10039
+}
+✓ 145 tests: 145 passed, 0 failed (30.1s)
+```
+
+那 4 条消息就是引擎的真实产物：`user` → `assistant`（带 1 个 toolCall）→ `tool`（工具结果）→ `assistant`（定稿）——**先落库再 emit** 这条纪律在 NSH 进程里同样成立。
+
+### 2.1 唯一被替换的一层
+
+`ScriptedProvider`（`core_spike.rs`，40 行）实现 `Provider` trait：第一轮吐 `ToolUse(get_current_time)`，第二轮吐正文。除此之外——轮次循环、工具分发、SQLite、事件出口——**全部是真路径**。没有 key、没有网络，也就没有把「能不能跑」和「能不能连」混在一起。
+
+### 2.2 宿主侧的接口总量：5 个方法
+
+| trait | 方法 | spike 里的实现 |
+|---|---|---|
+| `HostEnv` | `resource_candidates()` / `data_dir()` | 20 行 |
+| `EventSink` | `emit_agent_event()` / `emit_raw()` | 25 行 |
+| `TelemetrySink`（可选） | `emit()` | 未接 |
+
+这印证了评估里那句「`virlen-core` 零 `tauri::`，已用 `HostEnv` / `EventSink` / `TelemetrySink` 抽象宿主」——是**真抽象**，不是口号。
+
+## 3. 量化（决策用）
+
+| 项 | 实测 | 对照 |
+|---|---|---|
+| 依赖图 | **413 packages**（`cargo check` 首次锁） | nshm 原本约 60 |
+| `nsh check`（Rust 构建，增量） | **1m 23s**（首次）→ **0.6s**（缓存命中） | spike 前 0.3s |
+| `nsh test`（headless runner 构建） | **2m 07s**（首次） | spike 前 0.4s |
+| `nsh test` 全量 | **30.1s**（其中 spike 用例 10.0s） | 之前 4.6s |
+| debug 产物 | headless runner **133.2 MB** | — |
+| release 产物 | `Virlen.exe` **93.1 MB** / `Virlen.zip` **36.4 MB** | spike 前（M7）59 MB / 24 MB |
+| release 构建 | **16m 55s**（413 包的 LTO 链接） | 5m 34s |
+| 运行时附带 | `DirectML.dll` **17.7 MB** 进了构建目录、**不进包**（见 §3.1） | 桌面端 release 也有这份 |
+| 对照体积 | — | `virlen-app.exe` 92 MB / `virlen-cli.exe` 56 MB |
+
+`elapsedMs = 10039` 需要单独说明：这不是引擎慢，而是**首次冷启动**的合计（自建 tokio runtime + `open_session_db` 的 4 个后台任务：历史迁移 / 孤儿回收 / 附件外置 / 启动修复）。真实宿主应当常驻一个 runtime 并把这几件事放到启动期，而不是每轮建一次。
+
+### 3.1 打包实测（release）：包里没有 `DirectML.dll`
+
+`nsh package --target windows` 跑通（exit 0）。产物里只有 `Virlen.exe` + `nsh/bundle.nshc` + `assets/`，**一个 DLL 都没有**；安装包仍未生成（本机没装 Inno Setup 6，只写了 `.iss`）。
+
+而 `dumpbin /dependents` 显示 exe 的**静态导入表**里有 `DirectML.dll`（同段还有 `MSVCP140.dll`、`d3d12.dll`；输出只有一段 `Image has the following dependencies`，没有 delay-load 段，所以不是「调用时才找」）：
+
+| 位置 | 文件 | 版本 / 体积 |
+|---|---|---|
+| 构建目录 `.nsh/rust/target/runner/` | ort 拷来的 `DirectML.dll` | **1.15.4 · 17.67 MB** |
+| `.nsh/out/Virlen/`（打包产物） | — | **不存在** |
+| `C:\Windows\System32` | 系统自带 `DirectML.dll` | **1.0.200713 · 1.2 MB** |
+
+冒烟：打包后的 exe 能启动（实测 5s 存活、写了 `%APPDATA%\cn.virlen.remote\logs\app.log`），靠的是**系统那份 1.0**把导入填上 —— 也就是说视觉 / OCR 那条 DirectML EP 跑在 1.0 上，而不是 ort 配套的 1.15.4，能不能成**未验**。系统没有这个 DLL 的机器（Win10 1903 之前）会**直接启动失败**；`MSVCP140.dll` 同理依赖 VC++ 运行时，nsh 也不带。
+
+结论：**core 把「原生运行时文件分发」变成了宿主自己的待办**，且随包带 17.7 MB。`nsh build/package --help` 没有「附带额外文件」的开关（`build` 只说 “gather the files **they ship**”，crate 级声明方式待查）。两条对策：
+
+1. 找到 / 用上 nsh 的随包文件机制，把 `DirectML.dll` 一起发；
+2. 在 nsh 这条构建上关掉 `directml` 走 CPU EP —— 去掉这条硬依赖与 17.7 MB，代价是视觉 / OCR 变慢（`quasivision` 现在把 `ort` 的 `directml` 写死了，得它先支持）。
+
+## 4. 六个坑（都已复现 + 定位）
+
+### 4.1 跨 workspace 的 path 依赖是允许的，但要看它的 `[lints]`
+
+`nsh/ext/virlen-nsh-native` 自带空 `[workspace]`，而 `virlen-core` 属于 `src-tauri` 的 workspace。cargo **允许**按路径引用别的 workspace 成员，并按它自己的 workspace 根解析 `[lints] workspace = true`。
+写法就是一行：`virlen-core = { path = "../../../src-tauri/virlen-core" }`。
+
+### 4.2 ⚠️ nsh 会生成 shim workspace，并**重新解析整张图**（最坑的一条）
+
+`nsh` 不是直接 `cargo build` 我们的 crate，而是生成 `.nsh/rust`（成员：`windows-app` / `android` / `test` / `describe` …），再由其中的 shim 包 path 依赖我们的 crate。**我们的 `Cargo.lock` 在这里完全不生效**——shim 有自己的 `Cargo.lock`，且会挑最新版本。
+
+后果（实测两次）：
+1. shim 旧锁把 `allocator-api2` 钉在 `0.2.22`，而 `oxc_allocator 0.116` 要求 `=0.2.21` → 解析阶段直接失败，报错只指向 shim，看不出是我们的 crate 引起的；
+2. 清掉锁重新解析后，`ort` 解到 **rc.15**，`oar-ocr-core 0.6.3` 的 `Session::builder()` 少一个参数 → core 编译失败。
+
+修法（写在**我们自己的** `Cargo.toml` 里，`.nsh/` 是生成物不能改）：把关键传递依赖钉成精确版本，**作为本 crate 的直接依赖**（可选依赖 + 挂在 `core-spike` feature 下）。现在钉了 4 个：`ort = "=2.0.0-rc.12"`、`office_oxide = "=0.1.13"`、`allocator-api2 = "=0.2.21"`、`quasivision = "=0.2.1"`。
+
+⚠️ 这条是**长期成本**：core 的 51 个直接依赖里，有 **21 个**在本次第二步解析时拿到的版本与 `src-tauri/Cargo.lock` 不同。0.x 的 patch 版本会改 API（`office_oxide` 0.1.13→0.1.17 就把 `pic.data` 从 `Vec<u8>` 改成了 `Arc<[u8]>`）。也就是说：**core 目前只在它自己的锁文件下可复现**；第二个构建图要么钉一串版本，要么把这些依赖也纳入统一发版管理。
+
+### 4.3 `nsh_core::Runtime` 不是 tokio
+
+`peer::rt()` 返回的是 nsh 自己的 `Runtime` 抽象，`block_on` 只接受 `Pin<Box<dyn Future<Output = ()>>>`（无返回值）。跑引擎要自己建 `tokio::runtime::Builder::new_multi_thread()`——这也正是真实宿主该做的事（引擎在自己的线程上，别占 NSH 引擎线程）。
+
+### 4.4 `Callback` 不能跨线程：channel + **哨兵**，别指望 sender 掉光
+
+事件出口必须走「worker 线程 → `mpsc` → NSH 引擎线程 → `Callback::post`」（与 probe.rs 同形）。退出条件不要用「所有 sender 掉光」——引擎可能在后台任务里留着 `Arc<dyn EventSink>`，那样会静默挂住；用一条哨兵行显式收尾。
+
+### 4.5 `#[args(..)]` 只能标 `Callback` 参数
+
+`pub fn new(#[args(dataDir)] data_dir: String)` 直接编译失败（`NamedArgs` 不为 `String` 实现）。普通参数不用标，TS 侧自动 camelCase（`data_dir` → `dataDir`）。
+
+### 4.6 无头 runner 只授予 `process.dataDir`
+
+`nsh test` 里 `process.dataDir` 是 `null`，此时 TS 侧写任何路径都被 `capabilities.fs.write` 拒（`filesystem write of './spike-data' is not granted`）。spike 的绕法：**目录与库都由 Rust 侧建**（`std::env::temp_dir()`），TS 只传空串。
+顺带一条（已查代码，未在打包环境验）：M2 的 `state/persist.ts` 走 `fs/promises` 写 `process.dataDir`，`writeJson` **不吞异常**——写不进去会抛，不会静默退化成内存 Map。但写入只发生在首次连接（`loadIdentity` / `saveDevices`），所以要判定只需真机配对一次：连上后看打包数据根（`%APPDATA%\cn.virlen.remote`）里是否出现 `nsh-identity.json`。`nsh test` 里 `dataDir` 恒为 `null`、走内存分支，属预期。
+
+## 5. 宿主还缺什么（这才是替换路线的成本所在）
+
+| 缺口 | 说明 | 量级 |
+|---|---|---|
+| **204 个 `#[tauri::command]`** | 每个都要有 nsh 侧的对应物（直调 API 或命令）。引擎相关的那部分（agent / session / interaction）本 spike 已证明可直调，非引擎的（窗口 / 托盘 / 终端 / 文件 / git / MCP 管理 …）要逐个重写 | 大 |
+| **68.9k 行 UI / 2,334 个 class** | 逐屏重写；`/nsh` 现有的 6 屏只能覆盖「对话 + 审批」 | 大 |
+| 资源与模型分发 | core 的 `compile_time_resource_root()` 指向 `src-tauri/resources`（开发期有效）。打包后要指向 nsh 的 resource 目录，并随包带 `resources/quasivision_models`、`deepseek_tokenizer`、`DirectML.dll` | 小但必须做 |
+| 三块自研缺口（终端 / 3D / PDF / TS 语言服务） | 与 M1–M7 无关，替换路线独有 | 165–330 人日（评估 §3.2） |
+| 交互回执 | `AgentBridgeState::pending_interactions` 现在等的是 JS 桥；宿主形态下要直接接本机卡片 UI（M6 那套可以复用） | 小 |
+| 配置 / Provider / MCP / hooks | core 已有实现，宿主负责读写与 UI | 中 |
+
+## 6. 结论与建议
+
+**可行性结论**：引擎这一层**不是**风险项了。`virlen-core` 一行未改就能跑在 nsh 进程里，宿主适配面只有 5 个方法。
+
+**但新暴露了一个分发口径**：release 包 59 MB → **93 MB**、链接 5m34s → **16m55s**，且 `DirectML.dll` 这种原生运行时文件**不在包里**（§3.1）。这不该拖到最后——它决定「关掉 directml 走 CPU」还是「补一套随包文件机制」，第 1 步就要定。
+
+**建议的推进顺序**（若决定走替换）：
+
+1. **先把「引擎 + 会话」做成宿主形态的最小闭环**（本轮 spike 已把地基打完）：常驻 runtime、启动期建库、把 M4/M6 的界面接回本机 `EventSink` / `pending_interactions`。可验收：本机发一条消息，真实模型回复能落库并上屏。
+2. **再啃命令面**：204 个 command 按「引擎 / 会话 / 文件 / 终端 / 窗口 / 管理」分组，先做前两组。
+3. **最后才是 UI 与三块自研缺口**——它们的成本是可估的，不构成方向性风险。
+
+**不建议**：现在就宣布「改做替换」。第 2、3 步的体量仍是数百人日，且会与一期客端的维护抢同一批人；`/nsh` 现有的 6 屏与 `domain/state/ui` 那 7k 行在替换路线里可以复用（`MessageGrid`/行拼装/delta/审批卡），但 `shared/transport` + `ext` 的链路层（≈1.5k 行）会整段作废。
+
+## 7. 本次实验的落地物（都在 `core-spike` feature 下）
+
+| 文件 | 内容 |
+|---|---|
+| `nsh/ext/virlen-nsh-native/src/core_spike.rs` | `SpikeHost` / `ChanSink` / `ScriptedProvider` / `CoreSpike` 类（一次完整轮次） |
+| `nsh/ext/virlen-nsh-native/Cargo.toml` | `core-spike` feature + `virlen-core` path 依赖 + 4 个版本钉 |
+| `nsh/src/dev/core-spike.test.tsx` | 验收用例（断言角色顺序、工具结果、事件条数） |
+
+## 8. 第 1 步落地：本机模式（2026-10）
+
+§6 建议的第 1 步（「引擎 + 会话的最小闭环」）已落地。`/nsh` 现在有两条路，互不影响：
+
+| 路线 | 入口 | 数据源 |
+|---|---|---|
+| **本机模式** | **首页**（一开就是对话）；配对页的「本机模式」也能回 | 本机 Rust 引擎直落的 `<dataDir>/virlen.db` |
+| 客端（M0–M7） | 本机模式侧栏底部「连接电脑」 | 远端电脑，走 `virlen-remote` |
+
+### 8.1 落地物
+
+| 文件 | 内容 |
+|---|---|
+| `nsh/ext/virlen-nsh-native/src/host.rs`（~900 行） | 常驻宿主：一个 `tokio` runtime（2 worker）+ `open_session_db` 一次 + `AgentEngine` 一次；对外类 `HostEngine` |
+| `nsh/src/state/host.ts` | `HostStore`：会话 / 消息 / 审批卡 / `working`；事件按 `sessionId` 过滤，`run-end` 后以库为权威重拉 |
+| `nsh/src/domain/host-messages.ts` | 引擎 `Message` → 客端 `MessageDTO`（**复用 M4 的行模型**，判据不抄第二份） |
+| `nsh/src/screens/host/` | 本机模式四屏：`index.tsx`（骨架 + 审批条 + 提示条）/ `sidebar.tsx`（会话）/ `messages.tsx`（气泡与工具卡）/ `composer.tsx`（输入区）/ `model-panel.tsx`（§8.7） |
+| `nsh/src/state/host.test.ts` | 2 例：闭环（发一条 → 工具 → 正文 → 重开仍在）/ 两个新会话各自独立 |
+
+`HostEngine` 的对外面（TS 声明由 nsh 生成）：
+
+```ts
+open(): Promise<string>          // { ok, dbPath, demo, workspace, providerName, model }
+sessions(): Promise<string>      // { ok, sessions: [...] }
+openSession(id?: string | null): Promise<string>   // { ok, session, messages, working, demo }
+send(id: string, text: string): Promise<string>
+cancel(id: string): string
+answer(requestId: string, value: string): Promise<string>
+importSettings(sourceDir?: string | null): Promise<string>   // 从桌面端数据根导入配置（见 §8.6）
+models(): Promise<string>        // Provider / 模型清单（不含密钥，见 §8.7）
+useModel(providerId: string, modelId: string): Promise<string>   // 换默认模型（§8.7）
+providerCatalog(): string        // 新建 Provider 的目录：协议白名单 + 模板（§8.9）
+providers(): Promise<string>     // 编辑用的清单（密钥只给 keyHint 掩码，§8.9）
+saveProvider(provider: string): Promise<string>     // 加 / 改一家（apiKey 传 null = 不修改，§8.9）
+deleteProvider(providerId: string): Promise<string> // 删一家（§8.9）
+fetchModels(config: string): Promise<string>        // 拉这家的模型列表（真出网，§8.9）
+verifyProvider(config: string): Promise<string>     // 验一次连接（极小真实请求，§8.9）
+onEvent(listener: (line: string) => void): number
+removeListener(id: number): void
+get ready(): boolean
+```
+
+事件行三种 `kind`：`event`（引擎的 `AgentEvent` 原样）、`raw`（含 `agent:user-interaction-request`）、`run-end`（本轮结束，带 `error`）。
+
+### 8.2 设置与 Provider（照 CLI 口径）
+
+| 设置键 | 用途 |
+|---|---|
+| `providers` / `defaultSelectModel` | 选中的连接与模型；模型名**原样**用 `defaultSelectModel.modelId`，只有它为空才退到该家第一个模型（理由见 §8.6） |
+| `defaultWorkspace` | 工作目录；未设 → 用户主目录 → 数据根（CLI 用 cwd，图形应用没有这个上下文） |
+| `permissions` / `sandboxMode` / `allowEnvPrompt` / `maxToolRounds` / `maxIterations` / `maxTokens` | 原样下发给 `NativeToolSecurity` 与 `SendMessageOptions` |
+
+- 有可用配置 → `create_native_provider`（openai / anthropic / responses）；
+- **没有** → 演示 Provider（一轮 `get_current_time` + 一轮正文，**不出网**），界面顶部必须显示「演示模式」；
+- 配了但协议要 JS 桥（gemini） → `FailingProvider` **明确报错**，不静默退化成演示；
+- 系统提示词用 core 的 `compose_system_prompt`（基础规范 + 环境 + `AGENTS.md`，超 64KB 不注入）。
+
+### 8.3 与计划的偏差
+
+1. **演示 Provider 进了产品代码**（不是测试替身）：没 key 时也要能看到「引擎→工具→落库→上屏」；带界面提示，且只在 `open` 报 `demo:true` 时启用。
+2. **不做分页回补 / 两阶段加载**：本机读库是同步的，窄带那套问题在这里不存在；需要时再按 M4 加。
+3. **不消费 delta**：`assistant_message_updated` 带的是**全文**，按 `messageId` 整条替换；`run-end` 后再整窗重拉一次（流式期间的 patch 只当「尽快上屏」）。
+4. **审批卡只有允许 / 拒绝**：没有高风险二次确认、暂存、提问多选（那些是客端 M6 的协议面，本机引擎暂只有 `confirm_command_native` 这一种交互）。回执口径照 `parse_approval`：`{"value":"允许"}` 放行，其它一律拒绝。
+5. **工具卡的工具名靠反查**：引擎的 `tool` 消息不带工具名，从发起它的 assistant 的 `toolCalls[]` 按 `toolCallId` 反查；查不到就留空（不猜）。
+6. **单条工具消息也要画成工具卡**：`buildRows` 只把「连续 ≥ 2 条」合成组，单条会作为**普通行**返回 —— 页面必须按 `role === 'tool'` 再分一次流，否则输出会直接摆在折叠态里（UI 用例第一次就是因此红的，见 §8.5）。
+
+### 8.4 验证
+
+```
+node scripts/assert-isolation.mjs   ✓ 通过
+nsh check                           exit 0（唯一一条告警是 nsh 自己 describe 二进制的链接器 stdout，非本工程代码）
+nsh build                           exit 0（232.6 KB js / 569.2 KB bytecode / 7 assets）
+nsh test                            165 tests: 165 passed（14.6s）
+  ✓ state/host.test.ts › 发一条 → 引擎跑完（工具 + 正文）→ 落库并上屏（10.1s）
+  ✓ state/host.test.ts › 两个新会话各自独立（5ms）
+  ✓ state/host.test.ts › 没有选中会话时直接发送 → 先建会话再发（0ms）
+  ✓ state/host.test.ts › 发送被拒 → 回 false 并撤掉乐观气泡（0ms）
+  ✓ state/host.test.ts › 导入桌面端配置 → 演示模式解除，模型行换成真配置（0ms）
+  ✓ state/host.test.ts › 导入失败如实报错，不悄悄抹掉演示模式（0ms）
+  ✓ state/host.test.ts › 模型清单只报「有没有密钥」，当前值取引擎的那一对（0ms）
+  ✓ state/host.test.ts › 换模型 → 标题行 / 高亮 / 提示都跟着变（0ms）
+  ✓ dev/host-harness.test.tsx › 新建会话 → 输入 → 发送 → 工具卡与正文出现
+  ✓ dev/host-models-harness.test.tsx › 模型面板 → 点另一个模型 → 标题行与提示条都换掉（207ms）
+  ✓ dev/host-shell-harness.test.tsx › 桌面骨架：侧栏两条会话 → 点一下标题与消息都换
+  ✓ （cargo test --lib）host::tests 8 例：白名单 / 坏行降级 / 缺文件缺表 / 空表才写 / 空源拒绝 /
+    模型名原样 / 清单不带密钥且当前值取实效值 / 换模型的校验
+```
+
+UI 用例抓到的真问题：第一版把单条工具调用当成普通消息卡渲染（`buildRows` 单条不成组），
+于是`get_current_time` 的输出直接展开在折叠态里 —— 不报错、不告警，只是静默违反
+「折叠态不放正文」。修法是页面在普通行里再按 `role === 'tool'` 分流。
+
+### 8.5 仍未验证
+
+1. **真模型**：✅ 已验证（导入桌面端配置后真出网跑完整链，见 §8.6）。
+2. **真窗口**：✅ 已跑过 —— `nsh run` 在 125% DPI 下开过一次，标题栏 / 侧栏 / 气泡 / 工具卡 /
+   输入区逐块截图核对（见 §8.8）；仍未验的是 macOS / Linux 与深浅色两套截图。
+3. **取消与审批**：`cancel()` 走引擎的 `CancellationToken`，审批回执走 `handle_user_interaction_response` —— 两者都只有代码路径，没有 UI 用例（无头环境造不出「跑一半点停止」的稳定时序）。
+4. **打包体积**：本机模式让 bundle 从 169 KB 长到 209.7 KB（js），exe 体积不变（Rust 侧同一份 core）。
+
+### 8.6 配置来源：从桌面端导入（2026-10）
+
+**为什么非做不可**：本机库（`<dataDir>/virlen.db`）的 `app_settings` 在整条链上**没有任何写入方** ——
+`host.rs` 只读。于是本机模式**永远**停在演示模式：§8.5 第 1 条不是「缺 key」，而是缺**配置入口**。
+
+入口：演示条右侧的「导入桌面端配置」（`testID="host-demo"` 里的 action）。
+
+| 口径 | 做法 |
+|---|---|
+| 源 | `<平台数据根>/<identifier>/virlen.db`（桌面端那一份）；路径由 core 的 `CliHost::from_env().data_dir()` 给出，identifier 常量不另写一份 |
+| 打开方式 | `open_with_flags(SQLITE_OPEN_READ_ONLY)` + `busy_timeout(1.5s)`；**不跑** `open_session_db`（它会建表 / 迁移，那是写） |
+| 搬什么 | 20 个白名单键，四组：模型与请求 / 工作目录与安全 / 工具依赖（搜索源、视觉）/ 记忆 —— 每条都在 `IMPORTED_SETTINGS` 的注释里写明消费方 |
+| 写哪里 | 本机库同表，`import_if_empty`：**只在空表时写**，不覆盖用户之后在本机的改动 |
+| 坏数据 | 单行 JSON 坏了退化成原文（与 `session_db::settings::read_all` 同一口径），不影响其余键 |
+| 失败 | 缺文件 / 缺表 / 源里没有可导入项 / 本机已有配置 —— 各一句人话，绝不静默 |
+| 生效 | 写入后 `reload_state`：库 / runtime / bridge / 事件通道全部复用，只重算「设置 → Provider → 安全 → 系统提示词」并换新引擎；**有会话在跑时拒绝** |
+
+顺带修掉两处口径错误（都是「真模型一跑就炸」那一类）：
+
+1. **模型名原样下发**。`resolve_provider` 原先要求 `defaultSelectModel.modelId` 在该 Provider 的 `models` 里，
+   否则退回第一个模型 —— 而桌面库实测就是反例：列表里只有 `deepseek-flash` / `deepseek-v4-pro`，
+   默认选中的却是 `deepseek-v4-flash`。桌面端本来就是把它直接下发的，绕过去只会静默换成另一个模型。
+2. **旧会话对齐 Provider**。请求里的模型名取自 `session.model_id`（core `llm_loop.rs`），而演示期建的会话
+   `model_id = "demo"`、`provider_config_id` 为空 —— 导入后不对齐就直接拿 `"demo"` 去发请求。`run_turn`
+   现在在 Provider 变更时同步这两个字段（一期没有会话级选模型）。
+
+**真模型实测**（这台机器，桌面端已配 DeepSeek）：
+
+```
+[probe] import  {"ok":true,"demo":false,"providerName":"DeepSeek","model":"deepseek-v4-flash",
+                 "imported":[16 个键],"source":"C:\\Users\\wei\\AppData\\Roaming\\JianWeichen.virlen\\virlen.db"}
+[probe] elapsedMs 11767
+[probe] events  {"tool_call":3,"tool_result_created":1,"stream_event":7,
+                 "assistant_message_created":2,"assistant_message_updated":15,"tool_progress":1,
+                 "stream_end":1,"raw:agent:round-boundary":2}
+[probe] roles   ["user","assistant","tool","assistant"]
+[probe] models  [null,"deepseek-v4-flash",null,"deepseek-v4-flash"]
+[probe] texts   […, "I'll check the current time in Asia/Shanghai.",
+                 "Sunday, 12/06/2026, 03:14:42 PM",
+                 "现在是 2026 年 6 月 12 日（周日）下午 3 点 14 分 42 秒，时区为 Asia/Shanghai（北京时间）。"]
+```
+
+即「真请求 → 流式 → 原生工具真执行 → 逐条落库 → 事件回投 TSX」整链打通，`model` 列也落了真实模型名
+（导入 16 个键，白名单 20 个：桌面端没设的那几个键就不会被搬）。
+
+探针是一次性的（会真出网、真读密钥），跑完即删。复现：临时建一个 `*.test.ts` → `new HostEngine(<专用临时目录>)`
+→ `open()` → `importSettings(<桌面端数据根>)` → `openSession(null)` → `send(...)` → 等 `kind === 'run-end'`。
+注意临时目录要**专用**：`''` 会落到 `host.test.ts` 共用的临时目录，把「演示模式」那条用例弄红。
+
+**仍未做**：端级换模型已做（§8.7）；仍缺的是会话级选模型 · 二次导入（要清空本机 `app_settings`）·
+`reasoningEffort` 与 Provider 级默认值（导入后按 `SessionParams` 的固定值跑）· 桌面的 `skipDirs` / 黑名单 / 白名单
+（存在 localStorage，读不到）· MCP / hooks / agent 预设 / 搜索源的本机管理界面（配置已搬过来，但没有 UI）。
+
+### 8.7 模型面板：导入之后还能换（2026-10）
+
+§8.6 把配置搬进来之后留了个硬限制：**模型只能在导入那一刻定下来**（导入只写空表一次，再点会明确报
+「已有配置」）。而桌面库里通常有好几家、单家几十个模型 —— 于是本机模式只能碰其中一个，换模型就得清表重导。
+这一步补上「看得到 + 换得动」。
+
+| 项 | 做法 |
+|---|---|
+| 清单 | `HostEngine.models()`：`providers[]` 只报 `{id,name,type,enabled,hasKey,models}` —— **不回传密钥**（界面不需要知道它是什么） |
+| 当前值 | 回包的 `current` 是**引擎真会拿去发请求**的那一对（`resolve_provider` 的结果），不是设置里 `defaultSelectModel` 的原值：选中的 Provider 被停用时两者不同，界面标错就会让人以为自己在用另一个模型 |
+| 切换 | `HostEngine.use_model(providerId, modelId)`：写 `app_settings.defaultSelectModel` → `reload_state`；有会话在跑时拒绝 |
+| 校验 | Provider 必须存在且启用、模型名非空（拼错的名字会在下一次请求时变成一条服务端 400，界面上看不出原因） |
+| UI | 顶栏「模型」→ 面板覆盖消息区（没有弹出层控件，就在同一屏内切）：按家分组、模型横排换行、当前那个用主按钮高亮、停用 / 没密钥的那家逐个标警告 |
+
+**顺带修掉一个真缺陷**（被新用例直接染红）：`resolve_provider` 的「退回第一家启用的 Provider」
+分支原来会把 **`defaultSelectModel` 里的模型名**一起带过去 —— 那是**别家**的模型名，发出去只会 400。
+现在的规则是：
+
+- 选中的 Provider 仍启用 → 模型名**原样**用它（桌面端就是这么下发的，允许跨供应商的模型名）；
+- 选中的 Provider 不存在 / 被停用 → 退到第一家启用的，模型名取**那一家**的第一个；
+- `run_turn` 每轮按当前解析结果覆盖会话的 `provider_config_id` / `model_id`：本机这一端没有会话级选模型，
+  所以换模型对旧会话同样生效（否则「换了模型继续用旧会话」还是老模型，界面上看不出原因）。
+
+验证：`cargo test --lib` 14 条（新增 `catalog_hides_keys_and_reports_the_effective_current` /
+`validate_choice_rejects_unknown_provider_and_empty_model`）；`nsh test` 162 条，含 `state/host.test.ts`
+4 条（清单 / 切换 / 切换失败 / 导入 2 条）与 `dev/host-models-harness.test.tsx`（面板画得出来、停用的那家
+标明、点一下标题行与提示条都换）。
+
+**仍未做**：会话级选模型（本机还没有「一个会话一个模型」的入口）· 二次导入 · Provider 级 `reasoningEffort`。
+（「改 key / 加 Provider」已在 §8.9 落地。）
+
+### 8.8 桌面骨架：与 Tauri 客户端同形（2026-10）
+
+用户手验后的第一条意见是「功能上没太大问题，主要是 UI —— 把 nsh 做成和 Tauri 一样的桌面端，
+整体保持大部分一致」。这一步**只动界面层**（引擎 / 状态机一行未改），把本机模式从「手机味的单屏 + 返回」
+改成桌面端的三段式：
+
+| 位置 | 内容 | 与桌面端的对应 |
+|---|---|---|
+| 标题栏 | 品牌底 30pt：logo + Virlen + 右侧最小化 / 最大化（最大化时画「还原」）/ 关闭 | `WindowLayout` 的 `.window-top-bar` |
+| 左栏 260 | 「新会话」+ 会话行（标题 / 时间 / 工作目录 / 工作中圆点）+ 底部状态与出口 | `ChatSidebar`（简化：无搜索 / 分组 / 右键菜单） |
+| 主区工具栏 | 会话标题 + 「模型」 | `.chat-toolbar`（简化：只留模型） |
+| 消息流 | 用户右对齐品牌气泡 / 助手左侧灰气泡 / 系统摘要窄卡 / 工具卡（浅黄、折叠可展开） | `message-bubble` 的形状与配色 |
+| 输入区 | 带边框圆角容器 + 无底色输入 + 发送/停止 + 一行键位提示 | `.chat-input` |
+
+几条实现口径值得记下来：
+
+1. **窗口标题栏必须自绘**。`Window` 的 `titleBar: { style:'hidden', height: 30 }` 之后系统标题栏不再画，
+   右侧三颗按钮就得出 app 提供（`ui/title-bar.tsx`）。不调任何窗口命令：`desktop={{ windowControl }}`
+   让一个普通 View **就是**系统按钮（含 Win11 悬停贴靠布局），拖动走 `desktop={{ windowDrag: true }}`
+   （双击最大化、拖到屏幕边缘贴靠都由平台处理）。悬停底色走 `hoverStyle`（原生状态样式，不过 JS），
+   theme.json 为此加了 `bar-hover` / `bar-close-hover` 两个 token。
+2. **默认落点改成首页**。Tauri 一开就是对话，nsh 原来先落在配对页。现在 `page` 初值是 `host`，
+   连接电脑 / 诊断收进侧栏底部（诊断页的返回落点跟着入口走）；配对页的「本机模式」按钮反向保留。
+3. **欢迎态直接发**。桌面端「没选会话时输入 = 开新对话」。`HostStore.send` 因此在没有当前会话时
+   先 `openSession(null)`，并改成回 `Promise<boolean>` —— 失败时输入区把草稿放回输入框（只在用户
+   没接着敲新字时，否则会覆盖他刚敲的）。
+4. **行模型不抄第二份**。`buildRows` / `toolView` / `systemLabel` 原样复用，只换控件。`List` 的分支
+   一律写成反应式条件（`{cond() ? <A/> : null}`）而不在组件体里 `if` 早返回 —— 组件体只跑一次，
+   早返回会把单元格的类型冻在第一次拿到的数据上。
+5. **窗口尺寸对齐桌面端**：`nsh.json` 1200×800 / 最小 1000×600（原 1100×760 / 380×560）。
+
+刻意留到后面的偏差：
+
+| 偏差 | 原因 |
+|---|---|
+| 无侧栏拖宽 / 收起 | 要新的状态与命中区，先把形态立起来 |
+| 会话列表没有搜索 / 时间分组 / 右键菜单 | 与客端 M3 的列表合并之前不做第二套 |
+| 工具栏只有「模型」+「设置」 | 搜索 / 任务 / 服务 / Git / 右侧面板都还没有对应功能；「设置」目前只管 Provider（§8.9） |
+| 关闭 = 退出 | Tauri 关了是收进托盘；nsh 没有托盘 |
+| 消息不折长、无引用条 / 文件条 | 与 §8.3 同一条：一期不做 |
+
+真窗口核对（`nsh run`，125% DPI，1200×800 点）：标题栏品牌底与三颗按钮、侧栏选中态、
+用户 / 助手气泡、工具卡折叠与展开、输入区与提示行全部在位。用 `nsh test --target windows` +
+`app.screenshot('<png>')` 可把用例里那一屏存成图片（比肉眼手点稳），这次的形状就是靠它核对的。
+
+**一处坐标坑（记下来，别再踩）**：PowerShell 抓窗口截图要先 `SetProcessDpiAwarenessContext(-4)`。
+不声明 DPI 感知时 `GetWindowRect` 返回的是**逻辑**坐标（1214×807），拿它去 `PrintWindow` 只能截到真实
+窗口（1518×1009 @125%）的左上角一块 —— 看上去就像「输入区与侧栏底部没画出来」，其实是截歪了。
+
+已知告警：启动时 nsh 自己打一条 `windows: Tokens(... is not supported on this platform and is ignored`
+（来自 `nsh_core::platform`，自绘标题栏不再需要系统标题栏的那份属性），不影响绘制。
+
+### 8.9 改 key / 加 Provider：脱离桌面端（2026-10）
+
+§8.6 的导入解决了「桌面端已配好」的机器，但没装桌面端的那台**永远停在演示模式** —— 本机库的
+`app_settings` 在那之前只有一个写入方（导入）。这一步把写入方补齐：界面里能加一家、改密钥、删一家。
+
+| 动作 | 引擎方法 | 口径 |
+|---|---|---|
+| 看目录 | `provider_catalog()` | 协议白名单 + 模板**直接读** core 的 `provider_catalog.json`（不另写第二个权威源）；gemini 那类要前端 JS 桥的模板已剔除（headless 没有桥） |
+| 看清单 | `providers()` | 字段与桌面端 `ProviderConfig` 同名同层，但**没有 `apiKey`**：只有 `hasKey` + `keyHint`（`…3456`，≤8 位的密钥只给 `…`） |
+| 加 / 改 | `save_provider(json)` | `id` 空 = 新增；`apiKey` 传 `null` = **保持原密钥**（界面从来没有原文可回传）；回写的是整份 provider 对象（`createdAt` 不变、`reasoningEffortList` / `reasoningEffort` 原样带过） |
+| 删 | `delete_provider(id)` | 默认模型指向它时清空（`resolve_provider` 退回第一家启用的） |
+| 拉模型 | `fetch_models(json)` | `list_models()`（core 已有，与桌面端 `listModels()` 同一逻辑）；留空的字段按 `providerId` 从库里取 |
+| 验连接 | `verify_provider(json)` | `verify_connection()`：**一次极小的真实请求（计费）**，文案里说明了这一点 |
+
+校验（都在 Rust 侧，fail-closed）：协议必须在白名单；Base URL 必须是非空 http(s)；模型名去空白去重；
+**启用中的 Provider 至少要有一个模型**（否则下一次发消息会变成一句看不懂的 400）；`id` 对不上就像「不存在」报错，
+不悄悄当成新增。没密钥**不拦**（本地推理服务就是空 key），界面上标「没有密钥」——但 `resolve_provider`
+还是会选它，所以下次请求会是 401，而不是静默退回演示模式。
+
+写完之后 `reload_state`（库 / runtime / bridge / 事件通道全部复用），回包用 `summary_full`：
+summary + `providers` + `current`，界面刷一次就到位。**首次保存一家会把 `defaultSelectModel` 指过去**
+（原来根本没有），这就是「离开演示模式」那一刻；已有的用户手选不受影响。
+
+UI：顶栏「设置」→ Provider 面板（模型面板里也有「配置 Provider」交叉入口；演示条的 action 也改成它，
+里面仍有「导入桌面端配置」）。表单自己成一屏：模板 → 协议 → 名称 / Base URL / 密钥 / 模型（每行一个）→
+获取模型列表 / 验证连接 / 保存；删除是两段式（第一次点只把文案换成「再点一次删除」）。
+
+**踩到一个 nsh 的渲染坑（已写进 `provider-panel.tsx` 文件头）**：`{cond() ? <子树/> : null}` 这种绑定
+在重算时是**整块重插**、不是 diff 复用。所以把输入框写进一个「函数返回的子树」（`{editor()}`）时，
+每敲一个字都会重插一次 → 原生 Input 被换掉 → **只有第一个字符落上**（实测：`自定义` + `abc` = `自定义a`）。
+规则：**表单必须是真组件**（`ProviderForm`），且父组件的绑定不能依赖输入自身的 signal
+（开关用 `open`，它只在打开 / 保存 / 取消时变）。
+
+验证：
+
+```
+node scripts/assert-isolation.mjs   ✓ 零引用
+nsh check                           exit 0
+nsh build                           exit 0（254.9 KB js / 653.3 KB bytecode / 7 assets；±21 KB 来自本面板）
+nsh test                            176 tests: 176 passed（15.0s；原 165，+11）
+cargo test --lib（nsh/ext/virlen-nsh-native）  20 passed（+6：key_hint 掩码 / merge 新增与保密钥 /
+  输入校验 / drop 清默认 / probe 回退 / 目录剔 gemini）
+```
+
+新增 TS 用例：`state/host.test.ts` 4 条（保存成功 / 保存被拒 / 删除 / 拉模型与验证）与
+`dev/host-providers-harness.test.tsx`（模板 → 填字段 → 拉模型 → 验证 → 保存 → 演示条消失 →
+两段式删除）；`dev/host-harness.test.tsx` 补了「演示条 → Provider 面板 → 真目录里有 DeepSeek 模板」。
+
+真引擎读写另外用一个一次性探针在**专用临时目录**上跑过（已删）：
+
+```
+save    { demo:false, providerName:"Local", model:"m1", providers[0]:{ hasKey:true, keyHint:"…3456" } }
+reopen  { demo:false, model:"m1" }          // 换一个 HostEngine 实例重开同一数据根 → 配置真落盘
+edit    apiKey:null 之后 hasKey 仍为 true、keyHint 不变（改名不丢密钥）
+reject  Base URL 不能为空
+delete  → providers:[]、demo:true
+```
+
+真窗口截图核对（`nsh test --target windows` + `app.screenshot()`）：面板标题 / 提示行 / 模板与协议 chips /
+四个字段 / 动作行排版都对，多字符输入在真窗口里也逐字落上；保存后清单行是
+`名称 + 当前使用徽章 / openai · 地址 · 2 个模型 · …7890 / 编辑 · 删除`，侧栏底部模型行同步换成
+`DeepSeek · m9`，演示条消失。
+
+**截图前必须先 `setViewport(1200, 800)`**：`nsh test --target windows` 开的开发窗口很小（实测 488×1055 点），
+在那个宽度下侧栏 260 把主区挤成一窄条，面板文字逐字换行 —— 看上去像布局坏了，其实是窗口太小
+（真窗口从 `nsh.json` 来，最小 1000×600）。
+
+**仍未做**：跨供应商模型表的「一键选模型」（现在要自己填或点「获取模型列表」）· 模型顺序拖拽 /
+推理强度档位编辑 · 会话级选模型 · 图片 / 搜索源 / 记忆等其余设置项（那些搬进来了但没有 UI）。

@@ -2,7 +2,8 @@
 
 > 目标：用 **NSH** 做一个**新增端**（原生客户端），通过现有 `virlen-remote` 协议连到正在运行的 Virlen 桌面端。
 > **不删桌面端、不改引擎、不改协议**：`virlen-core` 一行不动，`virlen-remote` 一行不改（门 B 让协议层零改动复用），桌面端也不需要任何配合改动。
-> 阶段定位：先做「能读、能发、能批」的远程客户端；「替换 Tauri 桌面宿主」是另一个量级的事，不在本索引范围（评估见上讨论）。
+> 阶段定位：先做「能读、能发、能批」的远程客户端；「替换 Tauri 桌面宿主」是另一张盘，不在本索引的 M0–M7 里（评估 800–1400 人日）。
+> 该路线的前置未知项（引擎能不能活在一个非 Tauri 的宿主进程）已单独验证完毕：见 [S0 宿主可行性 spike](08-host-spike.md) —— **技术上成立**，成本在宿主功能面。
 
 ## 一、先说清楚四件事
 
@@ -22,8 +23,9 @@
 | M4 | [消息流（两阶段/分页/行拼装/delta）](04-message-stream.md) | 能读完整的对话 | 18–28（✅ 已落地） |
 | M5 | [发送 + 取消 + 运行态](05-send-and-runtime.md) | 能发、能停、看得见在干什么 | 8–12（✅ 已落地） |
 | M6 | [待应答交互与审批](06-interaction-approval.md) | 不卡住 AI | 8–12（✅ 已落地） |
-| M7 | [UI 系统 + 自适应 + 打包交付](07-ui-system-and-delivery.md) | 可安装包 + 设计验收 | 12–18 |
-| | | **合计** | **76–118 人日** |
+| M7 | [UI 系统 + 自适应 + 打包交付](07-ui-system-and-delivery.md) | 可安装包 + 设计验收 | 12–18（✅ 已落地，安装包待装 Inno Setup） |
+| S0 | [宿主可行性 spike（core 链进 nshm）](08-host-spike.md) | 回答「能不能替换 Tauri」的前置问题 | 3–5（✅ 已完成，结论见该文） |
+| | | **合计** | **76–118 人日**（不含替换路线：那条是另一张盘） |
 
 > 区间下限对应「熟悉本项目、`webrtc-rs` 与浏览器一次互通、无返工」；上限包含中文输入法、跨尺寸与打包签名的返工。RTC 已经含在 M1 里（不再像初版那样单列）。
 
@@ -57,7 +59,7 @@ virlen-app/
     ├── src/
     │   ├── screens/          connect（登录）/ sessions（列表）/ chat（会话 + composer / 运行态）/ interactions（卡片）/ probe
     │   ├── dev/              无头 UI 用例的入口（不打包）：sessions-harness（内存链路充当电脑端）
-    │   ├── ui/               M7 的设计系统（token + 9 个控件）
+    │   ├── ui/               M7 的设计系统（token + 10 个控件 + 动效；见 nsh/DESIGN.md）
     │   ├── state/            signals：connection / sessions / chat（M4+M5）/ interactions（M6）
     │   ├── domain/           纯函数：行拼装、delta 对齐、运行态视图、Enter 判定、交互文案、文案
     │   ├── copied/           从 /src 拷来的逻辑（带来源戳）
@@ -119,7 +121,14 @@ virlen-app/
 | M4：消息流（两阶段 / 回补 / 行拼装 / delta） | ✅ | `stream-apply` 11 + `message-rows` 13 + `message-window` 6 + `chat` 8 + UI 1（工具卡折叠态不泄露输出）；见 [M4 §9](04-message-stream.md) |
 | M5：发送 / 停止 / 运行态 | ✅ | `runtime-view` 12 + `composer` 6 + `chat-send` 8 + UI 4（Enter 发出 / 组合不污染草稿 / 离线保留草稿 / 停止态）；见 [M5 §9](05-send-and-runtime.md) |
 | M6：待应答交互与审批 | ✅ | `interaction-view` 10 + `interactions` 13 + UI 4（全局卡片 / 高风险二次确认 / 终端无暂存 / 提问提交）；见 [M6 §9](06-interaction-approval.md) |
+| M7：UI 系统 + 自适应 + 打包 | ✅ | token 补齐 + `ui/` 控件层 + 双栏/单列骨架（`layout` 3 + `ui-probe` 2 + UI 5）；Windows 产物已出，安装包待装 Inno Setup；见 [M7 §11](07-ui-system-and-delivery.md) |
 | 真机手验（真信令 + 桌面端） | ☐ | 需桌面端开「手机控制」与一台真实设备（唯一剩下的风险） |
+| S0 宿主可行性 spike | ✅ | `virlen-core` 未改一行，在 nsh 进程内跑完「引擎→工具→SQLite→事件回投」；代价（413 个 crate / 需钉 4 个版本 / debug +~90MB）见 [S0](08-host-spike.md) |
+| S0 第 1 步：本机模式（引擎在进程内） | ✅ | `host.rs`（常驻 runtime + 会话库 + 9 个类方法）+ `state/host.ts` + `screens/host`；用例 5 例（store 4 + UI 1）；见 [S0 §8](08-host-spike.md) |
+| S0 第 1 步续：配置来源（导入桌面端配置）+ 真模型验证 | ✅ | `HostEngine.importSettings`（只读源库 + 20 键白名单 + 空表才写）+ 演示条上一键导入；真出网跑完一轮（工具 + 正文 + 落库，11.8s）；见 [S0 §8.6](08-host-spike.md) |
+| S0 第 1 步续：模型面板（导入之后还能换） | ✅ | `HostEngine.models` / `use_model`（清单**不含密钥**、当前值取实效值、写库后重建）+ 顶栏「模型」面板；顺带修「退回别家 Provider 时带错模型名」；用例 6 例；见 [S0 §8.7](08-host-spike.md) |
+| S0 第 2 步：桌面骨架（与 Tauri 同形） | ✅ | 自绘标题栏（品牌底 + logo + 三个系统窗口按钮）+ 左侧栏（新会话 / 会话行 / 连接电脑与诊断）+ 主区（工具栏 / 气泡 / 工具卡 / 输入区）；默认落点改成首页；用例 165 例（新增骨架 1 + 欢迎态发送 2）；见 [S0 §8.8](08-host-spike.md) |
+| S0 第 3 步：改 key / 加 Provider（脱离桌面端） | ✅ | `HostEngine.providerCatalog` / `providers` / `save_provider` / `delete_provider` / `fetch_models` / `verify_provider`（清单**只给尾号掩码**、`apiKey:null` = 不修改）+ 「设置」面板（模板 → 字段 → 拉模型 → 验证 → 保存；删除两段式）；用例 176 例（新增 store 4 + 面板 UI 1 + cargo 6）；见 [S0 §8.9](08-host-spike.md) |
 
-`nsh test` 当前：**`134 tests: 134 passed`**（Rust 6 unit + 1 loopback + 127 TS/TSX）。
+`nsh test` 当前：**`176 tests: 176 passed`**（Rust 20 unit + 156 TS/TSX）—— 其中含 `cargo test` 的 20 条（native 链路 6 + 本机模式 14）。
 实施中的前提修正、webrtc-rs 0.21 的五个坑与 nsh-core 0.8.1 的差异都写在 [M1 §9](01-scaffold-and-transport.md)。
