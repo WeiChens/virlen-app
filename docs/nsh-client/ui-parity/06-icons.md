@@ -35,7 +35,7 @@ TrajectorySvg UndoSvg       UserSvg       WinMaxSvg     WinMinSvg
 
 其余约 59 个是**同一个家族的单色 SVG**（`fill` 由 `currentColor` 或 `fill` prop 给）。
 
-### 1.2 NSH 端：8 个 → **44 个**（B1 已搬 36 个）
+### 1.2 NSH 端：8 个 → **44 个**（B1 已搬 36 个；B10/B11 再 +2 = 46）
 
 `nsh/src/ui/icons/`（B1 之前 8 个）：
 
@@ -57,6 +57,18 @@ skill  stats  storage  system  tool  user
 
 → `GLYPHS` 从 8 变 44，`IconName` 由 `keyof typeof GLYPHS` 自动扩展（[§5](06-icons.md)）。
 **页面还没换过去**：把文字按钮换成图标属于 B3–B6 的逐屏工作，本节只负责把「有图标可用」这件事做满。
+
+**B10 / B11 追加 2 个**（同一条管线）：
+
+```
+file  image
+```
+
+- `file`（B10 侧栏文件树：非目录条目）—— 同族 24 画布的描边图标；
+- `image`（B11 输入区「添加图片」）—— 桌面端 `.image-btn` 里的内联 svg（1024 填充），
+  替掉原来借用的 `add`（`+` 在工具栏里已经代表「新建」，与「传图」不是一件事）。
+
+→ `GLYPHS` 共 46 个。
 
 ### 1.2.1 抽取时踩到的两个坑（下批再抽时先看这两条）
 
@@ -423,7 +435,7 @@ export interface IconProps {
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 65 个图标 | **44 个**（B1 已抽 36 个；目标从 30 提到 44，因为菜单/设置分组也全了） | 其余对应 C 类功能（终端、Git、浏览器、文件类型……） |
+| 1 | 65 个图标 | **46 个**（B1 已抽 36 个；B10/B11 再 +2） | 其余对应 C 类功能（终端、Git、浏览器、文件类型……） |
 | 2 | `FileTypeIcon`（按扩展名分派，几十条 path） | 无 | 工作区文件树是 C 类 |
 | 3 | `1em` 尺寸 + CSS 覆盖（可任意缩放不变糊） | 位图式 `Image` + `tintColor`（矢量，但按点算） | nsh 的 SVG 是矢量渲染，缩放不糊；差异只在「尺寸由谁定」 |
 | 4 | 彩色图标（`AppLogoSvg`、`FileTypeIcon` 的部分） | 只支持单色 `tintColor` | `tintColor` 按 alpha 遮罩上色，多色图标会被压成一种颜色 |

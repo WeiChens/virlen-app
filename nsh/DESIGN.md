@@ -462,8 +462,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 29. **B7（真机截图通道 + 最后三件）**：这一轮最大的产出不是功能，是**验证通道** ——
     `nsh test <file> --target windows` 会起真 Windows 宿主，那时 `app.screenshot()` 才出图（headless 明确「draws nothing」）。
-    固化在 `src/dev/shots.test.tsx`（10 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 清单卡 / 滚动条 / 锚点 / 命令输出 ANSI / 文件树，产物 `tmp-shots-*.png` 已 gitignore）；
-    无头下这 10 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
+    固化在 `src/dev/shots.test.tsx`（11 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 清单卡 / 滚动条 / 锚点 / 命令输出 ANSI / 文件树 / 输入区有图，产物 `tmp-shots-*.png` 已 gitignore）；
+    无头下这 11 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
     ① **抓到并修掉一个 333 条用例全绿也看不见的 bug**：`Toggle` 的滑块用 `thumbStyle.transform: translateX`
     在真机上甩到轨道外（截图里胶囊被咬掉一口）；改用 `marginLeft`（`position:'absolute', right:2` 同样可行）。
     布局断言只量轨道（44×24 是对的），无头又画不出图 —— 这类错误只有截图能抓。
@@ -497,6 +497,22 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     之后选会话再也不出现（父层重渲染也不会把它叫回来）；由父层判 `currentId()` 条件渲染才对。
     ③ **只读也得过闸**：`normalize_rel_path`（吃掉 `..`，弹到根就停）→ `resolve_safe_path` → `root_contains_path`
     三重过去才 `read_dir`；软链指到根外面就 fail-closed 报错。这条口径与原生工具是同一套，不能另写一份。
+
+32. **B11（输入区样式对齐）**：B5 把**结构**换成了桌面端的（列 / 大容器 / 48×36 发送键），但**颜色与细节**
+    还是另一样 —— 两个应用放一起一眼能看出不同，就出在这一批。全部照 `input/style.scss` 落地：
+    描边**常驻**（原来只在聚焦时出现，静止态是个没边的灰块）、`hover` 与 `focus-within` 同形（桌面端就是同一个选择器）、
+    图片缩略条搬进容器**内**（桌面 `.image-preview-strip` 是 `.input-wrapper` 的第一个孩子，放外面时缩略图与输入框
+    像两块不相干的东西）、图片按钮换成 `.image-btn` 外观（28×28 / 圆角 6 / 1px 描边 / 图标 15 + 有图时主色描边与浅底 +
+    右上角数量角标）、文本域左右内距 0（文字左距 18 → 12）+ 行高 1.5、静止高 68 → 67、工具条右侧 `gap 12`、
+    发送键从 `primary-fill` 换成品牌色**本身**（桌面 `.send-btn` 吃 `--accent-color` = `--primary`，深色档两者差一截）、
+    去掉 `maxWidth: 900` 居中（列表是满宽的，输入区窄一条就与消息不在同一列）。
+    ① **换图标不是装饰**：`+` 在工具栏里已经代表「新建」，同一排出现两个 `+` 会读成同一个动作 —— 新增 `image` 图标（桌面 `.image-btn` 的内联 svg）。
+    ② **模型切换入口也从主区工具栏搬进了工具条**（桌面端 `ModelSwitcher` 就在那个位置）：形态照
+    `.model-switcher-trigger`（内距 `5 8 5 6` / 圆角 6 / Provider 小字 + 模型名 + 箭头），主区那颗删掉 ——
+    同一个动作不该在屏幕上两处入口。点它仍然开主区模型面板（不是弹层，见 15 篇 §2.2）。
+    ③ **仍然不合并发送 / 停止键**：桌面的停止可以顶掉发送，是因为它没有「忙时排队」；本端忙时两颗都是真实动作。
+    真机只看得见颜色与位置 —— 新增 `shots.test.tsx` 的 `composer-image`（缩略条在容器内 / 角标 / 描边），
+    `host-attach.test.tsx` 补 `id:host-image-count` 一条断言（角标真的挂上了）。
 
 ## 8. 键盘快捷键（唯一源）
 

@@ -1,10 +1,14 @@
 # 15 · 输入区
 
-> **批**：B5（交互）· **落点**：`nsh/src/screens/host/composer.tsx`、`nsh/src/ui/text-field.tsx`
+> **批**：B5（交互）· B11（样式对齐）· **落点**：`nsh/src/screens/host/composer.tsx`、`nsh/src/ui/text-field.tsx`
 >
 > **状态**：B5 已落地（2026-12）。容器改成了**列**（附件条 / 文本域 / 工具条），内距 `6 6 6 12`、
 > 底 `input`、聚焦底变白 + 主色描边（走 `focusWithinStyle`，不经 JS）；发送 / 停止是 **48×36 纯图标键**；
 > 「AI 正在…」**波浪字**从列表 footer 改成了输入区上方的绝对定位浮层。
+> **B11（样式对齐，2026-12）**把与桌面端的可见偏差逐项补齐 —— 描边常驻、hover 同聚焦、
+> 图片缩略条**移进容器**、图片按钮换桌面端 `.image-btn` 外观（28×28 / 圆角 6 / 描边 / 图标 15 / 数量角标）、
+> 文本域左右内距 0（文字左距 18 → 12）、行高 1.5、静止高 67、工具条右侧 gap 12、发送键用品牌色本身、
+> 去掉了 900 居中封顶（列表是满宽的，输入区窄一条会显得与消息不在同一列）。
 > 没做：token 环形、推理强度球、手动拖高、`@` 补全（见 §5）。
 >
 > 输入区是用户**每次发言都会碰**的东西，也是「手感」的主要来源。
@@ -64,7 +68,7 @@
 | 容器底色 | `input`（`#f1f1f3`） |
 | 聚焦 | 底变白 + 描边主色 |
 | 外距 | `margin-top: 10`，外层 `padding: 0 10px 6px` |
-| 最小宽 | `clamp(40%, 700px, 100%)` |
+| 最小宽 | `clamp(40%, 700px, 100%)`（本端**不搬这个下限**：主区还能被侧栏拖窄，硬写 700 会挤出可视宽；满宽本身已与桌面端一致） |
 
 ### 1.2 文本域
 
@@ -247,21 +251,52 @@ textarea {
 | 2 | 容器圆角 | `INPUT_RADIUS = RADIUS_XL` = **12** ✅ |
 | 3 | 容器内距 | `paddingTop/Right/Bottom: 6` + `paddingLeft: 12` ✅ |
 | 4 | 容器底 | `class="bg-input"`（`#f1f1f3` / `#313244`）✅ |
-| 5 | 聚焦态 | `focusWithinStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}`（描边常驻透明，只换颜色不换厚度）✅ |
+| 5 | 聚焦态 | `focusWithinStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}`（描边常驻透明，只换颜色不换厚度）✅（B11 修正：描边不该透明，见 §2.2） |
 | 6 | 外距 | 外层 `paddingHorizontal: 10, paddingBottom: 6` + 内部 `marginTop: 10` ✅ |
-| 7 | 文本域高 | `MIN_HEIGHT = 68` / `MAX_HEIGHT = 200`（上限从桌面端 400 收到 200，§3.2 的取舍）✅ |
-| 8 | 文本域字号 | `font('base')` = 14（行高仍由框架给；iOS / Android 的行高通道未验）⚠️ |
-| 9 | 图片按钮 | `IconButton name="add" size={28}` + tooltip ✅ |
-| 10 | 发送键 | `View` 48×36 / 圆角 8 / `bg-primary-fill` / 图标 18 ✅；空输入 `opacity: 0.5` 且不可点 ✅ |
+| 7 | 文本域高 | `MIN_HEIGHT = 68` / `MAX_HEIGHT = 200`（上限从桌面端 400 收到 200，§3.2 的取舍）✅（B11：静止高回到 67） |
+| 8 | 文本域字号 | `font('base')` = 14（行高仍由框架给；iOS / Android 的行高通道未验）⚠️（B11：`plain` 档补 `lineHeight: 21` = 14 × 1.5） |
+| 9 | 图片按钮 | `IconButton name="add" size={28}` + tooltip ✅（B11 换成桌面端 `.image-btn` 外观，见 §2.2） |
+| 10 | 发送键 | `View` 48×36 / 圆角 8 / `bg-primary-fill` / 图标 18 ✅；空输入 `opacity: 0.5` 且不可点 ✅（B11：底改品牌色本身 `bg-primary`） |
 | 11 | 停止键 | **仍两颗**（忙时排队要发、也要能停）：停止是 48×36 红底方块图标（`bg-destructive`）✅ |
 | 12 | token 环形 | 不做（§3.5） |
 | 13 | 推理强度球 | 保留在模型面板里（按钮组） |
 | 14 | 快捷输入 | 一排文字芯片（桌面端是图标 + 弹层），记小差异 |
-| 15 | 图片缩略 | 64×64 / 圆角 8 / 1px 描边；移除键 18 圆形 `bg-overlay` + 白 ✕，**悬停或聚焦才出现**（`group-hover`）✅ |
+| 15 | 图片缩略 | 64×64 / 圆角 8 / 1px 描边；移除键 18 圆形 `bg-overlay` + 白 ✕，**悬停或聚焦才出现**（`group-hover`）✅（B11：整条搬进容器内） |
 | 16 | 波浪字 | `WorkingIndicator`：输入区上方绝对定位、逐字 `keyframes`（700ms / 错开 80ms）✅ |
 | 17 | 底部提示 | 11pt 居中 ✅（未变） |
 | 18 | 拖拽文件 | ✅（B7：路径读走原生 `attach_image_path`） |
 | 19 | 输入区可拖高 | 不做（§5 第 4 条） |
+
+### 2.2 B11：样式对齐（2026-12）
+
+B5 把结构与尺寸换成了桌面端的，但**颜色与细节还是另一样** —— 「两个输入框放一起能一眼看出不是同一个应用」，
+就出在下面这几条。全部照 `input/style.scss` 落地：
+
+| # | 项 | 桌面端真值 | B11 前的 nsh | 现在 |
+|---|---|---|---|---|
+| 1 | 容器描边 | `1px solid var(--border-color)`，**静止态就看得见** | `borderColor: 'transparent'`（只在聚焦时出现） | `color('border')` 常驻 |
+| 2 | 悬停态 | `:focus-within, &:hover` 同形（底变白 + 主色描边） | 只有 focus-within | 加 `hoverStyle`（同值） |
+| 3 | 宽度 | 满宽（外层 `padding: 0 10 6`，无封顶） | `maxWidth: 900` + 居中 | 满宽（列表也是满宽，窄一条会看着像另一列） |
+| 4 | 文本域内距 | `padding: 6px 0`（**左右 0**，缩进靠容器左 12） | `plain` 档给 `paddingHorizontal: 6` → 文字左距 18 | 0 → 文字左距 12 |
+| 5 | 文本域行高 | `line-height: 1.5`（14 → 21） | 没写（跟框架默认） | `plain` 档 `lineHeightOf(base, 1.5)` |
+| 6 | 静止高 | 67 | 68 | 67 |
+| 7 | 图片按钮 | `.image-btn`：28×28 / 圆角 6 / **1px 描边** / 白底 / 图标 15；有图时主色描边 + 底 `active-bg` + 右上角数量角标；hover 底 `hover-bg` + 主色描边 | `IconButton`（无描边、悬停只是灰底、图标是 `add`，没有角标） | 新局部组件 `AttachButton`（图标 `image`） |
+| 8 | 图片缩略条位置 | `.input-wrapper .image-preview-strip`（容器**内**第一个孩子，`padding: 4px 0`） | 容器**外**上方一排 | 容器内、`paddingVertical: 4` |
+| 9 | 工具条右侧间距 | `.input-right { gap: 12 }`（左侧 `.input-toolbar` 是 `gap: 8`） | 全行 `gap: 8` | 内层 `gap: 12` |
+| 10 | 发送键底 | `var(--accent-color)` = `--primary` | `bg-primary-fill`（= 桌面的 `--btn-bg-primary`，暗色下深一截） | `bg-primary` |
+| 11 | 底部提示间距 | `.input-hint { margin-top: 4 }` | 外层 `gap: 4` 已给 | 不叠（加了就变 8） |
+| 12 | 模型切换入口 | `.model-switcher-trigger` 在 `.input-toolbar` 里（图片按钮之后）：内距 `5 8 5 6` / 圆角 6 / 1px 描边 / 「Provider 小字 + 模型名 + 箭头 10」/ 封顶 220 | 在主区**工具栏**（`Button outline sm`，只有模型名，与搜索 / 压缩 / 设置挤在一排） | 搬进工具条左侧（`ModelButton`），主区那颗删掉 |
+
+两条仍然不一样、且不改的：
+
+1. **停止键是独立一颗**（桌面端是同一颗变红 + 图标 26）：本端忙时还要能「排队发送」，两颗都是真实动作（§3.4）；
+2. **快捷输入是容器外一排芯片**（桌面端是工具条右侧一颗图标按钮 + 弹层）：那一颗要新建一个浮层，
+   而芯片本身更直接（点一下就把模板填进去），记小差异；
+3. **点模型按钮开的是主区那块模型面板**（桌面端是向上弹的 dropdown）：功能一致、形式不同 ——
+   本端的模型面板要两个 tab（模型 / Provider）且内容多，塞进一个 220 宽的浮层会变成另一个小页面。
+
+> 真机核验：`src/dev/shots.test.tsx` 新增 `composer-image`（缩略条在容器内 / 「+」角标 / 描边都看得到），
+> `src/dev/host-attach.test.tsx` 补 `id:host-image-count` 一条断言（角标真的挂上了）。
 
 ---
 
