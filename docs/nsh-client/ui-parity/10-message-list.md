@@ -1,0 +1,353 @@
+# 10 · 消息流：行距、缩进、滚动、锚点、回到最新、错误条
+
+> **批**：B3（骨架）· **落点**：`nsh/src/screens/host/messages.tsx`（`HostMessages` 组件）
+>
+> 这是**最容易「看着不像」但最难说清哪里不像**的一块。
+> 原因：消息流的观感 80% 来自**行间距与缩进**，而这两样在桌面端是三层叠加算出来的，
+> nsh 端只有一层。
+>
+> 这一篇里最有价值的一条是 §2 的「28px 左缘」——**全仓最重要的一条对齐线**。
+
+---
+
+## 1. 桌面端真值
+
+### 1.1 列表容器
+
+出处：`src/ui/pages/chat/components/message/message-list.tsx` + `message-list.scss`。
+
+桌面端聊天区用**自研虚拟列表**（`message-list/use-virtual-list.ts`，17.7 KB），行高动态测量。
+容器本身没有内距，**所有内距都在行（`.message-bubble`）上**。
+
+| 项 | 真值 | 出处 |
+|---|---|---|
+| 滚动条 | `6px` 宽，thumb `--scrollbar-thumb`，`border-radius: 3px` | `App.css:21` |
+| 行入场动画 | **无**（虚拟列表回收会重播） | `message-bubble.scss:4` 的 `fadeIn` 只用于非虚拟列表场景 |
+| 顶部回补 | 有「上翻加载更早」的哨兵 | `message-list/use-scroll-controller.ts` |
+
+### 1.2 行（`.message-bubble`）
+
+```
+.message-bubble {
+  display: flex; gap: 12px;
+  padding: 16px 20px;                 /* ← 上下 16，左右 20 */
+  animation: fadeIn .2s ease;         /* 见上：虚拟列表里不生效 */
+
+  .message-content-wrapper {
+    width: fit-content; max-width: 100%;
+    margin-left: 8px;                 /* ← 关键：内容再右移 8 */
+  }
+}
+```
+
+**所以消息列的内容左缘 = 20（行内距）+ 8（wrapper margin）= 28px。**
+
+### 1.3 三种角色的形状
+
+| 角色 | 对齐 | 气泡底 | 圆角 | 内距 | 出处 |
+|---|---|---|---|---|---|
+| **用户** | 靠右，`margin-right: 18px` | `--btn-bg-primary`（= `primary-fill`），字 `primary-fg` | `16px 4px 16px 16px` | `8px 12px` | `message-bubble.scss:26-55` |
+| **助手** | 靠左 | `--assistant-bubble-bg`（`#f1f1f3e5`） | `4px 16px 16px 16px` | `10px 14px` | `message-bubble.scss:100-116` |
+| **工具** | 靠左，`margin: 0 8px 0 28px` | `--tool-bubble-bg`（`#fef9c3`） | 8 | `3px 12px` | `tool-call/style.scss:1-18` |
+| **系统 / 反馈** | 靠左，`margin: 4px 20px` | `--feedback-bg` | 10 | `10px 16px` | `message-bubble.scss:344` |
+| **todo / 服务提示** | 靠左，`margin: 4px 20px` | 透明 + 1px 琥珀描边 | **999（胶囊）** | `5px 12px` | `message-bubble.scss:410` |
+
+⚠️ **用户气泡的内距是 `8 12`，助手是 `10 14`** —— 两个不一样！
+桌面端的理由是「用户消息通常短，助手消息长，助手需要更多呼吸」。
+
+⚠️ **用户气泡的 `max-width` 是内容宽（`fit-content`）+ 外层 `max-width: 90%`**
+（`.assistant .message-body { max-width: 90% }`，用户侧由 `.message-content { margin-left: auto }` 控制）。
+
+### 1.4 消息列表的辅助件
+
+| 件 | 真值 | 出处 |
+|---|---|---|
+| **消息锚点列表**（右侧竖直小点） | `right: 10px`，垂直居中，`padding: 8px 6px`，圆角 12，`backdrop-filter: blur(4px)`，底色 `bg-primary 70%`，最多 12 个点 | `message-list.scss:151-200` |
+| 锚点小点 | `6×10`，圆角 3，1px `text-secondary` 描边；当前项 `6×12` 实心主色；悬停 `scale(1.8)` | 同上 |
+| **回到最新**（圆钮） | `36×36`，圆角 50%，1px 描边，`backdrop-filter: blur(4px)`，`box-shadow: 0 2px 8px rgba(0,0,0,.12)`；悬停 `scale(1.05)` + 主色图标 | `message-list.scss:120-155` |
+| **正在重试条** | `padding: 8px 16px`，`margin: 8px 16px 0`，圆角 8，`--color-info-bg` 底 + `--color-info` 字，12px 转圈 | `message-list.scss:70-110` |
+| **错误条** | 同上但 `--color-error-bg` / `--color-error-text` / `--color-error-border`，右侧「查看详情」+ `✕` | `message-list.scss:2-64` |
+| **跳到命中提示** | 居中浮层，`left: 50%; top: 42%` | `message-list.scss:250+` |
+
+---
+
+## 2. ★ 28px 左缘：全仓最重要的一条对齐线
+
+```
+桌面端：
+  行内距 20  ─┬─ 用户：右对齐（margin-right: 18）
+              └─ 助手：左对齐 → wrapper margin-left 8 → 内容左缘 = 28
+  工具卡：margin-left 28                        ← 直接给 28
+  工具组：margin-left 28                        ← 同上
+  思考块：在 message-body 内部 → 左缘 28        ← 与正文同一列
+  系统卡：margin-left 20                        ← 例外：它更靠左（占满整行）
+```
+
+**NSH 端现在**：
+
+```
+messages.tsx:
+  Row:   paddingHorizontal: 20                     ← 左缘 20
+  Bubble: 直接放进去（没有 wrapper margin）          ← 内容左缘 20 ❌ 差 8
+  ToolCard: 在 Row 里（同一层）                     ← 左缘 20 ❌ 差 8
+```
+
+**后果**：气泡、工具卡、思考块**三者都在 20**，看起来「一样深」；
+桌面端三者都在 28，而系统卡在 20 —— **靠缩进区分「谁说的」**。
+
+而且 nsh 端的工具卡与气泡之间**没有缩进差**，导致「工具调用属于哪条消息」看不出来。
+
+### 2.1 落地
+
+```tsx
+// 方案：把 8px 的 wrapper margin 补上（推荐，与桌面端同构）
+<View style={{ paddingHorizontal: 20, paddingVertical: 16 }}>   {/* 行：竖 16，不是 5！ */}
+  <View style={{ flexDirection: 'row', justifyContent: mine ? 'flex-end' : 'flex-start' }}>
+    <View style={{ maxWidth: BUBBLE_MAX_WIDTH, marginLeft: mine ? 0 : 8, gap: 6 }}>
+      {/* 思考块 + 气泡 */}
+    </View>
+  </View>
+</View>
+```
+
+工具卡与工具组：`marginLeft: 28`（**不要再叠行内距** —— 要么行内距为 0、要么工具卡自己减 20）。
+⚠️ 这是最容易写错的地方：如果行已经给了 `paddingHorizontal: 20`，工具卡写 `marginLeft: 28` 就是**总 48**。
+→ **定一个口径**：行内距 20 是「消息列的边界」，需要 28 的东西写 `marginLeft: 8`。
+
+```
+建议统一写成：所有行的 paddingHorizontal = 20
+  气泡内容（助手）   → marginLeft: 8
+  气泡内容（用户）   → marginLeft: 0（靠右）
+  思考块             → 与气泡同层，marginLeft: 8
+  工具卡 / 工具组     → marginLeft: 8
+  系统卡 / 摘要卡     → marginLeft: 0（占满到 20）
+```
+
+### 2.2 行竖向间距：5 → 16
+
+| | 桌面端 | NSH 端 |
+|---|---|---|
+| 行竖向内距 | **16** | **5** |
+| 行间重叠 | 无（相邻行的 16 与 16 不相邻 —— 气泡本身有高度） | 无 |
+
+**这是「nsh 消息流看起来更挤」的第一原因**：桌面端每行上下各 16，nsh 端各 5。
+两条消息之间的实际间距：桌面端 32（16+16，气泡之外），NSH 端 10。
+
+→ 改成 16。⚠️ 但 `List` 有自己的行间隔机制，先确认是「行的 padding」还是「`List` 的 `gap`」在起作用，
+**只加一处**（两处都加会变成 32）。
+
+---
+
+## 3. NSH 端现状与差距
+
+`nsh/src/screens/host/messages.tsx` 的 `HostMessages`：
+
+```tsx
+const NEAR_BOTTOM = 80        // 「贴底」判据
+const JUMP_BAR_HEIGHT = 32    // 「回到最新」那条的恒定高度
+
+<List
+  contentStyle={{ paddingVertical: 12 }}
+  initialScrollAtEnd={true}
+  maintainVisibleContentPosition={{ autoscrollToBottomThreshold: NEAR_BOTTOM }}
+  onLoadMoreAtStart={() => void store.loadOlderMessages()}
+  header={…「加载更早」按钮…}
+  footer={…「正在工作」文字…}
+  empty={<EmptyState …/>}
+/>
+<View style={{ height: JUMP_BAR_HEIGHT, alignItems: 'center', justifyContent: 'center' }}>
+  {atBottom() ? null : <Button testID="host-jump-latest" label={copy.hostJumpLatest} size="sm" variant="secondary" />}
+</View>
+```
+
+| # | 项 | 桌面端 | NSH 端 | 处理 |
+|---|---|---|---|---|
+| 1 | 内容竖向内距 | 无（行自己有 16） | `paddingVertical: 12` | 去掉，靠行的 16 |
+| 2 | 行内距 | `16 20` | `20 5`（`paddingHorizontal: 20, paddingVertical: 5`） | 改 `16 20` |
+| 3 | 内容左缘 | 28 | 20 | 见 §2 |
+| 4 | 滚动条 | 6px thumb 主题色 | 平台默认 | 见 §6 |
+| 5 | 「回到最新」 | 36×36 圆钮 + 模糊 + 阴影 | 一颗 `sm` 文字按钮，占 32 高的一条 | 见 §5 |
+| 6 | 「加载更早」 | 哨兵（贴顶自动） | 一颗按钮（`host-load-older`）+ `onLoadMoreAtStart` | 近似 ✅ |
+| 7 | 「正在工作」 | **输入区上方的波浪字**（不在列表里） | 列表 `footer` 的一行文字「AI 正在回复…」 | 见 [15 §4](15-composer.md) |
+| 8 | 消息锚点列表 | 右侧竖排小点 | 无 | 见 §5 第 2 条 |
+| 9 | 错误条 / 重试条 | 在列表**上方**（`margin: 8px 16px 0`） | `Banner` 在工具栏下方（`index.tsx`） | ✅ 位置对 |
+| 10 | 命中高亮 | 跳到命中后那一行闪一下底色（`msg-search-highlight` 0.3s） | 命中行**常亮** `bg-accent` | 近似 ✅（记小差异） |
+| 11 | 行入场动画 | 无 | 无 | ✅ |
+| 12 | 空态 | `EmptyState` | `EmptyState` ✅ | ✅ |
+
+---
+
+## 4. 落地方案
+
+### 4.1 行的骨架
+
+```tsx
+// Row 组件的外层（目标）
+<View
+  class={jumped() ? 'bg-accent' : 'bg-transparent'}
+  style={{ paddingHorizontal: 20, paddingVertical: 16, gap: 0 }}
+>
+  {/* 思考块与气泡在同一列，都靠 marginLeft 8 对齐到 28 */}
+  …
+</View>
+```
+
+⚠️ **不要给每个角色写不同的 `paddingVertical`**。桌面端所有行都是 16；
+工具卡虽然只有 3px 12 的内距，但**它所在的行**仍是 16（于是工具卡与小气泡之间自然有呼吸）。
+
+### 4.2 `List` 的选项
+
+| 选项 | 现值 | 桌面端对照 | 建议 |
+|---|---|---|---|
+| `contentStyle.paddingVertical` | 12 | 无 | 改 0（行自己有 16） |
+| `maintainVisibleContentPosition.autoscrollToBottomThreshold` | 80 | 桌面端是自研判据 | ✅ 保持 |
+| `initialScrollAtEnd` | true | 桌面端进会话滚到底 | ✅ |
+| `onLoadMoreAtStart` | 有 | 桌面端同上 | ✅ |
+| `keyExtractor` | `row.key` | — | ✅ |
+
+### 4.3 行高与「一条消息多高」
+
+改完内距后，一条纯文本消息的高度 = `16 + 气泡(8 + 文字行数 × 22.4 + 8) + 16`。
+（14px 字号 × 1.6 行高 = 22.4）
+
+**核对办法**：与桌面端同屏对比，看「一屏能放几条消息」。当前 nsh 端一屏明显放得更多（更挤）。
+
+---
+
+## 5. 两个「桌面端有、nsh 端要做」的辅助件
+
+### 第 1 条 · 「回到最新」圆钮
+
+桌面端：**36×36 的圆钮**，浮在列表右下、`backdrop-filter: blur(4px)`、有阴影、悬停放大 1.05 倍。
+
+nsh 端：一条 **32px 高的常驻横条**，中间放一颗 `sm` 文字按钮。
+
+**差的不是按钮，是「占了一整条高度」**。桌面端那个圆钮是**浮层**（`position: absolute`），
+不占布局高度；nsh 端占了 32px，**每次出现/消失都改了列表视口**（现在的解法是给恒定 32 高）。
+
+**改法**：
+
+```tsx
+// 把这条改成浮层：包一层 position: relative 的容器
+<View style={{ flex: 1 }}>
+  <List … />
+  <If when={!atBottom()}>
+    <View style={{
+      position: 'absolute', right: 16, bottom: 16,
+      width: 36, height: 36, borderRadius: 18,
+      alignItems: 'center', justifyContent: 'center',
+      backgroundColor: color('background'),
+      borderWidth: 1, borderColor: color('border'),
+      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.12)',
+      backdropFilter: 'blur(4px)',          // 若支持
+    }} onPress={() => list?.scrollToEnd({ animated: true })}
+       accessibilityLabel={copy.hostJumpLatest}>
+      <Icon name="chevron-down" size={18} color={color('muted-foreground')} />
+    </View>
+  </If>
+</View>
+```
+
+⚠️ **两个前提**：
+1. `position: 'absolute'` 的包含块是「最近的 positioned 祖先」→ 外层 `View` 必须 `position: 'relative'`；
+2. `backdropFilter` 支持（`types.d.ts:359` 有），但**在 Windows 上效果要与 WebView2 的 `blur(4px)` 对齐** ——
+   真窗口看，不对就只留 `backgroundColor` 半透明。
+
+### 第 2 条 · 消息锚点列表（右侧小点）
+
+桌面端右侧有一列 6×10 的小点，每个点代表一条**用户消息**，点了滚过去，当前视口内的点高亮变大。
+
+**这是「长对话里快速跳」的功能**，实现成本：
+
+- 需要「所有用户消息的 id + 它们距顶端的偏移」→ nsh 的 `List` 有没有 `scrollToIndex`？有（现用）；
+- 需要「当前视口内的第一条用户消息」→ 要靠 `onScroll` 算（现有 `atBottom` 就是这么算的）；
+- 需要一列浮层小点（`position: absolute` + 右侧 10px + 垂直居中）。
+
+→ **建议做**，成本约半天。如果这轮不做，记进 [20](20-roadmap.md)。
+
+⚠️ 它有 `backdrop-filter` 与 `::scrollbar { width: 2px; display: none }`（12 个点以上时内部滚）。
+`display: none` 的滚动条在 nsh 里怎么做 —— 查 `Scrollbar` 有没有 `hidden` 选项。
+
+---
+
+## 6. 滚动条
+
+桌面端全局设了 `::-webkit-scrollbar { width: 6px }` + thumb `--scrollbar-thumb` + 圆角 3。
+nsh 端**没有全局滚动条样式**（`08` 里没提过），滚动条是平台默认 —— 在 Windows 上是一条较宽的灰色条，
+与桌面端的细条差别明显，而且**暗色下平台默认是浅灰**，很跳。
+
+**落地**：nsh 的 `Scroll` / `List` 有 `Scrollbar` 主题或 `thumbStyle`（`types.d.ts:2113` 提到
+`ScrollbarTheme`：`class` / `style` / `thumbClass` / `thumbStyle`）。
+
+```ts
+// nsh/src/ui/tokens.ts 新增
+/** 滚动条（桌面端 App.css 的 ::-webkit-scrollbar）：6px 宽，thumb 用主题色，圆角 3。 */
+export const SCROLLBAR_THUMB_STYLE = {
+  width: 6,
+  backgroundColor: color('scrollbar-thumb'),   // 需先在 theme.json 加这个 token（02 §3 第 5 条）
+  borderRadius: 3,
+}
+```
+
+然后每个 `Scroll` / `List` 都传它。**先做一个 `ui/scroll-view.tsx` 包装**，否则二十几处要逐个改。
+
+⚠️ **`Scrollbar` 的 API 具体长什么样，必须先查 `.nsh/types/nsh/base.d.ts` 里 `Scrollbar` 的 props**。
+上面是示意，不是确定可用的写法。
+
+---
+
+## 7. 不做的项与理由
+
+### 第 1 条 · 「上翻加载更早」的哨兵（无感自动）
+
+桌面端是「滚到接近顶部就自动加载，无感」。nsh 端有两条路：
+`onLoadMoreAtStart`（贴顶自动）**+** 一颗显式按钮（`host-load-older`）。
+
+→ 已经比桌面端**多**一条显式入口（可发现性更好），保留。记小差异（「多一颗按钮」）。
+
+### 第 2 条 · 列表的行入场动画
+
+桌面端聊天列表**没有**（虚拟列表回收会重播）。nsh 端也不做。✅ 一致。
+
+### 第 3 条 · 「正在重试」条的转圈
+
+桌面端用「border 一边透明的圆」转圈。nsh 没有这个技巧 → 用一个旋转的图标
+（见 [05 §3.6](05-motion.md)）。**或者不转**，只留文字 + 一个静态图标。
+
+→ 记进小差异。
+
+---
+
+## 8. DoD 七问
+
+| # | 问题 | 怎么答 |
+|---|---|---|
+| 1 | **圆角** | 用户气泡 16/4、助手气泡 4/16、工具卡 6、系统卡 8、回到最新圆钮 18（直径一半） |
+| 2 | **字号** | 正文 14（行高 1.6）；元信息 11；工具卡见 [14](14-tool-cards.md) |
+| 3 | **间距** | ★ **行内距 `16 20`**（现在 `20 5`）；内容左缘 **28**；用户气泡内距 `8 12`、助手 `10 14` |
+| 4 | **对齐** | ★ **28px 左缘**（气泡 / 思考块 / 工具卡三者必须对在同一列）；用户气泡右缘 18（`margin-right`） |
+| 5 | **颜色** | 助手气泡底 `#f1f1f3e5`；用户气泡底 `primary-fill` + 白字；工具卡 `#fef9c3`；错误条 / 重试条见 [02](02-tokens.md) |
+| 6 | **状态** | ① 贴底跟随（流式时跟、上翻后不拽人）；② 「回到最新」出现/消失；③ 命中行高亮；④ 空态 |
+| 7 | **动效** | ① 「回到最新」的悬停放大 1.05 倍（若做浮层钮）；② 命中高亮（桌面端 0.3s 闪一下，nsh 常亮）；③ 行入场无动画 |
+
+**额外检查**：
+- 造 30 条消息（含长文、代码块、工具卡），**上翻到顶再回到底**，确认位置不跳；
+- 流式输出时**贴底跟随**，手动上翻后**不被拽回**；
+- 窗口宽 1000 / 1200 / 1400 三档，确认气泡最大宽（`BUBBLE_MAX_WIDTH = 660`）与桌面端 90% 的视觉宽度接近
+  （桌面端在 1200 窗口、侧栏 260 时，气泡最大约 `(1200-260-20-18) * 0.9 ≈ 812`；
+  nsh 的 660 **偏窄**，见小差异）。
+
+---
+
+## 9. 小差异
+
+| # | 桌面端 | NSH 端 | 为什么 |
+|---|---|---|---|
+| 1 | 气泡 `max-width: 90%`（相对消息列） | `BUBBLE_MAX_WIDTH = 660`（固定像素） | 桌面端靠百分比自适应，nsh 靠固定值。1200 窗口下 nsh 偏窄约 150px，**建议改成 `'90%'` + `maxWidth: 812`** |
+| 2 | 消息锚点列表（右侧小点） | 无（或后做） | 见 §5 第 2 条，成本约半天 |
+| 3 | 「回到最新」是 36×36 浮层圆钮 | 一条 32px 恒高横条里的文字按钮 | 见 §5 第 1 条，建议改浮层 |
+| 4 | 重试条转圈（border 技巧） | 旋转图标或不转 | nsh 没有「三边实一边虚的圆」 |
+| 5 | 命中行底色 0.3s 闪一下 | 常亮 | 少一个一次性动画；不影响可用性 |
+| 6 | 「加载更早」无感哨兵 | 哨兵 + 一颗显式按钮 | 多一条入口（更好发现） |
+| 7 | 滚动条 6px 主题色 | 平台默认（未设） | 见 §6，需补 |
+| 8 | `--window-bg` 外的滚动手感（浏览器惯性滚动） | 平台滚动 | 惯性曲线不同，属平台差异 |

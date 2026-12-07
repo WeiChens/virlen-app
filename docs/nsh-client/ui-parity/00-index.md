@@ -1,0 +1,236 @@
+# NSH 端 UI 1:1 还原施工手册 · 总纲（index）
+
+> 这一套文档回答一个问题：**把 NSH 端（`nsh/`）的界面做成与 Tauri 桌面端（`src/ui/`）看起来一样的**，
+> 需要改哪些地方、按什么顺序改、怎么验收。
+>
+> 它是一份**目标状态**的施工图。**当前状态**的唯一源仍然是 [`nsh/DESIGN.md`](../../nsh/DESIGN.md) ——
+> 那里写「现在是什么样」，这里写「应该变成什么样、怎么做到」。
+> 两边冲突时：**代码 > DESIGN.md > 本文档**，并且把冲突当成待办写进 §7。
+
+配套文档：[`docs/nsh-client/`](../) 是 NSH 端的实施记录（M0–M7 + S0/S1，含每个坑的实测结论）。
+本文档集**不重复**记那些坑，只在需要时引用（形如 `08 §8.13`）。
+
+---
+
+## 1. 「1:1 还原」在这里的准确含义
+
+先把不能做的事说清楚，否则整份文档会变成一张骗人的清单。
+
+| 维度 | 是否要求逐像素一致 | 说明 |
+|---|---|---|
+| **颜色** | ✅ 是 | 同一个 token 名 → 同一个色值。色差只允许出现在「桌面端用了 `color-mix` 而 nsh 只能用静态 token」的地方，且必须记录 |
+| **字号 / 行高** | ✅ 是 | 桌面端 10 档 `--font-size-*`，nsh 端要做同样的 10 档（见 [03](03-typography.md)） |
+| **间距 / 圆角 / 描边** | ✅ 是 | 同一处同样是 8 / 12 / `border-radius: 8px`（见 [04](04-spacing-and-depth.md)） |
+| **布局骨架** | ✅ 是 | 侧栏宽、工具栏高、气泡最大宽、消息列缩进，全部按桌面端的数 |
+| **动效时长 / 曲线** | ✅ 是 | 桌面端 CSS 的 `0.15s ease` ↔ nsh `motion` / `keyframes` 的同一条曲线（见 [05](05-motion.md)） |
+| **图标** | ✅ 是 | 同一个 SVG 的 `d`，不重画（见 [06](06-icons.md)） |
+| **交互手感** | ⚠️ 尽量 | 桌面端有的（悬停动作条、拖宽、右键菜单、键盘导航）都要有；**没做的**必须在该篇「小差异」里点名 |
+| **功能** | ❌ 不做 | Monaco 编辑器、xterm 终端、内嵌浏览器、3D 查看器、Git 面板、轨迹视图、token 统计页…… 见 [19](19-unreachable.md) |
+| **字体本身** | ⚠️ 部分 | 桌面端用 `AlimamaAgileVF-Thin`（自带 woff2）。nsh 能不能嵌字体见 [03 §3.4](03-typography.md)；不能时用系统字体栈兜底并记录 |
+
+一句话：**看着一样、点着一样；做不了的功能不假装有。**
+
+---
+
+## 2. 三类差距（施工顺序的依据）
+
+改造清单里的每一条都属于下面三类之一。分类决定「能不能做完」，也决定它进哪一批。
+
+### A 类 · 外观差距（能做完，逐像素可验）
+
+桌面端有明确的数，nsh 端也有对应的表达方式，只是数不对 / 没写。
+
+- 标题栏：桌面端应用名字号 `--font-size-base`（14）、logo 20；nsh 现在 12 / 16。
+- 主区工具栏：桌面端 `--chat-toolbar-h: 42px`；nsh 现在 44。
+- 助手气泡内距：桌面端 `10px 14px`；nsh 现在 `8px 12px`。
+- 会话行：桌面端 `padding: 4px 8px` + 标题 11px（`--font-size-sm`）；nsh 现在另一套。
+- 悬停动作条、消息锚点列表、「回到最新」圆钮、波浪字「工作中」指示器 —— 桌面端有，nsh 端没有。
+
+**A 类是施工量的主体，也是「看着不一样」的直接原因。**
+
+### B 类 · 实现方式差距（观感可以对齐，写法必须换）
+
+桌面端是浏览器（WebView2），nsh 是原生渲染。同一个观感往往要用不同的写法，甚至做不到。
+
+| 桌面端写法 | nsh 端的对应物 | 状态 |
+|---|---|---|
+| `transition: color .15s` | `motion` / `createAnimatedValue` / 状态样式 | ✅ 可对齐，写法不同 |
+| `@keyframes` 循环动画 | `animatedValue.keyframes(keyframes, { iterations: 'infinite' })` | ✅ 已用（思考块竖线） |
+| `position: absolute` 相对任意祖先 | `position: 'absolute'` + 父级 `position: 'relative'` | ✅ 支持（`types.d.ts` 的 `LayoutStyle.position`） |
+| `position: sticky`（标题吸顶） | `position: 'sticky'` + `top` | ✅ 支持 |
+| `box-shadow` 三档 | `boxShadow`（字符串或 `BoxShadowLayer[]`） | ✅ 支持 |
+| `backdrop-filter: blur()` | `backdropFilter` | ✅ 支持（且 iOS 还有 `backdropMaterial`） |
+| `z-index` 层级表 | `zIndex` | ✅ 支持，但**没有跨层级的全局栈**，见 [18 §4](18-overlays.md) |
+| `:hover .child`（父悬停改子元素） | `hoverStyle` 只作用于自己；子元素看 `group` / `group-hover:` | ⚠️ 有的组合表达不了 |
+| `::after` / `::before` 伪元素 | 只能落成真实 `View` | ⚠️ 装饰件要显式写 |
+| `:has()` 选择器 | 无 | ❌ 用信号改写（见 [15](15-composer.md)） |
+| `em` 相对字号（`2.6em` 定控件高） | `em` 可用，但计算时机与继承链不同 | ⚠️ 改成显式数 |
+| CSS 变量 `var(--x)` 做样式值 | **不允许**（nsh 会把 `var(...)` 当非法值丢弃，见 `nsh/src/ui/tokens.ts` 文件头） | ❌ 只能走类名或 `token()` |
+| 富文本 inline span 上的 class | span 上自定义 token 类名不上色，只能 `color()`（`08 §8.20`） | ⚠️ 已记录 |
+| `@media (prefers-reduced-motion)` | `reduceMotion()` / `createMotion` 自带 | ✅ |
+| 全局滚动条样式（`::-webkit-scrollbar`） | `Scrollbar` 的 `thumbStyle` / `theme` | ⚠️ 逐处给，没有全局 |
+| `white-space: pre-wrap` 断行 | 框架按语言规则断行 | ⚠️ 中英混排断点略不同 |
+
+> ⚠️ **这张表是「先查再写」的依据**：动手前先在这里找到对应关系；
+> 不在表里的写法，**先查 `nsh/.nsh/types/nsh/types.d.ts` 确认有没有**，再决定。
+
+### C 类 · 功能差距（不做，或换成另一个形态）
+
+Monaco 代码编辑器与全屏 diff、xterm 终端、内嵌浏览器 webview、3D 模型查看、图片 OCR、
+Git 面板、轨迹视图、token 统计图表、知识库/MCP/技能/Agent/Hook 五个设置分组。
+
+**一律不做**，并在 [19](19-unreachable.md) 里逐条给出「为什么不做 + 替代形态是什么 + 用户看到什么」。
+**每一篇的「小差异」小节也要带一句**，避免读者以为漏了。
+
+---
+
+## 3. 施工顺序：六批
+
+理由只有一条：**先改地基，再改楼**。地基没对就改屏，每一屏都要返工。
+
+| 批 | 名称 | 覆盖 | 为什么在这个位置 | 出口条件 |
+|---|---|---|---|---|
+| **B1** | 地基 | [02](02-tokens.md) token · [03](03-typography.md) 字号 · [04](04-spacing-and-depth.md) 间距/圆角/阴影 · [05](05-motion.md) 动效 · [06](06-icons.md) 图标 | 后面每一屏都引用它们；改动集中在 `theme.json` / `tokens.ts` / `motion.ts` / `ui/icons/`，**几乎不碰 screens** | 五篇的「DoD」全绿；`nsh check` + `nsh test` 通过 |
+| **B2** | 窗口壳 | [07](07-window-shell.md) 标题栏 + 内容区 | 用户第一眼看到的是标题栏；改它不动布局，风险最低 | 同一窗口尺寸下与桌面端截图逐项对齐 |
+| **B3** | 骨架 | [08](08-sidebar.md) 侧栏 · [09](09-chat-header.md) 主区头部 · [10](10-message-list.md) 消息流 | 这三块决定「内容从哪儿开始」，气泡要靠它们定位 | 双栏骨架的每个横线 / 竖线与桌面端同位置 |
+| **B4** | 内容 | [11](11-message-bubble.md) 气泡 · [12](12-reasoning-and-stream.md) 思考与流式 · [13](13-markdown-and-code.md) Markdown/代码 · [14](14-tool-cards.md) 工具卡 | 对话本体。前一批没对齐时，这一批无法判断「差多少」 | 四条短样例（纯文本 / 思考+正文 / 带代码块 / 带工具调用）与桌面端同屏对比 |
+| **B5** | 交互 | [15](15-composer.md) 输入区 · [16](16-interactions.md) 待应答卡 · [18](18-overlays.md) 浮层族 | 输入区依赖气泡的列宽；浮层依赖前四批的层级 | 每类浮层有一张截图 + 一条无头用例 |
+| **B6** | 设置与收尾 | [17](17-settings.md) 设置抽屉 · [19](19-unreachable.md) 不可还原清单 · [20](20-roadmap.md) 剩余项 | 设置是「壳内的另一套表单」，最后做 | 抽屉与桌面端 12 组逐个对齐；19 篇清单每一条都有结论 |
+
+> **不要跳批**。B1 里改一个 token 名，B4 里少改三十处内联字号 —— 顺序反了就是双倍返工。
+
+---
+
+## 4. 验收方式（每批出口都跑这一套）
+
+### 4.1 三道自动关
+
+```powershell
+cd nsh
+nsh check     # 唯一的类型检查（也会生成 .nsh/types）
+nsh build     # bundler 的错误：check 看不到 View 里的文字、未知 class
+nsh test      # 无头用例（*.test.tsx）
+```
+
+三道都要绿。**只过 check 不算过** —— 未知的 Tailwind class 只有 `build` 会报。
+
+### 4.2 截图对拍（唯一能验「看起来一样」的手段）
+
+无头用例**只证明行为，不证明样子**。外观必须看真窗口。
+
+流程：
+
+1. 桌面端跑起来，窗口设成 **1200×800**（与 `nsh/nsh.json` 的 `defaultSize` 一致）；
+2. 造同一份数据：一条用户消息（≥ 2 行）、一条带思考的 AI 回复、一个代码块、一次工具调用；
+3. 两边的截图裁到同一块区域（同一坐标、同一尺寸）；
+4. **逐条核对**下面七组（就是本手册每篇的「DoD 七问」）：
+   圆角 / 字号 / 间距 / 对齐 / 颜色 / 状态（hover、pressed、disabled、focus）/ 动效。
+
+> 深浅两套都要拍。nsh 里切深色走 app 自己的路径：设置 → 外观 → 深色 → 保存
+> （`setColorScheme()` 在用例上下文里到不了被测量的一侧，`08 §8.33` 的偏差记录）。
+
+### 4.3 每篇的 DoD 七问
+
+每一篇末尾都有一张表，逐条回答：
+
+| # | 问 | 怎么答 |
+|---|---|---|
+| 1 | 圆角对不对 | 报出实际值 vs 桌面端值 |
+| 2 | 字号对不对 | 同上 |
+| 3 | 间距对不对 | 同上 |
+| 4 | 对齐对不对 | 左缘 / 基线 / 居中，指出基准线 |
+| 5 | 颜色对不对 | 亮暗两档各报一次 |
+| 6 | 状态齐不齐 | hover / pressed / disabled / focus / 选中，逐个点名 |
+| 7 | 动效对不对 | 有没有、多长、什么曲线、减动效时什么样 |
+
+**答不上来就是没做完。**
+
+---
+
+## 5. 篇目地图
+
+| # | 文档 | 管什么 | 主要落点（nsh 侧） | 批 |
+|---|---|---|---|---|
+| 00 | [总纲](00-index.md) | 定义、三类差距、顺序、验收 | — | — |
+| 01 | [方法](01-method.md) | 怎么读桌面端 SCSS、怎么翻成 nsh 写法、真值提取脚本 | — | — |
+| 02 | [颜色 token](02-tokens.md) | 桌面端 120+ CSS 变量 → `theme.json` | `nsh/theme.json`、`src/ui/tokens.ts` | B1 |
+| 03 | [字体与排版](03-typography.md) | 10 档字号、字重、行高、字体族 | `theme.json`、`src/ui/tokens.ts`、全屏的 `fontSize` | B1 |
+| 04 | [间距 · 圆角 · 描边 · 阴影](04-spacing-and-depth.md) | 间距节奏、圆角阶梯、边框与投影 | `src/ui/tokens.ts`、各控件 | B1 |
+| 05 | [动效](05-motion.md) | 55 个 keyframes 与全套 transition 的对应 | `src/ui/motion.ts` | B1 |
+| 06 | [图标](06-icons.md) | 65 个 SVG 的抽取管线与命名 | `src/ui/icons/`、`src/ui/icon.tsx` | B1 |
+| 07 | [窗口壳](07-window-shell.md) | 标题栏、内容区边框、窗口按钮 | `src/ui/title-bar.tsx`、`nsh.json` | B2 |
+| 08 | [侧栏](08-sidebar.md) | 会话列表、分组、拖宽、状态点、底部出口 | `src/screens/host/sidebar.tsx` | B3 |
+| 09 | [主区头部](09-chat-header.md) | 工具栏、视图 tab、工作目录、模型入口 | `src/screens/host/index.tsx` | B3 |
+| 10 | [消息流](10-message-list.md) | 行距、缩进、滚动、锚点、回到最新、错误条 | `src/screens/host/messages.tsx` | B3 |
+| 11 | [消息气泡](11-message-bubble.md) | 用户/助手气泡、图片、悬停动作条、折叠 | `src/screens/host/messages.tsx` | B4 |
+| 12 | [思考与流式](12-reasoning-and-stream.md) | 思考块、流式上屏、光标 | 同上 + `domain/host-messages.ts` | B4 |
+| 13 | [Markdown 与代码块](13-markdown-and-code.md) | `TextView` 能改什么、不能改什么 | `TextView` 的 `styles` / `class` | B4 |
+| 14 | [工具卡](14-tool-cards.md) | 折叠行形状、分组、状态点、diff | `src/screens/host/messages.tsx` | B4 |
+| 15 | [输入区](15-composer.md) | 容器、工具条、环形进度、波浪字、附件、快捷输入 | `src/screens/host/composer.tsx` | B5 |
+| 16 | [待应答卡片](16-interactions.md) | 授权卡 / 选择卡 / 提问卡 | `src/screens/interactions/` | B5 |
+| 17 | [设置抽屉](17-settings.md) | 17 组导航（12 组有对应物）、表单骨架、控件族 | `src/screens/host/settings-*.tsx` | B6 |
+| 18 | [浮层族与层级表](18-overlays.md) | Dialog / Sheet / ContextMenu / Select / Toast / Tooltip | `src/ui/*` + 各页面 | B5 |
+| 19 | [不可还原清单](19-unreachable.md) | C 类逐条给结论与替代形态 | — | B6 |
+| 20 | [剩余项与路线图](20-roadmap.md) | 8 个前置未知项、做完还剩什么、怎么排 | — | B6 |
+
+### 5.1 先跑摸底（B0）
+
+[20 §1](20-roadmap.md) 有 **8 个前置未知项**（U1–U8），它们决定了 [03](03-typography.md) /
+[12](12-reasoning-and-stream.md) / [13](13-markdown-and-code.md) / [18](18-overlays.md) 等多篇怎么写。
+**动手改之前先花半天摸清并回填**，否则会在错误的路径上做完整篇。
+
+最关键的三个：
+
+- **U2 nsh 有没有 hover 事件** —— 决定「悬停动作条」「图标旋转」「tooltip」能不能做；
+- **U3 `nsh/base` 有没有 Tooltip** —— 决定工具栏能否把文字按钮换成图标；
+- **U4 `TextView` 的 `styles` 能覆盖哪些键** —— 决定 Markdown 那一整篇的形态。
+
+---
+
+## 6. 读这份手册的方式
+
+**要动手改一个地方**：
+1. 在 [§5 篇目地图](#5-篇目地图) 找到它属于哪一篇；
+2. 读那一篇的「目标真值」表 —— 里面是桌面端的原始数值与出处文件:行；
+3. 读「落地方案」—— 里面是 nsh 侧怎么表达，含不能表达时的替代；
+4. 改完按「DoD 七问」自查，再拍截图。
+
+**要查「为什么 nsh 做不出这个效果」**：先看 [§2 B 类表](#b-类--实现方式差距观感可以对齐写法必须换)；
+表里没有的，去 [19](19-unreachable.md)；19 里也没有的，说明**还没研究过**，不要猜。
+
+**要新增一个 UI 需求**：先在 [02](02-tokens.md) 确认颜色角色存在，再在 [04](04-spacing-and-depth.md) 确认圆角/间距档位存在。
+两者都不在时，**先加档位再写界面** —— 这是 `nsh/DESIGN.md` 的既有纪律，本手册不改变它。
+
+---
+
+## 7. 冲突与偏差的记账规则
+
+改造过程中一定会出现「桌面端是 X，nsh 只能做到 Y」。这类事**必须记账**，否则下次有人看到 Y 会以为是 bug。
+
+记账位置，按性质分：
+
+| 性质 | 记在哪 | 例子 |
+|---|---|---|
+| **本屏的偏差**（只影响这一屏） | 该篇末尾的「小差异」表 | 「消息锚点列表：nsh 没有绝对定位的圆点列，改成…」 |
+| **跨屏的偏差**（影响所有屏） | 该篇末尾「小差异」+ [19](19-unreachable.md) 汇总 | 「没有 `:has()` 选择器」 |
+| **暂时没做、以后可能做** | [20](20-roadmap.md) | 「输入区拖高」 |
+| **改了设计口径**（桌面端也要跟着改） | 先改 `nsh/DESIGN.md`，再回填本文档 | 「搜索命中底色取 40% 而不是 24%」 |
+
+每条偏差写三样：**桌面端是什么 / nsh 端是什么 / 为什么**。
+只写前两样不写第三样的，视为没写 —— 下一个人会「顺手改回去」。
+
+---
+
+## 8. 现状速览（写这份手册时的基线）
+
+- NSH 端：`nsh/src/ui/` 18 个控件，`nsh/src/screens/host/` 12 屏；`nsh test` 320 例全绿。
+- 桌面端：`src/ui/` 下 **86 个 `.scss`**、**65 个图标组件**、**55 个 `@keyframes`**。
+- **8 个前置未知项尚未摸底**（[20 §1](20-roadmap.md)）—— 见 §5.1。
+- 已对齐得比较好的部分（可以直接当样板看）：
+  - 窗口标题栏的品牌底色与 30pt 高（[07](07-window-shell.md)）；
+  - 思考块的形状（`padding 8/10`、圆角 8、无底色、2px 竖线、呼吸 1500ms）——见 [12](12-reasoning-and-stream.md)；
+  - 设置抽屉的「右侧贴边 + 左列分组 + 右列内容」骨架（[17](17-settings.md)）。
+- 差距最大的三处（按用户感知排序）：
+  1. **没有图标族**：桌面端 65 个 SVG，nsh 端 8 个 —— 屏幕上近一半的视觉信息是「文字代替图标」（[06](06-icons.md)）；
+  2. **字号阶梯只有 4 档**：桌面端 10 档，全站字号系统性偏小/偏大（[03](03-typography.md)）；
+  3. **缺少「正在发生」的动效**：波浪字工作中指示器、消息入场、悬停动作条、视图 tab 下划线 —— 桌面端在动的地方 nsh 端是静止的（[05](05-motion.md)、[10](10-message-list.md)）。
