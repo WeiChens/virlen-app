@@ -16,6 +16,7 @@ import { describeConnection } from "./src/domain/connection-copy";
 import { copy } from "./src/domain/copy";
 import { layoutFor, sidebarWidthFor } from "./src/domain/layout";
 import { TitleBar, TITLE_BAR_HEIGHT } from "./src/ui";
+import { installScrollbarTheme } from "./src/ui/scrollbar";
 import { color } from "./src/ui/tokens";
 import type { SessionSummaryDTO } from "./src/shared/remote/index";
 
@@ -31,6 +32,9 @@ import type { SessionSummaryDTO } from "./src/shared/remote/index";
 const SHARED_DATA_ROOT = false;
 const host = new HostStore({ shared: SHARED_DATA_ROOT });
 void host.open();
+
+// 滚动条主题是**全局**的（底座套到所有 `Scroll` / `List`）：挂载前装一次即可，见 `ui/scrollbar.ts`
+installScrollbarTheme();
 
 // 托盘 / 关闭按钮 / 「再次启动」的宿主层（P2-10）：模块级，窗口重开也不重建
 const shell = systemDesktopShell();

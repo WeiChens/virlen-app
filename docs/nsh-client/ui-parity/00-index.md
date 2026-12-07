@@ -99,6 +99,18 @@ Git 面板、轨迹视图、token 统计图表、知识库/MCP/技能/Agent/Hook
 
 > **不要跳批**。B1 里改一个 token 名，B4 里少改三十处内联字号 —— 顺序反了就是双倍返工。
 
+| **B7** | 补遗留（真机验 + 最后三件 + 拖拽） | [10](10-message-list.md) 锚点/滚动条 · [13](13-markdown-and-code.md) 全屏 · [14](14-tool-cards.md) 清卡片 · [15](15-composer.md) 拖拽/粘贴 | B6 的四条遗留都源于「无显示后端」，先把**截图通道**打开 | 每项都有 `--target windows` 截图；三关全绿 | ✅ 2026-12（锚点列表 / 代码块全屏 / `todo_write` 清单卡 / `Scrollbar` 主题（本平台不出条）；`src/dev/shots.test.tsx` 截图批；另修真机才看得见的 `Toggle` 滑块、`Dialog` 贴顶、浮层压在遮罩上。补完：**输入区拖拽 / 粘贴本地图片**——`onFileDrop` 在原生平台只给 `uris`，且 JS 的 `fs/promises.readFile` 在**任何测试宿主**都被 `capabilities.fs.read` 拒，故读文件放原生 `attach_image_path`；`pasted.files`（截图）仍走字节） |
+
+> B7 不是新一批功能，是「把 B0–B6 的验证缺口补上」：`nsh test <file> --target windows` 会起真宿主，
+> 那时 `app.screenshot()` 才出图（headless 明确「draws nothing」）。**无头仍是主门禁**（真机要显示后端，不进 CI）。
+> 真机差异面已收口（`host-shell-harness` 33 条：无头 33 绿 / 真机 33 绿）。两个根因都不是 headless-only API：
+> ① 通知两条要「窗口在后台」，而真机跑用例时窗口有焦点，nsh 又没有窗口级 `blur()` → 前台判据改成**可注入**（`HostScreen.foreground`）；
+> ② `--target windows` 的布局是「设备像素 ÷ DPR」的浮点数（同一个 45 量到 `44.66666793823242`）→ 像素断言统一走 `expectPt`（±1pt）。
+> 详见 [08 §8.35](../08-host-spike.md)。
+> **全量真机基线**：`nsh test --target windows` 253 条 → 246 过 / 7 红，七条全是同一个模式边界
+> （`could not load module 'virlen-nsh-native'`：测试文件自己不能运行期 import 原生模块，那是 app bundle 的特权）。
+> 别手敲全量：`node nsh/scripts/test-windows.mjs <file>` 只跑那一个（**不给参数就报错**），`--all` 才是全量。
+
 ---
 
 ## 4. 验收方式（每批出口都跑这一套）

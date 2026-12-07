@@ -8,6 +8,11 @@
 //
 // ⚠️ 滑块位置与轨道底色都读 `props.checked` 的**表达式**（不是组件体里的局部常量）：
 // 组件体只跑一次，局部常量会被冻在第一次的值上（同一坑见 `button.tsx` 文件头）。
+//
+// ⚠️ 滑块用 `marginLeft` 位移，**不能用 `transform: translateX`**：真机（`nsh test --target windows`）
+// 上 transform 的位移与轨道内布局叠加后把滑块甩到轨道外，开启态看起来像「胶囊被咬掉一口」——
+// 而布局断言只量轨道（44×24 是对的），无头也画不出图，333 条用例全绿也抓不到。
+// 静止位置两条真机实测可用写法：`marginLeft: TRAVEL`（本文）与 `position:'absolute', right:2`。
 
 import { Switch } from 'nsh/base'
 import { color } from './tokens'
@@ -58,8 +63,11 @@ export function Toggle(props: ToggleProps) {
         // 轨道是填色的，滑块在两种主题下都是白圆（桌面端 `.toggle-thumb { background: #fff }`）；
         // `primary-foreground` 恰好就是「填色底上的前景色」，深浅色都取到 #fff。
         backgroundColor: color('primary-foreground'),
-        transform: [{ translateX: props.checked ? TRAVEL : 0 }],
-        transitionProperty: 'transform',
+        marginLeft: props.checked ? TRAVEL : 0,
+        // 位移靠 margin 过渡（桌面端 `.toggle-thumb { transition: .2s }`）。
+        // `margin-left` 不在 nsh 的可动画名单里（写它它会 warn `invalid value`），所以用 `all`：
+        // 滑块只有 margin 与底色两个变化，`all` 不会牵连别的属性。
+        transitionProperty: 'all',
         transitionDuration: DURATION,
       }}
     />

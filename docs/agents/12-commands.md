@@ -33,6 +33,14 @@ pnpm cli chat --tui-selftest <script.json>   # 无 TTY 自动化验收（contrac
 VIRLEN_CLI_TUI_GOLDEN=update cargo test -p virlen-cli --lib golden   # 重写 golden 四帧（改排版后；PowerShell 写 $env:VIRLEN_CLI_TUI_GOLDEN="update"）
 VIRLEN_CLI_TUI_STATS=1 pnpm cli chat        # 每 60 帧记 frame/rows_builds/scroll → %TEMP%\virlen-cli-tui.log
 cargo test -p virlen-cli --lib -- --ignored --nocapture   # perf gate 手跑（加 --release 拿真数字，见 §11.112）
+
+# nsh 端（独立工程 nsh/，手册 docs/nsh-client/）
+cd nsh
+nsh check                    # 类型检查（唯一一份；顺带重生成 .nsh/types）
+nsh build                    # 打包（含 scripts/assert-isolation.mjs 的隔离护栏）
+nsh test                     # 无头用例（**主门禁**，与 CI 同级）
+node scripts/test-windows.mjs src/dev/shots.test.tsx   # 真机门禁：**按文件跑**（不给就报错，不默认全量）
+node scripts/test-windows.mjs --all                    # 真机全量（发布前一次，约 3.5 分钟）
 ```
 
 - 测试文件实际位于 **`src/tests/**`（不是 `tests/`）**，`vitest.config.ts` include 已固定，setup 文件 `src/tests/setup.ts`（模拟 Tauri API）。
@@ -43,6 +51,10 @@ cargo test -p virlen-cli --lib -- --ignored --nocapture   # perf gate 手跑（�
 - 基线（README 记录，**本机沙盒未复现**，见 §11.2）：`cargo test --workspace` / `vitest run` 全绿、`tsc --noEmit` 零错误。
 - 提交前**至少**自查：`npx tsc --noEmit`（无新增错误）+ 受影响模块的测试。
 - ⚠️ 本机沙盒内 `vitest` / `vite build` 会因 `esbuild` 子进程 `spawn EPERM` 失败，须走**沙盒脱壳**（`sandbox:"off"`，见 §11.2）。
+- **nsh 真机门禁的两条硬约束**（细节见 `docs/nsh-client/08-host-spike.md` §8.35）：
+  - 真机（`--target windows`）要显示后端，**不进 CI**；`nsh/scripts/test-windows.mjs` 里有两张豁免表（整文件「测试文件拿不到原生模块」+ 三条用例级环境差异），每条都写了理由，不加理由不许进表。
+  - 真机用例必须是「测试文件只 import `nsh/test`，用 `open('./xxx-harness.tsx')` 打开 app」的形态 —— 原生模块只在 **app 的 bundle** 里注册，测试文件是另一个 bundle，自己 import 一次就 load 失败。所以**引擎 / store 的行为只归无头管**。
+  - ⚠️ 用 Node 起 `nsh`（脚本就是这么做的）在沙箱里会 `spawnSync nsh EPERM`（孙进程 + 管道 stdio）—— 跑真机门禁要脱壳。
 - ⚠️ **Rust 构建需要 `libclang`**（`quickjs_runtime` → `hirofa-quickjs-sys` → `bindgen` 的**构建期**依赖）：Windows 装 LLVM 并设 `LIBCLANG_PATH=<LLVM>\bin`，否则 `cargo build` / `cargo check` / `tauri dev` 会在 `hirofa-quickjs-sys` 直接失败（报 `Unable to find libclang`）。
   - `clang-sys` 只探测 `LIBCLANG_PATH` 与 `llvm-config.exe`，**不扫 `PATH`**：LLVM 装在非默认位置、或该发行版不带 `llvm-config.exe`（本机 `C:\config\LLVM` 即是）时**必须**显式设。
   - 必须**持久化**（用户级环境变量）并**重开终端 / IDE**：临时 `$env:LIBCLANG_PATH` 只对当前 shell 生效，而 `pnpm tauri dev` 由 CLI 新起 shell 跑 `cargo run` → 表现为「手动 `cargo build` 能过、`tauri dev` 报 `Unable to find libclang`」。

@@ -7,7 +7,11 @@ import { Storage, mount, View } from 'nsh'
 import { HostScreen } from '../screens/host'
 import type { NotificationSink } from '../screens/host/notifier'
 import { HostStore } from '../state/host'
+import { installScrollbarTheme } from '../ui/scrollbar'
 import type { HostEngine } from 'virlen-nsh-native'
+
+// 与 `App.tsx` 同一套全局外观：滚动条主题是进程级的，不装的话截图里看到的是平台默认粗灰条
+installScrollbarTheme()
 
 interface FakeSession {
   id: string
@@ -101,6 +105,67 @@ function messagesOf(sessionId: string): unknown[] {
       timestamp: NOW + 200,
     },
     { id: 'a3', role: 'assistant', content: '现在是 **下午 3:14:42**。', timestamp: NOW + 300 },
+    // 清单工具（14 §6 第一条）：展开就是一张勾选清单
+    {
+      id: 'a6',
+      role: 'assistant',
+      content: '按三步改：',
+      toolCalls: [
+        {
+          id: 'call-3',
+          name: 'todo_write',
+          input: {
+            todos: [
+              { content: '读一遍 loop.rs 的循环体', status: 'completed' },
+              { content: '把 total 改成可变并重试', status: 'in_progress' },
+              { content: '跑一次 cargo test', status: 'pending' },
+            ],
+          },
+        },
+      ],
+      timestamp: NOW + 550,
+    },
+    {
+      id: 't4',
+      role: 'tool',
+      content: '已更新 3 项任务',
+      toolCallId: 'call-3',
+      timestamp: NOW + 560,
+    },
+    // Markdown 排版样例（13 篇）：代码块 / 行内代码 / 引用 / 表格 / 列表 / 分隔线。
+    // 这些在真窗口一直没被看过 —— `TextView` 的 `styles.*` 落不到宿主视图上，只能看图。
+    {
+      id: 'a5',
+      role: 'assistant',
+      content: [
+        '改完了，思路是**先读再写**：',
+        '',
+        '```rust',
+        'fn step() -> Result<()> {',
+        '    let mut sum = 0;',
+        '    for item in items.iter() {',
+        '        sum += item.cost();',
+        '    }',
+        '    Ok(())',
+        '}',
+        '```',
+        '',
+        '> 注意 `sum` 改成可变，否则编译不过。',
+        '',
+        '| 项 | 值 |',
+        '| --- | --- |',
+        '| 行数 | 8 |',
+        '| 改动 | 2 处 |',
+        '',
+        '- 先读 `loop.rs`',
+        '- 再改两行',
+        '',
+        '---',
+        '',
+        '完事。',
+      ].join('\n'),
+      timestamp: NOW + 600,
+    },
     // 改文件的工具卡（diff 展开态）：中间改一行 + 尾部插一行，首尾都还有上下文
     {
       id: 'a4',
@@ -115,6 +180,8 @@ function messagesOf(sessionId: string): unknown[] {
             edits: [
               {
                 old_string: 'fn step() {\n    let total = 0;\n    done();\n}',
+                // 夹具故意叫 `total`（与上面那条 Markdown 样例的 `sum` 不同名）：
+                // 「展开后不再摊入参 JSON」那条用例靠它区分「diff 里的增行」与「样例正文」
                 new_string: 'fn step() {\n    let mut total = 0;\n    done();\n    retry();\n}',
               },
             ],
@@ -577,6 +644,9 @@ function Harness() {
         onOpenConnect={() => {}}
         onOpenDiagnostics={() => {}}
         notifications={notifications}
+        // 「窗口在后台」：通知的两条用例只能这么验（真机跑时窗口有焦点，`focusedWindow()`
+        // 回非 null，nsh 又没有窗口级 `blur()` 能让它失焦）。
+        foreground={() => false}
       />
     </View>
   )

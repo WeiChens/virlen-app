@@ -49,6 +49,14 @@ export interface HostScreenProps {
   onOpenDiagnostics: () => void
   /** 通知出口（用例注入替身；默认走系统通知，见 `notifier.ts` 文件头）。 */
   notifications?: NotificationSink
+  /**
+   * 窗口现在在不在前台（「要不要弹通知」的唯一判据）。
+   *
+   * 可注入是为了**能测**：`focusedWindow()` 在真机跑用例时窗口是有焦点的，
+   * 「后台才弹」这条分支永远走不到；nsh 也没有窗口级 `blur()` 能让它失焦。
+   * 与 `notifications` 同一个模式：平台事实从外面进来，页面只做判断。
+   */
+  foreground?: () => boolean
 }
 
 export function HostScreen(props: HostScreenProps) {
@@ -143,15 +151,18 @@ export function HostScreen(props: HostScreenProps) {
   // ==================== 系统通知（P2-9）====================
 
   const notifier = new HostNotifier(props.notifications ?? systemNotifications)
+  /** 平台事实：默认读窗口焦点，用例可注入（见 `HostScreenProps.foreground`）。 */
+  const readForeground = props.foreground ?? ((): boolean => focusedWindow() !== null)
   /**
    * 窗口现在在不在前台。
    *
    * 用普通变量 + 一条独立 effect 维护，而**不是**在通知 effect 里直接读 `focusedWindow()`：
    * 那是响应式的，读它会让「窗口失焦」这件与对话无关的事重跑通知逻辑，把上一轮再弹一遍。
+   * （注入的固定函数不追踪任何信号，effect 只跑一次 —— 这正是用例想要的效果。）
    */
-  let foreground = focusedWindow() !== null
+  let foreground = readForeground()
   effect(() => {
-    foreground = focusedWindow() !== null
+    foreground = readForeground()
   })
 
   /** 按 id 开会话（从通知进来）：窗口可能正藏在托盘里，先叫回来；列表里已删就什么都不做。 */

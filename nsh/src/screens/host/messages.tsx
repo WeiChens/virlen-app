@@ -17,6 +17,7 @@ import {
   Clipboard,
   Image,
   List,
+  Scroll,
   Text,
   View,
   createAnimatedValue,
@@ -28,6 +29,7 @@ import {
 } from 'nsh'
 import type { ListRef } from 'nsh'
 import { Dialog, TextView } from 'nsh/base'
+import type { TextViewCodeActionEvent } from 'nsh/base'
 import { formatDuration, timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
@@ -120,6 +122,20 @@ const NEAR_BOTTOM = 80
  */
 const JUMP_BUTTON_SIZE = 36
 
+/**
+ * 右侧锚点列表（桌面端 `.msg-anchor-list`）：一列小点，每个点一条**用户消息**，点了滚过去。
+ *
+ * 只留 **12 个点**：一条长对话里几十条用户消息时，点挤在一起就失去「一眼看出聊了几轮」
+ * 的意义 —— 超了按等距抽样，首尾一定留着。
+ */
+const ANCHOR_MAX = 12
+const ANCHOR_WIDTH = 6
+const ANCHOR_HEIGHT = 10
+const ANCHOR_ACTIVE_HEIGHT = 12
+const ANCHOR_GAP = 6
+/** 容器上下内距（桌面端 `padding: 8px 6px`）。 */
+const ANCHOR_PADDING_Y = 8
+
 /** 图片预览的画布上限（窗口最小 1000×600，还要留出对话框的边距）。 */
 const VIEWER_WIDTH = 840
 const VIEWER_HEIGHT = 520
@@ -138,7 +154,26 @@ const COLLAPSE_KEEP_RATIO = 0.4
 const COLLAPSE_FADE = 100
 
 /** 代码块的复制动作：内置 `copy`（复制后自己显示一会儿对勾），文案走 `copy`。 */
-const CODE_ACTIONS = [{ id: 'copy', label: copy.copyCode }]
+const CODE_ACTIONS = [
+  { id: 'copy', label: copy.copyCode },
+  // `id` 是应用自己的：回来走 `onCodeBlockAction`，框架不管这颗按钮干什么（全屏在 `CodeViewer`）
+  { id: 'expand', label: copy.codeFullscreen },
+]
+
+/**
+ * 全屏代码的目标（`null` = 没开）。
+ *
+ * ⚠️ 这是**模块级**而不是 props：5 处 `TextView` 分散在 `Bubble` / `ReasoningBlock` /
+ * `SystemRow` / `ToolDetail` 四个组件里，逐层透传只是把「页面级的一件事」拄五遍。
+ * （`ImageViewer` 走 props 是因为只有气泡一处用它。）
+ */
+const codeViewer = signal<{ language: string | null; code: string } | null>(null)
+
+/** 点代码块右上角的全屏键 → 记下这块代码（其余动作交给 `TextView` 自己，比如内置 copy）。 */
+function openCodeBlock(event: TextViewCodeActionEvent): void {
+  if (event.id !== 'expand') return
+  codeViewer.set({ language: event.code.language ?? null, code: event.code.code })
+}
 
 export interface HostMessagesProps {
   store: HostStore
@@ -162,6 +197,29 @@ export function HostMessages(props: HostMessagesProps) {
   const atBottom = signal(true)
   /** 正在放大的那张图（`null` = 没开预览） */
   const viewer = signal<string | null>(null)
+
+  /**
+   * 视口顶端落在第几行 —— 锚点高亮用（`List.measureScrollPosition` 直接给）。
+   *
+   * ⚠️ 不自己维护「行偏移表」：`List` 会回收单元格、行高要实测，而那份表一旦与 `List`
+   * 自己的估算差一点，高亮就会指错行。底座既然给得出 `{ index, offset }`，就不要另算一份。
+   */
+  const firstVisible = signal(Number.POSITIVE_INFINITY)
+  /** 同一帧里多次 `onScroll` 只量最后一次（量是异步的，不排队）。 */
+  let measuring = false
+  const measureVisible = (): void => {
+    if (measuring || !list) return
+    measuring = true
+    void list
+      .measureScrollPosition()
+      .then((position) => {
+        measuring = false
+        if (position) firstVisible.set(position.index)
+      })
+      .catch(() => {
+        measuring = false
+      })
+  }
 
   /**
    * **长正文的自然高度表**（消息 id → 见过的最大高度）—— 折叠判据的唯一来源。
@@ -189,12 +247,42 @@ export function HostMessages(props: HostMessagesProps) {
 
   const rows = (): ChatRow[] => buildRows(toMessageDTOs(store.messages()))
 
+  /** 锚点（用户消息行）：超过 12 条按等距抽样，首尾保留。 */
+  const anchors = (): readonly { index: number; id: string }[] => {
+    const all = rows().flatMap((row, index) =>
+      row.kind === 'message' && row.message.role === 'user' ? [{ index, id: row.message.id }] : [],
+    )
+    if (all.length <= ANCHOR_MAX) return all
+    const step = (all.length - 1) / (ANCHOR_MAX - 1)
+    return Array.from({ length: ANCHOR_MAX }, (_, i) => all[Math.round(i * step)])
+  }
+
+  /** 当前高亮的锚点：「最后一条已经进入视口」的用户消息。 */
+  const activeAnchor = (): string | null => {
+    const all = anchors()
+    const last = all[all.length - 1]
+    if (!last) return null
+    // 贴底（打开会话 / 跟进最新）→ 直接给最后一条：
+    // `measureScrollPosition` 给的是视口**顶端**的行，而一屏能装下好几条短消息时，
+    // 「顶端行」会把高亮留在很早的一条上（桌面端是 IntersectionObserver 取最后可见）
+    if (atBottom()) return last.id
+    let active: string | null = null
+    for (const anchor of all) {
+      if (anchor.index > firstVisible()) break
+      active = anchor.id
+    }
+    // 还没量过（+∞，刚打开会话）时也落到最后一条
+    return active ?? last.id
+  }
+
   // 换会话：不管上一段读到哪儿，都从最新一条开始看
   effect(() => {
     const id = store.current()?.id ?? null
     if (!id || id === lastSession) return
     lastSession = id
     atBottom.set(true)
+    // 换了会话就是一段新内容：上一段的位置不能拿来当高亮（回到「不知道」= 底部）
+    firstVisible.set(Number.POSITIVE_INFINITY)
     untracked(() => list?.scrollToEnd({ animated: false }))
   })
 
@@ -283,6 +371,7 @@ export function HostMessages(props: HostMessagesProps) {
           const distance = event.contentSize.height - (event.offset.y + event.size.height)
           const next = distance <= NEAR_BOTTOM
           if (next !== atBottom()) atBottom.set(next)
+          measureVisible()
         }}
         empty={<EmptyState title={copy.hostNoMessages} hint={copy.hostEmptyHint} />}
         footer={() => (
@@ -308,11 +397,83 @@ export function HostMessages(props: HostMessagesProps) {
         )}
       />
       {/*
+       * 右侧锚点列表：只在两条以上用户消息时出现（一个点没有「跳」的意义）。
+       *
+       * 「居中」按**实际点数**算而不是按 12 个 —— 只有 3 条用户消息时，
+       * 按 12 算会把整列顶到视口上三分之一去。
+       */}
+      {anchors().length > 1 ? (
+        <View
+          testID="host-anchors"
+          style={{
+            position: 'absolute',
+            right: 10,
+            top: '50%',
+            marginTop:
+              -(
+                anchors().length * (ANCHOR_HEIGHT + ANCHOR_GAP) -
+                ANCHOR_GAP +
+                ANCHOR_PADDING_Y * 2
+              ) / 2,
+            zIndex: 15,
+            paddingVertical: ANCHOR_PADDING_Y,
+            paddingHorizontal: 6,
+            borderRadius: 12,
+            alignItems: 'center',
+            gap: ANCHOR_GAP,
+            // ⚠️ 桌面端 `color-mix(--bg-primary 70%)` 里的 `--bg-primary` 是**页面底色**（白），
+            // 不是品牌色 —— 写成 `primary` 会让整列变成紫条，点在上面根本看不出来
+            backgroundColor: rgbaOf('background', 0.7),
+            backdropFilter: 'blur(4px)',
+            borderWidth: 1,
+            borderColor: color('border'),
+            boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
+          }}
+        >
+          {anchors().map((anchor, order) => (
+            <View
+              testID={`host-anchor-${anchor.id}`}
+              role="button"
+              accessibilityLabel={copy.hostAnchorJump(order + 1)}
+              onPress={() =>
+                list?.scrollToIndex({ index: anchor.index, animated: true, viewPosition: 0.2 })
+              }
+              // 桌面端 `.msg-anchor-dot`：悬停 = 放大 1.8 + 底色转主色 + 一圈光晕
+              hoverStyle={{
+                transform: [{ scale: 1.8 }],
+                borderColor: color('primary'),
+                backgroundColor: color('primary'),
+                boxShadow: `0 0 6px ${rgbaOf('primary', 0.4)}`,
+              }}
+              activeStyle={{ opacity: 0.85 }}
+              style={{
+                width: ANCHOR_WIDTH,
+                // 当前项 6×12 + 上下 2 + 主色实心，其余 6×10 白底描边（桌面端 `&.active`）。
+                // 高度直接读值而不靠缩放：点只有 6pt 宽，缩放会连宽度一起变
+                height: activeAnchor() === anchor.id ? ANCHOR_ACTIVE_HEIGHT : ANCHOR_HEIGHT,
+                marginVertical: activeAnchor() === anchor.id ? 2 : 0,
+                borderRadius: 3,
+                borderWidth: 1,
+                borderColor:
+                  activeAnchor() === anchor.id ? color('primary') : color('muted-foreground'),
+                backgroundColor:
+                  activeAnchor() === anchor.id ? color('primary') : color('background'),
+                transitionProperty: 'all',
+                transitionDuration: 150,
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
+      {/*
        * 恒定高度：出现 / 消失不改列表视口（浮层，不参与布局）
        *
        * `bottom: 16` 贴的是列表底边；输入区在列表外面，所以不会被它盖住。
+       *
+       * ⚠️ 有全屏浮层（图片 / 代码块）时不渲染：`Dialog` 的遮罩盖不住**同级**的
+       * 绝对定位浮层（真机截图看得到底下一颗圆钮亮在遮罩上），只能自己让位。
        */}
-      {atBottom() ? null : (
+      {atBottom() || viewer() !== null || codeViewer() !== null ? null : (
         <View
           testID="host-jump-latest"
           role="button"
@@ -339,6 +500,7 @@ export function HostMessages(props: HostMessagesProps) {
         </View>
       )}
       <ImageViewer url={() => viewer()} onClose={() => viewer.set(null)} />
+      <CodeViewer />
     </View>
   )
 }
@@ -626,6 +788,7 @@ function Bubble(props: {
                 contextMenu={contextItems()}
                 onContextMenuSelect={onContextSelect}
                 codeBlockActions={CODE_ACTIONS}
+                onCodeBlockAction={openCodeBlock}
                 streamingCaret={streaming() ? <StreamingCaret /> : undefined}
                 // 读数排版（段落 / 标题 / 代码块 / 表格 / 引用 / 列表）只在 `ui/markdown.ts` 一处给；
                 // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 给
@@ -971,6 +1134,8 @@ function ImageViewer(props: { url: () => string | null; onClose: () => void }) {
         if (!event.open) props.onClose()
       }}
       backdropClass="bg-black/60"
+      /* 同 `CodeViewer`：popup 默认贴顶，铺满 + 居中才是桌面端那种「全屏看大图」 */
+      style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
     >
       <View style={{ gap: 8, alignItems: 'center' }}>
         {props.url() ? (
@@ -985,6 +1150,77 @@ function ImageViewer(props: { url: () => string | null; onClose: () => void }) {
           />
         ) : null}
         <Button label={copy.hostImageClose} size="sm" variant="secondary" onPress={props.onClose} />
+      </View>
+    </Dialog>
+  )
+}
+
+/**
+ * 代码块全屏（桌面端 `.code-block-fullscreen-layer`）：**重画**一遍，而不是把树上那块「提升」上来。
+ *
+ * 为什么不提升：nsh 的 `position: fixed` 是相对 root view 布局，元素位置得重排；
+ * 而重画只是多一次 `TextView` 解析，语法高亮仍然是框架给的
+ * （自己画就得自己实现高亮 —— 那是 19 A3 说的另一件事）。
+ */
+function CodeViewer() {
+  const target = (): { language: string | null; code: string } | null => codeViewer()
+  return (
+    <Dialog
+      testID="host-code-viewer"
+      open={target() !== null}
+      onOpenChange={(event) => {
+        if (!event.open) codeViewer.set(null)
+      }}
+      backdropClass="bg-black/60"
+      /* popup 默认是贴顶的 sheet 布局（`animation: "slide"`）：铺满窗口 + 居中，
+         才是桌面端那种「全屏层」而不是一条从顶上拉下来的面板 */
+      style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
+    >
+      <View
+        class="bg-background"
+        style={{
+          width: VIEWER_WIDTH,
+          height: VIEWER_HEIGHT + 100,
+          borderRadius: RADIUS,
+          overflow: 'hidden',
+        }}
+      >
+        {/* 头栅：语言标 + 关闭（桌面端全屏层顶那条，只是那里还有查找框） */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderBottomWidth: 1,
+            borderBottomColor: color('border'),
+          }}
+        >
+          <Text class="text-muted-foreground" style={{ fontSize: font('sm'), fontWeight: 600 }}>
+            {target()?.language ?? copy.codeFullscreen}
+          </Text>
+          <View style={{ flex: 1 }} />
+          <IconButton
+            testID="host-code-viewer-close"
+            name="close"
+            label={copy.windowClose}
+            size={28}
+            onPress={() => codeViewer.set(null)}
+          />
+        </View>
+        <Scroll class="flex-1" testID="host-code-viewer-body">
+          <View style={{ padding: 12 }}>
+            <TextView
+              markdown={fenced(target()?.code ?? '', target()?.language ?? undefined)}
+              selectable={true}
+              styles={markdownStyles({
+                size: font('base'),
+                lineRatio: LINE.body,
+                foreground: color('foreground'),
+              })}
+            />
+          </View>
+        </Scroll>
       </View>
     </Dialog>
   )
@@ -1191,6 +1427,8 @@ function ToolDetail(props: { message: () => MessageDTO }) {
    * `\n`），而路径与改动规模已经在折叠态那一行里。
    */
   const diff = (): ToolDiff | null => toolDiff(view().name ?? undefined, toolInputOf(props.message()))
+  /** 这张卡的清单项（只有 `todo_write` 的入参里有）：空数组 = 不是清单工具，走通用形态。 */
+  const todos = (): readonly TodoItem[] => todoItems(toolInputOf(props.message()))
   /** 展开区里的文本（入参 JSON / 输出）走同一套 Markdown 排版：等宽 13 + 深色代码块底。 */
   const textStyles = (): ReturnType<typeof markdownStyles> =>
     markdownStyles({ size: font('sm'), lineRatio: LINE.reasoning, foreground: color('foreground') })
@@ -1201,7 +1439,10 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           {copy.toolDeferred}
         </Text>
       ) : null}
-      {diff() ? <ToolDiffBlock diff={diff()!} /> : view().argsFull ? (
+      {diff() ? <ToolDiffBlock diff={diff()!} /> : todos().length > 0 ? (
+        // 清单工具：展开就是一张勾选清单（引擎 `todos[]` 的直接投影，不重拼文本）
+        <TodoList items={todos()} />
+      ) : view().argsFull ? (
         <View style={{ gap: 4 }}>
           <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
             {copy.toolArgsTitle}
@@ -1222,16 +1463,26 @@ function ToolDetail(props: { message: () => MessageDTO }) {
       ) : null}
       {!view().omitted && props.message().text.trim() ? (
         <View style={{ gap: 4 }}>
-          <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
-            {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
-          </Text>
-          <TextView
-            markdown={fenced(props.message().text)}
-            selectable={true}
-            codeBlockLanguageLabel={false}
-            codeBlockActions={CODE_ACTIONS}
-            styles={textStyles()}
-          />
+          {todos().length > 0 ? (
+            // 清单工具的听到的是引擎的一句回执（「已更新 3 项任务」）：套代码块会占掉
+            // 半张卡的高度，而它本来就只是一句话（清单本身已经说清了改了什么）
+            <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
+              {props.message().text.trim()}
+            </Text>
+          ) : (
+            <>
+              <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
+                {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
+              </Text>
+              <TextView
+                markdown={fenced(props.message().text)}
+                selectable={true}
+                codeBlockLanguageLabel={false}
+                codeBlockActions={CODE_ACTIONS}
+                styles={textStyles()}
+              />
+            </>
+          )}
         </View>
       ) : null}
       {!view().omitted && !props.message().text.trim() && !view().deferred ? (
@@ -1239,6 +1490,74 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           {copy.toolNoOutput}
         </Text>
       ) : null}
+    </View>
+  )
+}
+
+/**
+ * `todo_write` 的一项（引擎 `todos[]` 里的形状）。
+ *
+ * 状态只认三档：认不出的值一律算 `pending` —— 编一个「已完成」比不显示更糟。
+ */
+interface TodoItem {
+  content: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
+/** 入参 → 清单项（`unknown` → 结构化只在这里做一次）。 */
+function todoItems(input: unknown): readonly TodoItem[] {
+  const todos = (input as { todos?: unknown } | null)?.todos
+  if (!Array.isArray(todos)) return []
+  return todos.flatMap((item) => {
+    const rec = item as { content?: unknown; status?: unknown } | null
+    if (typeof rec?.content !== 'string') return []
+    const status =
+      rec.status === 'completed' || rec.status === 'in_progress' ? rec.status : 'pending'
+    return [{ content: rec.content, status }]
+  })
+}
+
+/**
+ * 清单一张卡：状态点 + 文本。
+ *
+ * 三档靠**形状**区分而不只靠颜色（同工具状态点那条纪律）：完成是勾、进行中是实心圆、
+ * 待办是空心圆；完成项再加删除线 —— 色弱用户也分得开。
+ */
+function TodoList(props: { items: readonly TodoItem[] }) {
+  return (
+    <View testID="host-tool-todos" style={{ gap: 4 }}>
+      {props.items.map((item) => (
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
+          <View style={{ marginTop: 4 }}>
+            {item.status === 'completed' ? (
+              <Icon name="check" size={11} color={color('primary')} />
+            ) : (
+              <View
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  // 进行中：实心；待办：空心描边
+                  borderWidth: item.status === 'in_progress' ? 0 : 1,
+                  borderColor: color('muted-foreground'),
+                  backgroundColor:
+                    item.status === 'in_progress' ? color('primary') : 'transparent',
+                }}
+              />
+            )}
+          </View>
+          <Text
+            class={item.status === 'completed' ? 'text-muted-foreground' : 'text-foreground'}
+            style={{
+              fontSize: font('sm'),
+              flexShrink: 1,
+              textDecorationLine: item.status === 'completed' ? 'line-through' : 'none',
+            }}
+          >
+            {item.content}
+          </Text>
+        </View>
+      ))}
     </View>
   )
 }

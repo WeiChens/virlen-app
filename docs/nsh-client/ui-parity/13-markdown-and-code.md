@@ -154,7 +154,7 @@
 | 标题 | `1.35/1.2/1.1/1.05em` + `h1` 底边 | 框架默认？ |
 | 列表缩进 | 20 | 框架默认？ |
 | 图片 | 圆角 8、`max-width: 100%` | 框架默认？ |
-| 全屏代码 | 有 | **无** |
+| 全屏代码 | 有 | ✅ 有（B7：`Dialog` 重画，语言标 + 关闭；无查找框） |
 | 语法高亮 | Monaco | **未知** |
 
 **所以本篇第一件事：把 `TextView` 能给什么查清（B4 已做完，见 §3.2 / §3.3）。**
@@ -272,15 +272,26 @@ styles={markdownStyles({ size: font('base'), lineRatio: LINE.body, foreground: c
 
 ---
 
-## 5. 代码块全屏
+## 5. 代码块全屏（✅ B7 已落地）
 
 桌面端有「代码块全屏」（`position: fixed`，顶让 30px）。
-nsh 端没有。
 
-**成本**：需要在 `Dialog` 或一个 `position: 'fixed'` 的 `View` 里重画整个代码块。
-**收益**：长代码（几百行）时能全屏读。
+**B7 的实现走了「重画」而不是「提升」**（不提升的理由见 [19 A2](19-unreachable.md)）：
 
-→ 记进 [20](20-roadmap.md)（中优先级）。**本轮不做**。
+1. `TextView` 的 `codeBlockActions` 支持**应用自己的 id**（`{ id: 'expand', label: '全屏查看' }`），
+   回来走 `onCodeBlockAction`，`event.code` 直接给 `{ id, language, meta, code }` —— 不需要自己从
+   Markdown 里挖代码块；
+2. 全屏是 `Dialog` + `fenced(code, language)` 重画一遍：语法高亮仍是框框架给的（自己画就等于自己实现高亮）；
+3. 头栏只有「语言标 + 关闭」（桌面端那里还有查找框，未做）。
+
+**两处真机才看出来的问题（都已修，写在这里是因为以后每个浮层都会遇）**：
+
+- `Dialog` 默认是**贴顶的 sheet**（`animation: "slide"`）。要它居中就得给 popup 一个
+  `style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}` —— `ImageViewer` 也一并补了；
+- `Dialog` 的遇罩盖不住**同级**的绝对定位浮层（「回到最新」那颗圆钮亮在遇罩上）。解法不是在浮层里调
+  zIndex（`zIndex` 只在同一父容器内比较，见 `ui/layers.ts` 文件头），而是**有浮层时不渲染它**。
+
+未做：查找框（全屏内的 Ctrl+F）；代码块自身的行号（`TextView` 不给）。
 
 ---
 

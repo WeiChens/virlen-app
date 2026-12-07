@@ -22,6 +22,21 @@ async function openDesktop(options: { storage?: Record<string, string>; platform
   return app
 }
 
+/**
+ * 像素断言：**±1pt 容差**（真机专用，无头下取到的本来就是整数）。
+ *
+ * 真机（`nsh test --target windows`）给的布局是「设备像素 ÷ DPR」的浮点数：同一个 45
+ * 在 150% 缩放下量到 44.66666793823242。差这一个点看不出任何视觉差异，但 `toBe` 会红在
+ * 舍入上 —— 而这样一红，整套真机用例就没人看了。
+ *
+ * 容差不影响判据：样式错的时候差的是 3pt 以上（间距档是 4 / 8 / 12）。
+ */
+function expectPt(actual: number | undefined, expected: number, tolerance = 1): void {
+  const value = actual ?? Number.NaN
+  expect(value).toBeGreaterThanOrEqual(expected - tolerance)
+  expect(value).toBeLessThanOrEqual(expected + tolerance)
+}
+
 test('桌面骨架：侧栏两条会话 → 点一下标题与消息都换', async () => {
   const app = await openDesktop()
   await app.waitFor('text:会话二', { timeout: 30_000 })
@@ -567,7 +582,8 @@ test('通知：窗口不在前台时一轮跑完发一条（标题=会话名、�
   await app.type('id:host-input', '跑一下')
   await app.press('id:host-send')
 
-  // 无头里 `focusedWindow()` 恒为 null（等同「窗口在后台」），所以一定走通知分支
+  // harness 里注入了 `foreground: () => false`（等同「窗口在后台」），所以一定走通知分支。
+  // 不能靠 `focusedWindow()` 自己回 null：真机跑用例时窗口有焦点，这条分支永远走不到。
   await app.waitUntil(() => notificationsOf(app).some((item) => item.kind === 'show'), {
     timeout: 10_000,
   })
@@ -889,23 +905,24 @@ test('设置：骨架对齐（抽屉标题 15 / 分组标题 45 / 真开关 44×
   // 抽屉默认开在「数据与配置」，先切到「外观」才量得到它
   await app.press('id:host-settings-nav-appearance')
   await app.waitFor('id:host-settings-appearance-head', { timeout: 10_000 })
-  expect(app.layout('id:host-settings-appearance-head')?.height).toBe(45)
+  expectPt(app.layout('id:host-settings-appearance-head')?.height, 45)
 
   // 外观三态是一条轨道：段之间无缝（三段宽之和 = 轨道宽 - 两侧内距 6）
   const track = app.layout('id:host-settings-theme')!
   const segments = ['system', 'light', 'dark'].map(
     (value) => app.layout('id:host-settings-theme-' + value)!.width,
   )
-  expect(segments.reduce((sum, width) => sum + width, 0)).toBe(track.width - 6)
+  // 三段各一次除 DPR，反推的和给 2pt（三段累积误差，不是样式问题）
+  expectPt(segments.reduce((sum, width) => sum + width, 0), track.width - 6, 2)
   // 段高 + 上下内距 3 × 2 = 轨道高（选中块就落在轨道里）
-  expect(track.height).toBe(app.layout('id:host-settings-theme-dark')!.height + 6)
+  expectPt(track.height, app.layout('id:host-settings-theme-dark')!.height + 6, 2)
 
   // 聊天：布尔项是真开关（44×24 的轨道 + 20 的滑块），不是「开 / 关」两颗按钮
   await app.press('id:host-settings-nav-chat')
   await app.waitFor('id:host-settings-hide-thinking', { timeout: 10_000 })
   const knob = app.layout('id:host-settings-hide-thinking')!
-  expect(knob.width).toBe(44)
-  expect(knob.height).toBe(24)
+  expectPt(knob.width, 44)
+  expectPt(knob.height, 24)
 
   // 点一下就是换值（保存条数出 1 项改动）
   await app.press('id:host-settings-hide-thinking')

@@ -1721,5 +1721,143 @@ nsh test src/dev/host-shot.test.tsx --target windows    六帧逐组核对（临
 **仍缺**：正文 / 思考的入场没有动画（每帧都在变，动画只会抖）；光标没有做（`TextView` 的
 `streamingCaret` 可用，但桌面端也没有，先不加）。
 
+### 8.34 拖拽 / 粘贴本地图片：读文件为什么放 Rust（B7 收尾，2026-12）
+
+**两条实测事实（都推翻了动手前的假设）**
+
+| 问题 | 实测 | 结论 |
+|---|---|---|
+| 原生平台拖文件进来，`onFileDrop.files` 有内容吗 | 没有。文档原句：*"On the Web `uris` is empty and `files` holds the dropped regular files … **elsewhere `files` is empty**"* | 字节一定得按路径读；`mimeTypes` 是按**文件名**猜的 |
+| JS 的 `fs/promises.readFile` 能读拖进来的文件吗 | **不能**：无头与 `--target windows` 都回 `ERR_ACCESS_DENIED`（`filesystem read of … is not granted by capabilities.fs.read`） | 不能用它 —— 而且它把「一条拖拽」变成「全盘可读」 |
+
+第二个结论要注意边界：官方文档说「**没写 `capabilities` 段的 app 什么都能做**」，nsh.json 现在确实
+没写，所以**打包产物**大概率能读；但 `nsh test` 的宿主（含 `--target windows`）另有自己的白名单，
+只能授予 `process.dataDir` 一类。**测试宿主的拒绝不能拿来判断打包产物**，也不能拿来判断产品限制。
+真要给 app 开读根还有一条硬约束（§8.24 已记过一次）：写了 `capabilities` 就**变成白名单**，
+写漏一项就是断功能。
+
+**落地：读文件放原生模块**
+
+| 层 | 改动 |
+|---|---|
+| Rust | `HostEngine::attach_image_path(path)`：`std::fs` 在 `spawn_blocking` 里读 → 先 `metadata` 查大小（8MB 上限）与「是不是文件」→ `AttachmentStore::write` 落成 `attachment://…`。扩展名白名单走 core 的 `mime_for_ext`（本轮从 `fn` 改成 `pub fn`，避免宿主层另写一张表） |
+| TS | `HostStore.attachImagePath(path)`（失败把 Rust 的文案落 `error`）；`domain/attach.ts` 负责 `file:` URL → 路径（盘符 / Unix 绝对 / UNC / 百分号编码）与图片判定 |
+| UI | 输入容器 `onFileDragEnter` / `onFileDragLeave` / `onFileDrop` + 拖入时 2px 虚线遮罩；`TextField` 透传 `onPaste`，`files`（截图，带字节）与 `uris`（文件管理器，只有路径）两种都收 |
+
+这样做的两个好处：① 不必给 app 开 `fs.read` 根（只读用户显式拖 / 粘的那一个路径）；
+② 这条链在 `nsh test` 里**能真跑**（读文件的是 Rust，不经过 JS 的 fs 能力），所以有断言而不是只能手验。
+
+**验证**
+
+```
+probe（临时，已删）       nsh test / --target windows 两次都拿到 ERR_ACCESS_DENIED（fs.read）
+nsh check / build        全绿（561.2 KB js / 1.5 MB bytecode）
+nsh test                 346 例全绿（+5：domain 3 / store 1 / UI 1）
+```
+
+UI 用例（`src/dev/host-attach.test.tsx`）故意用**不存在的路径**做拖拽：`nsh test` 的 app VM 里
+拿不到工程绝对路径（`process.cwd` 不是函数），而「读不到这个文件」这一条正好把 `onFileDrop` 接线 /
+原生读取 / 错误回传三段都验到；成功读取由 `state/host.test.ts` 用真文件钉住。
+
+### 8.35 真机门禁收口：前台判据要能注入，像素断言要带容差（2026-12）
+
+**起点**：B7 建好真机通道后，`host-shell-harness` 33 条在 `--target windows` 下**一直红 3 条**（30 过）。
+三条的根因都不是 flake，而是一上线就红 —— 那这道门禁实际等于没有。
+
+| 用例 | 根因 | 修法 |
+|---|---|---|
+| 通知：一轮跑完发一条 | 产品代码 `screens/host/index.tsx` 读 `focusedWindow() !== null`；真机跑用例时窗口有焦点 → `foreground = true` → 按设计不弹。nsh **没有窗口级 `blur()`**，用例无法把窗口切到后台 | 前台判据做成可注入的 prop（`HostScreenProps.foreground`，默认 `() => focusedWindow() !== null`），harness 传 `() => false` |
+| 通知：审批卡到达发一条 | 同上 | 同上 |
+| 设置：骨架对齐（吸顶块 45） | `--target windows` 的布局是「设备像素 ÷ DPR」的浮点数：`45` 量成 `44.66666793823242` | 新增 `expectPt(actual, expected, tolerance = 1)`（±1pt），这条用例里的四处像素断言全换掉 |
+
+**为什么选注入，而不是在测试里造「失焦」**：`focusedWindow()` 是 nsh 给的**平台事实**，用例要控制的是
+「这件事的值」，不是它怎么来的。注入点与相邻的 `notifications?: NotificationSink` 完全同形（那处早就在用）——
+同一个文件里出现两种注入风格才是问题。
+
+⚠️ 注入的是**普通函数、不是 signal**：effect 里调它，注入固定值时什么信号都不追踪，effect 只跑一次，
+这正是用例要的；生产路径读的仍是 `focusedWindow()`，那条 effect 依然跟着焦点变。
+
+**为什么容差是 ±1pt**：DPR 150% 下每个值最多偏 1/3pt（45 → 44.667）。而样式真错时差的是间距档
+（4 / 8 / 12），1pt 留了足够余量。**关系式**（三段之和 vs 轨道宽 − 6、轨道高 vs 段高 + 6）给 2pt ——
+两边各自除 DPR，累积误差不止 1/3。
+
+**结果**
+
+```
+nsh test src/dev/host-shell-harness.test.tsx                    33 / 33（38.1s）
+nsh test src/dev/host-shell-harness.test.tsx --target windows   33 / 33（1m 47s）
+```
+
+**一条方法论**：真机上**只有像素断言**会因 DPR 红，行为断言（`texts()` / `waitUntil` / `press`）
+与无头完全一致。以后写真机用例，`expect(layout().x).toBe(n)` 一律改成 `expectPt`，其余照旧。
+
+**全量真机基线（同日实测）：真机只盖得动一半**
+
+```
+nsh test --target windows    253 条：246 过 / 7 红（3m 29s）
+```
+
+七条红是**同一个错误**，分在五个文件（`App.test.tsx` / `core-spike.test.tsx` / `state/connection.test.ts` /
+`state/host.test.ts` / `tests/rtc-transport.test.ts`）：
+
+```
+could not load module 'virlen-nsh-native'
+(only registered native modules and bundle chunks can be imported at run time)
+```
+
+**根因是模式边界，不是坏用例**：原生模块只在 **app 的 bundle** 里注册（`nsh.json` 的 `dependencies` → Rust crate）；
+测试文件本身是另一个 bundle，它（或它 import 的模块）只要在运行期 import 一次原生模块就 load 失败。
+
+写真机用例时照这张表办：
+
+| 形态 | 真机 | 例 |
+|---|---|---|
+| 测试文件 `open('./xxx-harness.tsx')`，harness 用 `import type` 拿原生类型 | ✅ | `host-shell-harness` / `shots` / `host-attach` |
+| 测试文件直接 import store / 引擎（`state/host.ts` 有 `new HostEngine(…)`，必须值 import） | ❌ | `host.test.ts` / `App.test.tsx` |
+
+所以分工是硬的：**引擎与 store 的行为只归无头管**（headless runner 链接了 crate），真机只回答「看起来对不对」。
+这也解释了为什么 `state/host.ts` 的 `HostEngine` **不能** 改成 `import type` —— `new HostEngine(…)` 要的是构造函数值。
+
+**门禁脚本：`nsh/scripts/test-windows.mjs`**
+
+全量 3m29s，而其中 4 个文件注定红 —— 跑完再豁免是纯浪费。所以脚本**不给默认值**：
+
+```
+cd nsh
+node scripts/test-windows.mjs src/dev/shots.test.tsx               # 截图批 8 条，~25s（改任何界面前）
+node scripts/test-windows.mjs src/dev/host-shell-harness.test.tsx  # 界面总门禁 33 条，~1m50s
+node scripts/test-windows.mjs App.test.tsx                         # 4 条：2 过 + 2 条豁免，~15s
+node scripts/test-windows.mjs --all                                # 全量，发布前一次，~3m40s
+```
+
+两张表都在脚本里，**每条必须写理由**（没理由不许进表）：
+
+| 表 | 判据 | 现有条目 |
+|---|---|---|
+| `NATIVE_ONLY`（整文件） | 错误串是「原生模块加载不了」**且**文件在表里 | `core-spike` / `connection.test` / `host.test` / `rtc-transport` |
+| `CASE_SKIP`（单条） | `<文件> › <用例名>` 完全匹配 | 3 条，见下 |
+
+三条单条豁免的**真实性质**（都不是缺陷，是真机这个环境里前提不成立）：
+
+1. **`App.test.tsx › 重复点按不会起两条线程`** —— 谓词是「两次 press 落在同一轮（5 行 × 120ms = 600ms）内」。
+   真机 press 间隔更长，所以第二轮是**合法**开始（`stop_flag` 已被上一轮清空），出 10 行不是缺陷。这个时序在真机控制不了。
+2. **`App.test.tsx › 关闭 → 藏到托盘不退出`** —— 真机测试宿主里托盘起不来（`Tray.set` 抛错）→
+   `shell.ts::closeRequested` 按设计走 `quit()`（托盘没起来就不能只隐藏窗口，否则没有召回路径）。产品行为正确，是前提不成立。
+3. **`sessions-harness.test.tsx › 中文输入法…`** —— `app.compose` 文档：「Headless and on macOS for now」，Windows 真机不支持。
+
+⚠️ **判据要写成「测试文件 import 了谁」，不是「这个文件测什么」**：`App.test.tsx` 只 import `App.tsx` 的依赖树，
+那棵树里没有 `state/host.ts`，所以它在真机能跑（4 条里 2 条真过）。第一版把它放进 `NATIVE_ONLY`，
+连那 2 条真机覆盖一起丢了 —— 这个修正来自「直接跑 `App.test.tsx`，得到 4 条 2 过 / 2 红」。
+
+**四条路径都实测过**：
+
+| 形态 | 结果 |
+|---|---|
+| 不给参数 | 立刻 exit 2（绝不默认全量） |
+| 传 `NATIVE_ONLY` 里的文件 | 立刻 exit 2 + 指向无头（不白等 3 分钟） |
+| `sessions-harness`（命中 1 条豁免） | 16 条 15 过 / 1 红 → 通过并打印理由 |
+| `--all` | 253 条 246 过 / 7 红 → 11 条豁免 → 通过（222.8s） |
+
+
 
 

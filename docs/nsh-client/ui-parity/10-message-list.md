@@ -172,7 +172,7 @@ const JUMP_BAR_HEIGHT = 32    // 「回到最新」那条的恒定高度
 | 1 | 内容竖向内距 | 无（行自己有 16） | `paddingVertical: 12` | 去掉，靠行的 16 |
 | 2 | 行内距 | `16 20` | `20 5`（`paddingHorizontal: 20, paddingVertical: 5`） | 改 `16 20` |
 | 3 | 内容左缘 | 28 | 20 | 见 §2 |
-| 4 | 滚动条 | 6px thumb 主题色 | 平台默认 | 见 §6 |
+| 4 | 滚动条 | 6px thumb 主题色 | 已设主题，但本平台不出条 | 见 §6 |
 | 5 | 「回到最新」 | 36×36 圆钮 + 模糊 + 阴影 | 一颗 `sm` 文字按钮，占 32 高的一条 | 见 §5 |
 | 6 | 「加载更早」 | 哨兵（贴顶自动） | 一颗按钮（`host-load-older`）+ `onLoadMoreAtStart` | 近似 ✅ |
 | 7 | 「正在工作」 | **输入区上方的波浪字**（不在列表里） | 列表 `footer` 的一行文字「AI 正在回复…」 | 见 [15 §4](15-composer.md) |
@@ -189,11 +189,11 @@ const JUMP_BAR_HEIGHT = 32    // 「回到最新」那条的恒定高度
 | 1 | 内容竖向内距 | ✅ 去掉（`contentStyle` 整条删了）：竖向呼吸全部交给行的 16 |
 | 2 | 行内距 | ✅ `paddingVertical: 16` + `paddingHorizontal: 20`（`ROW_PADDING_H` / 行的 `16` 两个常量就在 `messages.tsx` 顶部） |
 | 3 | 内容左缘 **28** | ✅ 气泡列 `marginLeft: BUBBLE_INSET`(8) → 20+8；工具卡 / 工具组 / 思考块同列（它们本来就在气泡列里）；用户消息 `marginRight: 18` |
-| 4 | 滚动条 6px | ❌ 未设（平台默认），见 §6 |
+| 4 | 滚动条 6px | ⚠️ 已设主题但本平台不出条（`List` 右缘空白），见 §6 |
 | 5 | 「回到最新」 | ✅ 右下浮层：36×36 / 圆角 18 / 1px 描边 / `0 2px 8px foreground 12%` / 悬停描边转主色 / 图标 `chevron-down` 18；没做 `backdropFilter`（见 §5 第 1 条） |
 | 6 | 「加载更早」 | ✅ 哨兵 + 一颗显式按钮（`host-load-older`），两条路都留 |
 | 7 | 「正在工作」 | ✅ 仍在列表 `footer`（一行 12pt 主色字），不搬输入区（那是 [15](15-composer.md) 的事） |
-| 8 | 消息锚点列表 | ❌ 未做（成本约半天，见 §5 第 2 条 + [20 §2.1](20-roadmap.md) 第 1 条） |
+| 8 | 消息锚点列表 | ✅ 已落地（B7：`measureScrollPosition` + 等距抽样 12 点，见 §5 第 2 条） |
 | 9 | 错误条 / 重试条 | ✅ 位置对（工具栏下方的 `Banner`） |
 | 10 | 命中高亮 | ✅ 命中行常亮 `bg-accent`（桌面端是 0.3s 闪一下） |
 | 11 | 行入场动画 | ✅ 无（两边一致） |
@@ -292,7 +292,7 @@ nsh 端：一条 **32px 高的常驻横条**，中间放一颗 `sm` 文字按钮
 2. `backdropFilter` 支持（`types.d.ts:359` 有），但**在 Windows 上效果要与 WebView2 的 `blur(4px)` 对齐** ——
    真窗口看，不对就只留 `backgroundColor` 半透明。
 
-### 第 2 条 · 消息锚点列表（右侧小点）（❌ B3 未做）
+### 第 2 条 · 消息锚点列表（右侧小点）（✅ B7 已落地）
 
 桌面端右侧有一列 6×10 的小点，每个点代表一条**用户消息**，点了滚过去，当前视口内的点高亮变大。
 
@@ -304,18 +304,32 @@ nsh 端：一条 **32px 高的常驻横条**，中间放一颗 `sm` 文字按钮
 
 → **建议做**，成本约半天。如果这轮不做，记进 [20](20-roadmap.md)。
 
-**B3 结论：没做（半天时间不是问题，问题在「术」）**：用 `List` 回收单元格的前提下，锚点要的是
-「用户消息的 id → 当前视口内的那一条」，而本端只拿到 `onScroll` 的 `offset.y`，要反推「第一条可见行」
-还得自己维护一张行偏移表（`List` 不暴露 `scrollToIndex` 的行高实测量）。
-在没有真窗口视觉反馈的环境里摸一个浮层小点列，很可能白干。
-→ 等 [11](11-message-bubble.md) / [16](16-interactions.md) 那边把「消息定位」那套（检索跳转已经用到）抽出来之后再接。
+**B7 落地（2026-12，与上面的 B3 结论相反的地方是关键）**：卡住 B3 的「行偏移表」**根本不需要** ——
+`ListRef.measureScrollPosition()` 直接回 `{ index, offset }`（视口顶端落在第几行），文档原话就是
+「Read it as the list scrolls (`onScroll`) to keep a reading position」。所以：
+
+- 锚点集 = `rows()` 里 `kind === 'message' && message.role === 'user'` 的行索引；
+- 点击 = `scrollToIndex({ index, viewPosition: 0.2 })`；
+- 高亮 = `onScroll` → `measureScrollPosition()` → 取「最后一条起始行 ≤ 视口首行」的用户消息。
+
+**三处实现取舍（代码里都有注释，这里记当时的判断）**：
+
+1. **贴底时直接高亮最后一条**，不用 `firstVisible`：底座给的是视口**顶端**的行，而一屏能装下好几条
+   短消息时「顶端行」会把高亮留在很早的一条上（桌面端是 IntersectionObserver 取最后可见）。
+2. **超过 12 条按等距抽样**（首尾保留）：桌面端 `max-height: 12 × 12px + 16`，本端不滚动内部、直接抽样，
+   省掉一层 `Scroll`（也就不用碰 `::scrollbar { display: none }` 那条）。
+3. **容器底色是 `background` 不是 `primary`**：桌面端 `color-mix(--bg-primary 70%)` 里的 `--bg-primary`
+   是**页面底色**（白），不是品牌色。写成 `primary` 时整列变成一条紫带、点在上面几乎看不见 ——
+   这是真机截图（`nsh test --target windows`）才看出来的，无头用例全绿也发现不了。
+
+未做：悬停放大 1.8 是否被容器裁切没在真机核（静止截图看不出 hover）。
 
 ⚠️ 它有 `backdrop-filter` 与 `::scrollbar { width: 2px; display: none }`（12 个点以上时内部滚）。
 `display: none` 的滚动条在 nsh 里怎么做 —— 查 `Scrollbar` 有没有 `hidden` 选项。
 
 ---
 
-## 6. 滚动条（❌ B3 未做，原因在下面）
+## 6. 滚动条（⚠️ B7：主题已写，但本平台不画条 —— 结论在段末）
 
 桌面端全局设了 `::-webkit-scrollbar { width: 6px }` + thumb `--scrollbar-thumb` + 圆角 3。
 nsh 端**没有全局滚动条样式**（`08` 里没提过），滚动条是平台默认 —— 在 Windows 上是一条较宽的灰色条，
@@ -348,6 +362,23 @@ export const SCROLLBAR_THUMB_STYLE = {
 3. 真窗口才能判断「6px 是不是太细、拖得动吗」—— 本端滚动条目前是平台默认，**能用**，只是不好看。
 
 → 留到 **B4（内容）**或 B6 收尾时一次做完；[20 §2.1](20-roadmap.md) 已经列了「滚动条主题」这一项。
+
+**B7 结论（2026-12）：主题写完了，但在这台 Windows 开发宿主上不画条 → 记为「实测做不了」。**
+
+先纠正上面 B3 的两条前提：
+
+- **不必封 `ui/scroll`**：`Scrollbar.setTheme(theme)` 是**一次设置、全局生效**（底座把它套到所有
+  `Scroll` / `List` 上），`ScrollbarTheme` 也有 `mode` / `motion` / `minThumbLength`；宽度走
+  `vertical.style.width`，能改；
+- 也能逐视图给：`Scroll` / `List` 的 `scrollbar?: boolean | ScrollbarTheme`。
+
+落地的是 `nsh/src/ui/scrollbar.ts`（`SCROLLBAR_THEME` + `installScrollbarTheme()`，`App.tsx` 与
+开发外罩各装一次）。**但它不出条**：三种写法都试过 —— 全局 `setTheme`、`mode: 'always'`、
+`List` 上直接 `scrollbar={SCROLLBAR_THEME}` —— 真机截图里列表右缘都是空白（不是「退回平台默认」，
+是**一条都没有**）。本端在这条后端上大概是覆盖式指示器，只在它自己的时机画。
+
+→ 配置留着（纯声明无副作用，换平台或底座升级可能就生效），但**不要据此认为「滚动条已对齐」**。
+真窗口判定用例在 `nsh/src/dev/shots.test.tsx`（`--filter 滚动条`），换后端时跑一次就能定案。
 
 ---
 
@@ -403,7 +434,7 @@ export const SCROLLBAR_THUMB_STYLE = {
 | 4 | 命中行底色 0.3s 闪一下 | 常亮 | 少一个一次性动画；不影响可用性 |
 | 5 | 「加载更早」无感哨兵 | 哨兵 + 一颗显式按钮 | 多一条入口（更好发现） |
 | 6 | 重试条转圈（三边实一边虚的圆） | 旋转图标（`Banner` 自带图标）/ 不转 | nsh 没有这个画法 |
-| 7 | 滚动条 6px 主题色 | 平台默认（未设） | 见 §6：全局样式，需先封 `ui/scroll` |
+| 7 | 滚动条 6px 主题色 | 已设主题但本平台不画条 | 见 §6：`Scrollbar.setTheme` 一次生效，无需封 `ui/scroll` |
 | 8 | 浏览器惯性滚动 | 平台滚动 | 惯性曲线不同，属平台差异 |
 | 9 | 工具卡圆角 8 / 系统卡 8 | 10（`RADIUS`） | 两处都是裸 `View`（不是 `Card`），B3 没改；属于 [14](14-tool-cards.md) 的地盘 |
 | 10 | 助手气泡底带 alpha（`#f1f1f3e5`） | ✅ 已用 `assistant-bubble`（带 alpha） | 以前是 `bg-muted`（不透明，差 12% alpha） |

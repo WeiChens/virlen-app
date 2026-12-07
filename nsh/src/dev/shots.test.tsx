@@ -1,0 +1,131 @@
+// 真机截图批（B6 遗留第 1 条：截图与人眼对拍）。
+//
+// 为什么单独一份文件：**无头跑不出图**（`app.screenshot` 在 headless 下不画东西），
+// 只有 `--target windows` 之类的真平台开发宿主才有画面，而那些宿主需要显示后端，
+// 不进 CI。所以这里不做像素断言 —— 几何与语义断言在 `host-shell-harness.test.tsx`。
+//
+// 用法（在 `nsh/` 下）：
+//
+//   nsh test src/dev/shots.test.tsx --target windows
+//
+// 产物落在当前目录（`nsh/`）的 `tmp-shots-*.png`（已进 `.gitignore`）：看观感、与桌面端同屏对拍。
+// 不能自己建 `tmp-shots/` 目录：测试里的 `fs.mkdir` 要 `capabilities.fs.write`（未授权），
+// 而 `app.screenshot(path)` 的写盘是宿主做的，不受那条限制。
+// 新加一项就要能回答「这张图能看出什么代码里看不出的东西」，否则别加（基线在 `DESIGN.md`）。
+
+import { expect, open, test } from 'nsh/test'
+
+const DIR = 'tmp-shots'
+
+type App = Awaited<ReturnType<typeof open>>
+
+/**
+ * 真平台守卫：headless 宿主不画东西，`app.screenshot` 会直接拒绝（"needs a real platform"）。
+ * 那不是失败 —— 这份文件在无头环境只跑一遍导航（开抽屉 / 切分组 / 开检索面板），
+ * 截图留给 `--target`。其余错误照招（不能把自己的错当成「无头很正常」吞掉）。
+ */
+async function shot(app: App, name: string): Promise<void> {
+  try {
+    await app.screenshot(`${DIR}-${name}.png`)
+  } catch (error) {
+    if (!String(error).includes('needs a real platform')) throw error
+  }
+}
+
+async function openDesktop() {
+  const app = await open('./host-shell-harness.tsx', { width: 1200, height: 800 })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  return app
+}
+
+/** 等一等过渡（抽屉 / 弹簧 / 悬停），图里才是落定态。 */
+const SETTLED = 350
+
+test('截图：设置 · 数据与配置（左列 / 吸顶标题 / 行 / 保存条）', async () => {
+  const app = await openDesktop()
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'settings-data')
+}, 60_000)
+
+// 开关（Switch 底座的滑块位置就是这里第一次被看出来的）、分段控件、数字框、保存条计数
+test('截图：设置 · 聊天（真开关 / 数字框 / 行分隔）', async () => {
+  const app = await openDesktop()
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-chat')
+  await app.waitFor('id:host-settings-hide-thinking', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'settings-chat')
+}, 60_000)
+
+// 三段文字 + 展开的工具卡（含 edit_file 的 diff）+ 思考块收起态 + 动作条
+test('截图：消息流（气泡 / 思考 / 工具卡 / diff）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'messages')
+}, 60_000)
+
+// 浮层层级与遮罩色（U7 一直只能靠「理论上」判断的那一层）
+test('截图：检索面板（浮层压在消息区之上）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.keyboard.press('Control+p')
+  await app.wait(SETTLED)
+  await shot(app, 'search-panel')
+}, 60_000)
+
+// 代码块全屏：`Dialog` 里重画一遍（不是把树上那块「提升」上来）
+test('截图：代码块全屏（只读重画 + 语言标）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  // harness 的尾条是一条 Markdown 排版样例（含 rust 代码块）
+  await app.waitFor('label:全屏查看', { timeout: 10_000 })
+  // 代码块右上角那颗（内置 copy 之外的第二颗，id 是应用自己的）
+  await app.press('label:全屏查看')
+  await app.waitFor('id:host-code-viewer', { timeout: 10_000 })
+  expect(app.count('id:host-code-viewer')).toBe(1)
+  await app.wait(SETTLED)
+  await shot(app, 'code-viewer')
+}, 90_000)
+
+// 清单工具卡（`todo_write`）：折叠行说「更新了 N 项」→ 展开是勾选清单
+test('截图：todo_write 清单（展开态）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.press('text:更新了 3 项任务')
+  await app.waitFor('id:host-tool-todos', { timeout: 10_000 })
+  expect(app.count('id:host-tool-todos')).toBe(1)
+  await app.wait(SETTLED)
+  await shot(app, 'todo-card')
+}, 60_000)
+
+// 滚动条：`mode: 'scrolling'` → 只有刚滚过的那一下看得见（真机上量 6pt 宽 / 圆角 3）
+test('截图：滚动条（滚动中出现）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('id:host-messages', { timeout: 10_000 })
+  await app.scroll('id:host-messages', -320)
+  // `idle` 是 1200ms：滚完立刻拍，否则它已经淡出了
+  await app.wait(150)
+  await shot(app, 'scrollbar')
+}, 60_000)
+
+// 右侧锚点列表：两条以上用户消息才出现（一个点没有「跳」的意义）
+test('截图：锚点列表（多条用户消息才出现）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.type('id:host-input', '第二轮提问')
+  await app.keyboard.press('Enter')
+  await app.waitFor('id:host-anchors', { timeout: 20_000 })
+  expect(app.count('id:host-anchors')).toBe(1)
+  await app.wait(SETTLED)
+  await shot(app, 'anchors')
+}, 90_000)

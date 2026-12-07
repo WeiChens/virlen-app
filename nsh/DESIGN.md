@@ -460,6 +460,25 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     滚动时标题块会盖住行 —— 真窗口观感未验）。
     未做：17 组里少的那 5 组仍是能力域缺口（偏差 21），主题色 9 档 / 字号三档仍无通道（偏差 21 末段）。
 
+29. **B7（真机截图通道 + 最后三件）**：这一轮最大的产出不是功能，是**验证通道** ——
+    `nsh test <file> --target windows` 会起真 Windows 宿主，那时 `app.screenshot()` 才出图（headless 明确「draws nothing」）。
+    固化在 `src/dev/shots.test.tsx`（6 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 锚点，产物 `tmp-shots-*.png` 已 gitignore）；
+    无头下这 6 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
+    ① **抓到并修掉一个 333 条用例全绿也看不见的 bug**：`Toggle` 的滑块用 `thumbStyle.transform: translateX`
+    在真机上甩到轨道外（截图里胶囊被咬掉一口）；改用 `marginLeft`（`position:'absolute', right:2` 同样可行）。
+    布局断言只量轨道（44×24 是对的），无头又画不出图 —— 这类错误只有截图能抓。
+    ② **三件落地**：右侧锚点列表（`ListRef.measureScrollPosition` 直接给视口首行，**不需要**自建行偏移表；>12 条等距抽样；
+    容器底色是 `background` 而非 `primary` —— 桌面端 `--bg-primary` 是页面底色）、代码块全屏（`codeBlockActions`
+    自加 `expand` 项 + `Dialog` 重画 + 语言标）、`todo_write` 清单卡（三档状态靠**形状**分：勾 / 实心圆 / 空心圆）。
+    ③ **顺带修两处浮层**：`Dialog` 默认是**贴顶 sheet**（补 `style={{flex:1, alignItems, justifyContent:'center'}}`，`ImageViewer`
+    一并）；`Dialog` 遮罩盖不住**同级**绝对定位浮层（「回到最新」圆钮亮在遮罩上）→ 有浮层时不渲染它。
+    ④ **滚动条主题做了但不出条**：全局 `Scrollbar.setTheme` / `mode: 'always'` / `List` 上逐视图 `scrollbar`
+    三种写法在本平台都画不出来；配置留在 `ui/scrollbar.ts` 并记入 19 H5（**不要据此认为已对齐**）。
+    ⑤ **真机与无头的三个差异面**（实测 33 条：30 过 / 3 红）：2 条是 `setLifecycle('background')` 这类
+    headless-only API 在真机无效（不是产品问题），1 条是 **DPR 舍入**（`expect 45` 实得 `44.66666793823242`）——
+    所以真机断言要带 ±1pt 容差，否则会在 CI 里假红。
+    未做：输入区拖拽 —— 桌面宿主 `onFileDrop` 只给 `uris`（`files` 为空），读内容需要 `capabilities.fs.read`（未授权）。
+
 ## 8. 键盘快捷键（唯一源）
 
 本机模式的键位只在这一张表里维护；别处（`08-host-spike.md`、README、提交信息）只引用不复制。

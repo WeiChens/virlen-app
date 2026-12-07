@@ -48,21 +48,21 @@
 
 | # | 事项 | 出处 | 估算 |
 |---|---|---|---|
-| 1 | **消息锚点列表**（右侧竖排小点） | [10 §5 第 2 条](10-message-list.md) | 半天（前提：先把「行偏移表」抽出来） |
+| 1 | ~~**消息锚点列表**（右侧竖排小点）~~ | [10 §5 第 2 条](10-message-list.md) | ✅ **B7 已落地**（`measureScrollPosition` 直接给视口首行，**不需要**行偏移表；>12 条等距抽样） |
 | 2 | ~~**超长用户消息折叠**（>70vh 折叠到 40vh + 「显示更多」）~~ | [11 §3.3](11-message-bubble.md) | ✅ **2026-12 已落地**（页面层测量表取最大值 + `maxHeight`/`overflow` + 100px 渐隐；只折用户气泡。两处取舍：窗宽变了判据会滞后、展开不补偿滚动锚点） |
 | 3 | ~~**悬停动作条**（时间 / 耗时 / 复制）~~ | [11 §3.2](11-message-bubble.md) | ✅ **B4 已落地**（时间 + 复制 + 用户消息的编辑；显隐走 `group-hover:`，不需要 hover signal） |
-| 4 | **代码块全屏** | [13 §5](13-markdown-and-code.md) | 半天 |
+| 4 | ~~**代码块全屏**~~ | [13 §5](13-markdown-and-code.md) | ✅ **B7 已落地**（`codeBlockActions` 自加 `expand` 项 + `Dialog` 重画；无查找框） |
 | 5 | **多语言（`nsh/i18n`）** | [19 H4](19-unreachable.md) | 2–3 天（主要是翻译量） |
-| 6 | **`todo_write` / `web_search` / `mcp_tool` 三种工具卡** | [14 §6](14-tool-cards.md) | 1 天 |
-| 7 | **输入区拖拽文件** | [15 §5 第 3 条](15-composer.md) | 半天（依赖 nsh 有没有 drop 事件）。✅ **B6 摸底：有** —— `View` 的 `onFileDrop`（`uris` / `files` / 页面坐标），见 [19 I3](19-unreachable.md) |
+| 6 | **`todo_write` / `web_search` / `mcp_tool` 三种工具卡** | [14 §6](14-tool-cards.md) | ⚠️ 部分落地（B7）：**只做了 `todo_write`**（清单三档状态 + 回执不套代码块）。另两个不做：折叠行已有查询词 / 服务器名，展开就是输出全文 |
+| 7 | ~~**输入区拖拽文件**~~ | [15 §5 第 3 条](15-composer.md) | ✅ **B7 已落地**（拖入 2px 虚线遮罩；`onFileDrop` 只给 `uris` → 字节由原生 `attach_image_path` 按路径读；粘贴走同一条路。⚠️ **读文件不能走 JS 的 `fs`**：`nsh test` 宿主一律拒 `capabilities.fs.read`） |
 | 8 | **token 环形进度** | [15 §3.5](15-composer.md) | 1 天（含 tooltip） |
 | 9 | **「转移到新对话」**（摘要消息右键） | [11 §5 第 4 条](11-message-bubble.md) | 半天（先查引擎有没有能力） |
 | 10 | **ANSI 剥色渲染**（命令输出带颜色） | [19 B1](19-unreachable.md) | 1 天 |
 | 11 | **轨迹的表格版**（若引擎暴露数据） | [19 F1](19-unreachable.md) | 2 天 |
 | 12 | ~~**token 统计页**~~ | [19 F2](19-unreachable.md) | ❌ **B6 摸底：数据不下行** —— 协议只有 `host.session.context`，没有用量 / 费用那一路 → 已移到 §2.2 |
-| 13 | **只读工作区文件树** | [19 D1](19-unreachable.md) | 3–5 天。✅ **B6 摸底：协议已就绪**（`host.file.list`，桌面端 `src/bridge/file-source.ts` 已实现）—— 缺的只是本端 `HostStore` 没接 + 文件类型图标族 |
+| 13 | **只读工作区文件树** | [19 D1](19-unreachable.md) | 3–5 天。✅ **协议层已有**：桌面端 `host.file.list`（`src/bridge/file-source.ts::listFiles`，含 ACL + `safePath` + 白名单投影）。**nsh 端要新写的比「接线」多一层**：`HostEngine` 现在 41 个方法里没有任何文件列表，得新增一个原生方法 + 一个端口实现，再是树组件与文件类型图标族 |
 | 14 | **`@` 路径补全**（依赖 13） | [19 D3](19-unreachable.md) | 1 天 |
-| 15 | **滚动条主题**（先封 `ui/scroll`，再套 `ScrollbarTheme`） | [10 §6](10-message-list.md) | 半天（含真窗口量宽度） |
+| 15 | ~~**滚动条主题**（先封 `ui/scroll`，再套 `ScrollbarTheme`）~~ | [10 §6](10-message-list.md) | ⚠️ **B7 试过：本平台不出条**（全局 `setTheme` / `always` / 逐视图三段全试）→ 配置留在 `ui/scrollbar.ts`，记 [19 H5](19-unreachable.md) |
 | 16 | **待应答卡进消息流 footer**（需放弃「跨面板常驻」，或做成两处都渲染） | [16 §3.1](16-interactions.md) | 半天（代码已备：搬 `HostInteractionCards` 即可） |
 | 17 | **7 段动画类动效的真窗口校验**（波浪字 / toast 入场 / 状态点脉冲） | [15 §4](15-composer.md) | 半天（需显示后端） |
 
@@ -91,6 +91,8 @@
 | **B4 内容** | 11 气泡 · 12 思考流式 · 13 Markdown · 14 工具卡 | 四条样例（纯文本 / 思考+正文 / 带代码 / 带工具）与桌面端同屏对比 | ✅ 2026-12（代码侧已全对：气泡两档内距 / 图片等比 / 动作条 / 超长折叠 / 思考 40% + 光标 / `ui/markdown.ts` 的读数排版 / 工具卡与工具组。**四条样例的同屏对比未做** —— 开发沙箱无显示后端；代码块全屏未做，见 §2.1） |
 | **B5 交互** | 15 输入区 · 16 待应答卡 · 18 浮层 | 每类浮层一张截图 + 一条无头用例；§18 的 6 条层叠实验全过 | ✅ 2026-12（输入区列式容器 / 48×36 发送键 / 波浪字浮层；卡片对齐行内卡尺寸与真圆点选项，**位置仍常驻主区顶部**（§16 §3.1）；`ui/layers.ts` + Toast + ContextMenu 六项。**未做**：截图与 6 条层叠实验（无显示后端）、Modal 控件（无消费者）） |
 | **B6 设置与收尾** | 17 设置 · 19 清单 · 本篇 | 12 组逐个对齐；19 每条都有结论 | ✅ 2026-12（设置骨架按 `general-settings.scss` 重做：左列 180 / `sidebar` 底 / 导航图标 18 + `10 12` / 选中 `accent-strong` 填实 / 内容 24 / 分组标题 16-600-40 吸顶 / 行 `12 0` / 行标题 14-500；新控件 `SettingSection`+`SettingRow` / `Segmented` / `Toggle`（底座 `Switch`）+ 新 token `toggle-off`。19 的五处「待查」全部落实到结论（A3 头栏做不了 / B3 F2 协议无那两路 / D1 协议已有文件列表 / I3 有 `onFileDrop`）+ D4 图片比例已能做。**未做**：截图与人眼对拍（无显示后端）、左列超长时的 `Scroll`） |
+
+| **B7 收尾第二批** | 10 锚点 · 13 全屏 · 14 清卡片 · 10 滚动条 | 三项都有真机截图（`nsh test --target windows`） | ✅ 2026-12（锚点列表 / 代码块全屏 / `todo_write` 清单卡 / `Scrollbar` 主题（本平台不出条）/ 真机截图批 `src/dev/shots.test.tsx`；另修：`Toggle` 滑块甩出轨道、`Dialog` 贴顶不居中、浮层压在遮罩上。B7 补完：**输入区拖拽 / 粘贴本地图片**（`onFileDrop` 只给 `uris` → 读文件放原生 `attach_image_path`，不走 JS 的 `fs` 能力）。**另收口真机门禁**：`host-shell-harness` 真机 33/33（原 30 过 / 3 红）—— 前台判据做成可注入 + 像素断言走 `expectPt`（±1pt），见 [08 §8.35](../08-host-spike.md)） |
 
 **每批之间都要跑一遍**：
 
