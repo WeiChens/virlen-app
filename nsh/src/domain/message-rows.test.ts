@@ -129,6 +129,24 @@ test('工具组：计数与总行数；全被省略时报「已省略」', () =>
   expect(omitted.size).toBe('输出已省略')
 })
 
+test('工具组：工具名预览去重保序，多于三个给省略号', () => {
+  const named = (id: string, name: string): MessageDTO => ({ ...tool(id, { text: '' }), toolName: name })
+  // 同名的重复调用只算一个（read_file × 3 不该列三遍）
+  expect(toolGroupView([named('a', 'read_file'), named('b', 'read_file')]).names).toBe('read_file')
+  // 按首次出现顺序
+  expect(toolGroupView([named('a', 'grep'), named('b', 'read_file')]).names).toBe('grep · read_file')
+  // 多于三个：只给前三个 + 省略号
+  const many = toolGroupView([
+    named('a', 'grep'),
+    named('b', 'read_file'),
+    named('c', 'edit_file'),
+    named('d', 'execute_command'),
+  ])
+  expect(many.names).toBe('grep · read_file · edit_file …')
+  // 名字拿不到时是空串（不编一个名字）
+  expect(toolGroupView([msg({ id: 't1', role: 'tool', text: 'x' })]).names).toBe('')
+})
+
 test('系统消息：拆 [标签] 前缀；没有前缀就退化为「系统消息」', () => {
   const labelled = systemLabel({ text: '[上下文摘要] 前面聊了 A 与 B' })
   expect(labelled.tag).toBe('上下文摘要')

@@ -10,7 +10,7 @@
 import { View } from 'nsh'
 import type { JSX } from 'nsh'
 import { enterMotion } from './motion'
-import { RADIUS, color, type ColorToken } from './tokens'
+import { RADIUS_MD, color, type ColorToken } from './tokens'
 
 export type CardVariant = 'flat' | 'bubble' | 'tool' | 'selected' | 'option' | 'plain'
 
@@ -23,7 +23,8 @@ const LOOK: Record<CardVariant, { class: string; border?: ColorToken }> = {
   plain: { class: 'bg-transparent' },
 }
 
-const PADDING = { none: 0, sm: 8, md: 12 } as const
+// 内距三档（桌面端卡片的 8 / 10 / 12，见 04 篇 §1.2）；`none` 留给自绘行
+const PADDING = { none: 0, sm: 8, base: 10, md: 12 } as const
 
 export interface CardProps {
   variant?: CardVariant
@@ -31,7 +32,9 @@ export interface CardProps {
   animateIn?: boolean
   onPress?: () => void
   testID?: string
-  padding?: 'none' | 'sm' | 'md'
+  padding?: 'none' | 'sm' | 'base' | 'md'
+  /** 圆角覆盖（默认 8 = 桌面端卡片；工具卡 6、选项行更小，见 04 篇 §5.2）。 */
+  radius?: number
   children?: JSX.Element
 }
 
@@ -48,7 +51,7 @@ export function Card(props: CardProps) {
       class={lookOf().class}
       style={{
         padding: PADDING[props.padding ?? 'md'],
-        borderRadius: RADIUS,
+        borderRadius: props.radius ?? RADIUS_MD,
         ...(lookOf().border ? { borderWidth: 1, borderColor: color(lookOf().border!) } : {}),
         ...(motion ? motion.style : {}),
       }}

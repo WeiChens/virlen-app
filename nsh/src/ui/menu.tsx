@@ -8,7 +8,7 @@
 import { ContextMenu as BaseContextMenu, MenuItem } from 'nsh/base'
 import { Text } from 'nsh'
 import type { JSX } from 'nsh'
-import { RADIUS, RADIUS_INNER, color } from './tokens'
+import { RADIUS_SM, RADIUS_XS, color, font, shadowMd } from './tokens'
 
 export interface MenuAction {
   label: string
@@ -46,11 +46,14 @@ export function ContextMenu(props: ContextMenuProps) {
       trigger={props.trigger}
       popupClass="bg-popover"
       popupStyle={{
-        minWidth: 168,
+        // 桌面端 `.context-menu { min-width: 132; padding: 4; border-radius: 6 }`
+        minWidth: 132,
         padding: 4,
-        borderRadius: RADIUS,
+        borderRadius: RADIUS_SM,
         borderWidth: 1,
         borderColor: color('border'),
+        // 浮层才有投影（04 篇 §4.2）：菜单是浮在内容上方的东西
+        boxShadow: shadowMd(),
       }}
     >
       {props.actions().map((action) => (
@@ -59,15 +62,27 @@ export function ContextMenu(props: ContextMenuProps) {
           destructive={action.destructive}
           onSelect={action.onSelect}
           style={{
+            // 桌面端 `.context-menu-item { padding: 5px 10px; border-radius: 4 }`
             paddingHorizontal: 10,
-            paddingVertical: 7,
-            borderRadius: RADIUS_INNER,
+            paddingVertical: 5,
+            borderRadius: RADIUS_XS,
           }}
           hoverStyle={{
-            backgroundColor: color(action.destructive ? 'destructive-soft' : 'accent'),
+            backgroundColor: color(action.destructive ? 'danger-soft' : 'accent'),
           }}
         >
-          <Text style={{ fontSize: 13, color: color(action.destructive ? 'destructive' : 'foreground') }}>
+          {/*
+           * 危险项用 danger（文字色），不是 destructive（实心按钮底）—— 见 02 篇 §3 第 9 条。
+           * 禁用项：文字转三级色，**不降透明度** —— 半透明文字在浅底上会跌破对比度（桌面端特意注明过）。
+           */}
+          <Text
+            style={{
+              fontSize: font('sm'),
+              color: action.disabled
+                ? color('muted-foreground-weak')
+                : color(action.destructive ? 'danger' : 'foreground'),
+            }}
+          >
             {action.label}
           </Text>
         </MenuItem>

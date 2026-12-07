@@ -20,8 +20,23 @@
 | **U7** | **弹窗里的右键菜单会不会被遮罩盖住？** | 真窗口实验：`Dialog` 里右键 | [18 §3.1](18-overlays.md) | 需要更高的挂载层，可能要改 `nsh/base` 用法 |
 | **U8** | `Image` 能不能**按原比例自适应**（给 max-height 不给宽）？ | 读类型 + 真窗口试 | [11 §3.4](11-message-bubble.md) 图片 | 保留正方形缩略 |
 
-> **建议**：把 U1–U8 做成一个「摸底实验」的临时用例（`src/dev/probe-*.test.tsx` 一类），
-> 一次跑完，把结论回填到对应篇里，然后删掉实验文件（与 `08 §8.33` 的做法一致）。
+### 1.1 已结论（2026-12，B0 摸底）
+
+八项全部查完，**六项「能做」、两项待真窗口**。改代码前先读这一节，不要重复摸底。
+
+| # | 结论 | 依据 / 落地 |
+|---|---|---|
+| **U1** | ✅ 查过：字号 token **会出现**，但类型是 `string`（`"12px"`），而 `fontSize` 只收 `number \| em \| %` —— **走路径 B** | `theme.json` 的 `theme` 段里的字号键已试过并从 `theme.json` 移除；十档落在 `nsh/src/ui/tokens.ts` 的 `FONT` / `font()`（[03 §3.1](03-typography.md)） |
+| **U2** | ✅ **有 hover**：`hoverStyle` / `activeStyle` / `focusStyle` / `focusWithinStyle` / `focusVisibleStyle` / `disabledStyle`，外加 `onMouseEnter` / `onMouseLeave` / `onMouseMove` | 悬停动作条、箭头淡入、tooltip 全都能做 |
+| **U3** | ✅ **有 Tooltip**：`nsh/base` 的 `Tooltip`（`TooltipProps`：`open` / `delay` / `placement`），另可直接给任意 View 一个 `tooltip?: JSX.Element` | 工具栏可以把文字按钮换成图标 + tooltip |
+| **U4** | ✅ **`TextViewStyles` 很全**：`root` / `paragraph` / `heading`+`heading1..6` / `blockquote` / `alert`+`alertNote..Warning` / 代码块 / 表格 / 图片…… 逐部分可覆盖 | [13](13-markdown-and-code.md) 不必只改 root；`blockquote-bg` / `table-*` 那三个 token（[02 §3 第 12 条](02-tokens.md)）可以补 |
+| **U5** | ✅ **光标可自做**：`streamingCaret?: JSX.Element` 是框架给的口子（跟随最后一个块的末尾），不必自己算位置 | 已落地（B4）：`StreamingCaret` + `BLINK_KEYFRAMES`，见 [12 §4](12-reasoning-and-stream.md) |
+| **U6** | ⚠️ **一半**：`pointerEvents` ✅、`backgroundImage`（`linear-gradient` / `radial-gradient` / `conic-gradient`）✅、`backdropFilter` ✅；**全局字号缩放 ❌**（只有 `maxFontSizeMultiplier` / `adjustsFontSizeToFit`，那是逐控件自缩） | 渐变遮罩、`box-none` 都能做；「字体大小」三档缩放仍记 [19](19-unreachable.md) H2 |
+| **U7** | ⚠️ **无头验不了 / B5 未验**：类型上 `ContextMenu` / `Menu` 的弹层是独立挂载层（`popupClass` / `popupStyle`），理论上在 `Dialog` 之上，但没有实测记录 | B5 做浮层时**没验成**（开发沙箱无显示后端）。风险很低的两个理由：① `ui/layers.ts` 把菜单放在 `modal` 之上；② Modal 控件本身没有消费者（见 [18 §3.2](18-overlays.md)） |
+| **U8** | ✅ **能做等比**：`Image` 支持 `aspectRatio`（`number` / `"16/9"`）与 `objectFit`，给宽或高 + `aspectRatio` 即可；拿不到原图像素时仍可给固定画布 | 已落地（B4）：**根本不需要比例** —— 不写宽高的 `<Image>` 按原图尺寸排（只要容器不拉伸），见 [11 §3.4](11-message-bubble.md) |
+
+> 摸底**没有留下实验文件**：U1 是改 `theme.json` + `nsh check` 的一次性验证（结论已回填），
+> U2–U8 全部读 `.nsh/types/nsh/*.d.ts` 就能定案（`types.d.ts` 1774 行 / `base.d.ts` 的组件接口）。
 
 ---
 
@@ -33,28 +48,33 @@
 
 | # | 事项 | 出处 | 估算 |
 |---|---|---|---|
-| 1 | **消息锚点列表**（右侧竖排小点） | [10 §5 第 2 条](10-message-list.md) | 半天 |
-| 2 | **超长用户消息折叠**（>70vh 折叠到 40vh + 「显示更多」） | [11 §3.3](11-message-bubble.md) | 半天（依赖 U6 的渐变） |
-| 3 | **悬停动作条**（时间 / 耗时 / 复制） | [11 §3.2](11-message-bubble.md) | 半天（依赖 U2） |
+| 1 | **消息锚点列表**（右侧竖排小点） | [10 §5 第 2 条](10-message-list.md) | 半天（前提：先把「行偏移表」抽出来） |
+| 2 | ~~**超长用户消息折叠**（>70vh 折叠到 40vh + 「显示更多」）~~ | [11 §3.3](11-message-bubble.md) | ✅ **2026-12 已落地**（页面层测量表取最大值 + `maxHeight`/`overflow` + 100px 渐隐；只折用户气泡。两处取舍：窗宽变了判据会滞后、展开不补偿滚动锚点） |
+| 3 | ~~**悬停动作条**（时间 / 耗时 / 复制）~~ | [11 §3.2](11-message-bubble.md) | ✅ **B4 已落地**（时间 + 复制 + 用户消息的编辑；显隐走 `group-hover:`，不需要 hover signal） |
 | 4 | **代码块全屏** | [13 §5](13-markdown-and-code.md) | 半天 |
 | 5 | **多语言（`nsh/i18n`）** | [19 H4](19-unreachable.md) | 2–3 天（主要是翻译量） |
 | 6 | **`todo_write` / `web_search` / `mcp_tool` 三种工具卡** | [14 §6](14-tool-cards.md) | 1 天 |
-| 7 | **输入区拖拽文件** | [15 §5 第 3 条](15-composer.md) | 半天（依赖 nsh 有没有 drop 事件） |
+| 7 | **输入区拖拽文件** | [15 §5 第 3 条](15-composer.md) | 半天（依赖 nsh 有没有 drop 事件）。✅ **B6 摸底：有** —— `View` 的 `onFileDrop`（`uris` / `files` / 页面坐标），见 [19 I3](19-unreachable.md) |
 | 8 | **token 环形进度** | [15 §3.5](15-composer.md) | 1 天（含 tooltip） |
 | 9 | **「转移到新对话」**（摘要消息右键） | [11 §5 第 4 条](11-message-bubble.md) | 半天（先查引擎有没有能力） |
 | 10 | **ANSI 剥色渲染**（命令输出带颜色） | [19 B1](19-unreachable.md) | 1 天 |
 | 11 | **轨迹的表格版**（若引擎暴露数据） | [19 F1](19-unreachable.md) | 2 天 |
-| 12 | **token 统计页**（若引擎暴露数据） | [19 F2](19-unreachable.md) | 2 天 |
-| 13 | **只读工作区文件树**（若协议有 `host.file.list`） | [19 D1](19-unreachable.md) | 3–5 天 |
+| 12 | ~~**token 统计页**~~ | [19 F2](19-unreachable.md) | ❌ **B6 摸底：数据不下行** —— 协议只有 `host.session.context`，没有用量 / 费用那一路 → 已移到 §2.2 |
+| 13 | **只读工作区文件树** | [19 D1](19-unreachable.md) | 3–5 天。✅ **B6 摸底：协议已就绪**（`host.file.list`，桌面端 `src/bridge/file-source.ts` 已实现）—— 缺的只是本端 `HostStore` 没接 + 文件类型图标族 |
 | 14 | **`@` 路径补全**（依赖 13） | [19 D3](19-unreachable.md) | 1 天 |
+| 15 | **滚动条主题**（先封 `ui/scroll`，再套 `ScrollbarTheme`） | [10 §6](10-message-list.md) | 半天（含真窗口量宽度） |
+| 16 | **待应答卡进消息流 footer**（需放弃「跨面板常驻」，或做成两处都渲染） | [16 §3.1](16-interactions.md) | 半天（代码已备：搬 `HostInteractionCards` 即可） |
+| 17 | **7 段动画类动效的真窗口校验**（波浪字 / toast 入场 / 状态点脉冲） | [15 §4](15-composer.md) | 半天（需显示后端） |
 
-### 2.2 需要先做别的（依赖 Rust 侧）
+### 2.2 需要先做别的（依赖 Rust / 协议侧）
 
 | # | 事项 | 前置 |
 |---|---|---|
-| 15 | 设置里的 **Agent / 技能 / MCP / Hook / 知识库** 五个分组 | `HostEngine` 要新增方法桥接到 `src-tauri/src/commands/{agent,mcp,hooks,rag}.rs`；且 `sessions.agent_id` / `sessions.skills` 要能写入 |
-| 16 | 主题色（9 档 + 取色器） | nsh 要支持运行期重建 theme（[19 H1](19-unreachable.md)） |
-| 17 | 字号三档缩放 | 若 U1 走路径 B，则要引入一个字号 signal 让所有 `fontSize` 读它（[19 H2](19-unreachable.md)） |
+| 16 | 设置里的 **Agent / 技能 / MCP / Hook / 知识库** 五个分组 | `HostEngine` 要新增方法桥接到 `src-tauri/src/commands/{agent,mcp,hooks,rag}.rs`；且 `sessions.agent_id` / `sessions.skills` 要能写入 |
+| 17 | 主题色（9 档 + 取色器） | nsh 要支持运行期重建 theme（[19 H1](19-unreachable.md)） |
+| 18 | 字号三档缩放 | 若 U1 走路径 B，则要引入一个字号 signal 让所有 `fontSize` 读它（[19 H2](19-unreachable.md)） |
+| 19 | **token 统计页**（用量折线 + 表） | 协议加 `host.usage.*`（`usage_ledger` 目前不下行）；`Plot` / `DataTable` 都是现成控件 |
+| 20 | **后台服务面板**（状态 / 日志 / 端口） | 协议加 `host.service.*`（`HostDataSource` 现在一组都没有），日志流还要一个订阅通道 |
 
 > 这 3 项**不是 UI 任务**，动它们要先改 Rust 或等 nsh。
 
@@ -62,15 +82,15 @@
 
 ## 3. 分批与出口条件（回扣 [00 §3](00-index.md)）
 
-| 批 | 覆盖 | 出口条件 |
-|---|---|---|
-| **B0 摸底** | §1 的 U1–U8 | 8 项都有结论并回填；临时实验用例已删 |
-| **B1 地基** | 02 token · 03 字号 · 04 间距 · 05 动效 · 06 图标 | 五篇 DoD 全绿；`nsh check` / `build` / `test` 通过 |
-| **B2 窗口壳** | 07 | 标题栏逐项对齐（30 / 5 / 20 / 14-400 / 30×30 / icon 16） |
-| **B3 骨架** | 08 侧栏 · 09 主区头部 · 10 消息流 | 三条基准线（28 左缘 / 1px 分界 / 工具栏中轴）在截图里画线核对通过 |
-| **B4 内容** | 11 气泡 · 12 思考流式 · 13 Markdown · 14 工具卡 | 四条样例（纯文本 / 思考+正文 / 带代码 / 带工具）与桌面端同屏对比 |
-| **B5 交互** | 15 输入区 · 16 待应答卡 · 18 浮层 | 每类浮层一张截图 + 一条无头用例；§18 的 6 条层叠实验全过 |
-| **B6 设置与收尾** | 17 设置 · 19 清单 · 本篇 | 12 组逐个对齐；19 每条都有结论 |
+| 批 | 覆盖 | 出口条件 | 状态 |
+|---|---|---|---|
+| **B0 摸底** | §1 的 U1–U8 | 8 项都有结论并回填；临时实验用例已删 | ✅ 2026-12 |
+| **B1 地基** | 02 token · 03 字号 · 04 间距 · 05 动效 · 06 图标 | 五篇 DoD 全绿；`nsh check` / `build` / `test` 通过 | ✅ 2026-12 |
+| **B2 窗口壳** | 07 | 标题栏逐项对齐（30 / 5 / 20 / 14-400 / 30×30 / 字形 10） | ✅ 2026-12（对齐 / 悬停 / 动效待真窗口看，见 [07 §6](07-window-shell.md)） |
+| **B3 骨架** | 08 侧栏 · 09 主区头部 · 10 消息流 | 三条基准线（28 左缘 / 1px 分界 / 工具栏中轴）在截图里画线核对通过 | ✅ 2026-12（三线代码侧已对：行内距 `16 20` + 气泡列 8 = **28**；侧栏右边 1px；工具栏 **42** + 内距 8 + 开关 32-18。**截图画线未做** —— 开发沙箱无显示后端） |
+| **B4 内容** | 11 气泡 · 12 思考流式 · 13 Markdown · 14 工具卡 | 四条样例（纯文本 / 思考+正文 / 带代码 / 带工具）与桌面端同屏对比 | ✅ 2026-12（代码侧已全对：气泡两档内距 / 图片等比 / 动作条 / 超长折叠 / 思考 40% + 光标 / `ui/markdown.ts` 的读数排版 / 工具卡与工具组。**四条样例的同屏对比未做** —— 开发沙箱无显示后端；代码块全屏未做，见 §2.1） |
+| **B5 交互** | 15 输入区 · 16 待应答卡 · 18 浮层 | 每类浮层一张截图 + 一条无头用例；§18 的 6 条层叠实验全过 | ✅ 2026-12（输入区列式容器 / 48×36 发送键 / 波浪字浮层；卡片对齐行内卡尺寸与真圆点选项，**位置仍常驻主区顶部**（§16 §3.1）；`ui/layers.ts` + Toast + ContextMenu 六项。**未做**：截图与 6 条层叠实验（无显示后端）、Modal 控件（无消费者）） |
+| **B6 设置与收尾** | 17 设置 · 19 清单 · 本篇 | 12 组逐个对齐；19 每条都有结论 | ✅ 2026-12（设置骨架按 `general-settings.scss` 重做：左列 180 / `sidebar` 底 / 导航图标 18 + `10 12` / 选中 `accent-strong` 填实 / 内容 24 / 分组标题 16-600-40 吸顶 / 行 `12 0` / 行标题 14-500；新控件 `SettingSection`+`SettingRow` / `Segmented` / `Toggle`（底座 `Switch`）+ 新 token `toggle-off`。19 的五处「待查」全部落实到结论（A3 头栏做不了 / B3 F2 协议无那两路 / D1 协议已有文件列表 / I3 有 `onFileDrop`）+ D4 图片比例已能做。**未做**：截图与人眼对拍（无显示后端）、左列超长时的 `Scroll`） |
 
 **每批之间都要跑一遍**：
 

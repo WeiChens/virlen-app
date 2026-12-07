@@ -34,8 +34,32 @@
 | `diff-add` / `diff-del` | `#f0fdf4` / `#fef2f2` | `#152a15` / `#2a1515` | 工具卡 diff 的行底（值取桌面端 `--diff-new-line-bg` / `--diff-old-line-bg`） |
 | `search-hit` | `#b8b5f4` | `#3e3b79` | 检索命中的片段底（`primary` 40% 混合；比桌面端 mark 的 24% 深一档，原因见 §7 偏差 8） |
 | `code` / `code-foreground` | `#e8e8ed` / `#642dd1` | `#45475a` / `#cba6f7` | 行内代码（`TextView` 内） |
-| `bar-hover` / `bar-close-hover` | `#ffffff26` / `#e81123` | 同左 | 标题栏按钮悬停（品牌底上只这两个例外） |
+| `bar-close-hover` | `#e81123` | 同左 | 关闭键悬停底。最小 / 最大悬停已改用 `primary-hover`（B2），原来那颗半透明白的 `bar-hover` 已删（没有使用点就会有人拿它去当品牌底上的悬停色） |
 | `radius` | `0.625rem` | 同 | 圆角唯一源（`token('radius')`） |
+
+**B1（UI 1:1 地基）补充的角色**（值与桌面端 `theme.scss` 逐项对齐，出处见 `docs/nsh-client/ui-parity/02-tokens.md`）：
+
+| 分组 | token |
+|---|---|
+| 文字三级 | `muted-foreground-weak`（`#767676` / `#858b9e`，时间戳与元信息用） |
+| 按下 / 标签底 | `accent-strong`（`#e8e8ed` / `#45475a`）、`control-active`（`#ffffff` / `#45475a`，分段控件选中项） |
+| 骨架底色 | `sidebar`（`#f9fafb` / `#242432`）、`assistant-bubble`（`#f1f1f3e5` / `#31324495`，带 alpha）、`window-bg`（`#f0efef` / `#11111b`，窗口层） |
+| 品牌四用 | `primary-fill`（实心按钮 / 用户气泡，暗色 `#454091`）、`primary-bar`（标题栏，暗色 `#322e69`）、`primary-hover`（悬停态，亮 `#453dc7` / 暗 `#8b85ee`） |
+| 状态四色 | `info` / `info-soft`（「正在重试」那种蓝调）、`danger` / `danger-soft` / `danger-fill`（文字 / 底 / 实心钮）、`error` / `error-border` / `error-text`（错误条专用）、`success` / `warning` 不变 |
+| 浮层与细节 | `overlay`（`#00000080` / `#000000b3`）、`tooltip-bg` / `tooltip-foreground`、`scrollbar-thumb`、`border-light`、`focus-ring` / `focus-shadow` |
+
+**B4（内容批）补充的角色**（出处 `docs/nsh-client/ui-parity/02-tokens.md` §2.4）：
+
+| token | 亮 / 暗 | 用在哪 |
+|---|---|---|
+| `success-bright` | `#0fcd55` / `#14b74f` | 小面积成功信号（工具卡的 8pt 状态点）。`success` 是「文字档」墨绿，8pt 上显脏 |
+| `blockquote-bg` | `#f8f9fa` / `#181825` | Markdown 引用块底 |
+| `table-header-bg` / `table-item-bg` | `#efeff5` / `#ffffff`（暗 `#181825` / `#383948`） | Markdown 表格的表头 / 正文单元 |
+| `code-body-bg` / `code-body-color` | `#282c34` / `#abb2bf`（**亮暗同值**） | 代码块底与文字（桌面端的代码块不跟明暗走） |
+| `code-header-bg` / `code-header-color` | `#323844` / `#abb2bf`（亮暗同值） | 代码块头栏；本端没有自绘头栏，**当前无消费者**（留着以免将来重改 theme.json） |
+
+⚠️ **`destructive` 的语义不变**（实心危险按钮底）；「危险**文字**」（菜单里的删除项、错误字）用 `danger` / `error-text`。
+两者不是同一档：把它俩混用的界面在浅底上会「红得不对」。
 
 **写颜色的三条口径**（违反任一条都会静默失效，见 §7）：
 
@@ -43,15 +67,30 @@
 2. 静态外观用**类名**（`bg-card` / `text-muted-foreground`）。
 3. 类名表达不了的（图标 `tintColor`、描边色、光标色）用 `color('token')` —— 它返回**已解析**颜色。
    **不要写 `var(--x)`**：nsh 把样式值按颜色解析，`var(...)` 属非法值，会被丢弃且只留一行 warning。
+4. 要**带 alpha** 的颜色（投影、微光）用 [`rgbaOf('token', 0.28)`](src/ui/tokens.ts)：
+   不要在页面里把品牌色再拄一份 hex —— 改 `theme.json` 时投影得跟着变。
 
 ## 2. 字号与间距
 
-| 场景 | 字号 | 说明 |
+| 场景 | 字号（`font()` 的档位） | 说明 |
 |---|---|---|
-| 页面标题 | 16 / 26（登录页字标） | `fontWeight: 600` / `700` |
-| 正文 | 14 | 消息正文由 `TextView` 自己排版 |
-| 次要文字 | 12 | 时间、角色、元信息、运行态 |
-| 徽章 | 11 | 只在 `Badge` 里出现 |
+| 工具卡折叠行 / 微徽章 / `kbd` | `2xs` = 10 | 只给短标签 |
+| 时间、元信息、工具名、思考用时 | `xs` = 11 | `Badge` 也用它 |
+| 次要文字、会话行标题、tab 标签、按钮（sm） | `sm` = 12 | 菜单项也用它 |
+| 设置页正文、`Select`、工具卡展开视图 | `md` = 13 | 导航项（`NavTabs`）也用它 |
+| **正文**、按钮（md）、输入框、面板标题 | `base` = 14 | 消息正文由 `TextView` 自己排版（`styles.root.fontSize`） |
+| 应用名（标题栏）、设置页分组标题 | `lg` = 15 | — |
+| 设置页 `section-title` | `xl` = 16 | 抽屉标题也用它 |
+| 大标题 | `2xl` = 18 | 少用 |
+| 欢迎态副标题上一档 | `3xl` = 20 | 少用 |
+| 最大一档 | `4xl` = 22 | 欢迎页字标（`h2`）与极少数大标题 |
+
+十档都在 [`src/ui/tokens.ts`](src/ui/tokens.ts) 的 `FONT` / `font()` 里（**唯一源**）。
+相对行高在同文件的 `LINE` / `lineHeightOf()`（nsh 的 `lineHeight` 只收点，没有 em/%）。
+
+⚠️ **不许在页面里写裸 `fontSize: 13`**：要一个新值先在 `FONT` 里加档（桌面端刚清理过一遍同样的事）。
+为什么不用 `theme.json` 的字号 token：它生成的类型是 `string`（`"12px"`），`fontSize` 只收 `number | em | %`，
+类型上过不了（见 ui-parity 20 篇 U1 的结论）。
 
 间距只用 2 的倍数（`gap: 2/4/6/8/12/16`，内距 `6/8/10/12/16/20/24`）；
 控件内距由变体决定，**页面不再自己写内距**。
@@ -64,21 +103,25 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 | 控件 | 变体 / 参数 | 用在哪 |
 |---|---|---|
-| `TitleBar` | `title`（只传名字，不传窗口标题） | **本机模式的窗口标题栏**（桌面端 `WindowLayout` 的顶条）：品牌底 30pt + logo + 右侧最小/最大/关闭；`desktop={{ windowDrag }}` 拖动、`desktop={{ windowControl }}` 直接当系统按钮 |
+| `TitleBar` | `title`（只传名字，不传窗口标题） | **整窗的窗口标题栏**（桌面端 `WindowLayout` 的顶条，B3 起提到 `App.tsx` 根上，任何页都有）：品牌底 30pt / 左内距 5 / logo 20 / 应用名 14-400 / 三颗 30×30 自绘细线按钮（悬停 `primary-hover`、关闭键旋 90°、最大化时画还原两格）；`desktop={{ windowDrag }}` 拖动、`desktop={{ windowControl }}` 直接当系统按钮 |
 | `Screen` | `maxWidth`（默认 720，`undefined` 不封顶） | 每个页面的骨架（底色 + 安全区 + 单列内容列） |
 | `AppBar` | `title` / `subtitle` / `leading` / `trailing` | 会话列表、会话页、诊断页 |
-| `Button` | `variant: primary\|secondary\|ghost\|danger`，`size: sm\|md`，`icon`，**内容恒定居中** | 全局动作 |
-| `IconButton` | `name` / `label`（必填，屏幕阅读器） | 返回 |
+| `Button` | `variant: primary\|secondary\|ghost\|danger\|outline`，`size: xs\|sm\|md`，`icon`，`stretch`，`radius`（只给明确对应桌面端另一档的地方），`elevated`（主按钮的品牌色投影）；**内容恒定居中** | 全局动作；`outline` 是工具栏那颗「带数据的按钮」（高 28 / 圆角 5 / 12pt / 描边）；`xs` 只给待应答卡的动作行（高 22 / 圆角 6） |
+| `IconButton` | `name` / `label`（必填，屏幕阅读器）/ `size`（默认 32）/ `iconSize`（默认 9/16 方块）/ `active` / `tooltip` | 工具栏动作（28 + 字形 16）、侧栏开关（32 + 18）、返回；`tooltipBubble()` 同时给 `Button` 用 |
 | `ContextMenu` | `trigger` / `actions: () => MenuAction[]` / 受控 `open` | 右键菜单与会话行的动作（§8.30）；外观只在这里：底色 `popover`、描边、行内距、危险项红字 |
 | `Drawer` | `open` / `onOpenChange` / `onClose` / `title` / `closeLabel` / `width`（680）/ `topInset`（30） | 右侧抽屉（设置，§8.31）：贴边 680、遮罩 `bg-black/30`、头部标题 + 关闭键；`topInset` 让标题栏与窗口按钮不被盖住 |
 | `NavTabs` | `items` / `value: () => string` / `onChange` | 抽屉左列的分组导航：竖向 tablist，选中块是底座的**原生指示器**（弹簧滑到下一项，不经 JS） |
-| `Logo` | `size` | 品牌标（标题栏 16、欢迎态 56）——logo 资源只引一处 |
-| `Icon` | 7 个 SVG：`back/check/close/expand/panel/send/stop` | 按钮与工具状态 |
+| `Logo` | `size` / `animateIn` | 品牌标（标题栏 20、欢迎态 56 + 0.5s 缩放入场）——logo 资源只引一处 |
+| `Icon` | **44 个 SVG**（B1 起：`search` / `add` / `settings` / `folder` / `more` / `chevron-down` / `chevron-right` / `copy` / `chat` / `pin` / `edit` / `delete` / `refresh` / `drag` / `history` / `quote` / `user` / `alert` / `info` / `code` / `lock` / `stats` …… 全表见 `src/ui/icon.tsx` 的 `GLYPHS`） | 按钮、工具栏、侧栏行、设置分组、消息动作 |
 | `Card` | `variant: flat\|bubble\|tool\|selected\|option\|plain`，`padding`，`animateIn` | 消息行、工具卡、会话行、选项行 |
 | `Badge` | `variant: neutral\|warn\|danger\|success`，**不可点** | 状态标记（工作中、风险、置顶、全局） |
 | `Banner` | `variant: error\|info`，`action` | 错误条（重试）、运行态提示 |
 | `EmptyState` | `title` / `hint` | 无会话、无消息、右栏未选中 |
-| `TextField` | `multiline` / `submitBehavior` / 高度 / `stretch` / `inputRef` / `onSelectionChange` | 输入区、提问卡的自定义回复、改名条、侧栏搜索 |
+| `TextField` | `variant: default\|plain\|compact`，`multiline` / `submitBehavior` / 高度 / `stretch` / `inputRef` / `leading` / `focusWithinStyle` / `onSelectionChange` | 输入区（`default`）、提问卡的自定义回复（`plain`）、改名条、侧栏搜索（`compact`：高 26 / 圆角 7 / 前置图标，聚焦底变白 + 描边主色） |
+| `markdownStyles`（`ui/markdown.ts`，**不是组件**） | `{ size, lineRatio, foreground, opacity?, surfaces? }` | Markdown 的读数排版唯一源（B4）：段落 / 标题 / 行内代码 / 代码块（深色 `code-body-bg`）/ 引用块 / 列表 / 表格 / 分隔线 / 图片圆角。**页面里不要再自己拼 `styles={{ root: … }}`** |
+| `ToastHost` + `showToast`（`ui/toast.tsx`） | `showToast(text, duration = 1600)`；宿主挂在**本机模式根**（`HostScreen`） | 一次性确认（已复制 / 已放回输入框）：屏幕正中、`pointerEvents: 'none'`、1.6s 自散；**错误仍走 `Banner`**（不自动消失） |
+| `LAYER`（`ui/layers.ts`，**不是组件**） | 桌面端那张 z-index 表的常量 | 约定，不是能力：`zIndex` 只在同一父容器内比较。现在只有 `toast` 真用它 |
+| `InteractionFrame` / `InteractionHead` / `InteractionBody`（`screens/interactions/frame.tsx`） | 待应答卡的外框 / 头 / 体（圆角 6 / 头 `padding 8` / 体 `0 10 8`） | **客端也用**：改这里等于两端一起变 |
 
 语义控件（`Input` / `List` / `Scroll` / `TextView` / `Dialog` / `Sheet` / `Tabs`）直接用 `nsh/base`——那是 nsh 的实现，
 包一层只会多一份要同步的代码。侧栏拖宽同理：`ResizablePanelGroup` / `ResizablePanel`（`nsh/base`，
@@ -121,15 +164,34 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 ⚠️ span 上**不要**写 `class="bg-search-hit"`：自定义 token 的类名在 span 上不上色（同一个类名放 `View` 上有效），
 必须走 `color()`（实测见 `docs/nsh-client/08-host-spike.md` §8.20）。
 
-消息气泡里的**图片**（`screens/host/messages.tsx` 的 `MessageImage`）也不是控件：正方形 168pt 缩略、
-圆角 `RADIUS`；还没拉到 `data:` URL 时是一块 `bg-muted` 占位 + 一行「图片不可用」。
+消息气泡里的**图片**（`screens/host/messages.tsx` 的 `MessageImage`）也不是控件：
+**按原图尺寸等比**排（不写宽高，靠 `maxHeight: 210` + 父层 `alignItems: 'flex-start'`，B4 实测）、圆角 8、1px 描边；
+还没拉到 `data:` URL 时是一块 80×80 `bg-muted` 占位 + 一行「图片不可用」。
 点一下弹全屏预览（`Dialog` + `objectFit: 'contain'` 的 840×520 画布）。
 输入区待发图的本地预览用 `URL.createObjectURL(file)` 的 `blob:`，发出去 / 移除时 `revoke`。
 真窗口实测（08 §8.21）：`data:` 与 `blob:nsh://app/…` 都能直接喂 `<Image>`，capability 不拦这两类 URL。
+⚠️ **列容器里的 `<Image>` 会被拉满宽**（默认 `align-items: stretch`）——缩略图必须 `alignSelf: 'flex-start'`
+或父层 `alignItems: 'flex-start'`，否则「等比」就变成「满宽方块」（探针 `src/dev/ui-probe` 钉着这条）。
 
-消息气泡里的**思考过程**（`ReasoningBlock`）与**消息动作**（右键菜单）也不是控件：
-思考块是折叠卡（标题行 + 最后一行预览，点开才给全文）；消息动作接在 `TextView` 自己的右键菜单上
-（内置「复制选中」+「复制这条消息」/「编辑后重发」），**不要**在外面再包一层 `Menu.popup`——那会把它抢掉。
+消息气泡里的**思考块**（`ReasoningBlock`）、**消息动作条**与**工具卡**也不是控件：
+
+- 思考块：标题行（图标 + 「思考过程 / 正在思考…」+ 用时 + 箭头）+ 左侧 2pt 竖线 + 12/1.5 的次要色正文（**整块 40% 不透明**）；
+  正文到了就收成一行标题，点开才给全文（**折叠态不放预览行** —— 思考能有几万字，一行预览既读不出内容、流式里还会每帧跳）；
+- 动作条：时间 + 复制（+ 用户消息的「编辑后重发」），显隐走 `class="group"` + `group-hover:opacity-100`；
+  右键菜单仍然接在 `TextView` 自己的 `contextMenu` 上（内置「复制选中」+「复制这条消息」），
+  **不要**在外面再包一层 `Menu.popup` —— 那会把它抢掉；
+- 工具卡：一行**无框无底**的聚合行（`padding 3 12` / `RADIUS_SM` / `alignSelf: flex-start`）+ 8pt 状态点
+  （绿圆 / 失败红方 / 进行中琥珀脉冲） + 三段文字（11 次要 / 10 次要 / 11 三级）；展开态是下方一块 `bg-accent`
+  （`padding 7 12` / `marginTop 4` / `marginLeft 25`）。连做 10 次调用时屏幕上应该是 10 行灰字，**不是一叠黄卡**。
+
+⚠️ **“悬停才显形”只能用 `group-hover:` 类，不许在行里建 signal**：`List` 会回收单元格，
+行内 signal 的生命周期跟不上；`group-hover:` 由框架在原生状态层应用（不跑 JS）。
+已验证：`app.hover()` 能驱动、`app.viewStyle()` 能读到 `opacity` 从 0 变 1（`src/dev/ui-probe`）。
+
+⚠️ **行内要“记住”的东西放页面层**（展开态、量到的高度）：行里不能建 signal，也不能指望单元格不被回收。
+两个实例：展开态存在 `HostScreen` 的 `expandedKeys`（按行 key）；超长消息的自然高度存在
+`HostMessages` 的 `heights` 表（按消息 id，取 `max(旧值, 新值)`，见 `11 §3.3`）。
+附带一条前提：`style` 里的表达式会跟着 signal **重算**（`ui-probe` 钉着，`height: flip() ? 40 : 10`）。
 
 待应答交互（审批 / 提问）区**不是本机模式自己的**：卡片实现只有 [`src/screens/interactions/`](src/screens/interactions)
 一份（客端也在用），本机模式只提供 `InteractionAnswerer` / `InteractionCardEntry`（结构类型）与载荷适配
@@ -194,17 +256,36 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 | 场景 | 实现 | 令牌 |
 |---|---|---|
 | 按钮按下 | `scale` 0.96（90ms）/ 回 1（120ms），另加 `activeStyle` 透明度 | `motion.press` |
+| 窗口条三颗按钮 | 关闭键悬停旋 **90° / 300ms**（最小化不转：横线转 180° 是同形，视觉空操作）；悬停底走 `hoverStyle` | `DURATION.slow` |
+| 欢迎态字标 | logo scale **0.8 → 1.1 → 1** + 淡入，**500ms**（减动效时直接落终点） | `logoInMotion` |
+| 侧栏「在忙」状态点 | 6pt 圆点呼吸（容度 1↔0.6）+ 14pt 涟漪（0.8↔1.35、0.6↔0），均 **1500ms 无限**；换走 / 不在忙时停回静止态 | `DOT_PULSE_*` / `RIPPLE_*` |
+| 侧栏分组折叠 | **无高度动画**（直接换行数据）；箭头 `transform` 旋转 **200ms**（收起 -90°） | `DURATION.base` |
+| 侧栏搜索聚焦 | 底变白 + 描边转主色，走 `focusWithinStyle`（**原生状态样式**，不经 JS，所以打字不重插 `Input`） | — |
+| 工具栏图标按钮 | 悬停底 `accent`；面板开着时底 `accent` + 字形主色（**静态**，不闪） | — |
+| 「回到最新」浮层 | 出现 / 消失**无动画**（浮层不参与布局，不会推动列表） | — |
 | 审批 / 提问卡出现 | 淡入 120ms + 上移 6pt | `motion.enter` |
 | 错误条 / 提示条 | 同 `motion.enter`，且不自动消失 | `motion.enter` |
-| 工具卡展开 | 无动画（`expandedKeys` 直接换渲染） | — |
+| 工具卡展开 | 无动画（`expandedKeys` 直接换渲染）；箭头 `transform` 旋转 **200ms**（展开 180°） | `DURATION.shape` |
+| 工具卡状态点 | 失败红方 / 成功绿圆 / 进行中琥珀 + `animationName: 'pulse'` **1000ms 无限**（原生动画，不建 `AnimatedValue`）；减动效时不给这两个字段 | `motion.pulse` |
+| 消息动作条 | 默认 `opacity: 0`，悬停这条消息 → `group-hover:opacity-100`，`transitionProperty: opacity` **150ms** | `DURATION.base` |
+| 超长消息折叠 / 展开 | 高度**无动画**（折叠只是一个 `maxHeight` 上限，动画它要逐帧量高）；底部渐隐是静态层；「显示更多」的箭头 `transform` 旋转 **180° / 150ms** | `DURATION.base` |
+| 「AI 正在…」波浪字 | 每个字一条 `keyframes`（`transform: translateY` 0 → −6 → 0）**700ms / ease-in-out / 无限**，相邻字相位差 **80ms**（`waveTiming(index)`）；减动效时不动、字仍在 | `WAVE_*` |
+| Toast | 入场 **300ms**（`opacity 0→1` + `scale 0→1`）；**无出场**（`createMotion` 只有 `enter`） | `DURATION.large` |
+| 流式光标 | 正文 / 思考末尾的 7×20 主色方块，`keyframes` 亮→灭→亮 **1200ms 无限**；减动效时常亮 | `BLINK_*` |
 | 流式正文追加 | **无动画**（每帧都在变，动画只会抖；靠 `TextView` 的 `options.streaming` 只重排变化的块）| — |
 | 流式思考追加 | 同正文；标题行改说「正在思考…」，左侧竖线 `keyframes` 透明度 1 → 0.3 → 1 循环 1500ms（「还在想」的唯一动效信号），思考结束即停回 0.4 静止 | `motion.pulse`（1500ms）|
+| 思考块箭头 | 收起态常显、展开态悬停才淡入（`opacity-0 group-hover:opacity-100`），`transform` 200ms | `DURATION.shape` |
 | 思考块收起（正文到达）| **无动画**：高度是任意长度 Markdown，与工具卡展开同一个理由（§7 偏差 2）| — |
 | 上滑回补 | **无动画**，靠 `scrollToIndex` 保持阅读位置 | — |
 | 新消息入流 | **无动画**（`List` 会回收单元格，动画会在往回滚时重播） | — |
 | 右键菜单 / 确认框 | 框架自带（`ContextMenu` 弹出定位与 `Dialog` 的 `slide` 入场），**不自绘** | — |
 | 设置抽屉 / 分组切换 | 框架自带（`Sheet` 从右滑入 + 遮罩淡入；`Tabs` 的选中块弹簧滑过去），**不自绘** | — |
 | 卡片被电脑处理 | 无退场动画（见 §7 偏差） | `motion.exit`（未做） |
+
+**令牌**都在 [`src/ui/motion.ts`](src/ui/motion.ts)：时长五档 `DURATION`（100/120/150/200/300）、
+曲线 `EASING`（`base` / `out` / `inOut` / `pop` = `[0.16, 1, 0.3, 1]`）、
+循环关键帧 `PULSE_*` / `DOT_PULSE_*` / `RIPPLE_*` / `WAVE_*` / `BLINK_*` / `SPIN_*`。
+**页面里不写裸毫秒**：要给一个新时长，先在 `DURATION` 里加档。
 
 **减动效**：`createMotion` / `motion.play` 默认尊重系统「减少动效」设置（值直接落到终点），
 按钮的按压缩放另外用 `reduceMotion()` 显式挡掉。任何地方都不许写 `ignoreReduceMotion: true`。
@@ -227,7 +308,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 3. **本机模式的桌面骨架是简化版**：侧栏可拖宽（180–500）/ 可收起（也能用 `mod+b`），拖宽带上有握柄（静止透明、
    悬停才显形，§3），快捷键只做了四颗（见 §8，不是桌面端全套）；会话行有**右键菜单**
    （置顶 / 归档 / 重命名 / 删除，删除走确认框；底部另留一颗「会话操作」当第二入口，§8.30），
-   归档的会话默认收起；工具栏是「目录 / 压缩 / 搜索 / 模型 / 设置」五颗
+   归档的会话默认收起；工具栏五颗分两档（**带数据的**目录 / 模型是 `outline` 描边按钮，
+   **纯动作**压缩 / 搜索 / 设置是 28×28 图标 + tooltip；全是 `store.current()` 为空时不长出口）
    （模型那颗只管 Provider；推理强度与模型同一面板，没有桌面端工具栏的独立强度按钮；
    「设置」开的是右侧抽屉，不占主区，§8.31）；关闭按钮 = 收进托盘
    （P2-10 起，与桌面端 `closeToTray` 默认一致；托盘没起来时才真退出）。详见 `docs/nsh-client/08-host-spike.md` §8.8–§8.30。
@@ -244,9 +326,9 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 8. **检索命中的底色比桌面端深一档**：桌面端 mark 是 `primary` 24% 混合（`#d5d3f9`），而 nsh 里 span 的底色
    只覆盖文字行内、面积小，24% 基本看不出来 —— 取 40%（亮 `#b8b5f4` / 暗 `#3e3b79`）。
    另：span 上自定义 token 的类名不生效（§3），这是框架行为，不是本端的选择。
-9. **图片：缩略 + 点开预览，没有左右切换 / 缩放拖拽**：缩略是方块 168pt 等比裁切（不还原原比例）；
-   点开是全屏 `Dialog` 里一块 840×520 的 `objectFit: contain` 画布 —— 本端拿不到原图的像素尺寸，
-   所以不猜比例、等比装进固定画布（不放大到模糊）。多图仍要逐张点开，没有滑动切换。
+9. **图片：等比缩略 + 点开预览，没有左右切换 / 缩放拖拽**：缩略**按原比例**排（不写宽高的 `<Image>` 按原图尺寸排，
+   只限高 210；见 B4 偏差 26），点开是全屏 `Dialog` 里一块 840×520 的 `objectFit: contain` 画布。
+   多图仍要逐张点开，没有滑动切换。
    另：真 Provider 收到图后能不能认（需视觉模型）**本轮没验**，因为要花真钱且要有 key。
 10. **压缩的 `ai` 摘要在真模型上没跑过**：本端调的是 core 的同一份实现（桌面 / CLI 已覆盖），
    本轮钉的是闸 / 三态（done / skipped / cancelled）/ 落库 / 展示；真 key 下的 AI 摘要与计费留给有配置时手验。
@@ -267,10 +349,10 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     「再次启动」的真链路（`singleInstance` + `reopen`）也已验成同一 pid / 同一 hwnd 变可见。
     兜底不变：托盘 API 抛错时关闭 = 真退出（见 `docs/nsh-client/08` §8.25 / §8.26）。
 
-14. **消息动作只有右键菜单，没有悬停动作条**：`TextView` 的 `contextMenu` 里是「复制选中（内置）/ 复制这条消息 /
-    编辑后重发」。「编辑后重发」**只把正文放回输入框，原消息保留** —— 引擎没有「删掉这条及其之后的回合」的
-    能力，界面不能假装它被取代。也不做悬停才出现的动作条：`List` 单元格里它要么占一行高度（悬停时整段跳动），
-    要么靠 `position: absolute`（本框架里对根容器定位，见 §3 的握柄坑）。
+14. **消息动作：悬停动作条 + 右键菜单两处同源**（B4 补齐了动作条）：「复制这条消息 / 编辑后重发」两条动作
+    既在悬停才显形的动作条上，也在右键菜单里；「编辑后重发」**只把正文放回输入框，原消息保留** —— 引擎
+    没有「删掉这条及其之后的回合」的能力，界面不能假装它被取代。「耗时 / 删除 / 已中断」没做（协议里没有
+    后两个字段，耗时只有流式的起止时间）。
 
 15. **忙时发送 = 按会话排队，且队列不落盘**：`HostStore.queues` 只在内存里（切会话 / 重开不丢，关应用就没了）；
     `run-end` 后自动放行下一条，发失败的那条放回队首。没做「排队项可编辑」「延迟发送（定时）」与
@@ -286,18 +368,22 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     红条（`hostDataConflict`）在提醒。⚠️ 开关必须是**常量**：App 一挂载就会 `open()`，任何按运行时
     条件推断（如 `process.dataDir !== null`）的写法在无头用例里都会打开用户真实库（踩过，见 08 §8.28）。
 
-18. **设置面只搬了「引擎真会读」的键，两块仍只读**：沙盒脱壳规则只报生效条数、搜索源只报能不能用
-    （编辑器 —— regex / JS 匹配体、key + baseUrl —— 还没搬）；抽屉里不给默认值也不夹数，
-    有效值与区间都来自 Rust（`host_settings::snapshot` / `apply_patch`）。
+18. **设置面只搬了「引擎真会读」的键**：抽屉里不给默认值也不夹数，有效值与区间都来自 Rust
+    （`host_settings::snapshot` / `apply_patch`）。脱壳规则与搜索源**都有完整的行级编辑器**
+    （规则：文本 / 正则 / JS 三种匹配 + 前缀 / 后缀 / 完全比较 + 大小写；搜索源：类型 / baseUrl / key，
+    key 永不回传、留空即保持原值），只是它们自带保存（行级增删改，不混进底部草稿）。
 
 19. **消息只取尾部窗口，往上分页**：开会话只回最近 60 条（`hasMore` / `oldestRowid`），更早的由
     `HostStore.loadOlderMessages` 补 —— 贴顶自动补（`List` 的 `onLoadMoreAtStart`）或点顶部那枚
     `host-load-older`；一次补到「≥ 20 行且页边界落在 `user`」，最多 5 页（行数用 `buildRows` 算，
     不另写一份判据）。没有「跳到指定消息 / 按日期跳」；检索跳转太早时会自己一页页找（上限 10 次）。
 
-20. **设置抽屉与桌面端的两处差异**：① 左列分组**没有图标**（桌面端 `settings-nav` 每项一枚；
-    `ui/icon.tsx` 只收了 7 个字形，补齐要新开一套同族 SVG）；② 宽度固定 680（桌面端是 `min(680px,100%)`，
-    为高缩放下不被挤出屏；本端窗口最小宽 1000，680 永远放得下）。
+20. **设置抽屉与桌面端的两处差异**：① 宽度固定 680（桌面端是 `min(680px,100%)`，为高缩放下不被挤出屏；
+    本端窗口最小宽 1000，680 永远放得下）；② **保存条常显**（桌面端即时生效、没有这条；本端是「草稿 + 保存」，
+    共库时另一个进程随时可能在改同一张表，`apply_patch` 只接受变化键 —— 见偏差 28）。
+    左列分组**已有图标**（B6 补齐，照桌面端 `settings-nav` 那一套：外观 system / 聊天 message / 数据 folder /
+    安全 lock / 请求 tool / 图片 compass / 记忆 pin / 搜索 search / 存储 storage / 快捷输入 quick-input /
+    模型服务 settings / 关于 info）。
 
 21. **设置分组仍是桌面端的子集（§8.32）**：NSH 端 12 组 ↔ 桌面端 17 组。少的两类：
     ① **宿主没有对应物**：「代码显示」（无 Monaco）/「浏览器」（无内嵌 webview 标签）——
@@ -307,6 +393,72 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     写进会话（本端恒 `None`，引擎不会用）。这五个分组做出来只会是「能改但改完没效果」。
     另外「通用」里的**字体大小 / 界面缩放**也没有对应物（NSH 没有 CSS 缩放与全局字号），
     主题与主题色只做了主题（`setColorScheme` 三态）。
+
+22. **B1（UI 1:1 地基）过后变了外观的控件** —— 这是「有意对齐桌面端」，不是回退：
+    ① `Button` 圆角 10 → **8**（设置页 `.btn-primary` / `.btn-secondary` 的真值；桌面端另有 6 与 10 的局部变体，
+    留到 B6 逐一加变体）；`IconButton` 10 → **6**（`.icon-btn` 28×28 的真值）；`Card` 默认圆角 10 → **8**。
+    ② 标题栏应用名 **12/600 → 14/400**、logo **16 → 20**、品牌底改 `primary-bar`（深色下比 `primary` 暗一档）。
+    ③ `Badge` 默认形状 `tag`（4pt），新增 `pill`；徽章字 11 → `font('xs')`（同一个值，只是走档位）。
+    ④ `Banner variant="info"` 从灰底改成 `info-soft` / `info` 蓝调（桌面端「正在重试」条的颜色）。
+    ⑤ 浮层开始有投影：`ContextMenu` 用 `shadowMd()`、`Drawer` 用 `shadowDrawer()`；**消息 / 卡片仍然没有**。
+    ⑥ 菜单：外框 10 → 6、菜单项 8 → 4、字 13 → `font('sm')`（12）、危险项文字色改 `danger`。
+    ⑦ `MONO_FONT` 改成桌面端那一串（`Consolas` 打头，`Cascadia Code` 在后）。
+    → 逐项可对照 `docs/nsh-client/ui-parity/02–06` 篇的「真值」表；真窗口截图对拍（DoD 七问）本轮**未做**（在开发沙箱里）。
+
+23. **B2（窗口壳）对齐与两处未做**：标题栏数值全部对齐（左内距 5 / logo 20 / 应用名 14-400 / 三颗 30×30 /
+    悬停底 `primary-hover`（亮 `#453dc7` / 暗 `#8b85ee`）/ 关闭键悬停转 90°、0.3s）；三颗字形改**自绘细线**
+    （墨迹 10pt，与桌面端 16 画布里的图形同量级；图标集是 24 画布实心形，换上去又粗又小）。
+    未做：① 整条 `brightness(1.1)`（nsh 无 `filter`）；② 内容区三边 1px 外框 + `--window-bg`
+    —— 它依赖「窗口条上提到 `App.tsx` 根上」，否则会连标题栏一起框住，见 `docs/nsh-client/ui-parity/07 §3.2`。
+
+24. **窗口条已在整窗层**（B3 修正了 B2 的偏差）：`TitleBar` 上提到 `App.tsx` 根上，`connect / sessions / probe` 三页
+    也有了拖动区与系统三颗按钮；内容区三边 1px 外框 + `window-bg` 底色同时在那一层落的（见偏差 25）。
+
+25. **B3（骨架）对齐与四处偏差**：侧栏（两行式会话行 / 32 高分组头 + 计数胶囊 + 组内选中竖条 / 26 高胶囊搜索框 /
+    头区 `padding: 12` + 底边 / `sidebar` 底色）、主区头部（42 高 / 内距 8 / 开关 32-18 / 图标按钮 28 + tooltip /
+    目录与模型 `outline` / 欢迎态 22 + 80 + logo 入场）、消息流（行距 `16 20` / 左缘 28 / 气泡 90% / 回到最新浮层圆钮）。
+    四处偏差：① 分组头只留箭头（无「图标↔箭头同格」—— 逐行 hover 需要行内 signal，而 `List` 回收单元格）；
+    ② 会话行行距统一 3（桌面端组内 1）；③ 新建按钮内距 14（桌面端 `0 12`）；④ 拖宽带仍是 4×32 圆角拇指（没改 2pt 竖线）。
+    未做：消息锚点列表（右侧小点）、滚动条主题（平台默认）、视图 tab（只剩一个 tab）。
+    补记（B4 发现）：偏差 ① 现在**有解**了 —— `class="group"` + `group-hover:` 是原生状态样式、
+    不跑 JS 也不建 signal，所以「图标↔箭头同格 + 悬停换箭头」可以补（待到下一次改侧栏时一并做）。
+
+26. **B4（内容批）对齐与两处未做**：气泡（用户 `8 12` + `primary-fill`、助手 `10 14` + `assistant-bubble`、
+    大角 16 / 尖角 4、右外边距 18）、**超长折叠**（用户气泡 > 0.7 窗高 → 0.4 窗高 + 100px 同色渐隐 +「显示更多 / 收起」，
+    判据来自页面层的高度测量表：`TextView` 没有内容高回调，只能包一层 `onLayout`，而行里不能建 signal ——
+    表存 `max(旧值, 新值)`，所以折叠态把自己量小也拉不回去）、图片（按原图尺寸等比 + 高不过 210 + 圆角 8 + 1px 描边 + `gap 8`）、
+    动作条（时间 + 复制 + 用户消息的「编辑」）、思考块（正文 40% 不透明 / 行高相对推导 / 用时三级色 /
+    箭头收起态显形）、流式光标（`streamingCaret`）、工具卡（无框无底的聚合行 + 8pt 状态点 + 三段文字 +
+    展开块）、工具组（组头 + 工具名胶囊 + 左 1px 竖线）、Markdown 读数排版（`ui/markdown.ts`：
+    深色代码块 / 行内代码 / 引用块 / 表格 / 列表 / 分隔线）。
+    未做：① 代码块全屏；② 动作条缺「耗时 / 删除 / 已中断」（后者协议里没有这个字段）。
+    折叠的两处取舍：窗宽拉大后判据会滞后（表里是历史最大值）；展开 / 收起不补偿滚动锚点（交给 `List` 跟随）。
+    ⚠️ **验证缺口**：`styles.*` 不落到 `TextView` 的宿主视图上，`app.viewStyle()` 查不到 ——
+    Markdown 改完长什么样**只能靠真窗口看**（本轮开发沙箱无显示后端）。
+
+27. **B5（交互批）对齐与两处未做**：输入区从「一条横排」改成桌面端的**大容器**（圆角 12 / 内距 `6 6 6 12` /
+    `input` 底 / `focusWithinStyle` 聚焦变白 + 主色描边）；文本域 68–200；工具条左「添图」右「发送 / 停止」，
+    两颗都是 **48×36 纯图标**（空输入 `opacity 0.5` 且不可点）；待发图 **64×64** + 隐藏式移除键（`group-hover`）；
+    「AI 正在…」从消息列表 footer 搬到**输入区上方的波浪浮层**（逐字 `keyframes` / 相位 80ms / `pointerEvents: none`）；
+    待应答卡换成行内卡尺寸（外框 6 / 头 8 / 体 `0 10 8` / 真圆点选项 / `Button xs` / 「N 个待你回答」）；
+    浮层：`ui/layers.ts` + **Toast**（屏幕正中、1.6s 自散，接管了原来的 `notice` 条）+ ContextMenu 六项细调。
+    未做：① **卡片位置没搬到消息流 footer**（代码注释里的刻意取舍：AI 卡在那里等，切面板不能弄丢）；
+    ② `Modal` 控件（无消费者）；③ toast 出场动画（`createMotion` 无 exit）。
+    ⚠️ **验证缺口**：波浪字 / toast 入场 / 波浪振幅的真观感与 CPU 占用未在真窗口看过（无显示后端）。
+
+28. **B6（设置与收尾）对齐与三处偏差**：设置抽屉按桌面端 `general-settings.scss` 重做了一遍骨架 ——
+    左列 180 + `sidebar` 底 + 导航外距 8 + 每项 `10 12` / 圆角 8 / `margin-bottom 5` / 图标 18 + `gap 8` /
+    选中 = `accent-strong` 填实 + 主色字 600 + 图标同色；内容内距 **24**、分组标题 **16/600/行高 40 + 底边 + 吸顶**、
+    行 `padding: 12 0` + 底边（末行无）、行标题 **14/500**、行说明 12。控件族补了三个：
+    `ui/settings-form.tsx`（`SettingSection` / `SettingRow`：12 个分组只有这一处答案）、
+    `ui/segmented.tsx`（分段控件：`input` 底轨道 + `control-active` 凸起块 + `SHADOW_SEGMENT`，底座是 `Tabs`，
+    弹簧与键盘都是原生的）、`ui/toggle.tsx`（真开关：44×24 轨道 / 20 滑块 / 开启 `primary` / 关闭新 token
+    `toggle-off` / 0.2s 过渡，底座是 `nsh/base` 的 `Switch`）。
+    三处偏差：① **保存条常显**（桌面端即时生效，没有这条；隐藏它反而分不清「存过了」和「没改过」）；
+    ② **没有 `Select` 下拉**：本端枚举项都 ≤4 档，分段控件更省一次点击也不吃浮层层级；
+    ③ 分组标题的底边线是**满宽**（桌面端也满宽，但 `position: sticky` 在 nsh 里贴的是滚动容器上沿，
+    滚动时标题块会盖住行 —— 真窗口观感未验）。
+    未做：17 组里少的那 5 组仍是能力域缺口（偏差 21），主题色 9 档 / 字号三档仍无通道（偏差 21 末段）。
 
 ## 8. 键盘快捷键（唯一源）
 

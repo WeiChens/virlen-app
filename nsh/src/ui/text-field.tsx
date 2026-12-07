@@ -3,16 +3,33 @@
 // 为什么值得单独包一层：会话页输入区与提问卡的自定义回复用的是同一个 `Input`，
 // 以前两处各自写高度 / 圆角 / 字号，改一处忘一处就出现「两个输入框不一样高」。
 // 它不接管任何逻辑（提交、组合期、内容高度仍是页面的事），只统一外观。
+//
+// 三档外观：
+// - `default`：36 高、圆角 `RADIUS`、内距 `8 10`，`Input` 自己就是那个方块；
+// - `plain`：不要底色与描边（塞进带边框的输入容器里时用）；
+// - `compact`：侧栏搜索框（B3，对齐桌面端 `.sidebar-search`）：高 26 / 圆角 7 /
+//   内距 `0 8` / 字号 12，且**外面多一层 View** —— 图标与输入要在同一个胶囊里，
+//   而「聚焦时底变白 + 描边主色」属于外层（`focusWithinStyle`：原生状态样式，不经 JS，
+//   所以打字不会重插原生 `Input`）。
 
+import { View } from 'nsh'
+import type { JSX, InputRef } from 'nsh'
 import { Input } from 'nsh/base'
-import type { InputRef } from 'nsh'
-import { RADIUS, color } from './tokens'
+import { RADIUS, color, font } from './tokens'
+
+/** 紧凑搜索框的圆角（桌面端 `.sidebar-search` 的 7）。 */
+const COMPACT_RADIUS = 7
+
+/** 紧凑搜索框的高度（桌面端 26；`TextField` 默认档是 36）。 */
+const COMPACT_HEIGHT = 26
 
 export interface TextFieldProps {
   value: string
   placeholder?: string
-  /** `plain`：不要底色与描边（塞进带边框的输入容器里时用）。 */
-  variant?: 'default' | 'plain'
+  /** 见文件头三档。 */
+  variant?: 'default' | 'plain' | 'compact'
+  /** `compact` 档的前置内容（搜索图标）：与输入同在胶囊里，不占额外高度。 */
+  leading?: JSX.Element
   multiline?: boolean
   /** `submit`：Enter 提交、Shift+Enter 换行（多行输入几乎总是要这个）。 */
   submitBehavior?: 'submit' | 'blurAndSubmit' | 'newline'
@@ -36,7 +53,64 @@ export interface TextFieldProps {
 }
 
 export function TextField(props: TextFieldProps) {
-  const plain = (): boolean => props.variant === 'plain'
+  const variant = (): 'default' | 'plain' | 'compact' => props.variant ?? 'default'
+  const plain = (): boolean => variant() === 'plain'
+
+  const onChange = ({ value }: { value: string }): void => props.onChange(value)
+  const onSubmit = ({ text }: { text: string }): void => props.onSubmit?.(text)
+  const onCompositionChange = ({ composing }: { composing: boolean }): void =>
+    props.onComposition?.(composing)
+  const onSelectionChange = ({ start, end }: { start: number; end: number }): void =>
+    props.onSelectionChange?.(start, end)
+  const onContentSizeChange = ({ size }: { size: { height: number } }): void =>
+    props.onContentHeight?.(size.height)
+
+  // 紧凑档：外层胶囊负责底 / 描边 / 聚焦态，里层 `Input` 只负责打字
+  if (variant() === 'compact') {
+    return (
+      <View
+        class="bg-input"
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 6,
+          height: COMPACT_HEIGHT,
+          paddingHorizontal: 8,
+          borderRadius: COMPACT_RADIUS,
+          // 描边常驻但透明：聚焦时只换颜色，不换厚度（否则内容会跳 1pt）
+          borderWidth: 1,
+          borderColor: 'transparent',
+          ...(props.stretch ? { alignSelf: 'stretch' } : {}),
+        }}
+        // 桌面端 `.sidebar-search:focus-within`：底变白 + 描边主色
+        focusWithinStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}
+      >
+        {props.leading}
+        <Input
+          ref={props.inputRef}
+          testID={props.testID}
+          value={props.value}
+          placeholder={props.placeholder}
+          class="bg-transparent text-foreground"
+          style={{
+            flex: 1,
+            alignSelf: 'stretch',
+            paddingHorizontal: 0,
+            paddingVertical: 0,
+            fontSize: font('sm'),
+            placeholderColor: color('muted-foreground'),
+            caretColor: color('primary'),
+          }}
+          onChange={onChange}
+          onSubmit={onSubmit}
+          onCompositionChange={onCompositionChange}
+          onSelectionChange={onSelectionChange}
+          onContentSizeChange={onContentSizeChange}
+        />
+      </View>
+    )
+  }
+
   return (
     <Input
       ref={props.inputRef}
@@ -54,15 +128,15 @@ export function TextField(props: TextFieldProps) {
         paddingHorizontal: plain() ? 6 : 10,
         paddingVertical: plain() ? 6 : 8,
         borderRadius: RADIUS,
-        fontSize: 14,
+        fontSize: font('base'),
         placeholderColor: color('muted-foreground'),
         caretColor: color('primary'),
       }}
-      onChange={({ value }) => props.onChange(value)}
-      onSubmit={({ text }) => props.onSubmit?.(text)}
-      onCompositionChange={({ composing }) => props.onComposition?.(composing)}
-      onSelectionChange={({ start, end }) => props.onSelectionChange?.(start, end)}
-      onContentSizeChange={({ size }) => props.onContentHeight?.(size.height)}
+      onChange={onChange}
+      onSubmit={onSubmit}
+      onCompositionChange={onCompositionChange}
+      onSelectionChange={onSelectionChange}
+      onContentSizeChange={onContentSizeChange}
     />
   )
 }

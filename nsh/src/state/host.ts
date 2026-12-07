@@ -1453,6 +1453,10 @@ export class HostStore {
    */
   async loadSettings(): Promise<void> {
     if (this.status() !== 'ready') return
+    // 引擎没有这个方法（旧引擎 / 无头用例的替身）：当作「没有设置可读」
+    // 而不抛 —— 它在 effect 里被 `void` 掉，抛出来就是一条未处理的 rejection：
+    // 界面上什么都看不到，却会把整次跑用例记成失败
+    if (typeof this.engine.settings !== 'function') return
     const reply = parse(await this.engine.settings())
     if (!reply.ok) {
       this.error.set(reply.error ?? copy.hostSettingsFailed)

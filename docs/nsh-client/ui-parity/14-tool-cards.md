@@ -1,6 +1,9 @@
 # 14 · 工具卡
 
-> **批**：B4（内容）· **落点**：`nsh/src/screens/host/messages.tsx` 的 `ToolCard` / `ToolGroup`、`nsh/src/domain/message-rows.ts` 的视图模型
+> **批**：B4（内容）· **落点**：`nsh/src/screens/host/messages.tsx` 的 `ToolCard` / `ToolGroup` / `StatusDot`、`nsh/src/domain/message-rows.ts` 的视图模型
+>
+> **状态**：B4 已落地（2026-12）。通用卡的形状（无框无底的聚合行 / 3-12 内距 / 圆角 6 / 8pt 状态点 /
+> 三段文字）与工具组（组头 + 工具名胶囊 + 左边 1px 竖线）都已按桌面端对齐；40 种专属卡仍然不做（§5）。
 >
 > ⚠️ **本篇与用户当前需求冲突，先读 §0。**
 >
@@ -172,7 +175,9 @@
 
 ---
 
-## 2. NSH 端现状
+## 2. NSH 端（B4 之前的差距快照）
+
+> 完整对照表在 §2.1；这里只留「改之前长什么样」，因为那是一个**方向性**的错误。
 
 `messages.tsx` 的 `ToolCard`：
 
@@ -198,20 +203,47 @@
 | 3 | 内距 | `3 12` | `10 8` | 改 |
 | 4 | 圆角 | **6** | 10 | 改 |
 | 5 | 状态 | 8×8 圆点（绿圆 / 红方 / 琥珀脉冲） | `check` / `close` **图标 13** | 改成圆点（见 §3.2） |
-| 6 | 工具名 | 11px 次要色 | 待查 | 改 |
-| 7 | 短文本 | 10px（`2xs`）次要色 | 待查 | 改 |
-| 8 | 规模（行数） | 11px 三级色 | 待查 | 改 |
-| 9 | 悬停 | `hover-bg` | `activeStyle` 透明度 | 改 `hoverStyle` |
-| 10 | 工具组 | 「N 次工具调用」+ 工具名预览 + 计时 + 箭头 + 左 1px 竖线 | 有 `ToolGroup`（待查形状） | 对齐 |
-| 11 | 展开态 | `padding: 7 12`，底 `hover-bg`，圆角 6 | 待查 | 对齐 |
+| 6 | 工具名 | 11px 次要色 | `font('xs')`（11）+ `muted-foreground` ✅ | ✅ |
+| 7 | 短文本 | 10px（`2xs`）次要色 | `font('2xs')`（10）+ `muted-foreground` ✅ | ✅ |
+| 8 | 规模（行数） | 11px 三级色 | `font('xs')` + `muted-foreground-weak` ✅ | ✅ |
+| 9 | 悬停 | `hover-bg` | `hoverStyle`（`accent`） ✅ | ✅ |
+| 10 | 工具组 | 「N 次工具调用」+ 工具名预览 + 计时 + 箭头 + 左 1px 竖线 | 组头 + 工具名胶囊 + 左 1px 竖线；**没有计时**（引擎不给时间戳，见 `nsh/DESIGN.md` 偏差 16） | 近似 ✅ |
+| 11 | 展开态 | `padding: 7 12`，底 `hover-bg`，圆角 6 | `paddingVertical 7` + 水平 12 + `accent` 底 + 圆角 6 ✅ | ✅ |
 | 12 | diff 块 | Side-by-side / Monaco | 单栏 unified（`domain/tool-diff.ts`，`08 §8.19`） | **保留**（本端取舍，见 §5） |
 | 13 | 40 种专属卡 | 有 | **一种通用卡** | C 类，见 §6 |
 
 ---
 
+### 2.1 逐项落地结果（B4，2026-12）
+
+| # | 项 | 桌面端 | NSH 端（现在） | 结论 |
+|---|---|---|---|---|
+| 1 | 折叠态底色 | **透明** | `bg-transparent` + `hoverStyle: accent` | ✅ 已改（以前是 `bg-tool` 浅黄卡） |
+| 2 | 左缘 | **28** | 行内距 20 + 包裹 8 = 28 | ✅ |
+| 3 | 内距 | `3 12` | `paddingVertical: 3` / `paddingHorizontal: 12` | ✅ |
+| 4 | 圆角 | **6** | `RADIUS_SM` = 6 | ✅ |
+| 5 | 状态点 | 8×8（绿圆 / 红方 / 琥珀脉冲） | `StatusDot`：8×8、`success-bright` 圆 / `destructive` **圆角 2（方）** / `warning` + `animationName: 'pulse'` | ✅ |
+| 6 | 工具名 | 11px 次要色 | `font('xs')` + `text-muted-foreground` | ✅ |
+| 7 | 短文本（入参） | 10px `2xs` | `font('2xs')` + `numberOfLines: 1` | ✅ |
+| 8 | 规模 | 11px 三级色 | `font('xs')` + `text-muted-foreground-weak` | ✅ |
+| 9 | 悬停 | `hover-bg` | `hoverStyle={{ backgroundColor: color('accent') }}` | ✅ |
+| 10 | 工具组 | 组头 `4 10` + 圆角 8 + 标签 12 + 工具名胶囊（10 等宽）+ 计时 11 + 箭头 12 + 组体左 1px 竖线 | 同形：组头 `padding 4 10` / `RADIUS_MD` / 标签 `font('sm')` / **工具名胶囊**（`MONO_FONT` + `font('2xs')` + `accent` 底 + 圆角 5 + `1 6` + `maxWidth: 280`）/ 规模当计时位 / 箭头 12 + `rotate(180deg)`；组体 `gap: 2` + `borderLeftWidth: 1` | ✅（新增 `toolGroupView().names`：去重保序、最多三个 + …） |
+| 11 | 展开态 | `padding: 7 12` / `margin: 4 25` / 底 `hover-bg` / 圆角 6 | 同（`bg-accent` + `padding 7 12` + `marginTop: 4` / `marginLeft: 25` + `RADIUS_SM`） | ✅ |
+| 12 | diff 块 | Side-by-side / Monaco | 单栏 unified（`domain/tool-diff.ts`） | 保留（本端取舍） |
+| 13 | 40 种专属卡 | 有 | 一种通用卡 | C 类（§5） |
+
+顺带四件：
+
+- 折叠行加了 `alignSelf: 'flex-start'`：否则悬停底会横跳整屏（桌面端是 `width: fit-content`）；
+- 单卡多了一枚 **12pt 的箭头**（展开时 `rotate(180deg)`，200ms）——桌面端单卡没有它，但本端靠它告诉用户「这行能点」（记 §8）；
+- 工具卡的 `Icon check/close` **删了**，换成状态点（桌面端就是圆点）；
+- 工具输出与入参 JSON 的 `TextView` 开始走 `ui/markdown.ts` 的读数排版 —— 代码块变成深色 `#282c34`（以前是框架默认）。
+
+---
+
 ## 3. 落地方案（通用卡）
 
-### 3.1 去掉折叠态的底色
+### 3.1 去掉折叠态的底色（✅ 已落地）
 
 **这是一处方向性错误**：桌面端折叠态是「一行无框无底的聚合行」，
 nsh 端是「一张浅黄色的卡」。
@@ -246,8 +278,10 @@ nsh 端是「一张浅黄色的卡」。
 现在的桌面端已经不这么用了（改用 `tool-call-message`）。
 
 → **`tool` token 保留**（[02](02-tokens.md) 已列），但**通用卡的折叠态不用它**。
+（B4 实际做法：折叠行 `class="bg-transparent"` + `hoverStyle: accent`；`tool` / `tool-foreground`
+在本端已无消费者，没删是因为它还在 `theme.json` 的语义色表里、删了要同步 02 篇。）
 
-### 3.2 状态：图标 → 圆点
+### 3.2 状态：图标 → 圆点（✅ 已落地：`StatusDot`）
 
 桌面端用 8×8 的圆点表示状态，**不用图标**。理由（从形态推断）：工具调用很密，一行一个 13px 的
 `✓` / `✕` 会显得重复；8px 的圆点足够表达「成 / 败 / 进行中」且不抢空间。
@@ -275,7 +309,16 @@ function StatusDot(props: { status: ToolView['status']; pending?: boolean }) {
 → 这一处值得为「小面积元素」单独补一个 `success-bright`（见 [02 §3 第 9 条](02-tokens.md) 的同一处理）。
 若补不了，接受（记小差异）。
 
-### 3.3 三段文字的层次
+**落地（B4）**：补了 `success-bright` token（亮 `#0fcd55` / 暗 `#14b74f`，与桌面端两档一致），状态点用它。
+三件代码事实：
+
+1. 尺寸 / 形状：8×8，`borderRadius: status === 'error' ? 2 : 4`（方 / 圆），`marginTop: -2`；
+2. 脉冲：`animationName: 'pulse'` + `animationDuration: 1000` + `iterations: 'infinite'`（**原生动画**，
+   不建 `AnimatedValue` —— 行里不能建 signal）；`reduceMotion()` 时不给这两个字段；
+3. 验证边界：`app.viewStyle()` 只报 `backgroundColor` / `opacity`，**不报 `borderRadius`** ——
+   「失败是方点」只能真窗口看，用例钉的是「8×8 + 成败换色」。
+
+### 3.3 三段文字的层次（✅ 已落地）
 
 | 段 | 字号 | 颜色 | 内容 |
 |---|---|---|---|
@@ -283,17 +326,17 @@ function StatusDot(props: { status: ToolView['status']; pending?: boolean }) {
 | 短文本（入参摘要） | **10**（`2xs`） | 次要 | `src/main.rs` |
 | 规模 / 计时 | **11**（`xs`） | **三级** | `128 行` / `1.2s` |
 
-⚠️ **`2xs` = 10px 在 nsh 端需要先建这个档位**（[03 §3.1](03-typography.md)）。
-没建之前用 11 兜底，记小差异。
+`2xs` 档在 B1 已建档（`FONT['2xs'] = 10`），不用兑底 11：三段各自取档，不写裸 px。
 
-### 3.4 工具组
+### 3.4 工具组（✅ 已落地）
 
 按 §1.2 的规格对齐（组头 `padding: 4 10`、圆角 8、标签 12、工具名预览 10 等宽 + `accent` 底、
-计时 11 三级、箭头 12、组体左边 1px 竖线 `gap: 2`）。
+规模当计时位、箭头 12、组体左边 1px 竖线 `gap: 2`）。等宽字体用 `MONO_FONT`（`tokens.ts`）。
 
-⚠️ **等宽字体的片段**（工具名预览）用 `MONO_FONT`（`tokens.ts`）。
+**工具名预览的数据**在 `domain/message-rows.ts` 的 `toolGroupView().names`：按首次出现顺序**去重**，
+多于三个给省略号（同名重复调用不该列三遍）—— 有单测（`message-rows.test.ts`）。
 
-### 3.5 diff 块
+### 3.5 diff 块（✅ 保留现状 + 配色核对）
 
 nsh 端现在的做法（`08 §8.19`）：单栏 unified，一行一条，`bg-diff-add` / `bg-diff-del` 行底，
 `MONO_FONT` 等宽，行号次要色。
@@ -370,22 +413,21 @@ C 类（无终端控件）。→ [19](19-unreachable.md)。
 
 ## 7. DoD 七问
 
-| # | 问题 | 怎么答 |
+| # | 问题 | 代码事实 |
 |---|---|---|
-| 1 | **圆角** | 折叠行 6、组头 8、组体左边竖线 1px、展开态 6 |
-| 2 | **字号** | 工具名 11；短文本 10（`2xs`）；规模/计时 11（三级色）；组标签 12；工具名预览 10 等宽 |
-| 3 | **间距** | 卡片内距 `3 12`；外距左 28；组头 `4 10`；组体 `gap: 2`；展开态 `7 12` + `margin: 4 25` |
-| 4 | **对齐** | ★ 工具卡左缘 **28**（与消息正文同列）；组内卡片左缘 = 组体竖线 + 0（`margin-left: 0`）；状态点的垂直中轴 |
-| 5 | **颜色** | 折叠态**透明底**；悬停 `accent`；状态点 `success` / `destructive` / `warning`；文字三段（次要 ×2 + 三级） |
-| 6 | **状态** | ① 悬停（整行变色）；② 展开/收起（箭头 `rotate(180deg)` 0.2s）；③ 状态三态（成功圆 / 失败方 / 进行中脉冲）；④ 组展开（左 1px 竖线）；⑤ 省略态（`omitted` vs `deferred` 文案不同） |
-| 7 | **动效** | ① 状态点颜色过渡 300ms；② 进行中脉冲 1s 无限；③ 箭头旋转 200ms；④ **展开/收起无高度动画**（任意长度内容） |
+| 1 | **圆角** | 折叠行 `RADIUS_SM`=6；组头 `RADIUS_MD`=8；组体左边 1px 竖线；展开态 `RADIUS_SM`=6 |
+| 2 | **字号** | 工具名 `xs`=11；短文本 `2xs`=10；规模 `xs`=11（`muted-foreground-weak`）；组标签 `sm`=12；工具名胶囊 `2xs`=10 等宽 |
+| 3 | **间距** | 折叠行 `padding 3 12` + `gap 8`；左缘 **28**（行 20 + 包裹 8）；组头 `padding 4 10` + `gap 8`；组体 `gap 2` + `marginTop 2`；展开态 `padding 7 12` + `marginTop 4` / `marginLeft 25` |
+| 4 | **对齐** | ★ 工具卡左缘 **28**（与消息正文同列）；组内卡片左缘 = 组体竖线 + 0；状态点 `marginTop: -2` 对齐基线 |
+| 5 | **颜色** | 折叠态**透明底** + 悬停 `accent`；状态点 `success-bright` / `destructive` / `warning`；三段文字（次要 ×2 + 三级） |
+| 6 | **状态** | ① 悬停（整行 `accent` 底）；② 展开/收起（箭头 `rotate(180deg)` 200ms）；③ 三态（绿圆 / 红方 / 琥珀脉冲）；④ 组展开（左 1px 竖线）；⑤ `omitted` vs `deferred` 文案仍分开 |
+| 7 | **动效** | ① 状态点颜色过渡：没有（未设 `transitionProperty`）；② 脉冲 `pulse` 1s ×∞；③ 箭头 `transform` 200ms；④ 展开/收起无高度动画 |
 
-**额外检查**：
-- 造 10 次连续工具调用：确认**合成一组**而不是 10 行；
-- 造一次失败调用：确认状态点是**方形红点**而不是圆形；
-- 造一次进行中（`deferred`）调用：确认琥珀点**在脉冲**；
-- 造一条 `write_file`（`toolArgsFull` 含整段文件内容）：确认**不点开不渲染**全文；
-- **深浅两档**：折叠态透明底在深色下是否与消息列表融在一起（应该融为一体）。
+**额外检查**（本轮实际能做的）：
+- ⚠️ 「10 次连调用合成一组」：行模型单测早就钉着（`buildRows`），本轮未新增场景；
+- ⚠️ 「失败是方点 / 进行中在脉冲」：代码已写，**无头只能验到尺寸与颜色**（`borderRadius` 不进 `viewStyle`）；
+- ✅「不点开不渲染全文」：`host-shell-harness` 的 diff 用例钉着折叠态没有正文；
+- ⚠️ 深浅两档：无显示后端，**未看**。
 
 ---
 
@@ -397,8 +439,12 @@ C 类（无终端控件）。→ [19](19-unreachable.md)。
 | 2 | Side-by-side diff / Monaco | 单栏 unified | 无 Monaco |
 | 3 | 终端块（xterm） | 等宽文本 | 无终端控件 |
 | 4 | 路径可点 → 打开文件预览 | 只能复制 | 无文件浏览 |
-| 5 | 成功色 `#0fcd55`（亮绿） | `#2e7d32`（墨绿） | nsh 的 `success` 取的是桌面端「文字档」；8px 小点上差别明显 |
-| 6 | `2xs` = 10px | 暂用 11 | [03](03-typography.md) 待建档位 |
+| 5 | 成功色 `#0fcd55` | **同**（`success-bright`） | ✅ 已补 token，不再是差异 |
+| 6 | `2xs` = 10px | 同（B1 已建档） | ✅ 不再是差异 |
 | 7 | 入参 JSON 与 diff 都给 | 有 diff 就不给入参 | 本端取舍（`08 §8.19`） |
-| 8 | `tool-call-timing`（每次调用耗时） | 无（协议有没有？） | 待查；若无则记「不做」 |
-| 9 | 组内 `border-left: 1px` 竖线 | 待对齐 | §3.4 |
+| 8 | `tool-call-timing`（每次调用耗时） | 无 | 协议/引擎没有单次调用耗时（不编数）；规模位现在放行数 |
+| 9 | 组内 `border-left: 1px` 竖线 | 同 | ✅ 已对齐 |
+| 10 | 单卡**没有**箭头（悬停底就够） | 单卡右侧常驻一枚 12pt 箭头（展开时转 180°） | 本端没有 `cursor: pointer` 之外的「可点」提示，箭头是可发现性；代价是多一个视觉元素 |
+| 11 | 展开态按卡片的 `margin: 4px 25px` 内缩 | 同 | ✅ |
+| 12 | 折叠行 `max-width: 95%` / `width: fit-content` | `alignSelf: 'flex-start'` + `maxWidth: '95%'` | `fit-content` 在 nsh 里的等价写法（实测不带 `alignSelf` 就被拉满） |
+| 13 | 状态点形状：失败是方 | 同 | 但 `viewStyle` 不报 `borderRadius`，**无头验不了**（只能真窗口看） |

@@ -13,13 +13,15 @@
 // - **列表型分组自带保存**（快捷输入 / 脱壳规则 / 搜索源 / 存储）：它们是行级增删改，
 //   混进底部草稿会让「改一条再切分组」变成一次隐式提交。
 //
+// 外观全部走 `ui/settings-form.tsx` 的骨架（内容内距 24 / 吸顶分组标题 / 行 `padding: 12 0`）：
+// 12 个分组先前各用卡片拼行（卡套卡），与桌面端 `general-settings.scss` 的那一套不是一回事。
+//
 // ⚠️ 表单必须是**一个真组件**，且父组件只在「快照换了」时才重建它：nsh 里
 // `{cond() ? <子树/> : null}` 是整块重插，不是 diff —— 输入框放进一个会被输入触发的绑定里，
 // 每敲一个字就会换掉原生 Input（焦点丢、只有第一个字符落上）。分组切换同理：`group` 以
 // **取值函数**传进来，父组件不在渲染期读它，切分组才不会把整张表单（连同草稿）重插。
 
 import { Scroll, Text, View, appInfo, signal } from 'nsh'
-import type { JSX } from 'nsh'
 import { copy } from '../../domain/copy'
 import {
   commitOf,
@@ -37,12 +39,16 @@ import type {
 import {
   Banner,
   Button,
-  Card,
   Drawer,
   EmptyState,
   NavTabs,
-  TextField,
+  SETTINGS_PADDING,
+  Segmented,
+  SettingRow,
+  SettingSection,
   TITLE_BAR_HEIGHT,
+  TextField,
+  Toggle,
   type NavTabItem,
 } from '../../ui'
 import { color } from '../../ui/tokens'
@@ -52,7 +58,7 @@ import { HostSandboxRulesGroup } from './settings-rules'
 import { HostSearchGroup } from './settings-search'
 import { HostStorageGroup } from './settings-storage'
 
-/** 左列分组：与桌面端设置页的导航同一套命名，值是本端的路由键。 */
+/** 左列分组：与桌面端设置页的导航同一套命名，值是本端的路由键。图标照桌面端那枚搬。 */
 export type SettingsGroup =
   | 'appearance'
   | 'chat'
@@ -68,18 +74,18 @@ export type SettingsGroup =
   | 'about'
 
 const GROUPS: NavTabItem[] = [
-  { value: 'appearance', label: copy.hostSettingsAppearance },
-  { value: 'chat', label: copy.hostSettingsChat },
-  { value: 'data', label: copy.hostSettingsData },
-  { value: 'security', label: copy.hostSettingsSecurity },
-  { value: 'request', label: copy.hostSettingsRequest },
-  { value: 'image', label: copy.hostSettingsImage },
-  { value: 'memory', label: copy.hostSettingsMemory },
-  { value: 'search', label: copy.hostSettingsSearch },
-  { value: 'storage', label: copy.hostSettingsStorage },
-  { value: 'quickinput', label: copy.hostSettingsQuickInput },
-  { value: 'providers', label: copy.hostProviders },
-  { value: 'about', label: copy.hostSettingsAbout },
+  { value: 'appearance', label: copy.hostSettingsAppearance, icon: 'system' },
+  { value: 'chat', label: copy.hostSettingsChat, icon: 'message' },
+  { value: 'data', label: copy.hostSettingsData, icon: 'folder' },
+  { value: 'security', label: copy.hostSettingsSecurity, icon: 'lock' },
+  { value: 'request', label: copy.hostSettingsRequest, icon: 'tool' },
+  { value: 'image', label: copy.hostSettingsImage, icon: 'compass' },
+  { value: 'memory', label: copy.hostSettingsMemory, icon: 'pin' },
+  { value: 'search', label: copy.hostSettingsSearch, icon: 'search' },
+  { value: 'storage', label: copy.hostSettingsStorage, icon: 'storage' },
+  { value: 'quickinput', label: copy.hostSettingsQuickInput, icon: 'quick-input' },
+  { value: 'providers', label: copy.hostProviders, icon: 'settings' },
+  { value: 'about', label: copy.hostSettingsAbout, icon: 'info' },
 ]
 
 /** 自带保存的分组：底部那条「改动计数 + 保存」不适用（摆着只会让人以为还得再点一下）。 */
@@ -111,10 +117,10 @@ export function HostSettingsSheet(props: HostSettingsSheetProps) {
       topInset={TITLE_BAR_HEIGHT}
     >
       <View style={{ flexDirection: 'row', flex: 1 }}>
-        {/* 左列：分组导航（桌面端 180 宽的 settings-sidebar） */}
+        {/* 左列：分组导航（桌面端 180 宽的 settings-sidebar，底色 sidebar / 右边 1px） */}
         <View
-          class="bg-secondary"
-          style={{ width: 180, borderRightWidth: 1, borderRightColor: color('border'), padding: 4 }}
+          class="bg-sidebar"
+          style={{ width: 180, borderRightWidth: 1, borderRightColor: color('border') }}
         >
           <NavTabs
             testID="host-settings-nav"
@@ -136,7 +142,7 @@ export function HostSettingsSheet(props: HostSettingsSheetProps) {
   )
 }
 
-/** 沙盒模式与权限三态的按钮组顺序，与桌面端设置页的取值顺序一致。 */
+/** 沙盒模式与权限三态的取值顺序，与桌面端设置页一致。 */
 const SANDBOX_OPTIONS: { value: HostSettings['sandboxMode']; label: string; hint: string }[] = [
   { value: 'on', label: copy.hostSandboxOn, hint: copy.hostSandboxOnHint },
   { value: 'readonly', label: copy.hostSandboxReadonly, hint: copy.hostSandboxReadonlyHint },
@@ -241,69 +247,73 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
       ) : null}
 
       <Scroll class="flex-1" testID="host-settings-body">
-        <View style={{ width: '100%', maxWidth: 720, alignSelf: 'center', padding: 16, gap: 12 }}>
+        <View style={{ width: '100%', padding: SETTINGS_PADDING }}>
           {/* 分组切换在这里：只换这一块（表单本体不重建，草稿跟着走） */}
           {props.group() === 'appearance' ? (
-            <Section title={copy.hostSettingsAppearance}>
-              <Row label={copy.hostTheme} hint={copy.hostThemeHint}>
-                <Choices>
-                  {THEME_OPTIONS.map((option) => (
-                    <Button
-                      testID={`host-settings-theme-${option.value}`}
-                      label={option.label}
-                      size="sm"
-                      variant={draft().theme === option.value ? 'primary' : 'secondary'}
-                      onPress={() => patch({ theme: option.value })}
-                    />
-                  ))}
-                </Choices>
-              </Row>
-            </Section>
+            <SettingSection testID="host-settings-appearance" title={copy.hostSettingsAppearance}>
+              <SettingRow
+                label={copy.hostTheme}
+                desc={copy.hostThemeHint}
+                divider={false}
+              >
+                <Segmented
+                  testID="host-settings-theme"
+                  accessibilityLabel={copy.hostTheme}
+                  items={THEME_OPTIONS}
+                  value={() => draft().theme}
+                  onChange={(value) => patch({ theme: value as HostSettings['theme'] })}
+                />
+              </SettingRow>
+            </SettingSection>
           ) : null}
 
           {props.group() === 'chat' ? (
-            <Section title={copy.hostSettingsChat}>
-              <Row label={copy.hostHideThinking} hint={copy.hostHideThinkingHint}>
+            <SettingSection testID="host-settings-chat" title={copy.hostSettingsChat}>
+              <SettingRow label={copy.hostHideThinking} desc={copy.hostHideThinkingHint}>
                 <Toggle
                   testID="host-settings-hide-thinking"
-                  value={draft().hideToolCallThink}
+                  label={copy.hostHideThinking}
+                  checked={draft().hideToolCallThink}
                   onChange={(value) => patch({ hideToolCallThink: value })}
                 />
-              </Row>
-              <Row label={copy.hostAutoCompress} hint={copy.hostAutoCompressHint}>
+              </SettingRow>
+              <SettingRow label={copy.hostAutoCompress} desc={copy.hostAutoCompressHint}>
                 <Toggle
                   testID="host-settings-auto-compress"
-                  value={draft().contextAutoCompress}
+                  label={copy.hostAutoCompress}
+                  checked={draft().contextAutoCompress}
                   onChange={(value) => patch({ contextAutoCompress: value })}
                 />
-              </Row>
-              <Row
+              </SettingRow>
+              <SettingRow
                 label={copy.hostAutoCompressThreshold}
-                hint={copy.hostAutoCompressThresholdHint}
+                desc={copy.hostAutoCompressThresholdHint}
               >
                 <NumberField
                   testID="host-settings-auto-compress-threshold"
                   value={draft().contextAutoCompressThreshold}
                   onChange={(value) => patch({ contextAutoCompressThreshold: value })}
                 />
-              </Row>
-              <Row label={copy.hostNotifyComplete} hint={copy.hostNotifyCompleteHint}>
+              </SettingRow>
+              <SettingRow
+                label={copy.hostNotifyComplete}
+                desc={copy.hostNotifyCompleteHint}
+                divider={false}
+              >
                 <Toggle
                   testID="host-settings-notify"
-                  value={draft().notifyOnComplete}
+                  label={copy.hostNotifyComplete}
+                  checked={draft().notifyOnComplete}
                   onChange={(value) => patch({ notifyOnComplete: value })}
                 />
-              </Row>
-            </Section>
+              </SettingRow>
+            </SettingSection>
           ) : null}
 
           {props.group() === 'data' ? (
-            <Card variant="flat" padding="sm">
-              <View style={{ gap: 6 }}>
-                <Text class="text-foreground" style={{ fontSize: 12 }}>
-                  {copy.hostDataDir}
-                </Text>
-                {/* 路径往往很长：给它整行、最多两行，不要挤在标签右侧那一小格 */}
+            <SettingSection title={copy.hostSettingsData} desc={copy.hostSettingsHint}>
+              {/* 路径往往很长：整行给它，最多两行（挤在标签右侧那一小格会断成三四截） */}
+              <SettingRow label={copy.hostDataDir} stack={true}>
                 <Text
                   testID="host-settings-data-dir"
                   class="text-muted-foreground"
@@ -311,124 +321,109 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
                 >
                   {base.dataDir}
                 </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-                  {base.shared ? copy.hostDataShared : copy.hostDataOwn}
-                </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-                  {copy.hostSettingsHint}
-                </Text>
-              </View>
-            </Card>
+              </SettingRow>
+              <SettingRow
+                label={base.shared ? copy.hostDataShared : copy.hostDataOwn}
+                divider={false}
+              />
+            </SettingSection>
           ) : null}
 
           {props.group() === 'security' ? (
-            <View style={{ gap: 12 }}>
-              <Section title={copy.hostSettingsSecurity}>
-                <Row label={copy.hostSandboxMode} hint={sandboxHint()}>
-                  <Choices>
-                    {SANDBOX_OPTIONS.map((option) => (
-                      <Button
-                        testID={`host-settings-sandbox-${option.value}`}
-                        label={option.label}
-                        size="sm"
-                        variant={draft().sandboxMode === option.value ? 'primary' : 'secondary'}
-                        onPress={() => patch({ sandboxMode: option.value })}
-                      />
-                    ))}
-                  </Choices>
-                </Row>
-
-                <Row label={copy.hostAllowEnvPrompt} hint={copy.hostAllowEnvPromptHint}>
+            <View>
+              <SettingSection title={copy.hostSettingsSecurity}>
+                <SettingRow label={copy.hostSandboxMode} desc={sandboxHint()}>
+                  <Segmented
+                    testID="host-settings-sandbox"
+                    accessibilityLabel={copy.hostSandboxMode}
+                    items={SANDBOX_OPTIONS}
+                    value={() => draft().sandboxMode}
+                    onChange={(value) =>
+                      patch({ sandboxMode: value as HostSettings['sandboxMode'] })
+                    }
+                  />
+                </SettingRow>
+                <SettingRow
+                  label={copy.hostAllowEnvPrompt}
+                  desc={copy.hostAllowEnvPromptHint}
+                  divider={false}
+                >
                   <Toggle
                     testID="host-settings-allow-env"
-                    value={draft().allowEnvPrompt}
+                    label={copy.hostAllowEnvPrompt}
+                    checked={draft().allowEnvPrompt}
                     onChange={(value) => patch({ allowEnvPrompt: value })}
                   />
-                </Row>
-              </Section>
+                </SettingRow>
+              </SettingSection>
 
               {/* 脱壳规则：自带保存（行级增删改，不混进底部草稿） */}
               <HostSandboxRulesGroup store={store} rules={base.sandboxIgnoreRules} />
 
-              <Section title={copy.hostPermissions}>
-                <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                  {copy.hostPermissionsHint}
-                </Text>
-                <View style={{ gap: 6 }}>
-                  {base.permissions.map((item) => (
-                    <View
+              <SettingSection title={copy.hostPermissions} desc={copy.hostPermissionsHint}>
+                {base.permissions.map((item, index) => (
+                  <SettingRow
+                    testID={`host-settings-permission-${item.name}`}
+                    label={permissionLabel(item.name)}
+                    desc={permissionHint(item.name)}
+                    divider={index < base.permissions.length - 1}
+                  >
+                    <Segmented
                       testID={`host-settings-permission-${item.name}`}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                    >
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
-                            {permissionLabel(item.name)}
-                          </Text>
-                          {permissionOf(item.name) === item.default ? (
-                            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-                              {copy.hostPermissionDefault}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-                          {permissionHint(item.name)}
-                        </Text>
-                      </View>
-                      {PERMISSION_OPTIONS.map((option) => (
-                        <Button
-                          testID={`host-settings-permission-${item.name}-${option.value}`}
-                          label={option.label}
-                          size="sm"
-                          variant={permissionOf(item.name) === option.value ? 'primary' : 'secondary'}
-                          onPress={() => setPermission(item, option.value)}
-                        />
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              </Section>
+                      items={PERMISSION_OPTIONS}
+                      value={() => permissionOf(item.name)}
+                      onChange={(value) =>
+                        setPermission(item, value as HostPermissionDecision)
+                      }
+                    />
+                  </SettingRow>
+                ))}
+              </SettingSection>
             </View>
           ) : null}
 
           {props.group() === 'request' ? (
-            <Section title={copy.hostSettingsRequest}>
-              <Row label={copy.hostMaxTokens} hint={copy.hostMaxTokensHint}>
+            <SettingSection title={copy.hostSettingsRequest}>
+              <SettingRow label={copy.hostMaxTokens} desc={copy.hostMaxTokensHint}>
                 <NumberField
                   testID="host-settings-max-tokens"
                   value={draft().maxTokens}
                   onChange={(value) => patch({ maxTokens: value })}
                 />
-              </Row>
-              <Row label={copy.hostMaxIterations} hint={copy.hostMaxIterationsHint}>
+              </SettingRow>
+              <SettingRow label={copy.hostMaxIterations} desc={copy.hostMaxIterationsHint}>
                 <NumberField
                   testID="host-settings-max-iterations"
                   value={draft().maxIterations}
                   onChange={(value) => patch({ maxIterations: value })}
                 />
-              </Row>
-              <Row label={copy.hostMaxToolRounds} hint={copy.hostMaxToolRoundsHint}>
+              </SettingRow>
+              <SettingRow label={copy.hostMaxToolRounds} desc={copy.hostMaxToolRoundsHint}>
                 <NumberField
                   testID="host-settings-max-tool-rounds"
                   value={draft().maxToolRounds}
                   onChange={(value) => patch({ maxToolRounds: value })}
                 />
-              </Row>
-              <Row label={copy.hostContextWindow} hint={copy.hostContextWindowHint}>
+              </SettingRow>
+              <SettingRow label={copy.hostContextWindow} desc={copy.hostContextWindowHint}>
                 <NumberField
                   testID="host-settings-context-window"
                   value={draft().contextWindowTokens}
                   onChange={(value) => patch({ contextWindowTokens: value })}
                 />
-              </Row>
-              <Row label={copy.hostRetryCount} hint={copy.hostRetryCountHint}>
+              </SettingRow>
+              <SettingRow label={copy.hostRetryCount} desc={copy.hostRetryCountHint}>
                 <NumberField
                   testID="host-settings-retry-count"
                   value={draft().modelRequestRetryCount}
                   onChange={(value) => patch({ modelRequestRetryCount: value })}
                 />
-              </Row>
-              <Row label={copy.hostDefaultWorkspace} hint={copy.hostDefaultWorkspaceHint}>
+              </SettingRow>
+              <SettingRow
+                label={copy.hostDefaultWorkspace}
+                desc={copy.hostDefaultWorkspaceHint}
+                divider={false}
+              >
                 <TextField
                   testID="host-settings-workspace"
                   value={draft().defaultWorkspace}
@@ -436,72 +431,84 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
                   stretch={true}
                   onChange={(value) => patch({ defaultWorkspace: value })}
                 />
-              </Row>
-            </Section>
+              </SettingRow>
+            </SettingSection>
           ) : null}
 
           {props.group() === 'image' ? (
-            <Section title={copy.hostSettingsImage}>
-              <Row label={copy.hostImageVisionOptimize} hint={copy.hostImageVisionOptimizeHint}>
+            <SettingSection title={copy.hostSettingsImage}>
+              <SettingRow
+                label={copy.hostImageVisionOptimize}
+                desc={copy.hostImageVisionOptimizeHint}
+              >
                 <Toggle
                   testID="host-settings-vision-optimize"
-                  value={draft().imageVisionAnalyzeOptimize}
+                  label={copy.hostImageVisionOptimize}
+                  checked={draft().imageVisionAnalyzeOptimize}
                   onChange={(value) => patch({ imageVisionAnalyzeOptimize: value })}
                 />
-              </Row>
-              <Row label={copy.hostImageFormat} hint={copy.hostImageFormatHint}>
-                <Choices>
-                  {FORMAT_OPTIONS.map((format) => (
-                    <Button
-                      testID={`host-settings-format-${format}`}
-                      label={format.toUpperCase()}
-                      size="sm"
-                      variant={draft().imageConvertFormat === format ? 'primary' : 'secondary'}
-                      onPress={() => patch({ imageConvertFormat: format })}
-                    />
-                  ))}
-                </Choices>
-              </Row>
-              <Row label={copy.hostImageMaxDimension}>
-                <Choices>
-                  {DIMENSION_OPTIONS.map((dimension) => (
-                    <Button
-                      testID={`host-settings-dimension-${dimension}`}
-                      label={String(dimension)}
-                      size="sm"
-                      variant={draft().imageMaxDimension === dimension ? 'primary' : 'secondary'}
-                      onPress={() => patch({ imageMaxDimension: dimension })}
-                    />
-                  ))}
-                </Choices>
-              </Row>
-            </Section>
+              </SettingRow>
+              <SettingRow label={copy.hostImageFormat} desc={copy.hostImageFormatHint}>
+                <Segmented
+                  testID="host-settings-format"
+                  accessibilityLabel={copy.hostImageFormat}
+                  items={FORMAT_OPTIONS.map((format) => ({
+                    value: format,
+                    label: format.toUpperCase(),
+                  }))}
+                  value={() => draft().imageConvertFormat}
+                  onChange={(value) =>
+                    patch({ imageConvertFormat: value as HostSettings['imageConvertFormat'] })
+                  }
+                />
+              </SettingRow>
+              <SettingRow label={copy.hostImageMaxDimension} divider={false}>
+                <Segmented
+                  testID="host-settings-dimension"
+                  accessibilityLabel={copy.hostImageMaxDimension}
+                  items={DIMENSION_OPTIONS.map((dimension) => ({
+                    value: String(dimension),
+                    label: String(dimension),
+                  }))}
+                  value={() => String(draft().imageMaxDimension)}
+                  onChange={(value) =>
+                    patch({ imageMaxDimension: Number(value) as HostSettings['imageMaxDimension'] })
+                  }
+                />
+              </SettingRow>
+            </SettingSection>
           ) : null}
 
           {props.group() === 'memory' ? (
-            <Section title={copy.hostSettingsMemory}>
-              <Row label={copy.hostMemoryEnabled} hint={copy.hostMemoryEnabledHint}>
+            <SettingSection title={copy.hostSettingsMemory}>
+              <SettingRow label={copy.hostMemoryEnabled} desc={copy.hostMemoryEnabledHint}>
                 <Toggle
                   testID="host-settings-memory"
-                  value={draft().memoryEnabled}
+                  label={copy.hostMemoryEnabled}
+                  checked={draft().memoryEnabled}
                   onChange={(value) => patch({ memoryEnabled: value })}
                 />
-              </Row>
-              <Row label={copy.hostMemoryTopK} hint={copy.hostMemoryTopKHint}>
+              </SettingRow>
+              <SettingRow label={copy.hostMemoryTopK} desc={copy.hostMemoryTopKHint}>
                 <NumberField
                   testID="host-settings-memory-top-k"
                   value={draft().memoryNormalTopK}
                   onChange={(value) => patch({ memoryNormalTopK: value })}
                 />
-              </Row>
-              <Row label={copy.hostMemoryRedistill} hint={copy.hostMemoryRedistillHint}>
+              </SettingRow>
+              <SettingRow
+                label={copy.hostMemoryRedistill}
+                desc={copy.hostMemoryRedistillHint}
+                divider={false}
+              >
                 <Toggle
                   testID="host-settings-redistill"
-                  value={draft().memoryRedistillEnabled}
+                  label={copy.hostMemoryRedistill}
+                  checked={draft().memoryRedistillEnabled}
                   onChange={(value) => patch({ memoryRedistillEnabled: value })}
                 />
-              </Row>
-            </Section>
+              </SettingRow>
+            </SettingSection>
           ) : null}
 
           {props.group() === 'search' ? (
@@ -519,28 +526,28 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
           {props.group() === 'storage' ? <HostStorageGroup store={store} /> : null}
 
           {props.group() === 'about' ? (
-            <Section title={copy.hostSettingsAbout}>
-              <Row label={copy.hostAboutVersion}>
-                <Text testID="host-about-version" class="text-foreground" style={{ fontSize: 12 }}>
+            <SettingSection title={copy.hostSettingsAbout}>
+              <SettingRow label={copy.hostAboutVersion}>
+                <Text testID="host-about-version" class="text-foreground" style={{ fontSize: 13 }}>
                   {versionText()}
                 </Text>
-              </Row>
-              <Row label={copy.hostAboutShell}>
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              </SettingRow>
+              <SettingRow label={copy.hostAboutShell}>
+                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
                   Native Shell
                 </Text>
-              </Row>
-              <Row label={copy.hostAboutAuthor}>
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              </SettingRow>
+              <SettingRow label={copy.hostAboutAuthor}>
+                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
                   WEI
                 </Text>
-              </Row>
-              <Row label={copy.hostAboutEmail}>
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              </SettingRow>
+              <SettingRow label={copy.hostAboutEmail} divider={false}>
+                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
                   2016645682@qq.com
                 </Text>
-              </Row>
-            </Section>
+              </SettingRow>
+            </SettingSection>
           ) : null}
 
           {/* 模型服务：与桌面端设置页同一个分组（Provider 清单 + 新增 / 导入） */}
@@ -548,7 +555,9 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
         </View>
       </Scroll>
 
-      {/* 底部：改动计数 + 保存 / 重新读（自带保存的分组不叠一条） */}
+      {/* 底部：改动计数 + 保存 / 重新读（自带保存的分组不叠一条）。
+          常显而不是「有改动才出现」：它是「这份表单的改动还没落库」的唯一提示，
+          藏起来时人分不清「已经存了」和「没改过」—— 桌面端即时生效，本端没有这个等价物。 */}
       {SELF_SAVING.includes(props.group()) ? null : (
         <View
           style={{
@@ -556,7 +565,7 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
             alignItems: 'center',
             gap: 8,
             paddingHorizontal: 16,
-            paddingVertical: 10,
+            paddingVertical: 12,
             borderTopWidth: 1,
             borderTopColor: color('border'),
           }}
@@ -590,71 +599,11 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
   )
 }
 
-/** 一组分段按钮（枚举型设置）。 */
-function Choices(props: { children: JSX.Element[] }) {
-  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{props.children}</View>
-}
-
-/** 布尔开关：两颗分段按钮（与桌面端「开 / 关」同形，也比开关更容易点中）。 */
-function Toggle(props: { testID: string; value: boolean; onChange: (value: boolean) => void }) {
-  return (
-    <Choices>
-      <Button
-        testID={`${props.testID}-on`}
-        label={copy.hostOn}
-        size="sm"
-        variant={props.value ? 'primary' : 'secondary'}
-        onPress={() => props.onChange(true)}
-      />
-      <Button
-        testID={`${props.testID}-off`}
-        label={copy.hostOff}
-        size="sm"
-        variant={props.value ? 'secondary' : 'primary'}
-        onPress={() => props.onChange(false)}
-      />
-    </Choices>
-  )
-}
-
 /** 数字输入：只收集字符串，判数字在提交时（填一半不该被弹回去）。 */
 function NumberField(props: { testID: string; value: string; onChange: (value: string) => void }) {
   return (
-    <View style={{ width: 160 }}>
+    <View style={{ width: 120 }}>
       <TextField testID={props.testID} value={props.value} onChange={props.onChange} />
-    </View>
-  )
-}
-
-/** 一块设置（标题 + 若干行）。 */
-function Section(props: { title: string; children: JSX.Element | JSX.Element[] }) {
-  return (
-    <Card variant="flat" padding="sm">
-      <View style={{ gap: 10 }}>
-        <Text class="text-foreground" style={{ fontSize: 13, fontWeight: 600 }}>
-          {props.title}
-        </Text>
-        {props.children}
-      </View>
-    </Card>
-  )
-}
-
-/** 一行设置：左「标签 + 说明」，右控件；控件太宽时由调用方自己换行（不塞两列）。 */
-function Row(props: { label: string; hint?: string; children?: JSX.Element }) {
-  return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text class="text-foreground" style={{ fontSize: 12 }}>
-          {props.label}
-        </Text>
-        {props.hint ? (
-          <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-            {props.hint}
-          </Text>
-        ) : null}
-      </View>
-      {props.children}
     </View>
   )
 }

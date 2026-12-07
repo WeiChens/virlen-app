@@ -4,7 +4,7 @@
 // 输入区。与客端的 `Shell` 不是一份东西 —— 那边是「手机连电脑」的两种自适应骨架（单列 / 双栏），
 // 这里就是桌面端本身，侧栏常驻（可拖宽 / 可收起，见 §8.13）。
 
-import { Text, View, effect, keymap, signal } from 'nsh'
+import { Text, View, effect, keymap, signal, untracked } from 'nsh'
 import type { InputRef } from 'nsh'
 // 拖宽侧栏用的是 base 的布局原语（与 `List` / `Scroll` 同类，不是我们重包一层的那种控件）：
 // 拖动由核心逐帧处理，不复回 JS（§8.13）
@@ -25,8 +25,9 @@ import {
 } from '../../domain/layout'
 import type { HostSearchHit, HostSession, HostStore } from '../../state/host'
 import { DEFAULT_PREFS, loadPrefs, savePrefs, type UiPrefs } from '../../state/ui-prefs'
-import { Banner, Button, EmptyState, IconButton, Logo, TextField, TitleBar } from '../../ui'
-import { color } from '../../ui/tokens'
+import { Banner, Button, EmptyState, IconButton, Logo, TextField, ToastHost } from '../../ui'
+import { showToast } from '../../ui/toast'
+import { color, font } from '../../ui/tokens'
 import { HostComposer } from './composer'
 import { HostCompressPanel } from './compress-panel'
 import { HostInteractionCards } from './interactions'
@@ -103,6 +104,19 @@ export function HostScreen(props: HostScreenProps) {
     else next.add(key)
     expandedKeys.set(next)
   }
+
+  /**
+   * `notice` → Toast：这类文案是「刚才那一下成功了」的**一次性确认**，
+   * 不该占着主区一条 Banner 等用户去关（那是错误的语义，18 篇 §3.3）。
+   *
+   * 读一次就清掉（`untracked`）：否则同一句会被下一次重算再弹一遍。
+   */
+  effect(() => {
+    const text = store.notice()
+    if (!text) return
+    showToast(text)
+    untracked(() => store.clearNotice())
+  })
 
   const openSession = (session: HostSession): void => {
     expandedKeys.set(new Set())
@@ -287,8 +301,11 @@ export function HostScreen(props: HostScreenProps) {
   })
 
   return (
-    <View class="flex-1 bg-background" testID="host-screen">
-      <TitleBar title={copy.appName} />
+    <View class="flex-1 bg-background" testID="host-screen" style={{ position: 'relative' }}>
+      {/*
+       * 窗口条不在这一层：它在 `App.tsx` 的根上（B3）—— 桌面端任何一页都有顶条，
+       * 而它同时是整窗唯一的拖动区。本页只管「侧栏 + 主区」。
+       */}
       {/*
        * 侧栏拖宽：`ResizablePanelGroup` 把拖动放在核心逐帧做（不回 JS），松手才 `onResize` 一次；
        * 收起不是「宽 0」，是面板 `visible=false` —— 那才是真不占位置（拖到 0 还留着一条可拖的带）。
@@ -338,68 +355,84 @@ export function HostScreen(props: HostScreenProps) {
             <View
               class="bg-background"
               style={{
-                height: 44,
+                // 桌面端 `--chat-toolbar-h` 就是 42（内距 `0 8`、元素间 `gap: 8`）
+                height: 42,
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 8,
-                paddingHorizontal: 16,
+                paddingHorizontal: 8,
                 borderBottomWidth: 1,
                 borderColor: color('border'),
               }}
             >
-              {/* 收起后唯一能把它叫回来的入口：它在主区工具栏，平时一直在 */}
+              {/* 收起后唯一能把它叫回来的入口：它在主区工具栏，平时一直在（桌面端 32×32 / 字形 18） */}
               <IconButton
                 testID="host-sidebar-toggle"
                 name="panel"
                 label={prefs().sidebarCollapsed ? copy.hostSidebarShow : copy.hostSidebarHide}
-                size={28}
+                size={32}
+                iconSize={18}
+                tooltip={prefs().sidebarCollapsed ? copy.hostSidebarShow : copy.hostSidebarHide}
                 onPress={toggleSidebar}
               />
               <Text
                 testID="host-title"
                 class="text-foreground"
-                style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
+                style={{ flex: 1, fontSize: font('base'), fontWeight: 600, numberOfLines: 1 }}
               >
                 {title()}
               </Text>
-              {/* 两个都是会话级动作：没会话时连入口都不长出来（点开会是空面板） */}
+              {/*
+               * 会话级动作：没会话时连入口都不长出来（点开会是空面板）。
+               *
+               * 三档形状与桌面端对齐（09 §3.2）：**带数据的**（目录 / 模型）是
+               * 「描边 + 文字」的 `outline`（桌面端 `.workspace-btn`：高 28 / 圆角 5 / 12pt），
+               * **纯动作**（压缩 / 搜索 / 设置）是 28×28 图标按钮 + tooltip。
+               */}
               {store.current() ? (
                 <Button
                   testID="host-workspace"
                   label={copy.hostWorkspace}
+                  icon="folder"
                   size="sm"
-                  variant={panel() === 'workspace' ? 'secondary' : 'ghost'}
+                  variant={panel() === 'workspace' ? 'secondary' : 'outline'}
                   onPress={() => showPanel('workspace')}
                 />
               ) : null}
               {store.current() ? (
-                <Button
+                <IconButton
                   testID="host-compress"
+                  name="stats"
+                  size={28}
                   label={copy.hostCompress}
-                  size="sm"
-                  variant={panel() === 'compress' ? 'secondary' : 'ghost'}
+                  tooltip={copy.hostCompress}
+                  active={panel() === 'compress'}
                   onPress={() => showPanel('compress')}
                 />
               ) : null}
-              <Button
+              <IconButton
                 testID="host-search"
+                name="search"
+                size={28}
                 label={copy.hostSearch}
-                size="sm"
-                variant={panel() === 'search' ? 'secondary' : 'ghost'}
+                tooltip={copy.hostSearch}
+                active={panel() === 'search'}
                 onPress={() => showPanel('search')}
               />
               <Button
                 testID="host-models"
                 label={modelLabel()}
                 size="sm"
-                variant={panel() === 'models' ? 'secondary' : 'ghost'}
+                variant={panel() === 'models' ? 'secondary' : 'outline'}
                 onPress={() => showPanel('models')}
               />
-              <Button
+              <IconButton
                 testID="host-settings"
+                name="settings"
+                size={28}
                 label={copy.hostSettings}
-                size="sm"
-                variant={settingsOpen() ? 'secondary' : 'ghost'}
+                tooltip={copy.hostSettings}
+                active={settingsOpen()}
                 onPress={() => {
                   if (settingsOpen()) settingsOpen.set(false)
                   else openSettings(settingsGroup())
@@ -429,15 +462,8 @@ export function HostScreen(props: HostScreenProps) {
                 }}
               />
             ) : null}
-            {store.notice() ? (
-              <Banner
-                text={store.notice() ?? ''}
-                variant="info"
-                animateIn={false}
-                testID="host-notice"
-                action={{ label: copy.dismiss, onPress: () => store.clearNotice() }}
-              />
-            ) : null}
+            {/* “已复制 / 已放回输入框”这类**确认**走 Toast（屏幕正中、1.6s 自散，见本组件里的 effect）；
+                Banner 只留给「要认真读、不自动消失」的错误（18 篇 §3.3） */}
             {store.error() ? (
               <Banner
                 text={store.error() ?? ''}
@@ -447,9 +473,10 @@ export function HostScreen(props: HostScreenProps) {
               />
             ) : null}
 
-            {/* 待应答的交互（命令 / 脚本、MCP、AI 提问三类）：AI 就卡在它上面等着；不随面板切换消失 */}
+            {/* 待应答的交互（命令 / 脚本、MCP、AI 提问三类）：AI 就卡在它上面等着；不随面板切换消失。
+                外距照桌面端 `.inline-interactions`：左右 20（卡的 `marginLeft: 10` 再推 10 → 左缘 30） */}
             {store.interactions().length > 0 ? (
-              <View style={{ paddingVertical: 4 }}>
+              <View style={{ paddingLeft: 20, paddingTop: 4, paddingBottom: 8 }}>
                 <HostInteractionCards store={store} />
               </View>
             ) : null}
@@ -467,14 +494,22 @@ export function HostScreen(props: HostScreenProps) {
                 onToggle={toggle}
               />
             ) : (
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                <Logo size={56} />
-                <Text class="text-foreground" style={{ fontSize: 20, fontWeight: 600 }}>
-                  {copy.appName}
-                </Text>
-                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                  {copy.hostWelcomeHint}
-                </Text>
+              /*
+               * 欢迎态（09 §3.4）：logo 56 + 0.5s 缩放入场，标题 22/600，副标题 14；
+               * 整块上移 80（桌面端 `.welcome-layout` 的 `padding-bottom: 80`）—— 视觉重心略高于正中。
+               */
+              <View
+                style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingBottom: 80 }}
+              >
+                <Logo size={56} animateIn={true} />
+                <View style={{ alignItems: 'center', gap: 8 }}>
+                  <Text class="text-foreground" style={{ fontSize: font('4xl'), fontWeight: 600 }}>
+                    {copy.appName}
+                  </Text>
+                  <Text class="text-muted-foreground" style={{ fontSize: font('base') }}>
+                    {copy.hostWelcomeHint}
+                  </Text>
+                </View>
               </View>
             )}
 
@@ -524,6 +559,9 @@ export function HostScreen(props: HostScreenProps) {
           </View>
         </ResizablePanel>
       </ResizablePanelGroup>
+      {/* 一次性提示的宿主：放在本页根上（本机模式是提示的唯一生产者；
+          挂在 `App` 根上时无头用例的窗根不是 App，断言就什么都看不到） */}
+      <ToastHost />
     </View>
   )
 }

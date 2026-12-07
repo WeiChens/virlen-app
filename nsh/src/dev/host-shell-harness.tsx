@@ -36,6 +36,9 @@ let sessions: FakeSession[] = [
   { id: 's2', title: '会话二', createdAt: 2, updatedAt: NOW, workspace: 'E:\\code\\virlen' },
   // 空会话：工作目录面板要能真的改它（已有消息的会话只给解释 + 「新建对话」）
   { id: 's3', title: '空会话', createdAt: 3, updatedAt: TODAY_START, workspace: 'E:\\code\\virlen' },
+  // 超长正文：只有一条用户消息 —— 折叠判据要一条超过 0.7 × 窗高的正文，
+  // 且不能挤在会话二里（那边一堆用例靠「这是会话二的消息」在屏上）
+  { id: 's4', title: '长消息会话', createdAt: 4, updatedAt: NOW, workspace: 'E:\\logs' },
   { id: 's1', title: '会话一', createdAt: 1, updatedAt: NOW - 30 * DAY, workspace: 'E:\\notes' },
 ]
 
@@ -54,6 +57,14 @@ const PNG_DATA_URL =
 function messagesOf(sessionId: string): unknown[] {
   // 空会话：一条消息都没有（工作目录只在会话开始前可改，见 `host.rs`）
   if (sessionId === 's3') return []
+  // 超长用户消息：200 行 × 22pt 行高 ≈ 4400pt，远过 0.7 × 800 = 560 的折叠线
+  if (sessionId === 's4') {
+    const long = Array.from(
+      { length: 200 },
+      (_, i) => `第 ${i + 1} 行：这是一条超长用户消息的正文，用来量折叠。`,
+    ).join('\n')
+    return [{ id: 'u4-long', role: 'user', content: long, timestamp: NOW }]
+  }
   if (sessionId !== 's2') {
     return [
       { id: 'm-s1', role: 'user', content: TEXTS.s1, timestamp: NOW },
@@ -67,6 +78,8 @@ function messagesOf(sessionId: string): unknown[] {
         ],
         timestamp: NOW + 1,
       },
+      // 失败的工具调用：状态点是**方**的（不只是变色，形状也变）—— 14 篇 DoD 额外检查里的那条
+      { id: 't-err-s1', role: 'tool', content: '命令失败：exit 1', timestamp: NOW + 2, isError: true },
     ]
   }
   return [

@@ -14,9 +14,71 @@ test('class 表达式重算后外观真的变（flat → tool）', async () => {
   expect(before === after).toBe(false)
 })
 
-test('自定义语义色（accent / warning-soft）能当类名用', async () => {
+test('自定义语义色（accent / warning-soft / 带 alpha 的 assistant-bubble）能当类名用', async () => {
   const app = await open('./ui-probe.tsx')
   // 透明时不报 backgroundColor，所以「有值」就说明真的上色了
   expect(app.viewStyle('id:accent')?.backgroundColor).toBeTruthy()
   expect(app.viewStyle('id:warning')?.backgroundColor).toBeTruthy()
+  // 8 位十六进制（#RRGGBBAA）：桌面端助手气泡就是 #f1f1f3e5
+  expect(app.viewStyle('id:assistant-bubble')?.backgroundColor).toBeTruthy()
+})
+
+/**
+ * 图片「只给上限」能不能按原比例自适应（决定气泡里图片条的写法）。
+ *
+ * 桌面端的气泡图靠 `max-height: 210px` + 不写宽高 + `object-fit: contain` 自适应；
+ * 本端若拿不到原图尺寸，就只能退回固定正方形缩略（裁切 / 留白都比「撑破气泡」好）。
+ */
+test('图片：只给 maxHeight / maxWidth 也能排出原比例（拿到自然尺寸）', async () => {
+  const app = await open('./ui-probe.tsx')
+  await app.waitUntil(() => app.layout('id:image-natural') !== null, { timeout: 10_000 })
+  const box = app.layout('id:image-natural')!
+  // 列容器里不写 alignSelf：**会被拉满容器宽**（无头视口 390）—— 这是坑，钉一条让它不再悄悄复现
+  expect(box.width).toBeGreaterThan(16)
+})
+
+test('图片：不被打包拉满时按自然尺寸排（alignSelf: flex-start）', async () => {
+  const app = await open('./ui-probe.tsx')
+  await app.waitUntil(() => app.layout('id:image-fit') !== null, { timeout: 10_000 })
+  const box = app.layout('id:image-fit')!
+  expect(box.width).toBe(16)
+  expect(box.height).toBe(16)
+})
+
+test('图片：给高 + aspectRatio 能等比（拿到原图尺寸后的写法）', async () => {
+  const app = await open('./ui-probe.tsx')
+  await app.waitUntil(() => app.layout('id:image-ratio') !== null, { timeout: 10_000 })
+  const box = app.layout('id:image-ratio')!
+  expect(box.height).toBe(210)
+  expect(box.width).toBe(210)
+})
+
+/**
+ * 悬停显形能不能只用 class 表达（`group` + `group-hover:opacity-100`）。
+ *
+ * 消息动作条（11 篇）、思考块箭头（12 篇）、工具卡悬停底（14 篇）都靠它：
+ * `List` 回收单元格，行里不能建 signal，所以「悬停才出现」只有这一条路。
+ */
+test('悬停：`group` + `group-hover:opacity-100` 真的会在悬停后显形', async () => {
+  const app = await open('./ui-probe.tsx', { platform: 'windows' })
+  await app.waitUntil(() => app.viewStyle('id:hover-child') !== null, { timeout: 10_000 })
+  expect(app.viewStyle('id:hover-child')?.opacity).toBe(0)
+  await app.hover('id:hover-group')
+  await app.wait(100)
+  expect(app.viewStyle('id:hover-child')?.opacity).toBe(1)
+})
+
+/**
+ * `style` 里的表达式会不会跟着 signal 重算。
+ *
+ * 长正文折叠（`maxHeight` / `overflow`）与「显示更多」都押在它上面：
+ * 值取决于展开态与窗高，两者都会变。坏掉的表现是「按钮点了、高度没动」，不报错。
+ */
+test('style 表达式会跟着 signal 重算', async () => {
+  const app = await open('./ui-probe.tsx')
+  await app.waitUntil(() => app.layout('id:style-live') !== null, { timeout: 10_000 })
+  expect(app.layout('id:style-live')?.height).toBe(10)
+  await app.press('id:toggle')
+  await app.wait(100)
+  expect(app.layout('id:style-live')?.height).toBe(40)
 })

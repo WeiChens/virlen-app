@@ -5,12 +5,22 @@
 // ⚠️ 密钥**永不回传**：快照里只有 `hasKey` + 尾号（Rust 侧 `search_providers_public`）。
 // 所以编辑时那一格默认是空的，占位文案说「留空 = 保持原密钥」—— 提交时不带 `apiKey` 字段，
 // Rust 的 `merge_search_providers` 会接上库里那一把；带了才覆盖。
+//
+// 外观走 `ui/settings-form.tsx` 的骨架（列表一块、编辑器一块）。
 
 import { Text, View, signal } from 'nsh'
-import type { JSX } from 'nsh'
 import { copy } from '../../domain/copy'
 import type { HostSearchProviderInfo, HostStore } from '../../state/host'
-import { Badge, Button, Card, TextField } from '../../ui'
+import {
+  Badge,
+  Button,
+  Segmented,
+  SettingRow,
+  SettingSection,
+  TextField,
+  Toggle,
+} from '../../ui'
+import { font } from '../../ui/tokens'
 
 /** 与服务端白名单同一组（`host_settings.rs::SEARCH_TYPES`）。 */
 const TYPES = ['tavily', 'bocha', 'deepseek'] as const
@@ -149,173 +159,143 @@ export function HostSearchGroup(props: {
   }
 
   return (
-    <View style={{ gap: 12 }}>
-      <Card variant="flat" padding="sm">
-        <View style={{ gap: 8 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text class="text-foreground" style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>
-              {copy.hostSettingsSearch}
-            </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-              {copy.hostSearchLimit}
-            </Text>
-          </View>
-          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-            {copy.hostSearchManageHint}
+    <View>
+      <SettingSection
+        title={copy.hostSettingsSearch}
+        desc={copy.hostSearchManageHint}
+        aside={
+          <Text class="text-muted-foreground" style={{ fontSize: font('2xs') }}>
+            {copy.hostSearchLimit}
           </Text>
-
-          {providers().length === 0 ? (
-            <Text testID="host-search-empty" class="text-muted-foreground" style={{ fontSize: 11 }}>
-              {copy.hostSearchSourceEmpty}
-            </Text>
-          ) : (
-            <View style={{ gap: 6 }}>
-              {providers().map((provider) => (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <View style={{ flex: 1 }}>
-                    <Card
-                      testID={`host-search-row-${provider.id}`}
-                      variant={editing() === provider.id ? 'selected' : 'option'}
-                      padding="sm"
-                      onPress={() => startEdit(provider)}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text class="text-foreground" style={{ flex: 1, fontSize: 12 }}>
-                          {provider.name || provider.type}
-                        </Text>
-                        {defaultId() === provider.id ? (
-                          <Badge label={copy.hostSearchDefaultMark} variant="success" />
-                        ) : null}
-                        {provider.hasKey ? null : <Badge label={copy.hostProviderNoKey} variant="warn" />}
-                        <Badge
-                          label={provider.enabled ? copy.hostOn : copy.hostOff}
-                          variant={provider.enabled ? 'success' : 'neutral'}
-                        />
-                      </View>
-                    </Card>
-                  </View>
-                  <Button
-                    testID={`host-search-default-${provider.id}`}
-                    label={copy.hostSearchDefault}
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy() || defaultId() === provider.id}
-                    onPress={() => makeDefault(provider)}
-                  />
-                  <Button
-                    testID={`host-search-delete-${provider.id}`}
-                    label={copy.hostSearchDelete}
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy()}
-                    onPress={() => remove(provider)}
-                  />
-                </View>
-              ))}
-            </View>
-          )}
-
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-            <Button
-              testID="host-search-add"
-              label={copy.hostSearchAdd}
-              size="sm"
-              variant="secondary"
-              disabled={busy() || providers().length >= 20}
-              onPress={startNew}
-            />
-          </View>
-        </View>
-      </Card>
-
-      {editing() === null ? null : (
-        <Card variant="flat" padding="sm">
-          <View style={{ gap: 10 }}>
-            <Field label={copy.hostSearchName}>
-              <TextField
-                testID="host-search-name"
-                value={draft().name}
-                placeholder={copy.hostSearchName}
-                onChange={(value) => patch({ name: value.slice(0, 100) })}
-              />
-            </Field>
-
-            <Field label={copy.hostSearchType}>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {TYPES.map((type) => (
-                  <Button
-                    testID={`host-search-type-${type}`}
-                    label={type}
-                    size="sm"
-                    variant={draft().type === type ? 'primary' : 'secondary'}
-                    onPress={() => patch({ type })}
-                  />
-                ))}
-              </View>
-            </Field>
-
-            <Field label={copy.hostSearchBaseUrl}>
-              <TextField
-                testID="host-search-base-url"
-                value={draft().baseUrl}
-                placeholder="https://"
-                onChange={(value) => patch({ baseUrl: value.slice(0, 500) })}
-              />
-            </Field>
-
-            <Field label={copy.hostSearchKey}>
-              <TextField
-                testID="host-search-key"
-                value={draft().apiKey ?? ''}
-                placeholder={keyPlaceholder()}
-                onChange={(value) => patch({ apiKey: value })}
-              />
-            </Field>
-
-            <Field label={copy.hostSearchEnabled}>
-              <View style={{ flexDirection: 'row' }}>
+        }
+      >
+        {providers().length === 0 ? (
+          <SettingRow testID="host-search-empty" label={copy.hostSearchSourceEmpty} divider={false} />
+        ) : (
+          providers().map((provider, index) => (
+            <SettingRow
+              testID={`host-search-row-${provider.id}`}
+              label={provider.name || provider.type}
+              desc={provider.baseUrl}
+              divider={index < providers().length - 1 || editing() !== null}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                {defaultId() === provider.id ? (
+                  <Badge label={copy.hostSearchDefaultMark} variant="success" />
+                ) : null}
+                {provider.hasKey ? null : <Badge label={copy.hostProviderNoKey} variant="warn" />}
+                <Badge
+                  label={provider.enabled ? copy.hostOn : copy.hostOff}
+                  variant={provider.enabled ? 'success' : 'neutral'}
+                />
                 <Button
-                  testID="host-search-enabled"
-                  label={draft().enabled ? copy.hostOn : copy.hostOff}
+                  testID={`host-search-edit-${provider.id}`}
+                  label={copy.edit}
                   size="sm"
-                  variant={draft().enabled ? 'primary' : 'secondary'}
-                  onPress={() => patch({ enabled: !draft().enabled })}
+                  variant="ghost"
+                  disabled={busy()}
+                  onPress={() => startEdit(provider)}
+                />
+                <Button
+                  testID={`host-search-default-${provider.id}`}
+                  label={copy.hostSearchDefault}
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy() || defaultId() === provider.id}
+                  onPress={() => makeDefault(provider)}
+                />
+                <Button
+                  testID={`host-search-delete-${provider.id}`}
+                  label={copy.hostSearchDelete}
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy()}
+                  onPress={() => remove(provider)}
                 />
               </View>
-            </Field>
+            </SettingRow>
+          ))
+        )}
 
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
-              <Button
-                testID="host-search-cancel"
-                label={copy.cancel}
-                size="sm"
-                variant="ghost"
-                onPress={cancel}
-              />
-              <Button
-                testID="host-search-save"
-                label={copy.hostSearchSave}
-                size="sm"
-                variant="primary"
-                disabled={busy() || !draft().id}
-                onPress={commit}
-              />
-            </View>
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingTop: 12 }}>
+          <Button
+            testID="host-search-add"
+            label={copy.hostSearchAdd}
+            size="sm"
+            variant="secondary"
+            disabled={busy() || providers().length >= 20}
+            onPress={startNew}
+          />
+        </View>
+      </SettingSection>
+
+      {editing() === null ? null : (
+        <SettingSection title={editing() === '' ? copy.hostSearchAdd : copy.edit}>
+          <SettingRow label={copy.hostSearchName} stack={true}>
+            <TextField
+              testID="host-search-name"
+              value={draft().name}
+              placeholder={copy.hostSearchName}
+              onChange={(value) => patch({ name: value.slice(0, 100) })}
+            />
+          </SettingRow>
+
+          <SettingRow label={copy.hostSearchType}>
+            <Segmented
+              testID="host-search-type"
+              accessibilityLabel={copy.hostSearchType}
+              items={TYPES.map((type) => ({ value: type, label: type }))}
+              value={() => draft().type}
+              onChange={(value) => patch({ type: value })}
+            />
+          </SettingRow>
+
+          <SettingRow label={copy.hostSearchBaseUrl} stack={true}>
+            <TextField
+              testID="host-search-base-url"
+              value={draft().baseUrl}
+              placeholder="https://"
+              onChange={(value) => patch({ baseUrl: value.slice(0, 500) })}
+            />
+          </SettingRow>
+
+          <SettingRow label={copy.hostSearchKey} stack={true}>
+            <TextField
+              testID="host-search-key"
+              value={draft().apiKey ?? ''}
+              placeholder={keyPlaceholder()}
+              onChange={(value) => patch({ apiKey: value })}
+            />
+          </SettingRow>
+
+          <SettingRow label={copy.hostSearchEnabled}>
+            <Toggle
+              testID="host-search-enabled"
+              label={copy.hostSearchEnabled}
+              checked={draft().enabled}
+              onChange={(value) => patch({ enabled: value })}
+            />
+          </SettingRow>
+
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6, paddingTop: 12 }}>
+            <Button
+              testID="host-search-cancel"
+              label={copy.cancel}
+              size="sm"
+              variant="ghost"
+              onPress={cancel}
+            />
+            <Button
+              testID="host-search-save"
+              label={copy.hostSearchSave}
+              size="sm"
+              variant="primary"
+              disabled={busy() || !draft().id}
+              onPress={commit}
+            />
           </View>
-        </Card>
+        </SettingSection>
       )}
-    </View>
-  )
-}
-
-/** 表单里的一行：标签在上、控件在下。 */
-function Field(props: { label: string; children: JSX.Element }) {
-  return (
-    <View style={{ gap: 4 }}>
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-        {props.label}
-      </Text>
-      {props.children}
     </View>
   )
 }

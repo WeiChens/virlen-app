@@ -233,7 +233,7 @@
 | 1 | 三档`字体大小`缩放（`data-font-size` 覆盖十档） | 固定十档，不跟随设置 | nsh 没有全局字号缩放通道（`nsh/DESIGN.md` §7 偏差 21 已记）。桌面端这条也是设置里的一项，本端设置没有它 |
 | 2 | `AlimamaAgileVF-Thin`（变量字体 + 真斜体） | 系统字体栈 | 见 §3.4；字形宽度不同 → 同样的文字在不同字号下折行位置会差一两个字 |
 | 3 | `Noto Color Emoji`（10 MB，unicode-range 限定） | 系统 emoji 字体 | Windows 上 emoji 风格（Segoe UI Emoji）与 Noto 不同。**只在表情符号出现时可见** |
-| 4 | `--code-font-family` 含 `JetBrains Mono` 等多个候选 | `MONO_FONT` 顺序与名称不同 | 见 §3.4 第 3 条，**这条要改**（不是接受偏差） |
+| 4 | `--code-font-family` 含 `JetBrains Mono` 等多个候选 | **已对齐**：`MONO_FONT` 照抄桌面端的字面与顺序（`Consolas, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', 'Courier New', monospace`） | B1 已改，原先两边不一致 |
 | 5 | 行高 `1.6` / `1.7` / `1.5` 分场景 | 部分场景框架默认（待测） | 见 §3.2 表 |
 | 6 | 十档全用（含 `2xl` `3xl` `4xl`） | `2xl`/`3xl` 少用 | 只反映在少数地方（弹窗关闭键、欢迎页），不构成可见差异 |
 

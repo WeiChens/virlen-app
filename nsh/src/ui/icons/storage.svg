@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <mask id="virlen-storage-mask">
+      <rect x="0" y="0" width="1024" height="1024" fill="#ffffff" />
+      <ellipse cx="512" cy="418" rx="320" ry="34" fill="#000000" />
+      <ellipse cx="512" cy="590" rx="320" ry="34" fill="#000000" />
+    </mask>
+  </defs>
+  <g mask="url(#virlen-storage-mask)">
+    <rect x="192" y="256" width="640" height="512" fill="black" />
+    <ellipse cx="512" cy="256" rx="320" ry="128" fill="black" />
+    <ellipse cx="512" cy="768" rx="320" ry="128" fill="black" />
+  </g>
+</svg>

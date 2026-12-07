@@ -364,8 +364,8 @@ export const SPIN_MS = 800
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
 | 1 | `reasoningAnim` 同时动透明度与颜色 | 只动透明度，颜色直接切 | `keyframes` 只能动一个数值通道；色差在 1.5s 里看不出来 |
-| 2 | `cubic-bezier(.16,1,.3,1)` | `easeOut`（若 nsh 不接贝塞尔） | 弹层「弹出感」弱一点，收敛更快 |
-| 3 | 波浪字逐字相位差 0.08s | 无 `delay` 参数时退化成整行呼吸 | 见 §3.2，**退化了就不做波浪** |
+| 2 | `cubic-bezier(.16,1,.3,1)` | **已逐字对齐**：nsh 的 `Easing` 直接收 `[x1,y1,x2,y2]` | 令牌是 `motion.ts` 的 `EASING.pop`（B0 摸底查到的，原先担心只能用 `easeOut`） |
+| 3 | 波浪字逐字相位差 0.08s | **已能做**：`KeyframeTiming.delay` 存在，每字 `delay: i * WAVE_STEP_MS` | 令牌是 `motion.ts` 的 `WAVE_*` / `waveTiming(i)`（不必退化成整行呼吸） |
 | 4 | 工具点 `pulse` 三通道（scale + rotate + 圆→方） | 只做 scale + opacity | 8px 元素上的形状变化看不出来 |
 | 5 | 转圈（border 一边透明的技巧） | 旋转一个图标 | nsh 没有「三边实一边虚的圆」 |
 | 6 | 侧栏收起 `width .25s` | 无动画（直接收起） | `ResizablePanel` 的 `visible` 不支持宽度过渡，`08 §8.13` |

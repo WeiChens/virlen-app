@@ -168,23 +168,38 @@ export function toolView(message: MessageDTO): ToolView {
   }
 }
 
-/** 工具组的折叠态小结：只说「调了几次 + 一共多大」，不摆输出预览。 */
+/** 工具组的折叠态小结：只说「调了几次 + 一共多大 + 哪几个工具」，不摆输出预览。 */
 export interface ToolGroupView {
   label: string
+  /**
+   * 工具名预览（组头那颗等宽胶囊）：按**首次出现顺序去重**，最多的三个之后给省略号。
+   *
+   * 为什么去重而不是逐条列：一次 `read_file` × 8 的组里列 8 个同名项，胶囊会被截成一堆重复字，
+   * 反而看不出「这组干了什么」。
+   */
+  names: string
   /** `共 128 行` / 有省略时 `已省略` / 一条正文都没有时空串。 */
   size: string
   omitted: boolean
 }
 
+/** 组头最多预览几个工具名（桌面端 `&__tools` 的 `max-width: 280px` 大约就这么多）。 */
+const GROUP_PREVIEW_NAMES = 3
+
 export function toolGroupView(messages: readonly MessageDTO[]): ToolGroupView {
   let lines = 0
   let omitted = false
+  const names: string[] = []
   for (const message of messages) {
     lines += countLines(message.text)
     omitted = omitted || isDetailOmitted(message)
+    const name = message.toolName
+    if (name && !names.includes(name)) names.push(name)
   }
+  const preview = names.slice(0, GROUP_PREVIEW_NAMES).join(' · ')
   return {
     label: copy.toolGroupLabel(messages.length),
+    names: names.length > GROUP_PREVIEW_NAMES ? `${preview} …` : preview,
     size: lines > 0 ? copy.toolGroupLines(lines) : omitted ? copy.toolOmitted : '',
     omitted,
   }

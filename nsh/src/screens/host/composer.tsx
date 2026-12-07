@@ -1,19 +1,43 @@
-// 本机模式的输入区：与桌面端同形 —— 一条带边框的圆角容器，里面是多行输入 + 发送/停止。
+// 本机模式的输入区：与桌面端同形 —— 一个 12 圆角的大容器，里面自上而下是
+// 「附件条 / 文本域 / 工具条」，容器上方浮着波浪字（15 篇 §3.1 / §4）。
 //
 // 草稿按**会话**存在 store 里（`HostStore.drafts`，与桌面端 `getSessionInput(sessionId)` 同口径）：
 // 切换会话不丢自己那格字，也不会把上一个会话没发出去的字带到下一个会话里去。
 // 发送失败要把原文放回输入框 —— 用户敲的字不能因为一次失败就没了。
 
-import { Image, Picker, Text, View, effect, keymap, signal, untracked } from 'nsh'
+import { Image, Picker, Text, View, createAnimatedValue, effect, keymap, reduceMotion, signal, untracked } from 'nsh'
 import type { InputRef } from 'nsh'
 import { copy } from '../../domain/copy'
 import { WELCOME_DRAFT_KEY, type HostQueuedMessage, type HostQuickInput, type HostStore } from '../../state/host'
-import { Button, IconButton, TextField } from '../../ui'
-import { RADIUS, color } from '../../ui/tokens'
+import { Button, Icon, IconButton, TextField } from '../../ui'
+import { DURATION, WAVE_KEYFRAMES, waveTiming } from '../../ui/motion'
+import { RADIUS_MD, RADIUS_XL, color, font } from '../../ui/tokens'
 
-/** 一行的高度与六行的上限（再多就内部滚动，不把消息区挤没）。 */
-const MIN_HEIGHT = 40
-const MAX_HEIGHT = 168
+/**
+ * 文本域的静止高与上限（桌面端 `textarea { min-height: 67; max-height: 400 }`）。
+ *
+ * 上限收成 200：桌面端窗口高 800 时 400 是半屏，而本端消息区与输入区在**同一列**里，
+ * 400 会把消息区挤没（15 篇 §3.2 的取舍）。
+ */
+const MIN_HEIGHT = 68
+const MAX_HEIGHT = 200
+
+/** 输入容器：圆角 12 + 内距 `6 6 6 12`（左宽右窄，桌面端 `.input-wrapper`）。 */
+const INPUT_RADIUS = RADIUS_XL
+
+/** 发送 / 停止键：**48×36**、圆角 8、图标 18（桌面端 `.send-btn`）。 */
+const SEND_WIDTH = 48
+const SEND_HEIGHT = 36
+const SEND_RADIUS = RADIUS_MD
+const SEND_ICON = 18
+
+/** 工具条里的图标按钮（桌面端 `.image-btn { 28×28 }`，图标 15）。 */
+const TOOL_BUTTON = 28
+
+/** 待发图缩略：**64×64**、圆角 8、1px 描边；移除键 18 圆形、悬停才出现。 */
+const THUMB = 64
+const THUMB_RADIUS = RADIUS_MD
+const THUMB_REMOVE = 18
 
 export interface HostComposerProps {
   store: HostStore
@@ -151,9 +175,20 @@ export function HostComposer(props: HostComposerProps) {
     input?.setSelection(next.length)
   }
 
+  /** 空输入（也没图）时发送键看起来就是不能点的（桌面端 `opacity: .5`）。 */
+  const canSend = (): boolean => draft().trim().length > 0 || props.store.pendingImages().length > 0
+
   return (
-    <View style={{ paddingHorizontal: 20, paddingTop: 6, paddingBottom: 10 }}>
-      <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', gap: 4 }}>
+    // `position: relative`：波浪字是绝对定位的浮层，不占布局（否则出现 / 消失会推一下消息区）
+    <View style={{ paddingHorizontal: 10, paddingBottom: 6, position: 'relative' }}>
+      {/*
+       * 「AI 正在…」波浪字（桌面端 `.working-indicator`）：浮在容器上方 **18px**，跟着输入区跑。
+       *
+       * 从消息列表的 footer 搬过来不是为了好看：footer 里那行会跟着列表滚，
+       * 用户上翻看历史时「还在跑」的信号就滚出视野了（15 篇 §4.1）。
+       */}
+      {working() ? <WorkingIndicator /> : null}
+      <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', gap: 4, marginTop: 10 }}>
         {/* 排队：引擎对同一会话的第二次 send 恒失败，所以忙时按 Enter 是「排队」而不是报错 */}
         {queue().length > 0 ? (
           <View testID="host-queue" style={{ gap: 2 }}>
@@ -182,23 +217,50 @@ export function HostComposer(props: HostComposerProps) {
             testID="host-pending-images"
           >
             {props.store.pendingImages().map((item) => (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+              // `group` + `group-hover:opacity-100`：移除键悬停才出现（行里不建 signal）；
+              // 键盘可达：按 Tab 进到那颗键时它必须看得见 → 它自己带 `focusVisibleStyle`
+              <View class="group" style={{ width: THUMB, height: THUMB }}>
                 {previews()[item.url] ? (
                   <Image
                     src={previews()[item.url]}
-                    style={{ width: 56, height: 56, borderRadius: RADIUS }}
+                    style={{
+                      width: THUMB,
+                      height: THUMB,
+                      borderRadius: THUMB_RADIUS,
+                      borderWidth: 1,
+                      borderColor: color('border'),
+                      objectFit: 'cover',
+                    }}
                   />
                 ) : (
-                  <View class="bg-muted" style={{ width: 56, height: 56, borderRadius: RADIUS }} />
+                  <View
+                    class="bg-muted"
+                    style={{ width: THUMB, height: THUMB, borderRadius: THUMB_RADIUS }}
+                  />
                 )}
                 {/* 多张时 testID 重复：用例只选一张，`host-image-remove` 取第一张 */}
-                <IconButton
+                <View
                   testID="host-image-remove"
-                  name="close"
-                  label={copy.hostImageRemove}
-                  size={24}
+                  role="button"
+                  accessibilityLabel={copy.hostImageRemove}
                   onPress={() => removePending(item.url)}
-                />
+                  class="bg-overlay opacity-0 group-hover:opacity-100"
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    right: 2,
+                    width: THUMB_REMOVE,
+                    height: THUMB_REMOVE,
+                    // 18 圆：半径取一半
+                    borderRadius: THUMB_REMOVE / 2,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    transitionProperty: 'opacity',
+                    transitionDuration: DURATION.fast,
+                  }}
+                >
+                  <Icon name="close" size={11} color={color('background')} />
+                </View>
               </View>
             ))}
           </View>
@@ -221,69 +283,175 @@ export function HostComposer(props: HostComposerProps) {
           </View>
         ) : null}
         <View
+          class="bg-input"
           style={{
-            flexDirection: 'row',
-            alignItems: 'flex-end',
+            flexDirection: 'column',
             gap: 8,
-            padding: 6,
+            // 内距 `6 6 6 12`：左边多 6pt，让文字不贴到框上（桌面端 `.input-wrapper`）
+            paddingTop: 6,
+            paddingRight: 6,
+            paddingBottom: 6,
+            paddingLeft: 12,
             borderWidth: 1,
-            borderColor: color('border'),
-            borderRadius: RADIUS + 2,
-            backgroundColor: color('card'),
+            // 描边常驻但透明：聚焦时只换颜色，不换厚度（否则内容会跳 1pt）
+            borderColor: 'transparent',
+            borderRadius: INPUT_RADIUS,
           }}
+          // 桌面端 `.input-wrapper:focus-within`：底变白 + 描边主色。
+          // 用原生状态样式（不跑 JS）：写进 signal 的话每敲一个字都要重算，
+          // 而聚焦态属于外层 —— 重算会让原生 `Input` 重插（§8.9 / §8.18）
+          focusWithinStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}
         >
-          <View style={{ flex: 1 }}>
-            <TextField
-              testID="host-input"
-              variant="plain"
-              value={draft()}
-              placeholder={copy.hostSendPlaceholder}
-              multiline={true}
-              // Enter 提交、Shift+Enter 换行；组合期按 Enter 是选字，靠 onComposition 挡住
-              submitBehavior="submit"
-              height={height()}
-              minHeight={MIN_HEIGHT}
-              maxHeight={MAX_HEIGHT}
-              inputRef={(node) => {
-                input = node
+          <TextField
+            testID="host-input"
+            variant="plain"
+            value={draft()}
+            placeholder={copy.hostSendPlaceholder}
+            multiline={true}
+            // Enter 提交、Shift+Enter 换行；组合期按 Enter 是选字，靠 onComposition 挡住
+            submitBehavior="submit"
+            height={height()}
+            minHeight={MIN_HEIGHT}
+            maxHeight={MAX_HEIGHT}
+            inputRef={(node) => {
+              input = node
+            }}
+            onChange={(value) => props.store.setDraft(draftKey(), value)}
+            onSelectionChange={(start) => props.store.setDraftCursor(draftKey(), start)}
+            onSubmit={() => send()}
+            onComposition={(active) => composing.set(active)}
+            onContentHeight={(next) => height.set(Math.min(Math.max(next, MIN_HEIGHT), MAX_HEIGHT))}
+          />
+          {/* 工具条（桌面端 `.input-toolbar`）：左边是「添图」，右边是发送 / 停止 */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 6 }}>
+            <IconButton
+              testID="host-image-add"
+              name="add"
+              label={copy.hostImageAdd}
+              tooltip={copy.hostImageAdd}
+              size={TOOL_BUTTON}
+              onPress={() => void pickImages()}
+            />
+            <View style={{ flex: 1 }} />
+            {/*
+             * 发送键：**48×36 纯图标**（桌面端 `.send-btn`）。
+             * 空输入时不可点且半透明 —— 否则「点了没反应」会让人以为卡住了。
+             */}
+            <View
+              testID="host-send"
+              role="button"
+              accessibilityLabel={working() ? copy.hostQueueSend : copy.send}
+              onPress={canSend() ? send : undefined}
+              activeStyle={canSend() ? { opacity: 0.82 } : undefined}
+              style={{
+                width: SEND_WIDTH,
+                height: SEND_HEIGHT,
+                borderRadius: SEND_RADIUS,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: canSend() ? 1 : 0.5,
               }}
-              onChange={(value) => props.store.setDraft(draftKey(), value)}
-              onSelectionChange={(start) => props.store.setDraftCursor(draftKey(), start)}
-              onSubmit={() => send()}
-              onComposition={(active) => composing.set(active)}
-              onContentHeight={(next) => height.set(Math.min(Math.max(next, MIN_HEIGHT), MAX_HEIGHT))}
-            />
+              class="bg-primary-fill"
+            >
+              <Icon name="send" size={SEND_ICON} color={color('primary-foreground')} />
+            </View>
+            {/* 忙时发送**不能**把停止键顶掉：两颗都是用户此刻可能真要做的动作 */}
+            {working() ? (
+              <View
+                testID="host-stop"
+                role="button"
+                accessibilityLabel={copy.stop}
+                onPress={() => props.store.cancel()}
+                activeStyle={{ opacity: 0.82 }}
+                class="bg-destructive"
+                style={{
+                  width: SEND_WIDTH,
+                  height: SEND_HEIGHT,
+                  borderRadius: SEND_RADIUS,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="stop" size={SEND_ICON} color={color('destructive-foreground')} />
+              </View>
+            ) : null}
           </View>
-          <Button
-            testID="host-image-add"
-            label={copy.hostImageAdd}
-            variant="ghost"
-            size="sm"
-            onPress={() => void pickImages()}
-          />
-          <Button
-            testID="host-send"
-            label={working() ? copy.hostQueueSend : copy.send}
-            icon="send"
-            variant="primary"
-            onPress={send}
-          />
-          {/* 忙时发送**不能**把停止键顶掉：两颗都是用户此刻可能真要做的动作 */}
-          {working() ? (
-            <Button
-              testID="host-stop"
-              label={copy.stop}
-              icon="stop"
-              variant="danger"
-              onPress={() => props.store.cancel()}
-            />
-          ) : null}
         </View>
         <Text class="text-muted-foreground" style={{ fontSize: 11, textAlign: 'center' }}>
           {copy.hostComposerHint(keymap.label('mod+p'), keymap.label('mod+n'))}
         </Text>
       </View>
     </View>
+  )
+}
+
+/**
+ * 「AI 正在…」波浪字（桌面端 `.working-indicator`）：绝对定位在输入容器上方 18pt。
+ *
+ * 为什么按字切：每个字一条 `keyframes` 循环、相邻字相位差 80ms —— 桌面端就是这么做的，
+ * 而 nsh 的 `keyframes` 有 `delay`（见 `ui/motion.ts` 的 `waveTiming`）。
+ * 振幅只有 6pt：再大会把行高撑出跳动感。
+ *
+ * 文案超过 24 字时降级成静态 + 省略号：那时逐字建动画值不划算，看上去也只剩噪点。
+ */
+function WorkingIndicator() {
+  const chars = (): readonly string[] => Array.from(copy.hostWorking)
+  const long = (): boolean => chars().length > 24
+  return (
+    <View
+      testID="host-working"
+      accessible={true}
+      accessibilityLabel={copy.hostWorking}
+      style={{
+        position: 'absolute',
+        // 容器上方 18pt（桌面端 `top: -18`；本层没有上内距，所以往上让 8 正落在上边距里）
+        top: -8,
+        left: 12,
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingTop: 4,
+        paddingLeft: 14,
+        paddingRight: 12,
+        borderRadius: RADIUS_MD,
+        // 不拦点击：它浮在消息区与输入区之间，挡住了就点不到列表底部的行
+        pointerEvents: 'none',
+        zIndex: 1,
+      }}
+    >
+      {long() ? (
+        <Text
+          class="text-primary"
+          style={{ fontSize: font('sm'), fontWeight: 600, numberOfLines: 1 }}
+        >
+          {copy.hostWorking}
+        </Text>
+      ) : (
+        chars().map((char, index) => <WaveChar char={char} index={index} />)
+      )}
+    </View>
+  )
+}
+
+/** 波浪字里的一字：自己的动画值 + 自己的相位（减动效时直接不跑，字仍在）。 */
+function WaveChar(props: { char: string; index: number }) {
+  const lift = createAnimatedValue(0)
+  let started = false
+  effect(() => {
+    if (started || reduceMotion()) return
+    started = true
+    void lift.keyframes(WAVE_KEYFRAMES, waveTiming(props.index))
+  })
+  return (
+    <Text
+      style={{
+        fontSize: font('sm'),
+        fontWeight: 600,
+        color: color('primary'),
+        transform: [{ translateY: lift }],
+      }}
+    >
+      {props.char}
+    </Text>
   )
 }
 

@@ -314,9 +314,9 @@ export const SHADOW_SEGMENT = '0 1px 3px rgba(0, 0, 0, 0.08)'   // 分段选中�
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 每个圆角各写各的（16 / 14 / 12 / 10 / 8 / 6 / 5 / 4 / 3 / 2） | 归纳成 7 档常量 | 归纳后 5 / 3 / 2 三档不单独建常量（用 `RADIUS_XS = 4` 兜底），差异 ≤ 2px |
-| 2 | `border-color-light`（更弱的分隔线） | 缺该 token | [02 §3](02-tokens.md) 未列优先项；影响「次要分隔线略重」 |
-| 3 | 投影亮暗两档（`.12` / `.5`） | 未确认能否按主题取 | 见 §5.5；取不到时只保证亮色档 |
+| 1 | 每个圆角各写各的（16 / 14 / 12 / 10 / 8 / 6 / 5 / 4 / 3 / 2） | **已归纳成 7 档常量**（`RADIUS_XS/SM/MD/LG/XL/2XL/BUBBLE` + `RADIUS_BUBBLE_CORNER`） | B1 已落 `tokens.ts`；5 / 3 / 2 三档不单独建常量（用 `RADIUS_XS = 4` 兜底） |
+| 2 | `border-color-light`（更弱的分隔线） | **已补**：`border-light`（`#6c6c6c22` / `#ffffff14`） | 两档值从 `theme.scss:195` / `:335` 的 rgba 换成等值 8 位十六进制（nsh 的 8 位写法已验证） |
+| 3 | 投影亮暗两档（`.12` / `.5`） | **已对齐**：`shadowMd()` / `shadowDrawer()` 读 `colorScheme()` 现取 | 桌面端靠 CSS 变量自动切，nsh 靠一个响应式 accessor，效果同一个 |
 | 4 | `backdrop-filter: blur()` 的光晕（`fog`、`msg-anchor-list`） | 有 `backdropFilter`，但需逐处写 | 见 [10 §7](10-message-list.md) |
-| 5 | 徽章三种形状（胶囊 / 小圆角标 / 直角标） | 一种（加变体前） | 见 §5.3，B4/B5 批补 |
+| 5 | 徽章三种形状（胶囊 / 小圆角标 / 直角标） | **已补两个**：`Badge` 的 `shape: 'tag' | 'pill'` | 见 §5.3；直角标目前用 `tag` 兑付 |
 | 6 | 1px 边框在 125% / 150% 缩放下按 CSS 像素算 | nsh 按逻辑点算，疑同一结果 | **未验证**，真窗口放大截图确认 |

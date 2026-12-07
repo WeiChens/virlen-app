@@ -35,9 +35,9 @@ TrajectorySvg UndoSvg       UserSvg       WinMaxSvg     WinMinSvg
 
 其余约 59 个是**同一个家族的单色 SVG**（`fill` 由 `currentColor` 或 `fill` prop 给）。
 
-### 1.2 NSH 端：8 个
+### 1.2 NSH 端：8 个 → **44 个**（B1 已搬 36 个）
 
-`nsh/src/ui/icons/`：
+`nsh/src/ui/icons/`（B1 之前 8 个）：
 
 ```
 back.svg  check.svg  close.svg  expand.svg  panel.svg  send.svg  stop.svg  think.svg
@@ -46,7 +46,26 @@ back.svg  check.svg  close.svg  expand.svg  panel.svg  send.svg  stop.svg  think
 其中只有 `think.svg` 是从桌面端**原样抽出**的（`08 §8.33` 记了抽取过程）；
 其余 7 个是「同族 24 画布的描边图标」（自己画的）。
 
-`nsh/src/ui/icon.tsx` 的 `GLYPHS` 只有 8 个键，`IconName` 类型是这 8 个字符串的联合。
+**B1 批次新增 36 个**（全部从 `src/ui/components/icons/` 原样抽 `d`，抽取管线就是 §2.4 那张映射表）：
+
+```
+add  agent  alert  arrow-right  chat  chevron-down  chevron-right  code  compass
+copy  delete  drag  edit  folder  globe  history  info  lock  mcp  message  more
+panel-left  phone  pin  quick-input  quote  refresh  reload  search  settings
+skill  stats  storage  system  tool  user
+```
+
+→ `GLYPHS` 从 8 变 44，`IconName` 由 `keyof typeof GLYPHS` 自动扩展（[§5](06-icons.md)）。
+**页面还没换过去**：把文字按钮换成图标属于 B3–B6 的逐屏工作，本节只负责把「有图标可用」这件事做满。
+
+### 1.2.1 抽取时踩到的两个坑（下批再抽时先看这两条）
+
+1. **JSX 注释会把抽取带偏**：`GlobeSvg.tsx` 里有一段被 `//` 注掉的旧 `<svg>`，
+   贪婪匹配 `(?s)<svg\b[^>]*>(.*)</svg>` 于是从注释里那个 `<svg` 一路吃到真的 `</svg>`。
+   做法：先剥 `{/* … */}` 与整行 `//`，再取 body；必要时**手写那一个文件**（globe 就是手写的）。
+2. **「颜色一律写 black」会把 `mask` 抽坏**：`StorageSvg` 用 `mask` 挖窄带，
+   里面 `#fff`／`#000` 分别是「留」与「挖」。把两者都换成 black，图形就整块消失了。
+   → 有 `mask`／`clipPath` 的图标要**逐个看**，`#fff` 保留。
 
 ### 1.3 后果
 
@@ -404,7 +423,7 @@ export interface IconProps {
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 65 个图标 | 目标 30 个 | 其余对应 C 类功能（终端、Git、浏览器、文件类型……） |
+| 1 | 65 个图标 | **44 个**（B1 已抽 36 个；目标从 30 提到 44，因为菜单/设置分组也全了） | 其余对应 C 类功能（终端、Git、浏览器、文件类型……） |
 | 2 | `FileTypeIcon`（按扩展名分派，几十条 path） | 无 | 工作区文件树是 C 类 |
 | 3 | `1em` 尺寸 + CSS 覆盖（可任意缩放不变糊） | 位图式 `Image` + `tintColor`（矢量，但按点算） | nsh 的 SVG 是矢量渲染，缩放不糊；差异只在「尺寸由谁定」 |
 | 4 | 彩色图标（`AppLogoSvg`、`FileTypeIcon` 的部分） | 只支持单色 `tintColor` | `tintColor` 按 alpha 遮罩上色，多色图标会被压成一种颜色 |

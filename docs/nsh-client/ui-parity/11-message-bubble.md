@@ -2,9 +2,12 @@
 
 > **批**：B4（内容）· **落点**：`nsh/src/screens/host/messages.tsx` 的 `Bubble` 与 `MessageImage`
 >
+> **状态**：B4 已落地（2026-12）。气泡本体 / 图片 / 悬停动作条 / **超长折叠**都已按桌面端对齐；
+> 只剩引用条没做（C 类 + 协议限制，见 §4）。
+>
 > 气泡是「对话界面」的本体。桌面端的气泡有 **7 个可分辨的部分**：
 > 思考块（外置）、气泡本体、图片条、正文、悬停动作条、超长折叠、引用条/文件条。
-> nsh 端做了 4 个（思考块 ✅、气泡本体、图片、正文），少了 3 个（动作条、折叠、引用）。
+> nsh 端现在做了 6 个（思考块 ✅、气泡本体 ✅、图片 ✅、正文 ✅、动作条 ✅、折叠 ✅），少了 1 个（引用）。
 
 ---
 
@@ -170,7 +173,9 @@
 
 ---
 
-## 2. NSH 端现状与差距
+## 2. B4 之前的现状与差距（快照）
+
+> 这一节是**动手前的样子**，留着是为了「改了什么」有对照。当前代码事实见 §2.1。
 
 `messages.tsx` 的 `Bubble`（约 250 行）：
 
@@ -211,16 +216,43 @@
 | 8 | 最大宽 | `90%` | 660 | 见 [10 §9](10-message-list.md) |
 | 9 | 图片 | `contain`、高 ≤ 210、最小宽 80、圆角 8、1px 描边 | 168×168 `cover`、圆角 10、无描边 | 改 |
 | 10 | 悬停动作条 | 有（时间 / 耗时 / 复制 / 编辑 / 删除 / 中断标） | **无**（只有右键菜单） | 见 §3.2 |
-| 11 | 超长折叠 | > 70vh 折叠到 40vh + 渐隐 + 「显示更多」 | **无** | 见 §3.3 |
+| 11 | 超长折叠 | > 70vh 折叠到 40vh + 渐隐 + 「显示更多」 | **无** | 见 §3.3（✅ 已落地） |
 | 12 | 流式光标 | 7×20 闪烁 | **无** | [12 §4](12-reasoning-and-stream.md) |
 | 13 | 引用条 / 文件条 / 技能条 | 有 | **无**（本端不发送引用与文件） | 见 §5 第 2 条 |
 | 14 | `message-body` 上悬停触发 | 有 | 不适用 | 见 §3.2 |
 
 ---
 
+### 2.1 逐项落地结果（B4，2026-12）
+
+| # | 项 | 结果（代码事实） |
+|---|---|---|
+| 1 | 气泡大角 | `BUBBLE_RADIUS = 16` ✅ |
+| 2 | 尖角 | `borderTopLeft/RightRadius = 4`（朝说话人那只角）✅ |
+| 3 | 用户内距 | `paddingHorizontal: 12 / paddingVertical: 8` ✅ |
+| 4 | 助手内距 | `14 / 10` ✅（`props.mine` 两档） |
+| 5 | 用户底 | `bg-primary-fill` ✅ |
+| 6 | 助手底 | `bg-assistant-bubble`（`#f1f1f3e5`，带 alpha）✅ |
+| 7 | 用户右外边距 | 气泡列 `marginRight: 18` ✅（右缘 = 20 + 18 = **38**） |
+| 8 | 最大宽 | `BUBBLE_MAX_WIDTH = '90%'` ✅ |
+| 9 | 图片 | **全落地**：`objectFit: 'contain'` / `maxHeight: 210` / `minWidth: 80` / `maxWidth: '100%'` / 圆角 `RADIUS_MD`(8) / 1px `border` 描边；图片条 `gap: 8` + `marginTop: 8` + 用户侧 `justifyContent: 'flex-end'` —— 不再固定 168×168 正方形（**不写宽高**：`<Image>` 不被拉满时按原图尺寸排，见 §3.4） |
+| 10 | 悬停动作条 | **已落地**：时间（`xs` 次要）+ 复制（20×20 / 字形 13）+ 用户消息多一颗「编辑后重发」；显隐走 `class="opacity-0 group-hover:opacity-100"` + `transitionProperty: opacity` / 150ms，**不建 signal**（行内不建 signal 是 `List` 纪律） |
+| 11 | 超长折叠 | **已落地**：页面层高度测量表（`heights` signal，取 `max(旧值, 新值)`）+ 气泡 `maxHeight`/`overflow: hidden` + 100px 同色渐隐 + 「显示更多 / 收起」（见 §3.3） |
+| 12 | 流式光标 | 已落地（`streamingCaret` + `StreamingCaret`，见 [12 §4](12-reasoning-and-stream.md)） |
+| 13 | 引用 / 文件 / 技能 chip | 不做（C 类 / 协议不支持），见 §4 |
+| 14 | 「悬停消息体才显形」 | `group` 挂在气泡那一层（思考块与气泡都算「这一条」）：鼠标移上去 → 动作条显形（harness 用例钉着） |
+
+顺带三件：
+
+- 动作条的**显隐不挂在自己身上**：`group` 在父层、`group-hover:` 在动作条上——否则会连它自己的常显内容一起藏（桌面端专门写注释记过这个坑）；
+- 动作条**占位置**（`marginTop: 4` + 20 高）：与桌面端一样，不搞「显形时才长高」，否则悬停时整条消息会跳一下；
+- 「已中断」那只琥珀小标**没做**：协议里没有「这条被中断」的字段（不编）。
+
+---
+
 ## 3. 落地方案
 
-### 3.1 气泡本体：内距分角色
+### 3.1 气泡本体：内距分角色（✅ 已落地）
 
 ```tsx
 /** 气泡内距（桌面端用户 8/12、助手 10/14 —— 两个不一样，不是笔误）。 */
@@ -236,7 +268,7 @@ const pad = (): { horizontal: number; vertical: number } =>
 ⚠️ **不要写成 `const pad = BUBBLE_PADDING[props.mine ? 'user' : 'assistant']`** ——
 组件体只跑一次，会冻住（[01 §3.1](01-method.md)）。
 
-### 3.2 悬停动作条
+### 3.2 悬停动作条（✅ 已落地 —— 选的是「B 的 class 版」）
 
 **这是本篇最值得做的一项**：桌面端每条消息在悬停时露出「时间 / 耗时 / 复制 / 编辑 / 删除」，
 是「这条消息还能做点什么」的唯一可见入口。nsh 端只有右键菜单 —— **右键是不可发现的**。
@@ -252,64 +284,82 @@ const pad = (): { horizontal: number; vertical: number } =>
 | **C** | 动作条**常显**（不做悬停隐藏），放在气泡下方 | ⚠️ 每条消息多一行，列表变长。但**可发现性最好**，且不依赖 hover 事件 |
 
 → **建议先查 B**。查不到就选 **C 的变体**：动作条常显、但只显示「时间 + 复制」，把「编辑 / 删除」留在右键菜单里。
-理由：一条消息一行 20px 的辅助信息，在 `16` 的行内距下不会显得挤（气泡下方本来就有空白）。
+> 理由：一条消息一行 20px 的辅助信息，在 `16` 的行内距下不会显得挤（气泡下方本来就有空白）。
+
+**落地结果（B4）**：两条路都没用 —— 用了**第三条**：`class="group"` + 子元素 `group-hover:opacity-100`。
+悬停态由框架在原生的状态样式层应用（**不跑 JS、也不建 signal**），所以「行内不建 signal」与「悬停才显形」两个约束同时成立。
+`app.hover()` 在无头里能驱动它，`app.viewStyle()` 能读到 `opacity` 从 0 变成 1 ——
+`src/dev/ui-probe` 与 `host-shell-harness` 各钉了一条。
 
 ⚠️ **动作条里的「已中断」标记要常显**（桌面端如此）。选 C 之后这一点自然满足。
 
-### 3.3 超长折叠
+### 3.3 超长折叠（✅ 已落地）
 
-需要三件：
+**真值**（桌面端 `message-bubble.tsx` 的 `COLLAPSE_TRIGGER_RATIO` + `.is-collapsed` + `.message-content-more`）：
 
-1. **量自然高度**：`TextView` 有没有 `onLayout` / `onContentSizeChange`？
-   `TextField` 有 `onContentHeight`，`TextView` 待查。
-2. **折叠态**：`maxHeight: 40vh` + `overflow: hidden`。`40vh` 怎么表达？
-   nsh 的 `DimensionValue` 支持百分比（`'40%'` 相对父容器）。**但消息列的高度不是视口高** ——
-   要用 `windowSize()` 算 `0.4 * height`。
-3. **底部渐隐**：桌面端用 `linear-gradient` 遮罩。nsh 有没有渐变？
-   查 `types.d.ts` 有没有 `linearGradient` / `backgroundImage` 一类。
-   **没有就降级**：底部叠一块半透明的主色 `View`（`backgroundColor` 带 alpha，`height: 60`）。
-   因为用户气泡是纯色底，纯色遮罩**在纯色底上是完全等效的**（桌面端的渐变从 transparent 到纯色，
-   中间段本来就是「往纯色过渡」，纯色叠层会让上半部分偏暗一档）。
+| 项 | 桌面端 | NSH 端（代码事实） |
+|---|---|---|
+| 触发 | 自然高度 > `0.7 × innerHeight`，**只对用户消息** | 同（`COLLAPSE_TRIGGER_RATIO`，比的是 `windowSize().height`） |
+| 折叠后 | `max-height: 40vh` + `overflow: hidden` | `COLLAPSE_KEEP_RATIO = 0.4` → `maxHeight` + `overflow: 'hidden'` |
+| 底部渐隐 | `::after` 100px，`linear-gradient(transparent, transparent, var(--btn-bg-primary)…)` | 绝对定位 `height: 100` 的 `View` + `backgroundImage`（同色，取自 `color('primary-fill')`） |
+| 开关 | `.message-content-more`：`margin: 2px 2px 0 auto` / `padding: 1px 6px` / 圆角 6 / 12pt / 箭头 12（展开转 180°） | 同；`alignSelf: 'flex-end'` 替掉 `margin-left: auto`（本端列容器会拉伸子项） |
+| 文案 | 显示更多 / 收起 | `copy.hostShowMore` / `copy.collapse` |
 
-→ **先查渐变能力**。有渐变的写法：一个 `height: 100` 的 `View` 绝对定位在气泡底部，
-`background` 用渐变从透明到 `primary-fill`。
+**四个前提的答案**（B4 摸排 → 本轮定稿）：
 
-> ⚠️ 折叠是**低频但高价值**的功能（用户粘长日志时）。优先级：中。放在动作条之后。
+| 疑问 | 结论 |
+|---|---|
+| `TextView` 能报内容高吗？ | ❌ 不能（`onContentSizeChange` 是 `RichEditor` 的）。只能给**包着正文的 `View`** 挂 `onLayout`，取 `event.bounds.size.height` |
+| 量到的值存哪？ | **页面层**：`HostMessages` 的 `heights` signal（`Map<消息 id, 高度>`）；行里不建 signal，`onMeasure` 往上报告 |
+| 折叠态会不会把自己量小、来回抖？ | 会 —— 所以取 **`max(旧值, 新值)`**：自然高度先量到一次，此后再也降不下去，判据单调收敛 |
+| 渐变能表达吗？ | ✅ `backgroundImage: 'linear-gradient(...)'`，配 `overflow: 'hidden'` + `position: 'relative'`（做遮罩的包含块） |
+| `style` 里的表达式会重算吗？ | ✅ `src/dev/ui-probe` 新增探针（`height: flip() ? 40 : 10`，按一下 `layout` 从 10 变 40）—— 折叠的 `maxHeight` / `overflow` 全押在它上面 |
 
-### 3.4 图片
+⚠️ **三条边界**（取舍，不是 bug）：
+
+1. **只折用户气泡**（桌面端同）：助手的长回答就是答案，折它等于藏结论；
+2. **窗宽变了判据会滞后**：表里存的是历史最大值，窗口拉宽后正文变矮但仍算超长 —— 要更准就得按宽度分桶，收益不值；
+3. **展开 / 收起不补偿滚动锚点**（桌面端有 `useRowToggleHold`）：本端交给 `List` 的 `maintainVisibleContentPosition`，
+   用例也不点第二次（展开后那颗按钮已滚到 4000pt 之外，点了也是在测滚动而不是折叠）。
+
+**用例钉住的**（`src/dev/host-shell-harness.test.tsx`「超长用户消息」）：折叠高度 ≤ 321（= 0.4×800 + 1）、
+渐隐高 100、点「显示更多」后气泡高 > 1000 且渐隐收掉、按钮文案变成「收起」。
+
+### 3.4 图片（✅ 已落地 —— 不用拿原图比例）
+
+**最终形态**（代码事实）：
 
 ```tsx
-// 目标形态
-<View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8,
-               justifyContent: props.mine ? 'flex-end' : 'flex-start' }}>
-  <Each of={images()} key={(ref) => ref()}>
-    {(ref) => (
-      <Image
-        src={props.imageUrl(ref()) ?? ''}
-        style={{
-          minWidth: 80,
-          maxHeight: 210,
-          borderRadius: RADIUS_MD,          // 8
-          borderWidth: 1,
-          borderColor: color('border'),
-          objectFit: 'contain',             // ← 不是 cover
-          // 宽度怎么办：nsh 的 Image 不给宽高时按原图尺寸？
-          //   → 先查 Image 的默认行为；若必须给尺寸，就只好保留正方形缩略
-        }}
-      />
-    )}
-  </Each>
+// 图片条那层：`alignItems: 'flex-start'` 是不被拉满的关键
+<View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start',
+               justifyContent: props.mine ? 'flex-end' : 'flex-start', gap: 8, marginTop: 8 }}>
+  <Image
+    src={url}
+    style={{ minWidth: 80, maxHeight: 210, maxWidth: '100%', borderRadius: RADIUS_MD,
+             borderWidth: 1, borderColor: color('border'), objectFit: 'contain' }}
+  />
 </View>
 ```
 
+⚠️ 两个坑：
+
+1. **列容器里的 `Image` 会被拉满宽**（默认 `align-items: stretch`）——必须 `alignSelf: 'flex-start'`
+   或父层 `alignItems: 'flex-start'`，否则「等比自适应」就变成「满宽方块」；
+2. `viewStyle` **不报告 `borderRadius`**，所以「圆角 8」只能靠真窗口看（用例只能钉尺寸与底色）。
 ⚠️ **这里有个真问题**：桌面端靠浏览器「图片按原比例 + max-height 210 + min-width 80」自适应，
 nsh 的 `Image` 若必须给显式宽高，就**拿不到原图比例**（`nsh/DESIGN.md` §7 偏差 9 已经记过这条）。
 
-**先查 `Image` 的 props**（`types.d.ts`）：
+**落地结果（B4，无头探针实测）**：不需要拿原图比例 —— `<Image>` 在**不被拉满**的容器里就按原图尺寸排：
 
-- 有 `resizeMode` / `autoSize` 一类 → 照桌面端做；
-- 没有 → **保留 168×168 正方形缩略**，把 `objectFit` 从 `cover` 改成 `contain`（不裁切，留白比裁掉好），
-  记进小差异。
+| 写法 | 实测盒子（16×16 的图） | 结论 |
+|---|---|---|
+| 列容器里只给 `maxHeight: 210` + `maxWidth: '100%'` | 390×390（被拉满容器宽） | ❌ 坑：默认 `align-items: stretch` 会把它拉满 |
+| 同上 + `alignSelf: 'flex-start'` | 16×16 | ✅ **就是桌面端那条规则**：按原图尺寸、高不过 210 |
+| 给高 210 + `aspectRatio: '1/1'` | 210×210 | ✅ 拿到比例时的备选（本轮用不上） |
+
+所以气泡里的图**不写宽高**，图片条那层给 `alignItems: 'flex-start'` + `gap: 8` + 用户侧 `flex-end`，
+四条实测都在 `src/dev/ui-probe` 里（其中「被拉满」那条是故意钉住的坑）。
+> 像素→点的换算（`pixelRatio()`）本轮不需要：没写死尺寸就不存在换错的风险。
 
 ---
 
@@ -335,10 +385,9 @@ nsh 的 `Image` 若必须给显式宽高，就**拿不到原图比例**（`nsh/D
 
 ## 5. 不做的项与理由
 
-### 第 1 条 · 用户气泡的超长折叠（暂时）
+### 第 1 条 · ~~用户气泡的超长折叠~~
 
-见 §3.3：**卡在「渐变能否表达」与「TextView 能否量高」两个未知上**。
-如果都可行，做；否则记进 [20](20-roadmap.md)。**不是 C 类，是「本轮未做」**。
+✅ 已落地（2026-12），见 §3.3。方案就是当时写下的那一条：**页面级测量表 + 取最大值**（行里不建 signal）。
 
 ### 第 2 条 · 引用 / 文件 / 技能 chip 条
 
@@ -362,21 +411,21 @@ nsh 端没有。→ 记进 [20](20-roadmap.md)（有对应能力吗？需要先�
 
 ## 6. DoD 七问
 
-| # | 问题 | 怎么答 |
+| # | 问题 | 代码事实 |
 |---|---|---|
-| 1 | **圆角** | 用户 `16/4/16/16`、助手 `4/16/16/16`、图片 8、折叠开关 6 |
-| 2 | **字号** | 正文 14 / 行高 1.6；动作条时间 11（`xs`）、耗时 11（三级色）；折叠开关 12 |
-| 3 | **间距** | 用户内距 `8 12`、助手 `10 14`；图片 `gap: 8` + `marginTop: 8`；动作条 `marginTop: 4` + `marginRight: 4` + `gap: 6`；用户右外边距 18 |
-| 4 | **对齐** | ★ 三种角色的左缘/右缘：助手左缘 28、用户右缘 38（窗口右边 - 20 - 18）、动作条右对齐到气泡右缘 |
-| 5 | **颜色** | 用户底 `primary-fill` + 白字；助手底 `#f1f1f3e5` / `#31324495`；动作条图标三级色、悬停主文字色；删除悬停 `#e53e3e` |
-| 6 | **状态** | ① 悬停（动作条显形）；② 「已中断」常显；③ 折叠 ↔ 展开；④ 流式光标；⑤ 图片未加载占位 |
-| 7 | **动效** | ① 动作条淡入 150ms；② 折叠开关箭头 `rotate(180deg)` 150ms；③ 光标 1.2s 闪烁；④ 图片加载完淡入（`md-image-appear` 0.3s） |
+| 1 | **圆角** | 用户 `16/4/16/16`、助手 `4/16/16/16`（`BUBBLE_RADIUS` / `4`）；图片 `RADIUS_MD`=8；折叠开关 `RADIUS_SM`=6 |
+| 2 | **字号** | 正文 `font('base')`=14 / 行高 `lineHeightOf(14, LINE.body)`=22（= 1.6）；动作条时间 `xs`=11；三个按钮无字 |
+| 3 | **间距** | 用户内距 `8 12`、助手 `10 14`；图片条 `gap: 8` + `marginTop: 8` + `1px` 描边；动作条 `marginTop: 4` + `marginRight: 4` + `gap: 6`；折叠开关 `marginTop: 2` + `marginRight: 2` + `padding 1 6` + `gap: 3`；用户右外边距 18 |
+| 4 | **对齐** | 助手左缘 **28**（行 20 + 气泡列 8）、用户右缘 **38**（20 + 18）、动作条 `justifyContent: flex-end` 对齐气泡右缘 |
+| 5 | **颜色** | 用户底 `primary-fill` + `primary-foreground`；助手底 `assistant-bubble`（带 alpha）；动作条时间 `muted-foreground`、按钮悬停底 `accent` |
+| 6 | **状态** | ① 悬停 → 动作条 `opacity 0 → 1`；② 流式光标（见 12 篇）；③ 图片未拉到 → 80×80 `bg-muted` 占位 + 「图片不可用」；④ 「已中断」**无数据**（协议没有该字段）；⑤ 超长折叠：> 0.7 窗高 → 0.4 窗高 + 渐隐（见 §3.3） |
+| 7 | **动效** | ① 动作条 `transitionProperty: 'opacity'` / `DURATION.base`(150)；② 光标 1.2s 闪烁；③ 折叠开关的箭头 `transform rotate 180°` + `DURATION.base` |
 
-**额外检查**：
-- 造一条「用户粘了 200 行日志」的消息，确认折叠生效且「显示更多」可点；
-- 造一条「3 张图」的用户消息，确认图片条换行、不超出气泡；
-- 助手消息里放一个超长 URL，确认不撑破气泡（`word-break`）；
-- **深浅两档各拍一次**：用户气泡底在深色下是否偏亮（`primary` vs `primary-fill`）。
+**额外检查**（本轮实际能做的）：
+- ✅「3 张图换行不超出气泡」：图片条 `flexWrap` + `maxWidth: '100%'`，harness 里那张图能拉到真盒子；
+- ✅ 「动作条默认不显、悬停显形」：`host-shell-harness` 两条断言（`opacity 0 → 1`）；
+- ✅ 「粘 200 行日志的折叠」：`host-shell-harness` 一条用例（折叠 ≤ 0.4 窗高 + 渐隐 100 + 展开后 > 1000）；
+- ⚠️ 「深浅两档各拍一次」：开发沙箱无显示后端，**未拍**（颜色用的是 token 名，不是十六进制）。
 
 ---
 
@@ -384,12 +433,14 @@ nsh 端没有。→ 记进 [20](20-roadmap.md)（有对应能力吗？需要先�
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 助手气泡底 88% 不透明 | 不透明 `muted` | [02 §3 第 6 条](02-tokens.md)，影响极小 |
-| 2 | `max-width: 90%` | 660 定值 | [10 §9](10-message-list.md) |
-| 3 | 图片等比 `contain`、高 ≤ 210 | 168×168 正方形 | `Image` 可能拿不到原图比例（§3.4） |
-| 4 | 悬停才显形的动作条 | 常显（若走 C 方案）或悬停显形（若 B 可行） | 见 §3.2 |
-| 5 | 超长折叠 + 渐变遮罩 | 待定（依赖渐变与量高能力） | 见 §3.3 |
-| 6 | 引用 / 文件 / 技能 chip 条 | 无 | C 类或未做 |
-| 7 | 右键分目标三套菜单 | 一套 | 够用 |
-| 8 | `::selection` 用户气泡内用 `--usermsg-selected-bg` | 框架默认 | 无选区色 API（[02 §4 第 3 条](02-tokens.md)） |
-| 9 | 摘要卡「转移到新对话」 | 无 | 见 §5 第 4 条 |
+| 1 | 动作条含「耗时」与「删除」（+ 用户消息的「保存到快捷输入」） | 只有「时间 + 复制」，用户消息多一颗「编辑后重发」 | 本端没有「本轮耗时」字段（只有思考用时）与「删除单条」的引擎能力；快捷输入的面板在设置里 |
+| 2 | 动作条图标悬停时**字形**也变主文字色 | 悬停只变底（`accent`），字形一直是 `muted-foreground` | `IconButton` 的字形颜色是**属性**（`color()` 返回值），不是 class，没有「悬停换色」的通道 |
+| 3 | 「已中断」琥珀小标常显 | 无 | 协议里没有「这条被中断」的字段（不编） |
+| 4 | 超长折叠（>70vh → 40vh + 渐变） | 同（`>` 0.7 窗高 → `0.4` 窗高 + 100px 渐隐） | 判据存的是历史最大高度：窗宽拉大后可能仍折叠（§3.3 边界 2） |
+| 5 | 引用 / 文件 / 技能 chip 条 | 无 | C 类或协议不支持（§4） |
+| 6 | 右键分目标三套菜单 | 一套（`TextView` 自带 + 复制 / 编辑） | 够用 |
+| 7 | `::selection` 用户气泡内用 `--usermsg-selected-bg` | 框架默认 | 无选区色 API（[02 §4 第 3 条](02-tokens.md)） |
+| 8 | 摘要卡「转移到新对话」 | 无 | 见 §5 第 4 条 |
+| 9 | 图片加载后淡入（`md-image-appear` 0.3s） | 无（`<Image>` 的 `fadeDuration` 没给） | 无头里看不出；要的话加 `fadeDuration: 300` 一行 |
+| 10 | 图片圆角 8 可见 | 圆角 8 写在 style 里，但 `viewStyle` 不报 `borderRadius` | 用例只能钉尺寸/底色，圆角只能真窗口看（§3.4） |
+| 11 | 展开 / 收起后把气泡顶部拉回视野（`useRowToggleHold`） | 不补偿（交给 `List` 的贴底跟随） | 要另做「量位置 → 页面层 `scrollToIndex`」，与折叠本身无关（§3.3 边界 3） |

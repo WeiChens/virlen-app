@@ -5,7 +5,7 @@
 
 import { Text, View } from 'nsh'
 import type { JSX } from 'nsh'
-import { color } from './tokens'
+import { color, font } from './tokens'
 
 export interface AppBarProps {
   title: string
@@ -35,11 +35,11 @@ export function AppBar(props: AppBarProps) {
     >
       {props.leading}
       <View style={{ flex: 1, gap: 2 }}>
-        <Text class="text-foreground" style={{ fontSize: 16, fontWeight: 600, numberOfLines: 1 }}>
+        <Text class="text-foreground" style={{ fontSize: font('xl'), fontWeight: 600, numberOfLines: 1 }}>
           {props.title}
         </Text>
         {props.subtitle ? (
-          <Text class="text-muted-foreground" style={{ fontSize: 12, numberOfLines: 1 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('sm'), numberOfLines: 1 }}>
             {props.subtitle}
           </Text>
         ) : null}

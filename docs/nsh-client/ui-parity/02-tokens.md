@@ -60,13 +60,13 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 | 桌面端变量 | 亮色 | 暗色 | nsh token | 现状 |
 |---|---|---|---|---|
 | `--bg-primary` | `#fff` | `#1e1e2e` | `background` | ✅ 一致 |
-| `--bg-secondary` | `#f7f7f8` | `#181825` | `secondary` | ✅ 一致 |
+| `--bg-secondary` | `#f7f7f8` | `#181825` | `secondary` | ✅ 一致（B5 用作待应答卡的外框底） |
 | `--card-bg` | `#fafafa` | `#262635` | `card` | ✅ 一致 |
-| `--sidebar-bg` | `#f9fafb` | `#242432` | **——** | ❌ 缺，见 §3 第 3 条 |
-| `--input-bg` | `#f1f1f3` | `#313244` | `input` | ✅ 一致 |
+| `--sidebar-bg` | `#f9fafb` | `#242432` | `sidebar`（**B3 已补**，值同桌面端） | ✅ B3 已用在侧栏（`bg-sidebar`） |
+| `--input-bg` | `#f1f1f3` | `#313244` | `input` | ✅ 一致（B5 用作输入容器底 / 聚焦变 `background`） |
 | `--bg-tertiary` | `= --input-bg` | 同 | `input`（别名） | ✅ |
 | `--hover-bg` | `#f0f0f0` | `#313244` | `accent` | ✅ 一致 |
-| `--active-bg` | `#e8e8ed` | `#45475a` | **——** | ❌ 缺，见 §3 第 2 条 |
+| `--active-bg` | `#e8e8ed` | `#45475a` | `accent-strong` | ✅ 等价（B3 用在「选中会话行 / 组内有当前会话分组头」的底） |
 | `--selected-bg` | `#4381ec83` | 同 | **——** | ❌ 缺（语义是「文本选区」，见 §4 第 3 条） |
 | `--text-primary` | `#1a1a1a` | `#cdd6f4` | `foreground` | ✅ 一致 |
 | `--text-secondary` | `#666` | `#a6adc8` | `muted-foreground` | ✅ 一致 |
@@ -75,17 +75,18 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 | `--border-color-light` | `rgba(108,108,108,.134)` | `rgba(255,255,255,.08)` | **——** | ❌ 缺（更弱的分隔线） |
 | `--icon-color` | `#1f1f1f` | `#fff` | `foreground`（`Icon` 默认） | ✅ 等价 |
 | `--tag-bg` | `#e8e8ed` | `#45475a` | **——** | ❌ 缺（标签底，见 §3 第 2 条） |
-| `--control-active-bg` | `#ffffff` | `#45475a` | **——** | ❌ 缺，分段控件必用，见 §3 第 4 条 |
-| `--scrollbar-thumb` | `#ccc` | `#585b70` | **——** | ❌ 缺，见 §3 第 5 条 |
+| `--control-active-bg` | `#ffffff` | `#45475a` | `control-active` | ✅ 已补（B6 接到 `ui/segmented.tsx`） |
+| `--scrollbar-thumb` | `#ccc` | `#585b70` | `scrollbar-thumb` | ✅ 已补（滚动条主题仍未接，见 [10 §6](10-message-list.md)） |
+| `--toggle-off-bg` | `#ccc` | `#585b70` | `toggle-off` | ✅ 已补（B6，见 §3 第 13 条） |
 | `--theme-color` | `#ffffff` | `#000000` | `background` | ✅ 等价 |
 
 ### 2.2 气泡与工具卡
 
 | 桌面端变量 | 亮色 | 暗色 | nsh token | 现状 |
 |---|---|---|---|---|
-| `--assistant-bubble-bg` | `#f1f1f3e5`（**带 alpha**） | `#31324495`（带 alpha） | `muted`（不透明） | ⚠️ 桌面端是半透明，见 §3 第 6 条 |
+| `--assistant-bubble-bg` | `#f1f1f3e5`（**带 alpha**） | `#31324495`（带 alpha） | `assistant-bubble`（B1 已补，值同桌面端） | ✅ **B3 已换到调用点**（`messages.tsx` 助手气泡 `bg-assistant-bubble`），另有 `ui-probe` 用例钉住「8 位 hex 能当类名」 |
 | `--tool-bubble-bg` | `#fef9c3` | `#2a2a2a` | `tool` | ✅ 一致 |
-| `--btn-bg-primary` / `--primary-fill` | `#4f46e5` | 派生 | `primary` | ⚠️ 暗色档桌面端是 mix(primary,#000,62%)，nsh 写死 `#6f67ea`（提亮版）—— **用途不同**，见 §3 第 7 条 |
+| `--btn-bg-primary` / `--primary-fill` | `#4f46e5` | `#454091` | `primary-fill`（B1 已补） | ✅ **B3 已换到调用点**（用户气泡 `bg-primary-fill`；之前用的是 `primary`，暗色偏亮）；暗色档按 `mix(primary,#000,62%)` 落值，见 §3 第 7 条 |
 | `--primary-fg` | `#fff`（默认 brand 下） | `#fff` | `primary-foreground` | ✅ 当前值一致（换色会分叉，见 §5） |
 
 ### 2.3 状态色（成功 / 错误 / 警告 / 信息）
@@ -95,21 +96,22 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 
 | 桌面端变量 | 亮色 | 暗色 | nsh token | 现状 |
 |---|---|---|---|---|
-| `--color-success` | `#0fcd55` | `#14b74f` | `success` | ⚠️ **值不同**：nsh 取 `#2e7d32`（那是桌面端的 `--color-success-text`），见 §4 第 1 条 |
+| `--color-success` | `#0fcd55` | `#14b74f` | `success-bright`（B4 已补） | ✅ 改名保留原值（小面积元素用：工具卡 8pt 状态点） |
+| `--color-success`（作文字色时） | — | — | `success` = `#2e7d32` / `#a6e3a1` | ⚠️ **值不同**：nsh 的 `success` 是桌面端的 `--color-success-text`，见 §4 第 1 条 |
 | `--color-success-bg` | `#dafbe1` | `#1a3a1a` | `success-soft` | ✅ 一致 |
 | `--color-success-text` | `#2e7d32` | `#a6e3a1` | `success` | ✅ |
-| `--color-error` | `#cf222e` | `#f35b5e` | **——** | ❌ 缺 |
+| `--color-error` | `#cf222e` | `#f35b5e` | `error`（B1 已补） | ✅ |
 | `--color-error-bg` | `#ffebe9` | `#3a1a1a` | `destructive-soft` | ✅ 一致 |
-| `--color-error-border` | `#fecaca` | `#5a2a2a` | **——** | ❌ 缺（错误条描边） |
-| `--color-error-text` | `#991b1b` | `#f38ba8` | `destructive` | ⚠️ nsh 的 `destructive` 亮色是 `#c0392b`（= 桌面端 `--color-danger-fill`），见 §4 第 1 条 |
+| `--color-error-border` | `#fecaca` | `#5a2a2a` | `error-border`（B1 已补） | ✅ 错误条描边 |
+| `--color-error-text` | `#991b1b` | `#f38ba8` | `error-text`（B1 已补） | ✅ |
 | `--color-warning` / `--accent-warn` | `#f59e0b` | `#f9e2af` | `warning` | ✅ 一致 |
 | `--color-warning-bg` | `#fffbeb` | `#3a3a1a` | `warning-soft` | ✅ 一致 |
 | `--color-warning-text` | `#b45309` | `#f9e2af` | `warning-strong` | ✅ 一致 |
-| `--color-info` | `#0969da` | `#89b4fa` | **——** | ❌ 缺，「正在重试」条与文件类型图标用，见 §3 第 8 条 |
-| `--color-info-bg` | `#dbeafe` | `#1a2a3a` | **——** | ❌ 缺 |
-| `--color-danger` | `#e53e3e` | `#f38ba8` | `destructive` | ⚠️ 同 error-text 的合并，见 §4 第 1 条 |
-| `--color-danger-bg` | `#fee2e2` | `#3a1a1a` | `destructive-soft` | ✅ |
-| `--color-danger-fill` | `#c0392b` | `color-mix(...)` | `destructive`（当前值） | ✅ 值对，但**名字对错了**，见 §3 第 9 条 |
+| `--color-info` | `#0969da` | `#89b4fa` | `info`（B1 已补） | ✅ 见 §3 第 8 条 |
+| `--color-info-bg` | `#dbeafe` | `#1a2a3a` | `info-soft`（B1 已补） | ✅ |
+| `--color-danger` | `#e53e3e` | `#f38ba8` | `danger`（B1 已补） | ✅ 危险**文字**用它，见 §3 第 9 条 |
+| `--color-danger-bg` | `#fee2e2` | `#3a1a1a` | `danger-soft`（B1 已补） | ✅ |
+| `--color-danger-fill` | `#c0392b` | `color-mix(...)` | `danger-fill`（B1 已补） | ✅ 名字也对了 |
 
 ### 2.4 代码与 diff
 
@@ -117,10 +119,10 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 |---|---|---|---|---|
 | `--inline-code-bg` | `#e8e8ed` | `#45475a` | `code` | ✅ |
 | `--inline-code-color` | `#642dd1` | `#cba6f7` | `code-foreground` | ✅ |
-| `--inline-code-hover-bg` | `#dbdbdb` | `#313244` | **——** | ❌ 缺（可点的行内代码悬停） |
-| `--blockquote-bg` | `#f8f9fa` | `#181825` | **——** | ❌ 缺 |
-| `--table-header-bg` | `#efeff5` | `#181825` | **——** | ❌ 缺 |
-| `--table-item-bg` | `#ffffff` | `#383948` | **——** | ❌ 缺 |
+| `--inline-code-hover-bg` | `#dbdbdb` | `#313244` | **——** | ❌ 缺（可点的行内代码悬停；`styles` 没有悬停通道，**不做**） |
+| `--blockquote-bg` | `#f8f9fa` | `#181825` | `blockquote-bg`（B4 已补） | ✅ |
+| `--table-header-bg` | `#efeff5` | `#181825` | `table-header-bg`（B4 已补） | ✅ |
+| `--table-item-bg` | `#ffffff` | `#383948` | `table-item-bg`（B4 已补） | ✅ |
 | `--diff-old-line-bg` | `#fef2f2` | `#2a1515` | `diff-del` | ✅ |
 | `--diff-new-line-bg` | `#f0fdf4` | `#152a15` | `diff-add` | ✅ |
 | `--diff-old-linenum-bg` | `#fee2e2` | `#3a2020` | **——** | ❌ 缺（行号列底色） |
@@ -128,18 +130,18 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 | `--diff-old-linenum-color` | `#b91c1c` | `#f38ba8` | **——** | ❌ 缺 |
 | `--diff-new-linenum-color` | `#166534` | `#a6e3a1` | **——** | ❌ 缺 |
 | `--diff-linenum-color` | `#6b7280` | `#6b7080` | **——** | ❌ 缺 |
-| `--code-body-bg` | `#282c34`（不分明暗） | 同 | **——** | ❌ 缺，见 §4 第 4 条 |
-| `--code-header-bg` | `#323844` | 同 | **——** | ❌ 缺 |
-| `--code-body-color` / `--code-header-color` | `#abb2bf` | 同 | **——** | ❌ 缺 |
-| `--code-selection-bg` | `#3e4451` | 同 | **——** | ❌ 缺 |
+| `--code-body-bg` | `#282c34`（不分明暗） | 同 | `code-body-bg`（B4 已补） | ✅ 见 §4 第 4 条 |
+| `--code-header-bg` | `#323844` | 同 | `code-header-bg`（B4 已补） | ✅（本端没有自绘头栏，先存着） |
+| `--code-body-color` / `--code-header-color` | `#abb2bf` | 同 | `code-body-color` / `code-header-color`（B4 已补） | ✅ |
+| `--code-selection-bg` | `#3e4451` | 同 | **——** | ❌ 缺（无选区色通道，同 §4 第 3 条） |
 
 ### 2.5 窗口与标题栏
 
 | 桌面端变量 | 亮色 | 暗色 | nsh token | 现状 |
 |---|---|---|---|---|
-| `--primary-bar` | `= brand` | mix 派生 | `primary`（标题栏用它） | ⚠️ 暗色档分叉，见 §3 第 7 条 |
-| `--primary-bar-fg` | `-on-color(bar)` | 同 | `primary-foreground` | ✅ 当前值一致 |
-| `--window-bg` | `#f0efef` | `#11111b` | **——** | ❌ 缺（内容区外框那圈） |
+| `--primary-bar` | `= brand` | `#322e69` | `primary-bar`（B1 已补） | ✅ 见 §3 第 7 条 |
+| `--primary-bar-fg` | `-on-color(bar)` | 同 | `primary-foreground` | ✅ 当前值一致（本端无色板切换，两者恒等） |
+| `--window-bg` | `#f0efef` | `#11111b` | `window-bg`（**B3 已补**） | ✅ B3 把窗口条上提到 `App.tsx` 根，内容区三边 1px 外框 + 这层底色一起落了（[07 §3.2](07-window-shell.md)） |
 | `--window-color` | `#222` | `#cdd6f4` | `foreground` | ✅ 等价 |
 | `--window-menu-bg` | `#323131` | `#181825` | **——** | ❌ 缺（左侧 100px 竖排菜单，见 [07](07-window-shell.md)） |
 | `--window-menu-item-hover` | `#444343` | `#313244` | **——** | ❌ 缺 |
@@ -150,15 +152,15 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 
 | 桌面端变量 | 亮色 | 暗色 | nsh token | 现状 |
 |---|---|---|---|---|
-| `--tooltip-bg` | `#333` | `#45475a` | **——** | ❌ 缺 |
-| `--tooltip-color` | `#fff` | `#f5f5f7` | **——** | ❌ 缺 |
+| `--tooltip-bg` | `#333` | `#45475a` | `tooltip-bg`（B1 已补） | ✅ |
+| `--tooltip-color` | `#fff` | `#f5f5f7` | `tooltip-foreground`（B1 已补） | ✅ |
 | `--feedback-bg` | `primary` 6% | `primary` 12% | **——** | ❌ 缺（迭代验证反馈条） |
 | `--feedback-border` | `primary` 15% | `primary` 26% | **——** | ❌ 缺 |
-| `--focus-ring` | `2px solid primary 65%` | 同 | **——** | ❌ 缺，见 §3 第 11 条 |
-| `--focus-shadow` | `0 0 0 2px primary 15%` | 同 | **——** | ❌ 缺（输入框聚焦光晕） |
-| `--shadow-md` | `0 8px 24px rgba(0,0,0,.12)` | `0 12px 32px rgba(0,0,0,.5)` | **——** | ❌ 缺，见 [04 §4](04-spacing-and-depth.md) |
-| `--link-color` | `= primary` | `= primary-hover` | `primary` | ✅ 亮色一致，暗色见 §5 |
-| `--link-color-hover` | `= primary-hover` | `mix(primary-hover,#fff,65%)` | **——** | ❌ 缺 |
+| `--focus-ring` | `2px solid primary 65%` | 同 | `focus-ring`（B1 已补，存的是颜色） | ✅ 线宽/样式由控件写 `BORDER_WIDTH_THICK` |
+| `--focus-shadow` | `0 0 0 2px primary 15%` | 同 | `focus-shadow`（B1 已补） | ✅ |
+| `--shadow-md` | `0 8px 24px rgba(0,0,0,.12)` | `0 12px 32px rgba(0,0,0,.5)` | `shadowMd()`（B1 已补，TS 常量不是 token） | ✅ 见 [04 §4](04-spacing-and-depth.md) |
+| `--link-color` | `= primary` | `= primary-hover` | `primary` | ✅ 亮色一致，暗色差一档（见 §5） |
+| `--link-color-hover` | `= primary-hover` | `mix(primary-hover,#fff,65%)` | `primary-hover`（B2 已补） | ⚠️ 直接复用 `primary-hover`，暗色档差一档亮 |
 
 ### 2.7 终端与 Git（NSH 端不做，仅备查）
 
@@ -206,9 +208,10 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 | 值 | `#f9fafb` | `#242432` |
 
 - **用在哪**：侧栏底色（桌面端 `.chat-sidebar` 的 `background`）。
-- **不补会怎样**：nsh 侧栏现在用 `card`。`card` 是 `#fafafa`，与 `sidebar-bg` 的 `#f9fafb` **亮色几乎一样**，
+- **不补会怎样**：nsh 侧栏当时用 `card`。`card` 是 `#fafafa`，与 `sidebar-bg` 的 `#f9fafb` **亮色几乎一样**，
   但暗色档差得多：`card = #262635`，`sidebar = #242432`，比页面底 `#1e1e2e` 亮一档但比 `card` 暗一档。
   当前 nsh 侧栏在深色下比桌面端**亮一档**，侧栏与主区之间没有那条「深度差」。
+- **B3 已落地**：`theme.json` 加了 `sidebar` 两档值，侧栏根 `class="bg-sidebar"`（`screens/host/sidebar.tsx`）。
 - **现值够用的地方**：设置抽屉的左列（桌面端也用 `--sidebar-bg`），见 [17](17-settings.md)。
 
 ### 第 4 条 · `control-active`（分段控件选中底）
@@ -244,8 +247,8 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
   在纯白页面底上两者几乎一样；但**气泡叠在工具卡或代码块旁边时**，桌面端能透出一点底色差别。
 - **影响面**：小。可以按 [01 §4 第 1 条](01-method.md#4-怎么判断这个差异值不值得改) 判定为「看不出，不改」，
   **但要在 [11](11-message-bubble.md) 的「小差异」里记一笔**。
-- **如果决定补**：nsh 的 `theme.json` 接受 8 位十六进制（已验证 `#ffffff26` 在 `bar-hover` 里可用），
-  所以直接加 `"assistant-bubble": "#f1f1f3e5"` 是可行的。
+- **如果决定补**：nsh 的 `theme.json` 接受 8 位十六进制（`overlay` 的 `#00000080` / `bar-close-hover` 的 `#e81123` 都在用），
+  所以直接加 `"assistant-bubble": "#f1f1f3e5"` 是可行的 —— **B1 已经这么加了**。
 
 ### 第 7 条 · 分清 `primary` 的四个用途（结构问题，不是缺色）
 
@@ -258,29 +261,33 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 | `--primary-bar` | 标题栏底 | `mix(primary,#000,45%)` |
 | `--primary-hover` | 悬停态 | `mix(brand,#fff,66%)` |
 
-**nsh 只有一个 `primary = #6f67ea`**（= 桌面端的 `--primary` 暗色档）。后果：
+**B1/B2 之前 nsh 只有一个 `primary = #6f67ea`**（= 桌面端的 `--primary` 暗色档）。当时的后果（现已修）：
 
 1. **暗色档的用户气泡**：桌面端用 `--primary-fill`（压暗过，白字对比度够），nsh 用 `primary`（`#6f67ea`，偏亮）。
    白字在 `#6f67ea` 上是 4.6:1（勉强过 AA），在 `--primary-fill` 上更高。**看着就是 nsh 的用户气泡"发亮"。**
 2. **暗色档的标题栏**：桌面端 `--primary-bar` 更暗，nsh 用 `primary`，**标题栏明显偏亮**。
 
-→ 补齐方式：`theme.json` 增加 `primary-fill` 与 `primary-bar` 两个角色（亮色档都等于 `primary`，
-暗色档按 §1 的系数手算），然后：
+→ **已落地**（B1 补 `primary-fill` / `primary-bar`，B2 补 `primary-hover`）：`theme.json` 现有这三个角色，亮色档 fill / bar 等于 `primary`，暗色档按 §1 的系数实算。调用点：
 
-- [11 气泡](11-message-bubble.md)：用户气泡底 `bg-primary` → `bg-primary-fill`
-- [07 标题栏](07-window-shell.md)：`bg-primary` → `bg-primary-bar`
-- [15 输入区](15-composer.md)：发送按钮底 `bg-primary` → `bg-primary-fill`
+- [11 气泡](11-message-bubble.md)：用户气泡底 `bg-primary` → `bg-primary-fill`（B4 批）
+- [07 标题栏](07-window-shell.md)：`bg-primary` → `bg-primary-bar`，悬停底用 `primary-hover`（**B2 已改完**）
+- [15 输入区](15-composer.md)：发送按钮底 `bg-primary` → `bg-primary-fill`（B5 批）
 
 暗色档的手算值（brand `#4f46e5`）：
 
 ```
-primary      = 0.82 * brand + 0.18 * #fff  = #6f67ea   （已有）
-primary-fill = 0.62 * #6f67ea + 0.38 * #000 = #452f91
-primary-bar  = 0.45 * #6f67ea + 0.55 * #000 = #312d66
+primary       = 0.82 * brand + 0.18 * #fff   = #6f67ea   （已有）
+primary-fill  = 0.62 * primary + 0.38 * #000 = #454091
+primary-bar   = 0.45 * primary + 0.55 * #000 = #322e69
+primary-hover = 0.87 * brand + 0.13 * #000   = #453dc7   （亮色，直接 mix brand）
+primary-hover = 0.66 * brand + 0.34 * #fff   = #8b85ee   （暗色，注意用的是 brand 不是 primary）
 ```
 
 > ⚠️ 这三个数**必须与 `accentPalette.ts` 的算法逐通道一致**（不取整后再派生）。
 > 上面是按「先算 primary（不取整）→ 再派生」的顺序算的，与 `theme.scss` 的注释一致。
+> 2026-12 按 `accentPalette.ts::mixSrgb` + `toHex`（逐通道 `Math.round`）重算过一遍：
+> 本文件早先写的 `#452f91` / `#312d66` 是手算笔误（绿通道错），已按实算值修正；
+> `nsh/theme.json` 里用的就是 `#454091` / `#322e69`。
 
 ### 第 8 条 · `info` / `info-soft`（信息色）
 
@@ -337,12 +344,26 @@ nsh 的 `destructive = #c0392b`（亮）其实是桌面端的 `--color-danger-fi
 - **落地难点**：nsh 的焦点样式要看 `focus-visible:` 类或 `focusStyle`（若有）。
   **先查 `types.d.ts`**，查不到就在 [19](19-unreachable.md) 记一笔并给出替代（如：聚焦项加 1px primary 描边）。
 
-### 第 12 条 · `blockquote` / `table` 三件套
+### 第 12 条 · `blockquote` / `table` 三件套（✅ 已落地）
 
 `blockquote-bg`、`table-header-bg`、`table-item-bg`（见 §2.4）。
 
 - **用在哪**：`TextView` 渲染 Markdown 的引用块与表格。
-- **前提**：先确认 `TextView` 的 `styles` 能不能改这两块的底色。**能改再补 token；不能改就整条进 19。**
+- **结论**：`TextView` 的 `styles.blockquote` / `tableHead` / `tableCell` 都能改（`StyleProp<TextStyle>`），
+  所以三个 token 已补、并且已接到 `ui/markdown.ts`（B4）。
+
+### 第 13 条 · `toggle-off`（开关的关闭轨道，✅ B6 已落地）
+
+| | 亮 | 暗 |
+|---|---|---|
+| 值 | `#cccccc` | `#585b70` |
+
+- **用在哪**：`ui/toggle.tsx` 的轨道（关闭态）。
+- **为什么不直接复用 `scrollbar-thumb`**：两者在两档里**值完全一样**（`#ccc` / `#585b70`），
+  但一个是「滚动条拇指」、一个是「开关轨道」，将来任何一边调整都会把另一边带歪。
+  颜色只有 theme.json 能定，所以加一个新的语义名比偷值便宜。
+- **选中态怎么办**：开启时的轨道直接用 `primary`，滑块用 `primary-foreground`（两档都是 `#fff`）——
+  不需要额外 token。
 
 ---
 
@@ -380,8 +401,10 @@ nsh 的 `theme.json` 没有这层能力。**主题色可选**是一个设置项�
 ### 第 4 条 · 代码块配色（`--code-*`）
 
 桌面端的代码块底色 **不分明暗**（永远是深色 `#282c34`，因为有 Monaco 与主题切换）。
-nsh 端的代码块怎么看还在 [13](13-markdown-and-code.md) 里定。
-**在 13 决定之前不要往 `theme.json` 加这 10 个 token**。
+**已定（B4）**：照桌面端做 —— 亮暗两档同值，补 4 个 token
+（`code-body-bg` / `code-body-color` / `code-header-bg` / `code-header-color`），
+接在 `ui/markdown.ts` 的 `codeBlock` / `codeBlockCode` 上。
+本端没有自绘的代码块头栏，所以 `code-header-*` 当前**无消费者**，先存着（将来真要自绘头栏时不至于再改一次 theme.json）。
 
 ### 第 5 条 · 终端与 Git 的 20+ 个 token
 
@@ -447,11 +470,11 @@ nsh 只有 3 档。**所有「元信息」挤在同一档**是「看久了累」
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 助手气泡底 `#f1f1f3e5`（88% 不透明） | `muted = #f1f1f3`（不透明） | 见 §3 第 6 条；影响极小，未补 |
-| 2 | 三级文字 `#767676` / `#858b9e` | 与二级共用 `muted-foreground` | 补 `muted-foreground-weak` 需要同步改所有调用点；先记录，B4 批随气泡一起补 |
+| 1 | 助手气泡底 `#f1f1f3e5`（88% 不透明） | `muted = #f1f1f3`（不透明） | 见 §3 第 6 条。**B1 已加 `assistant-bubble` 角色**（两档值已入 `theme.json`），调用点随 [11](11-message-bubble.md) 换过去 |
+| 2 | 三级文字 `#767676` / `#858b9e` | 与二级共用 `muted-foreground` | **B1 已加 `muted-foreground-weak`**；调用点（时间戳 / `tool-call-timing` / `result-meta`）随 B3／B4 逐处换 |
 | 3 | `--selected-bg` 文本选区色 | 框架默认 | 见 §4 第 3 条 |
 | 4 | 主题色 9 档 + 任意取色器 | 单一品牌色 | 见 §5.1，C 类 |
 | 5 | `--primary-fg` 自动选黑/白 | 恒白 | 见 §5.2，当前 brand 下无影响 |
-| 6 | 遮罩亮 50% / 暗 70% 两档 | 两处硬编码（30% / 60%），不分亮暗 | 见 §3 第 10 条，B5 批补 |
+| 6 | 遮罩亮 50% / 暗 70% 两档 | 两处硬编码（30% / 60%），不分亮暗 | **B1 已加 `overlay`（`#00000080` / `#000000b3`）**，`Drawer` 已改用它；图片预览那处随 [18](18-overlays.md) |
 | 7 | 桌面端 `--code-*` 十件套 | 未定义 | 见 §4 第 4 条，等 [13](13-markdown-and-code.md) 定 |
 | 8 | 终端 / Git / xlsx 共 20+ token | 无 | C 类，见 [19](19-unreachable.md) |

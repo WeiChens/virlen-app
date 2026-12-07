@@ -24,10 +24,11 @@ import {
   reduceMotion,
   signal,
   untracked,
+  windowSize,
 } from 'nsh'
 import type { ListRef } from 'nsh'
 import { Dialog, TextView } from 'nsh/base'
-import { formatDuration } from '../../copied/time'
+import { formatDuration, timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
 import {
@@ -49,18 +50,61 @@ import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../dom
 import type { MessageDTO } from '../../shared/remote/index'
 import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
-import { Button, EmptyState, Icon } from '../../ui'
-import { PULSE_KEYFRAMES, PULSE_MS } from '../../ui/motion'
-import { MONO_FONT, RADIUS, color } from '../../ui/tokens'
+import { Button, EmptyState, Icon, IconButton } from '../../ui'
+import { markdownStyles } from '../../ui/markdown'
+import { BLINK_KEYFRAMES, BLINK_MS, DURATION, PULSE_KEYFRAMES, PULSE_MS } from '../../ui/motion'
+import {
+  LINE,
+  MONO_FONT,
+  RADIUS,
+  RADIUS_MD,
+  RADIUS_SM,
+  color,
+  font,
+  lineHeightOf,
+  rgbaOf,
+} from '../../ui/tokens'
 
-/** 单条气泡的最大宽度：一行正文在 1280 上不读到串行（桌面端是 90% 且列表封顶）。 */
-const BUBBLE_MAX_WIDTH = 660
+/**
+ * 气泡列的最大宽度：桌面端 `.message-body { max-width: 90% }`（相对消息列）。
+ *
+ * 以前是固定 660：1200 窗口下比桌面端窄约 150，且窄窗口不会自动收。
+ * 改成百分比后与桌面端同构 —— 窄窗自然收、宽窗跟着放。
+ */
+const BUBBLE_MAX_WIDTH = '90%' as const
+
+/** 气泡圆角：桌面端 `.message-bubble` 的 `16px 4px 16px 16px` / `4px 16px 16px 16px`
+ * （大圆 16，指向说话人的那只角是 4）。本端 `RADIUS`(10) 是控件档，不是气泡档。 */
+const BUBBLE_RADIUS = 16
+
+/**
+ * 消息列的左缘 = 行内距 20 + 气泡列 `margin-left` 8 = **28**
+ * （桌面端全仓最重要的一条对齐线：气泡 / 思考块 / 工具卡都对在 28）。
+ */
+const ROW_PADDING_H = 20
+const BUBBLE_INSET = 8
 
 /** diff 的展示上限：它是逐行 `Text`，几千行会把单元格撑爆（省略的总是尾部）。 */
 const DIFF_MAX_LINES = 200
 
-/** 气泡里图片的边长（正方形缩略：原图比例在点开前不重要，一排整齐更好读）。 */
-const IMAGE_SIDE = 168
+/**
+ * 气泡里图片的尺寸上限（桌面端 `.message-image { min-width: 80; max-height: 210 }`）。
+ *
+ * 不写死宽高：`<Image>` 在**不被拉满**的容器里按原图尺寸排（B4 探针实测，`src/dev/ui-probe`），
+ * 所以「等比 + 高不过 210」就是桌面端那套规则本身。
+ */
+const IMAGE_MAX_HEIGHT = 210
+const IMAGE_MIN_WIDTH = 80
+
+/** 消息动作条里的那颗图标按钮（桌面端 `.action-btn { 20×20 }`、字形 13）。 */
+const ACTION_SIZE = 20
+const ACTION_ICON = 13
+
+/**
+ * 工具卡状态点（桌面端 `.tool-call-point { 8×8 }`，`translateY(-2px)` 对齐基线）。
+ * 失败是**方**的（`border-radius: 20%`）—— 不只是颜色，形状也变了。
+ */
+const STATUS_DOT = 8
 
 /**
  * 「贴底」判据（点）：与 `List` 的跟随阈值同一档。
@@ -70,14 +114,28 @@ const IMAGE_SIDE = 168
 const NEAR_BOTTOM = 80
 
 /**
- * 「回到最新」那一条的**恒定**高度：出现 / 消失不改列表视口 ——
- * 否则用户刚往上滚一点，视口就被挤矮，正在读的那行跟着跳。
+ * 「回到最新」浮在列表右下角（桌面端 `.back-to-latest`：36×36 圆钮 + 1pt 描边 + 小投影）。
+ *
+ * 它是**浮层**，不占布局高度：以前是一条 32pt 恒高的横条，出现 / 消失都在挤列表视口。
  */
-const JUMP_BAR_HEIGHT = 32
+const JUMP_BUTTON_SIZE = 36
 
 /** 图片预览的画布上限（窗口最小 1000×600，还要留出对话框的边距）。 */
 const VIEWER_WIDTH = 840
 const VIEWER_HEIGHT = 520
+
+/**
+ * 超长用户消息的折叠（桌面端 `message-bubble.tsx` 的 `COLLAPSE_TRIGGER_RATIO` + scss 的 `40vh`）：
+ * 自然高度超过 **0.7 × 窗高**才折叠，折叠后只留 **0.4 × 窗高**。
+ *
+ * 为什么按窗高而不是固定像素：桌面端用的是 `vh` —— 窗口拉大，能看的行数不变。
+ * 只有**用户消息**折叠（助手的长回答是内容本身，折叠它等于藏答案；桌面端也这么分）。
+ */
+const COLLAPSE_TRIGGER_RATIO = 0.7
+const COLLAPSE_KEEP_RATIO = 0.4
+
+/** 折叠态底部的渐隐高度（桌面端 `.is-collapsed::after { height: 100px }`）。 */
+const COLLAPSE_FADE = 100
 
 /** 代码块的复制动作：内置 `copy`（复制后自己显示一会儿对勾），文案走 `copy`。 */
 const CODE_ACTIONS = [{ id: 'copy', label: copy.copyCode }]
@@ -104,6 +162,30 @@ export function HostMessages(props: HostMessagesProps) {
   const atBottom = signal(true)
   /** 正在放大的那张图（`null` = 没开预览） */
   const viewer = signal<string | null>(null)
+
+  /**
+   * **长正文的自然高度表**（消息 id → 见过的最大高度）—— 折叠判据的唯一来源。
+   *
+   * 为什么在页面层：`TextView` 没有内容高回调（B4 结论），只能包一层量 `onLayout`；
+   * 而量到的值要存到能触发重渲染的地方，行里不许建 signal（`List` 回收单元格）。
+   *
+   * 为什么取**最大**值：折叠态 `onLayout` 报的是被 `maxHeight` 裁过的高度 ——
+   * 取 max 才是单调收敛的（自然高度先量到一次，之后再也降不下去），否则会「越量越小」：
+   * 量到 40vh → 不超阈值 → 展开 → 又超 → 折叠，自己跟自己打。
+   */
+  const heights = signal<ReadonlyMap<string, number>>(new Map())
+  const reportHeight = (id: string, height: number): void => {
+    const current = heights()
+    if (height <= (current.get(id) ?? 0)) return
+    const next = new Map(current)
+    next.set(id, height)
+    heights.set(next)
+  }
+  /** 这条正文是不是长到该折叠（比的是**当前**窗高：窗口缩放后判据跟着变）。 */
+  const overflowing = (id: string): boolean =>
+    (heights().get(id) ?? 0) > windowSize().height * COLLAPSE_TRIGGER_RATIO
+  /** 折叠后的高度上限。 */
+  const collapseLimit = (): number => windowSize().height * COLLAPSE_KEEP_RATIO
 
   const rows = (): ChatRow[] => buildRows(toMessageDTOs(store.messages()))
 
@@ -164,7 +246,8 @@ export function HostMessages(props: HostMessagesProps) {
   }
 
   return (
-    <View class="flex-1">
+    // `position: relative`：下面「回到最新」是绝对定位的浮层，包含块必须是这一层
+    <View class="flex-1" style={{ position: 'relative' }}>
       <List
         class="flex-1"
         testID="host-messages"
@@ -173,7 +256,6 @@ export function HostMessages(props: HostMessagesProps) {
         }}
         each={rows()}
         keyExtractor={(row) => row.key}
-        contentStyle={{ paddingVertical: 12 }}
         initialScrollAtEnd={true}
         /* 贴底跟随（流式正文 / 新行）；上翻后不拽人。阈值与 `NEAR_BOTTOM` 同一档 */
         maintainVisibleContentPosition={{ autoscrollToBottomThreshold: NEAR_BOTTOM }}
@@ -203,17 +285,12 @@ export function HostMessages(props: HostMessagesProps) {
           if (next !== atBottom()) atBottom.set(next)
         }}
         empty={<EmptyState title={copy.hostNoMessages} hint={copy.hostEmptyHint} />}
-        footer={() =>
-          store.working() ? (
-            <View style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
-              <Text class="text-primary" style={{ fontSize: 12 }}>
-                {copy.hostWorking}
-              </Text>
-            </View>
-          ) : (
-            <View />
-          )
-        }
+        footer={() => (
+          /* 「AI 正在…」不再在这里：它是输入区上方的波浪浮层（15 篇 §4.1）——
+             放在 footer 里会跟着列表滚，用户上翻看历史时信号就滚出视野了。
+             `ListSlot` 不接受 null，所以给一块空视图。 */
+          <View />
+        )}
         children={(row) => (
           <Row
             row={row}
@@ -224,21 +301,43 @@ export function HostMessages(props: HostMessagesProps) {
             onCopyMessage={copyMessage}
             onEditMessage={editMessage}
             onOpenImage={(url) => viewer.set(url)}
+            overflowing={overflowing}
+            collapseLimit={collapseLimit}
+            onMeasure={reportHeight}
           />
         )}
       />
-      {/* 恒定高度：出现 / 消失不改列表视口（否则正在读的那行会被顶走） */}
-      <View style={{ height: JUMP_BAR_HEIGHT, alignItems: 'center', justifyContent: 'center' }}>
-        {atBottom() ? null : (
-          <Button
-            testID="host-jump-latest"
-            label={copy.hostJumpLatest}
-            size="sm"
-            variant="secondary"
-            onPress={() => list?.scrollToEnd({ animated: true })}
-          />
-        )}
-      </View>
+      {/*
+       * 恒定高度：出现 / 消失不改列表视口（浮层，不参与布局）
+       *
+       * `bottom: 16` 贴的是列表底边；输入区在列表外面，所以不会被它盖住。
+       */}
+      {atBottom() ? null : (
+        <View
+          testID="host-jump-latest"
+          role="button"
+          accessibilityLabel={copy.hostJumpLatest}
+          onPress={() => list?.scrollToEnd({ animated: true })}
+          class="bg-background"
+          hoverStyle={{ borderColor: color('primary') }}
+          activeStyle={{ opacity: 0.85 }}
+          style={{
+            position: 'absolute',
+            right: 16,
+            bottom: 16,
+            width: JUMP_BUTTON_SIZE,
+            height: JUMP_BUTTON_SIZE,
+            borderRadius: JUMP_BUTTON_SIZE / 2,
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderWidth: 1,
+            borderColor: color('border'),
+            boxShadow: `0 2px 8px ${rgbaOf('foreground', 0.12)}`,
+          }}
+        >
+          <Icon name="chevron-down" size={18} color={color('muted-foreground')} />
+        </View>
+      )}
       <ImageViewer url={() => viewer()} onClose={() => viewer.set(null)} />
     </View>
   )
@@ -259,6 +358,12 @@ function Row(props: {
   onEditMessage: (text: string) => void
   /** 点开一张图（全屏预览） */
   onOpenImage: (url: string) => void
+  /** 这条消息的正文长到需要折叠吗（页面层的测量表算出来的） */
+  overflowing: (id: string) => boolean
+  /** 折叠后的高度上限（0.4 × 窗高） */
+  collapseLimit: () => number
+  /** 量到一次自然高度就回报给页面层（取最大值，见 `HostMessages` 里那张表） */
+  onMeasure: (id: string, height: number) => void
 }) {
   const message = (): MessageDTO | null => {
     const row = props.row()
@@ -286,15 +391,24 @@ function Row(props: {
 
   /** 思考过程 / 正文各一把展开钥匙（同一行：消息 id + 后缀）。 */
   const reasoningKey = (): string => `${key()}:reasoning`
+  /** 长正文的「显示更多」钥匙（同一行第三把；与工具卡 / 思考的展开互不相干）。 */
+  const moreKey = (): string => `${key()}:more`
 
   return (
-    <View class={jumped() ? 'bg-accent' : 'bg-transparent'} style={{ paddingHorizontal: 20, paddingVertical: 5 }}>
+    <View
+      class={jumped() ? 'bg-accent' : 'bg-transparent'}
+      /* 行内距 `16 20`（桌面端 `.message-bubble`）：上下 16 才是「两条消息之间 32」的来源 */
+      style={{ paddingHorizontal: ROW_PADDING_H, paddingVertical: 16 }}
+    >
       {isTool() && message() ? (
-        <ToolCard
-          message={() => message()!}
-          expanded={() => props.isExpanded(key())}
-          onToggle={() => props.onToggle(key())}
-        />
+        /* 工具卡：行内距已 20，这里再 8 才对到 28（**不要再写 28**，否则总 48） */
+        <View style={{ marginLeft: BUBBLE_INSET }}>
+          <ToolCard
+            message={() => message()!}
+            expanded={() => props.isExpanded(key())}
+            onToggle={() => props.onToggle(key())}
+          />
+        </View>
       ) : null}
       {isUser() && message() ? (
         <Bubble
@@ -306,6 +420,11 @@ function Row(props: {
           onOpenImage={props.onOpenImage}
           reasoningExpanded={() => props.isExpanded(reasoningKey())}
           onToggleReasoning={() => props.onToggle(reasoningKey())}
+          overflowing={() => props.overflowing(message()!.id)}
+          collapseLimit={props.collapseLimit}
+          onMeasure={(height) => props.onMeasure(message()!.id, height)}
+          moreExpanded={() => props.isExpanded(moreKey())}
+          onToggleMore={() => props.onToggle(moreKey())}
         />
       ) : null}
       {role() === 'assistant' && message() ? (
@@ -328,13 +447,15 @@ function Row(props: {
         />
       ) : null}
       {group().length > 0 ? (
-        <ToolGroup
-          messages={group}
-          expanded={() => props.isExpanded(key())}
-          onToggle={() => props.onToggle(key())}
-          isExpanded={props.isExpanded}
-          onToggleMessage={props.onToggle}
-        />
+        <View style={{ marginLeft: BUBBLE_INSET }}>
+          <ToolGroup
+            messages={group}
+            expanded={() => props.isExpanded(key())}
+            onToggle={() => props.onToggle(key())}
+            isExpanded={props.isExpanded}
+            onToggleMessage={props.onToggle}
+          />
+        </View>
       ) : null}
     </View>
   )
@@ -351,6 +472,19 @@ function Bubble(props: {
   onOpenImage: (url: string) => void
   reasoningExpanded: () => boolean
   onToggleReasoning: () => void
+  /**
+   * 长正文折叠（**只有用户气泡传这四件**；助手的气泡没有）。
+   *
+   * 判据不在这里算：它靠页面层的测量表（行里不能建 signal），这里只负责「按结果画」。
+   */
+  overflowing?: () => boolean
+  /** 折叠后的高度上限（0.4 × 窗高） */
+  collapseLimit?: () => number
+  /** 把量到的（可视）高度报上去；页面层取最大值，折叠态报小不会把自己拉小 */
+  onMeasure?: (height: number) => void
+  /** 「显示更多」的展开态（与工具卡 / 思考共用页面层那套 `isExpanded`） */
+  moreExpanded?: () => boolean
+  onToggleMore?: () => void
 }) {
   const text = (): string => props.message().text
   const images = (): readonly string[] => imagesOf(props.message())
@@ -385,10 +519,35 @@ function Bubble(props: {
     if (event.id === 'copyMessage') props.onCopyMessage(text())
     if (event.id === 'editMessage') props.onEditMessage(text())
   }
+  /** 发送时间（动作条左侧那行；口径与侧栏 / 检索结果同一份 `timeFormat`）。 */
+  const timeText = (): string => timeFormat(props.message().createdAt)
+  /** 正文长到该折叠了吗（只看用户气泡：助手的长回答就是答案，不能藏）。 */
+  const collapsible = (): boolean => props.overflowing !== undefined && props.overflowing()
+  /** 折叠中（长正文 + 用户还没点「显示更多」） */
+  const collapsed = (): boolean => collapsible() && !(props.moreExpanded?.() ?? false)
+  const moreOpen = (): boolean => props.moreExpanded?.() ?? false
 
   return (
-    <View style={{ flexDirection: 'row', justifyContent: props.mine ? 'flex-end' : 'flex-start' }}>
-      <View style={{ maxWidth: BUBBLE_MAX_WIDTH, gap: 6 }}>
+    /*
+     * `group`：下面动作条的 `group-hover:opacity-100` 靠它显形。
+     * 为什么不用 hover signal：`List` 回收单元格，行里不能建 signal（12 篇 §3.2 的结论）。
+     */
+    <View
+      class="group"
+      style={{ flexDirection: 'row', justifyContent: props.mine ? 'flex-end' : 'flex-start' }}
+    >
+      {/*
+       * 气泡列：助手侧 `margin-left: 8` 把内容左缘推到 28（与工具卡 / 思考块同一列），
+       * 用户侧 `margin-right: 18`（桌面端 `.user .message-content`）—— 右侧留出滚动条与呼吸。
+       */}
+      <View
+        style={{
+          maxWidth: BUBBLE_MAX_WIDTH,
+          marginLeft: props.mine ? 0 : BUBBLE_INSET,
+          marginRight: props.mine ? 18 : 0,
+          gap: 6,
+        }}
+      >
         {/*
           思考块在气泡**外面**（与桌面端同形：灰泡只装正文，思考是它上面的一段旁注）。
           `<If when>` 而不是 `{cond ? … : null}`：后者每帧重算就是每帧整块重插，
@@ -404,19 +563,44 @@ function Bubble(props: {
           />
         </If>
         <If when={hasBubble()}>
+          {/*
+           * 底色：用户是 `primary-fill`（桌面端 `--btn-bg-primary`；**不是** `primary` ——
+           * 深色下 `primary` 亮得多），助手是 `assistant-bubble`（`#f1f1f3e5`，带一点透明）。
+           * 内距两舋不同：用户 `8 12`、助手 `10 14`（桌面端就这样，助手需要更多呼吸）。
+           */}
           <View
-            class={props.mine ? 'bg-primary' : 'bg-muted'}
+            testID={`host-msg-bubble-${props.message().id}`}
+            class={props.mine ? 'bg-primary-fill' : 'bg-assistant-bubble'}
+            /* 量高度（引擎拿不到内容高，见 `HostMessages` 里那张表）：没传 `onMeasure` 就没有这层回调 */
+            onLayout={
+              props.onMeasure ? (event) => props.onMeasure?.(event.bounds.size.height) : undefined
+            }
             style={{
-              paddingHorizontal: 12,
-              paddingVertical: 8,
+              paddingHorizontal: props.mine ? 12 : 14,
+              paddingVertical: props.mine ? 8 : 10,
               gap: 6,
-              borderRadius: RADIUS + 4,
-              borderTopLeftRadius: props.mine ? RADIUS + 4 : 4,
-              borderTopRightRadius: props.mine ? 4 : RADIUS + 4,
+              borderRadius: BUBBLE_RADIUS,
+              borderTopLeftRadius: props.mine ? BUBBLE_RADIUS : 4,
+              borderTopRightRadius: props.mine ? 4 : BUBBLE_RADIUS,
+              // 折叠：只留 0.4 × 窗高，并把自己变成渐隐遮罩的包含块
+              maxHeight: collapsed() ? props.collapseLimit?.() : undefined,
+              overflow: collapsed() ? 'hidden' : undefined,
+              position: collapsed() ? 'relative' : undefined,
             }}
           >
             <If when={images().length > 0}>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {/* 图片条：`gap: 8` + 上边 8，用户侧靠右（桌面端 `.message-images`）；
+                  `alignItems: 'flex-start'` 是不被拉伸的关键 —— 否则图会被撑满整行。 */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  alignItems: 'flex-start',
+                  justifyContent: props.mine ? 'flex-end' : 'flex-start',
+                  gap: 8,
+                  marginTop: 8,
+                }}
+              >
                 <Each of={images()} key={(ref) => ref}>
                   {(ref) => (
                     <MessageImage
@@ -442,12 +626,122 @@ function Bubble(props: {
                 contextMenu={contextItems()}
                 onContextMenuSelect={onContextSelect}
                 codeBlockActions={CODE_ACTIONS}
-                // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 分段给
-                styles={{ root: { fontSize: 14, color: color(props.mine ? 'primary-foreground' : 'foreground') } }}
+                streamingCaret={streaming() ? <StreamingCaret /> : undefined}
+                // 读数排版（段落 / 标题 / 代码块 / 表格 / 引用 / 列表）只在 `ui/markdown.ts` 一处给；
+                // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 给
+                styles={markdownStyles({
+                  size: font('base'),
+                  lineRatio: LINE.body,
+                  foreground: color(props.mine ? 'primary-foreground' : 'foreground'),
+                })}
+              />
+            </If>
+            {/*
+             * 折叠态的底部渐隐（桌面端 `.is-collapsed::after { height: 100px }`）：
+             * 从透明到气泡同色 —— 裁在行中间太生硬，压一层同色就看得出「后面还有」。
+             * 绝对定位 + 不占布局：它只盖在正文上，不把气泡撑高。
+             */}
+            <If when={collapsed()}>
+              <View
+                testID={`host-msg-fade-${props.message().id}`}
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: COLLAPSE_FADE,
+                  backgroundImage: `linear-gradient(to bottom, transparent, transparent, ${color(
+                    'primary-fill',
+                  )}, ${color('primary-fill')})`,
+                }}
               />
             </If>
           </View>
         </If>
+        {/*
+         * 「显示更多 / 收起」（桌面端 `.message-content-more`）：长正文气泡**下方**右对齐的小按钮。
+         *
+         * `alignSelf: 'flex-end'` 不能省：气泡列是纵向拉伸的，不写就会被拉成整行宽，
+         * 于是「右对齐」变成「贴着气泡左边」。
+         */}
+        <If when={collapsible()}>
+          <View
+            testID={`host-msg-more-${props.message().id}`}
+            role="button"
+            accessibilityLabel={moreOpen() ? copy.collapse : copy.hostShowMore}
+            onPress={() => props.onToggleMore?.()}
+            hoverStyle={{ backgroundColor: color('accent') }}
+            style={{
+              alignSelf: 'flex-end',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 3,
+              marginTop: 2,
+              marginRight: 2,
+              paddingHorizontal: 6,
+              paddingVertical: 1,
+              borderRadius: RADIUS_SM,
+            }}
+          >
+            <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
+              {moreOpen() ? copy.collapse : copy.hostShowMore}
+            </Text>
+            {/* 展开态同一个下箭头转上去（桌面端也是「不另做一个图标」） */}
+            <View
+              style={{
+                transform: [{ rotate: moreOpen() ? '180deg' : '0deg' }],
+                transitionProperty: 'transform',
+                transitionDuration: DURATION.base,
+              }}
+            >
+              <Icon name="chevron-down" size={12} color={color('muted-foreground')} />
+            </View>
+          </View>
+        </If>
+        {/*
+         * 动作条（桌面端 `.message-actions`）：时间 + 复制（+ 用户消息的「编辑后重发」）。
+         *
+         * 两条口径：① 显隐只看「鼠标是否在这条消息上」（`group-hover`），默认 `opacity-0`；
+         * ② 它占位置（与桌面端一样），否则悬停时整条消息会跳一下。
+         */}
+        <View
+          testID={`host-msg-actions-${props.message().id}`}
+          class="opacity-0 group-hover:opacity-100"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: 6,
+            marginTop: 4,
+            marginRight: 4,
+            transitionProperty: 'opacity',
+            transitionDuration: DURATION.base,
+          }}
+        >
+          <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
+            {timeText()}
+          </Text>
+          <IconButton
+            testID={`host-msg-copy-${props.message().id}`}
+            name="copy"
+            label={copy.copyMessage}
+            size={ACTION_SIZE}
+            iconSize={ACTION_ICON}
+            tooltip={copy.copyMessage}
+            onPress={() => props.onCopyMessage(text())}
+          />
+          {props.mine ? (
+            <IconButton
+              testID={`host-msg-edit-${props.message().id}`}
+              name="edit"
+              label={copy.editMessage}
+              size={ACTION_SIZE}
+              iconSize={ACTION_ICON}
+              tooltip={copy.editMessage}
+              onPress={() => props.onEditMessage(text())}
+            />
+          ) : null}
+        </View>
       </View>
     </View>
   )
@@ -500,23 +794,36 @@ function ReasoningBlock(props: {
     // 形状照桌面端的 `.reasoning-block`（padding 8/10、圆角 8、**无底色**）+ `.reasoning-header`
     <View style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4 }}>
       <View
+        class="group"
         style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
         // 思考中不给折叠（那时它就该在屏幕上）
         onPress={props.thinking() ? undefined : props.onToggle}
         activeStyle={props.thinking() ? undefined : { opacity: 0.85 }}
       >
         <Icon name="think" size={14} color={color('primary')} />
-        <Text class="text-primary" style={{ fontSize: 12, fontWeight: 500 }}>
+        <Text class="text-primary" style={{ fontSize: font('sm'), fontWeight: 500 }}>
           {props.thinking() ? copy.hostReasoningLive : copy.hostReasoning}
         </Text>
         {elapsedText() ? (
-          <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: 400 }}>
+          <Text class="text-muted-foreground-weak" style={{ fontSize: font('xs'), fontWeight: 400 }}>
             {elapsedText()}
           </Text>
         ) : null}
-        {/* 箭头紧跟标题（不推到行尾）：桌面端的 `.reasoning-header` 就是这样一排左对齐 */}
+        {/*
+         * 箭头紧跟标题（不推到行尾）：桌面端的 `.reasoning-header` 就是这样一排左对齐。
+         *
+         * 显隐按桌面端的 `is-expanded` 语义：**收起态常显**（提示「可以点开」），
+         * 展开态默认 `opacity-0`、悬停整行才淡入 —— 展开后箭头再挂着只会抢注意力。
+         */}
         {props.thinking() ? null : (
-          <View style={{ transform: [{ rotate: props.expanded() ? '0deg' : '-90deg' }] }}>
+          <View
+            class={props.expanded() ? 'opacity-0 group-hover:opacity-100' : ''}
+            style={{
+              transform: [{ rotate: props.expanded() ? '0deg' : '-90deg' }],
+              transitionProperty: 'transform, opacity',
+              transitionDuration: DURATION.shape,
+            }}
+          >
             <Icon name="expand" size={14} color={color('muted-foreground')} />
           </View>
         )}
@@ -537,13 +844,28 @@ function ReasoningBlock(props: {
             }}
           />
           <View style={{ flex: 1 }}>
+            {/*
+             * 思考正文：12 / 行高 1.5 / 次要色，**整块 40% 不透明**。
+             *
+             * 最后一条是思考块最重要的视觉特征：它让读者一眼看出「这是旁注，不是答案」。
+             * 桌面端按块（p / h / li）加、代码块例外；本端只能整块加（代码块也变淡）——
+             * 记在 12 篇小差异第 1 条。
+             */}
             <TextView
               markdown={props.text()}
               selectable={true}
               // 思考也是逐字到的：不开流式就会看到半截的 `**` / 未闭合的代码块
               options={{ streaming: props.thinking() }}
+              streamingCaret={props.thinking() ? <StreamingCaret /> : undefined}
               codeBlockActions={CODE_ACTIONS}
-              styles={{ root: { fontSize: 12, lineHeight: 18, color: color('muted-foreground') } }}
+              styles={markdownStyles({
+                size: font('sm'),
+                lineRatio: LINE.reasoning,
+                foreground: color('muted-foreground'),
+                opacity: 0.4,
+                // 思考里不铺引用 / 表格底色：一长段旁注里冒出两龃色斑比什么都显眼
+                surfaces: false,
+              })}
             />
           </View>
         </View>
@@ -553,37 +875,79 @@ function ReasoningBlock(props: {
 }
 
 /**
- * 气泡里的一张图。
+ * 流式光标（桌面端 `.cursor-blink`：7×20 的主色小方块，1.2s 「亮 → 灭 → 亮」）。
  *
- * 本端没有桌面端的自定义协议，历史图只能由 Rust 读出 `data:` URL（见 `HostStore.ensureAttachmentUrl`）；
+ * 位置交给 `TextView` 的 `streamingCaret`（框架给的口子，跟在最后一块的末尾）——
+ * 自己往正文里插字符会让末尾每帧重新排版、还可能跳一下。
+ * 减动效时常亮：不闪也仍能表达「还在输出」。
+ */
+function StreamingCaret() {
+  const blink = createAnimatedValue(1)
+  let running = false
+  effect(() => {
+    if (reduceMotion() || running) return
+    running = true
+    void blink.keyframes(BLINK_KEYFRAMES, { duration: BLINK_MS, iterations: 'infinite' })
+  })
+  return (
+    <View
+      testID="host-streaming-caret"
+      style={{
+        width: 7,
+        height: 20,
+        borderRadius: 1,
+        marginLeft: 2,
+        backgroundColor: color('primary'),
+        opacity: blink,
+      }}
+    />
+  )
+}
+
+/**
+ * 气泡里的一张图（桌面端 `.message-image`：等比、高不过 210、最小宽 80、圆角 8、1px 描边）。
+ *
+ * 本端直传 `data:` URL（Rust 从库里把附件读出来，见 `HostStore.ensureAttachmentUrl`）；
  * 还没拉到时给一块占位，不把空白丢给用户。
+ *
+ * **不写宽高**：`<Image>` 在不被拉满的容器里按原图尺寸排（`src/dev/ui-probe` 钉着这条），
+ * 所以「按原比例 + 高不过 210」就是桌面端那套规则本身，不必先拿到原图像素。
  * `{cond ? … : …}` 写在 JSX 里而不是组件体的 `if`：组件体只跑一次，早返回会把分支冻在第一次的取值上。
  */
 function MessageImage(props: { url: string | null; onPress?: () => void }) {
   return (
     <View
-      style={{ width: IMAGE_SIDE, height: IMAGE_SIDE }}
       onPress={props.url ? props.onPress : undefined}
       activeStyle={props.url ? { opacity: 0.88 } : undefined}
+      style={{ minWidth: IMAGE_MIN_WIDTH }}
     >
       {props.url ? (
         <Image
           testID="host-message-image"
           src={props.url}
-          style={{ width: IMAGE_SIDE, height: IMAGE_SIDE, borderRadius: RADIUS }}
+          style={{
+            minWidth: IMAGE_MIN_WIDTH,
+            maxHeight: IMAGE_MAX_HEIGHT,
+            maxWidth: '100%',
+            borderRadius: RADIUS_MD,
+            borderWidth: 1,
+            borderColor: color('border'),
+            // `contain`：桌面端就是它 —— 留白比裁切好（截图裁掉一半就当不成证据）
+            objectFit: 'contain',
+          }}
         />
       ) : (
         <View
           class="bg-muted"
           style={{
-            width: IMAGE_SIDE,
-            height: IMAGE_SIDE,
-            borderRadius: RADIUS,
+            width: IMAGE_MIN_WIDTH,
+            height: IMAGE_MIN_WIDTH,
+            borderRadius: RADIUS_MD,
             alignItems: 'center',
             justifyContent: 'center',
           }}
         >
-          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
             {copy.hostImageUnavailable}
           </Text>
         </View>
@@ -674,7 +1038,11 @@ function SystemRow(props: {
           markdown={props.message().text}
           selectable={true}
           codeBlockActions={CODE_ACTIONS}
-          styles={{ root: { fontSize: 13 } }}
+          styles={markdownStyles({
+            size: font('md'),
+            lineRatio: LINE.body,
+            foreground: color('foreground'),
+          })}
         />
       )}
       {summary() ? (
@@ -686,47 +1054,124 @@ function SystemRow(props: {
   )
 }
 
-/** 单条工具调用：折叠态只有「名字 + 入参摘要 + 规模」，点开才渲染入参详情与输出。 */
+/**
+ * 工具卡状态点（桌面端 `.tool-call-point`，8×8）：成功绿圆 / 失败红**方** / 进行中琥珀脉冲。
+ *
+ * 为什么不用 `check` / `close` 图标：工具调用很密，一行一个 13pt 的 `✓` / `✕` 会显得重复；
+ * 8pt 的圆点足够表达「成 / 败 / 进行中」且不抢空间。
+ * `marginTop: -2` 是桌面端的 `translateY(-2px)`：让圆点的视觉中心对齐文字基线。
+ */
+function StatusDot(props: { status: 'ok' | 'error'; pending: boolean; testID?: string }) {
+  const tint = (): string =>
+    props.status === 'error'
+      ? color('destructive')
+      : props.pending
+        ? color('warning')
+        : // 8pt 的小点上要用**亮**绿（桌面端 `--color-success #0fcd55`），
+          // 墨绿 `success` 是「文字档」，在这个尺寸上会显成脏点
+          color('success-bright')
+  return (
+    <View
+      testID={props.testID}
+      style={{
+        width: STATUS_DOT,
+        height: STATUS_DOT,
+        borderRadius: props.status === 'error' ? 2 : STATUS_DOT / 2,
+        backgroundColor: tint(),
+        marginTop: -2,
+        // 「还在跑」的唯一动态信号：与桌面端同一个 `pulse 1s`（原生动画，不占 JS）
+        ...(props.pending && !reduceMotion()
+          ? { animationName: 'pulse' as const, animationDuration: 1000, animationIterationCount: 'infinite' as const }
+          : {}),
+      }}
+    />
+  )
+}
+
+/**
+ * 单条工具调用（桌面端 `.tool-call-message`）：**一行、无框、无底色**的聚合行，
+ * 悬停才给一层 `accent` 底。展开后正文单独占一块（`.tool-call-expand-view`）。
+ *
+ * 方向性的一条：以前这里是一张浅黄卡片（`bg-tool`）。连做 10 次工具调用时，
+ * 屏幕上就是一叠黄块（本端）对 10 行灰字（桌面端）—— 视觉噪音差一个量级。
+ * `tool` token 保留（老版「整条 role=tool 气泡」的语义），但折叠行**不用它**。
+ */
 function ToolCard(props: {
   message: () => MessageDTO
   expanded: () => boolean
   onToggle: () => void
-  /** 嵌在工具组里：底色换成卡片色，不然黄底套黄底看不出边界。 */
-  nested?: boolean
 }) {
   const view = () => toolView(props.message())
   return (
-    <View
-      class={props.nested ? 'bg-card' : 'bg-tool'}
-      onPress={props.onToggle}
-      style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4, borderRadius: RADIUS }}
-      activeStyle={{ opacity: 0.9 }}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <Icon
-          name={view().status === 'ok' ? 'check' : 'close'}
-          size={13}
-          color={view().status === 'ok' ? color('success') : color('destructive')}
+    <View style={{ gap: 2 }}>
+      <View
+        testID={`host-tool-${props.message().id}`}
+        role="button"
+        accessibilityLabel={view().name ?? copy.toolFallbackName}
+        hoverStyle={{ backgroundColor: color('accent') }}
+        onPress={props.onToggle}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          paddingHorizontal: 12,
+          // 桌面端 `padding: 3px 12px`：折叠行只有一行字，不需要上下呼吸
+          paddingVertical: 3,
+          borderRadius: RADIUS_SM,
+          // `fit-content` 语义：不写 alignSelf 就会被拉成整行宽，悬停底会横跨整屏
+          alignSelf: 'flex-start',
+          maxWidth: '95%',
+        }}
+      >
+        <StatusDot
+          status={view().status}
+          pending={view().deferred}
+          testID={`host-tool-status-${props.message().id}`}
         />
-        <Text class="text-foreground" style={{ fontSize: 13, fontWeight: 600 }}>
+        {/* 三段文字（桌面端的层次）：工具名 11 次要 / 入参摘要 10 次要 / 规模 11 三级 */}
+        <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
           {view().name ?? copy.toolFallbackName}
         </Text>
+        {view().args ? (
+          <Text
+            class="text-muted-foreground"
+            style={{ fontSize: font('2xs'), numberOfLines: 1, flexShrink: 1 }}
+          >
+            {view().args}
+          </Text>
+        ) : null}
         {view().size ? (
-          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          <Text class="text-muted-foreground-weak" style={{ fontSize: font('xs') }}>
             {view().size}
           </Text>
         ) : null}
-        <View style={{ flex: 1 }} />
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-          {props.expanded() ? copy.collapse : copy.expand}
-        </Text>
+        {/* 展开态：箭头转 180°（桌面端工具组同形；单卡桌面上没有它，留着是为了可发现性） */}
+        <View
+          style={{
+            transform: [{ rotate: props.expanded() ? '180deg' : '0deg' }],
+            transitionProperty: 'transform',
+            transitionDuration: DURATION.shape,
+          }}
+        >
+          <Icon name="chevron-down" size={12} color={color('muted-foreground-weak')} />
+        </View>
       </View>
-      {view().args && !props.expanded() ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 12, numberOfLines: 1 }}>
-          {view().args}
-        </Text>
-      ) : null}
-      {props.expanded() ? <ToolDetail message={props.message} /> : null}
+      <If when={props.expanded()}>
+        <View
+          class="bg-accent"
+          style={{
+            marginTop: 4,
+            // 桌面端 `.tool-call-expand-view { padding: 7px 12px; margin: 4px 25px }`
+            marginLeft: 25,
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+            borderRadius: RADIUS_SM,
+            maxWidth: '95%',
+          }}
+        >
+          <ToolDetail message={props.message} />
+        </View>
+      </If>
     </View>
   )
 }
@@ -746,16 +1191,19 @@ function ToolDetail(props: { message: () => MessageDTO }) {
    * `\n`），而路径与改动规模已经在折叠态那一行里。
    */
   const diff = (): ToolDiff | null => toolDiff(view().name ?? undefined, toolInputOf(props.message()))
+  /** 展开区里的文本（入参 JSON / 输出）走同一套 Markdown 排版：等宽 13 + 深色代码块底。 */
+  const textStyles = (): ReturnType<typeof markdownStyles> =>
+    markdownStyles({ size: font('sm'), lineRatio: LINE.reasoning, foreground: color('foreground') })
   return (
     <View style={{ gap: 8 }}>
       {view().deferred ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {copy.toolDeferred}
         </Text>
       ) : null}
       {diff() ? <ToolDiffBlock diff={diff()!} /> : view().argsFull ? (
         <View style={{ gap: 4 }}>
-          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
             {copy.toolArgsTitle}
           </Text>
           <TextView
@@ -763,17 +1211,18 @@ function ToolDetail(props: { message: () => MessageDTO }) {
             selectable={true}
             codeBlockLanguageLabel={false}
             codeBlockActions={CODE_ACTIONS}
+            styles={textStyles()}
           />
         </View>
       ) : null}
       {view().omitted ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {copy.toolOmittedDetail}
         </Text>
       ) : null}
       {!view().omitted && props.message().text.trim() ? (
         <View style={{ gap: 4 }}>
-          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
             {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
           </Text>
           <TextView
@@ -781,11 +1230,12 @@ function ToolDetail(props: { message: () => MessageDTO }) {
             selectable={true}
             codeBlockLanguageLabel={false}
             codeBlockActions={CODE_ACTIONS}
+            styles={textStyles()}
           />
         </View>
       ) : null}
       {!view().omitted && !props.message().text.trim() && !view().deferred ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {copy.toolNoOutput}
         </Text>
       ) : null}
@@ -867,7 +1317,7 @@ function DiffRow(props: { line: DiffLine }) {
   )
 }
 
-/** 连续工具调用：先给一句「N 次工具调用」，展开后每条一张卡（各自展开态独立）。 */
+/** 连续工具调用（桌面端 `.tool-group`）：组头一行（标签 + 工具名预览 + 规模 + 箭头），展开后成员各一条。 */
 function ToolGroup(props: {
   messages: () => readonly MessageDTO[]
   expanded: () => boolean
@@ -877,38 +1327,72 @@ function ToolGroup(props: {
 }) {
   const view = () => toolGroupView(props.messages())
   return (
-    <View
-      class="bg-tool"
-      style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 6, borderRadius: RADIUS }}
-    >
+    // 桌面端 `.tool-group { margin: 2px 8px 2px 28px; width: 93% }`（左缘 28 由行内距 + 8 已经给到）
+    <View style={{ gap: 2, maxWidth: '93%' }}>
       <View
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+        testID="host-tool-group"
+        role="button"
+        accessibilityLabel={view().label}
         onPress={props.onToggle}
-        activeStyle={{ opacity: 0.9 }}
+        hoverStyle={{ backgroundColor: color('accent') }}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+          borderRadius: RADIUS_MD,
+          alignSelf: 'flex-start',
+          maxWidth: '82%',
+        }}
       >
-        <Text class="text-foreground" style={{ fontSize: 13, fontWeight: 600 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {view().label}
+          {view().size ? ` · ${view().size}` : ''}
         </Text>
-        {view().size ? (
-          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-            {view().size}
+        {/* 工具名预览：10pt 等宽、`accent` 底、圆角 5、内距 `1 6`（桌面端 `&__tools`） */}
+        {view().names ? (
+          <Text
+            class="text-muted-foreground-weak"
+            style={{
+              fontFamily: MONO_FONT,
+              fontSize: font('2xs'),
+              backgroundColor: color('accent'),
+              borderRadius: 5,
+              paddingHorizontal: 6,
+              paddingVertical: 1,
+              numberOfLines: 1,
+              maxWidth: 280,
+              flexShrink: 1,
+            }}
+          >
+            {view().names}
           </Text>
         ) : null}
-        <View style={{ flex: 1 }} />
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-          {props.expanded() ? copy.collapse : copy.expand}
-        </Text>
+        <View
+          style={{
+            transform: [{ rotate: props.expanded() ? '180deg' : '0deg' }],
+            transitionProperty: 'transform',
+            transitionDuration: DURATION.shape,
+          }}
+        >
+          <Icon name="chevron-down" size={12} color={color('muted-foreground-weak')} />
+        </View>
       </View>
-      {props.expanded()
-        ? props.messages().map((message) => (
-            <ToolCard
-              message={() => message}
-              expanded={() => props.isExpanded(message.id)}
-              onToggle={() => props.onToggleMessage(message.id)}
-              nested={true}
-            />
-          ))
-        : null}
+      <If when={props.expanded()}>
+        {/* 组体：`gap: 2` + 左边 1px 竖线（桌面端 `&__body`）；组内卡片去掉左外边距 */}
+        <View style={{ marginTop: 2, gap: 2, borderLeftWidth: 1, borderLeftColor: color('border') }}>
+          <Each of={props.messages()} key={(message) => message.id}>
+            {(message) => (
+              <ToolCard
+                message={message}
+                expanded={() => props.isExpanded(message().id)}
+                onToggle={() => props.onToggleMessage(message().id)}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
     </View>
   )
 }

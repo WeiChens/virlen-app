@@ -109,6 +109,8 @@ export const copy = {
   interactionAuth: '授权确认',
   interactionTerminal: '终端内确认',
   interactionHighRisk: '高风险',
+  /** 一次收到 ≥2 张卡时顶部那行：不写「你有 3 个问题」，只报数字（桌面端 `.inline-interactions-count`）。 */
+  interactionCount: (n: number) => `${n} 个待你回答`,
   /** `sessionId === ''`：终端内确认不带会话信息，卡片得说清它不归属任何会话。 */
   interactionGlobal: '会话未知',
   interactionNoBody: '（无内容）',
@@ -132,6 +134,8 @@ export const copy = {
   runAsIs: '原样执行',
   deny: '拒绝',
   cancel: '取消',
+  /** 列表行右侧的「编辑」入口（快捷输入 / 脱壳规则 / 搜索源）。 */
+  edit: '编辑',
   shelve: '暂存',
   expandBody: '查看原文',
   collapseBody: '隐藏原文',
@@ -453,6 +457,8 @@ export const copy = {
   hostShowArchived: (n: number) => `显示已归档（${n}）`,
   hostHideArchived: '隐藏已归档',
   hostArchivedBadge: '已归档',
+  /** 侧栏状态标记（同一时刻只放一枚）：等回答优先于在忙（`working` 那句在通用的运行态文案里）。 */
+  hostWaitingAnswer: '等你回答',
   hostSessionFlagsFailed: '修改会话标记失败',
 
   // ── 消息检索（会话内 / 跨会话）──
@@ -501,6 +507,8 @@ export const copy = {
   copyMessage: '复制这条消息',
   /** 用户消息：放回输入框改完再发（原消息保留）。 */
   editMessage: '编辑后重发',
+  /** 超长用户消息折叠后那颗（桌面端同一个词）；展开后的字用 `collapse`（「收起」）。 */
+  hostShowMore: '显示更多',
   hostCopied: '已复制到剪贴板',
   copyFailed: '复制失败',
   hostEditFilled: '已放回输入框（原消息保留），改完再发送',

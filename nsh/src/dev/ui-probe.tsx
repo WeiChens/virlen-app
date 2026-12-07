@@ -8,8 +8,12 @@
 // 的头注释），前提就是「属性表达式重算 = 外观跟着变」。若哪天它不成立，
 // 表现是「选中了但底色不变」，而没有任何报错。
 
-import { mount, signal, Text, View } from 'nsh'
+import { Image, mount, signal, Text, View } from 'nsh'
 import { Window } from 'nsh/desktop'
+
+/** 16×16 纯红 PNG：`<Image>` 的「不给宽高」行为要一张真字节的图才测得出来。 */
+const PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR42mP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QisZM5QAAAABJRU5ErkJggg=='
 
 function Probe() {
   const flip = signal(false)
@@ -27,6 +31,41 @@ function Probe() {
       <View testID="warning" class="bg-warning-soft">
         <Text>warning</Text>
       </View>
+      {/* 带 alpha 的 token（`#f1f1f3e5`）：助手气泡底色就它 —— 8 位十六进制能不能当类名用，
+          坏了只表现为「气泡透明」，所以钉一条。 */}
+      <View testID="assistant-bubble" class="bg-assistant-bubble">
+        <Text>assistant</Text>
+      </View>
+      {/* 气泡里的图片只给上限（`maxHeight` / `maxWidth`）、不给宽高：能不能按原比例自适应
+          决定「图片条」怎么写。坏掉的表现是「图没了」或「图撑破气泡」，都不报错。 */}
+      <Image
+        testID="image-natural"
+        src={PNG_DATA_URL}
+        style={{ maxHeight: 210, maxWidth: '100%' }}
+      />
+      {/* 只给上限 + 不拉伸（`alignSelf: flex-start`）：拿自然尺寸的关键是不是「被拉满」 */}
+      <Image
+        testID="image-fit"
+        src={PNG_DATA_URL}
+        style={{ maxHeight: 210, maxWidth: '100%', alignSelf: 'flex-start' }}
+      />
+      {/* 显式比例 + 只给高（拿到原图尺寸之后的气泡图写法） */}
+      <Image
+        testID="image-ratio"
+        src={PNG_DATA_URL}
+        style={{ height: 210, aspectRatio: "1/1", alignSelf: 'flex-start' }}
+      />
+      {/* 悬停显形：`group` + 子元素 `group-hover:opacity-100` —— 消息动作条与工具卡箭头都靠它。
+          `List` 回收单元格，行里不能建 signal，所以「悬停才出现」只能走这条class 路。 */}
+      <View testID="hover-group" class="group" style={{ padding: 8 }}>
+        <View testID="hover-child" class="opacity-0 group-hover:opacity-100" style={{ padding: 4 }}>
+          <Text>actions</Text>
+        </View>
+      </View>
+      {/* `style` 里的表达式会不会跟着 signal 重算 —— 长正文折叠的 `maxHeight` / `overflow`
+          全押在它上面（值随「展开态」与窗高变）。坏掉的表现是「点了显示更多但高度不变」，
+          不报错、也不影响 `class`（那是另一条通道，上面已钉）。 */}
+      <View testID="style-live" style={{ height: flip() ? 40 : 10 }} />
     </View>
   )
 }

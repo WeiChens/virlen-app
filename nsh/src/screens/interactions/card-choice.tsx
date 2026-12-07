@@ -1,8 +1,11 @@
-// AI 提问（`kind:'choice'`）：选项 + 自定义回复（M7 换成控件层）。
+// AI 提问（`kind:'choice'`）：选项 + 自定义回复。
 //
 // 与授权卡的区别：提问**不是安全边界**（答错只是走错分支），所以没有二次确认，
 // 只有「取消 / 提交」两颗按钮；但空回执不能发 —— 给引擎发一条空回执会让 AI 无从判断
 // 用户到底选了什么（共享包 `normalizeChoiceAnswer` 对此返回 null）。
+//
+// 形状照桌面端的行内卡（16 篇 §3.2 / §3.3）：外框圆角 6、头行 8、体 `0 10 8`，
+// 选项是**真圆点 / 方框**（不是 `✓ ` 字符前缀），按钮走 `xs` 档（高 22）。
 
 import { Text, View } from 'nsh'
 import type { InteractionDTO } from '../../shared/remote/index'
@@ -16,8 +19,13 @@ import {
   type InteractionAnswerer,
   type InteractionCardEntry,
 } from '../../domain/interaction-view'
-import { Badge, Button, Card, TextField } from '../../ui'
+import { Badge, Button, Icon, TextField } from '../../ui'
+import { font, color } from '../../ui/tokens'
+import { InteractionBody, InteractionFrame, InteractionHead } from './frame'
 import type { CardUi } from './index'
+
+/** 选项的勾选标记边长（桌面端 `1.3em` @ 10pt 字号 = 13）。 */
+const MARK = 13
 
 export interface ChoiceCardProps {
   store: InteractionAnswerer
@@ -34,10 +42,12 @@ export function ChoiceCard(props: ChoiceCardProps) {
   const submitting = (): boolean => props.entry().answering !== undefined
   const canSubmit = (): boolean => !submitting() && canSubmitChoice(selected(), props.ui().reply)
   const headline = () => interactionHeadline(dto())
+  const isOn = (option: string): boolean => selected().indexOf(option) >= 0
+  const multi = (): boolean => dto().multi === true
 
   const toggle = (option: string): void => {
     if (submitting()) return
-    props.patch({ selected: toggleChoice(selected(), option, dto().multi === true) })
+    props.patch({ selected: toggleChoice(selected(), option, multi()) })
   }
 
   const submit = (): void => {
@@ -54,67 +64,115 @@ export function ChoiceCard(props: ChoiceCardProps) {
   }
 
   return (
-    <View style={{ margin: 12 }}>
-      {/* 卡片入场：从输入框上方浮出来的感觉（`motion.enter`），不进 `List` 回收区，不会被重播 */}
-      <Card variant="flat" animateIn={true}>
-        <View style={{ gap: 8 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text class="text-xs text-muted-foreground">{headline().label}</Text>
+    <InteractionFrame testID={`${dto().interactionId}-card`}>
+      <InteractionHead
+        label={copy.interactionChoice}
+        summary={dto().title?.trim() || question()}
+        badges={
+          <View style={{ flexDirection: 'row', gap: 4 }}>
+            {multi() ? <Badge label={copy.multiHint} variant="neutral" /> : null}
             {headline().global ? <Badge label={copy.interactionGlobal} /> : null}
-            {dto().multi ? <Badge label={copy.multiHint} variant="neutral" /> : null}
           </View>
+        }
+      />
+      <InteractionBody>
+        {/* 问题全文：12pt / 行高 1.45（桌面端 `.inline-interaction-question`） */}
+        <Text
+          class="text-foreground"
+          style={{ fontSize: font('sm'), lineHeight: 17, numberOfLines: 4 }}
+        >
+          {question()}
+        </Text>
 
-          <Text class="text-foreground">{question()}</Text>
-
-          {options().map((option, index) => (
-            <Card
-              variant={selected().indexOf(option) >= 0 ? 'selected' : 'option'}
-              padding="sm"
-              testID={`${dto().interactionId}-option-${index}`}
-              onPress={() => toggle(option)}
-            >
-              <Text class={selected().indexOf(option) >= 0 ? 'text-foreground' : 'text-muted-foreground'}>
-                {selected().indexOf(option) >= 0 ? `✓ ${option}` : option}
-              </Text>
-            </Card>
-          ))}
-
-          <TextField
-            multiline={true}
-            value={props.ui().reply}
-            placeholder={options().length > 0 ? copy.choiceExtraPlaceholder : copy.choiceReplyPlaceholder}
-            minHeight={36}
-            maxHeight={96}
-            onChange={(value) => props.patch({ reply: value })}
-          />
-
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            {submitting() ? (
-              <Text class="text-xs text-muted-foreground">{copy.submitting}</Text>
-            ) : (
-              <Button
-                testID={`${dto().interactionId}-deny`}
-                label={denyLabel(dto())}
-                size="sm"
-                variant="secondary"
-                onPress={deny}
-              />
-            )}
-            {submitting() ? null : canSubmit() ? (
-              <Button
-                testID={`${dto().interactionId}-choose`}
-                label={copy.submitChoice}
-                size="sm"
-                variant="primary"
-                onPress={submit}
-              />
-            ) : (
-              // 空回执时不给可点的按钮（点了也只会被电脑侧拒）
-              <Text class="text-xs text-muted-foreground">{copy.submitChoice}</Text>
-            )}
+        {options().length > 0 ? (
+          <View style={{ gap: 3 }}>
+            {options().map((option, index) => (
+              <View
+                testID={`${dto().interactionId}-option-${index}`}
+                role={multi() ? 'checkbox' : 'radio'}
+                accessibilityLabel={option}
+                accessibilityState={{ checked: isOn(option) }}
+                onPress={() => toggle(option)}
+                class={isOn(option) ? 'bg-primary-soft' : 'bg-transparent'}
+                hoverStyle={{ backgroundColor: color(isOn(option) ? 'primary-soft' : 'accent') }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 6,
+                  paddingVertical: 3,
+                  borderWidth: 1,
+                  borderColor: isOn(option) ? color('primary') : 'transparent',
+                  borderRadius: 6,
+                }}
+              >
+                {/* 真圆点 / 方框（桌面端 `.inline-interaction-mark`）：选中填主色 + 白勾 */}
+                <View
+                  style={{
+                    width: MARK,
+                    height: MARK,
+                    borderWidth: 1.5,
+                    borderColor: color(isOn(option) ? 'primary' : 'border'),
+                    // 单选是圆、多选是方（桌面端 `border-radius: 50%` / `3px`）
+                    borderRadius: multi() ? 3 : MARK / 2,
+                    backgroundColor: isOn(option) ? color('primary') : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {isOn(option) ? (
+                    <Icon name="check" size={9} color={color('primary-foreground')} />
+                  ) : null}
+                </View>
+                <Text style={{ fontSize: font('sm'), flexShrink: 1 }}>{option}</Text>
+              </View>
+            ))}
           </View>
+        ) : null}
+
+        {/* 自定义回复：12pt / 内距 `3 8` / 圆角 6（桌面端 `.inline-interaction-input`） */}
+        <TextField
+          multiline={true}
+          variant="plain"
+          value={props.ui().reply}
+          placeholder={options().length > 0 ? copy.choiceExtraPlaceholder : copy.choiceReplyPlaceholder}
+          minHeight={26}
+          maxHeight={96}
+          onChange={(value) => props.patch({ reply: value })}
+        />
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}>
+          {submitting() ? (
+            <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
+              {copy.submitting}
+            </Text>
+          ) : (
+            <Button
+              testID={`${dto().interactionId}-deny`}
+              label={denyLabel(dto())}
+              size="xs"
+              variant="secondary"
+              onPress={deny}
+            />
+          )}
+          {/* 幽灵的「暂存」类动作靠左，主按钮靠右（桌面端 `margin-right: auto`） */}
+          <View style={{ flex: 1 }} />
+          {submitting() ? null : canSubmit() ? (
+            <Button
+              testID={`${dto().interactionId}-choose`}
+              label={copy.submitChoice}
+              size="xs"
+              variant="primary"
+              onPress={submit}
+            />
+          ) : (
+            // 空回执时不给可点的按钮（点了也只会被电脑侧拒）
+            <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
+              {copy.submitChoice}
+            </Text>
+          )}
         </View>
-      </Card>
-    </View>
+      </InteractionBody>
+    </InteractionFrame>
   )
 }

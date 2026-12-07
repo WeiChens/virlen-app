@@ -1,4 +1,4 @@
-// 控件层的外观常量（M7 §4）。
+// 控件层的外观常量（M7 §4；B1 地基按 docs/nsh-client/ui-parity 02–06 篇补齐）。
 //
 // ⚠️ 颜色**不许**写 `var(--token)`：nsh 的样式值是按颜色解析的，`var(...)` 会被当成
 // 非法值**静默丢弃**（只在无头日志里留一行 `warn invalid value for style`），
@@ -6,8 +6,11 @@
 // - 类名（`bg-card` / `text-muted-foreground`）—— 深浅色切换由引擎解析变量，不用重渲染；
 // - `token('card')` —— 已解析成真实颜色，用在类名表达不了的地方（图标 tintColor、描边色）。
 // 十六进制仍然只允许出现在 theme.json 里。
+//
+// 这里的常量分四组：**颜色**（`color()`）、**圆角 / 描边 / 投影**（02、04 篇）、
+// **字号与行高**（03 篇）、**字体族**。改外观先改这里或 theme.json，页面不自己写数。
 
-import { token } from 'nsh'
+import { colorScheme, token } from 'nsh'
 
 /** 主题 token 的名字（`token()` 的参数）。 */
 export type TokenName = Parameters<typeof token>[0]
@@ -20,17 +23,149 @@ export function color(name: ColorToken): string {
   return token(name) as string
 }
 
-/** 主圆角（theme.json 的 `theme.radius`）。 */
-export const RADIUS = token('radius')
+/**
+ * 主题色 → `rgba()`：投影这类值要带 alpha，而 token 本身是纯十六进制。
+ *
+ * 为什么不在页面里写 `rgba(...)`：那等于把品牌色再拄一份（改 theme.json 时投影不跟）。
+ * 为什么不靠 `#rrggbbaa`：引擎的颜色解析器吃 8 位十六进制与否未验（B0 未测），这里自己拆。
+ */
+export function rgbaOf(name: ColorToken, alpha: number): string {
+  const hex = color(name).trim()
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(hex)
+  const full = short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : hex
+  const matched = /^#([0-9a-f]{6})/i.exec(full)
+  if (!matched) return hex
+  const value = parseInt(matched[1], 16)
+  const r = (value >> 16) & 0xff
+  const g = (value >> 8) & 0xff
+  const b = value & 0xff
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+/** 主圆角（theme.json 的 `theme.radius`，0.625rem = 10px）：卡片、输入框、按钮的中档。 */
+export const RADIUS = token('radius') as number
+
+/**
+ * 圆角阶梯（04 篇 §3 / §5.1）：桌面端是**按形状分档**，不是「一个主值加减」。
+ *
+ * ⚠️ `RADIUS` 本身不动（它来自 theme.json，改它会牵动全站）；
+ * 下面这些只用在「明确对应桌面端某一档」的地方（菜单、工具卡、气泡……）。
+ */
+export const RADIUS_XS = 4 // 菜单项、行内代码、kbd
+export const RADIUS_SM = 6 // 菜单外框、工具卡、图标按钮
+export const RADIUS_MD = 8 // 思考块、代码块、tooltip、卡片、错误条
+export const RADIUS_LG = 10 // 输入区大容器、feedback
+export const RADIUS_XL = 12 // 检索面板（内层）
+export const RADIUS_2XL = 14 // 检索面板（外框）
+export const RADIUS_BUBBLE = 16 // 气泡的大角
+export const RADIUS_BUBBLE_CORNER = 4 // 气泡朝头像那侧的尖角
 
 /** 嵌套元素（选项行、确认面板）的圆角：比外层收 2pt，最小 2。 */
-export const RADIUS_INNER = Math.max(RADIUS - 2, 2)
+export const RADIUS_INNER = Math.max((RADIUS as number) - 2, 2)
+
+/** 1px 描边（桌面端绝大多数边框）。 */
+export const BORDER_WIDTH = 1
+
+/** 焦点环 / 拖拽虚线的 2px。 */
+export const BORDER_WIDTH_THICK = 2
+
+/**
+ * 十档字号（桌面端 `theme.scss` 的 `--font-size-*`，medium 档）。
+ *
+ * 为什么不用 `token('font-*')`：theme.json 里的 token 一律是 **string**（`"12px"`），
+ * 而 `fontSize` 只收 `number | em | %`，类型上过不去（B0 摸底 U1 的结论）。
+ * 所以字号走「TS 常量」这条路，**唯一源就是这一张表** —— 页面里不要写裸 px。
+ *
+ * 代价：不跟随桌面端那套「字体大小」三档缩放（nsh 没有全局字号通道），见 03 篇 §5 偏差 1。
+ */
+export const FONT = {
+  '2xs': 10,
+  xs: 11,
+  sm: 12,
+  md: 13,
+  base: 14,
+  lg: 15,
+  xl: 16,
+  '2xl': 18,
+  '3xl': 20,
+  '4xl': 22,
+} as const
+
+export type FontTier = keyof typeof FONT
+
+/** 取一档字号（函数形式：组件体只跑一次，不能先把值取出成常量再用）。 */
+export function font(tier: FontTier): number {
+  return FONT[tier]
+}
+
+/**
+ * 相对行高（桌面端口径：`1.6` / `1.7` / `1.5`，见 03 篇 §1.2）。
+ *
+ * ⚠️ nsh 的 `lineHeight` 只有 `number` 一支（没有 em / 百分比），按**点**算，
+ * 所以相对行高要自己乘：`lineHeight: lineHeightOf(font('sm'), LINE.reasoning)`。
+ */
+export const LINE = {
+  /** 消息正文（`.message-content`） */
+  body: 1.6,
+  /** Markdown 正文（`.markdown-renderer`） */
+  markdown: 1.7,
+  /** 思考正文、代码 */
+  reasoning: 1.5,
+  /** 标题（`md-h1..h4`） */
+  title: 1.35,
+} as const
+
+/** 相对行高 → 点数。`ratio` 用 `LINE` 里的档位。 */
+export function lineHeightOf(size: number, ratio: number): number {
+  return Math.round(size * ratio)
+}
+
+/**
+ * 界面字体族：桌面端自带 `AlimamaAgileVF-Thin`（woff2），本端嵌不了 → 系统字体栈兜底。
+ * 覆盖 Windows / macOS / Linux 的中英文首选，最后落 `sans-serif`。
+ */
+export const UI_FONT =
+  '-apple-system, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif'
+
+/**
+ * 等宽字体族（diff 块、需要对齐的代码片段用）。
+ * 顺序与字面**照抄桌面端** `--code-font-family`：第一个命中的就是实际用的。
+ * **别在页面里手写字体名** —— 换字体只改这一处。
+ */
+export const MONO_FONT =
+  "Consolas, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', 'Courier New', monospace"
 
 /** 单列内容列的最大宽度：平板与桌面右栏都封顶，一行才不会长到读不动。 */
 export const CONTENT_MAX_WIDTH = 720
 
 /**
- * 等宽字体族（diff 块、需要对齐的代码片段用）：从本机常见等宽字体往下落，
- * 最后落到通用的 `monospace`。**别在页面里手写字体名** —— 换字体只改这一处。
+ * 投影（桌面端 `--shadow-md` 与几处专用值，见 04 篇 §4.2 / §5.5）。
+ *
+ * ⚠️ 亮暗两档不一样（暗色要更深更大），**不要直接引常量**：用 `shadowMd()` 这类函数，
+ * 它在渲染期读 `colorScheme()`，切主题时跟着变。
+ * ⚠️ 只有「浮起来的东西」有投影（弹层、抽屉、toast、tooltip）；
+ * **消息 / 气泡 / 工具卡 / 卡片绝对不要** —— 那会让消息流变成一叠浮着的盒子。
  */
-export const MONO_FONT = "Cascadia Mono, Consolas, Menlo, 'DejaVu Sans Mono', monospace"
+const SHADOW_MD_LIGHT = '0 8px 24px rgba(0, 0, 0, 0.12)'
+const SHADOW_MD_DARK = '0 12px 32px rgba(0, 0, 0, 0.5)'
+const SHADOW_DRAWER_LIGHT = '-4px 0 20px rgba(0, 0, 0, 0.08)'
+const SHADOW_DRAWER_DARK = '-4px 0 24px rgba(0, 0, 0, 0.45)'
+
+/** 弹层的统一投影（右键菜单、对话框、下拉面板、检索面板）。 */
+export function shadowMd(): string {
+  return colorScheme() === 'dark' ? SHADOW_MD_DARK : SHADOW_MD_LIGHT
+}
+
+/** 右侧抽屉的投影：**带方向**（向左侧投），暗示「从右边推进来」。 */
+export function shadowDrawer(): string {
+  return colorScheme() === 'dark' ? SHADOW_DRAWER_DARK : SHADOW_DRAWER_LIGHT
+}
+
+/** toast 的小阴影（桌面端 `0 2px 5px rgba(0,0,0,.119)`，不分亮暗）。 */
+export const SHADOW_SM = '0 2px 5px rgba(0, 0, 0, 0.119)'
+
+/** tooltip 的阴影（桌面端 `0 4px 12px rgba(0,0,0,.15)`，不分亮暗）。 */
+export const SHADOW_TOOLTIP = '0 4px 12px rgba(0, 0, 0, 0.15)'
+
+/** 分段控件选中块的浅阴影（桌面端 `0 1px 3px rgba(0,0,0,.08)`）。 */
+export const SHADOW_SEGMENT = '0 1px 3px rgba(0, 0, 0, 0.08)'

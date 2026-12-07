@@ -13,7 +13,7 @@ import { Text, View } from 'nsh'
 import type { JSX } from 'nsh'
 import { Sheet } from 'nsh/base'
 import { IconButton } from './icon-button'
-import { color } from './tokens'
+import { color, font, shadowDrawer } from './tokens'
 
 export interface DrawerProps {
   open: boolean
@@ -44,7 +44,8 @@ export function Drawer(props: DrawerProps) {
       onClose={() => props.onClose?.()}
       side="right"
       accessibilityLabel={props.title}
-      backdropClass="bg-black/30"
+      // 遮罩用 token（暗色档更深：50% → 70%，见 02 篇 §3 第 10 条）
+      backdropStyle={{ backgroundColor: color('overlay') }}
       popupClass="bg-background"
       popupStyle={{
         width: props.width ?? 680,
@@ -52,6 +53,8 @@ export function Drawer(props: DrawerProps) {
         ...(props.topInset ? { top: props.topInset } : {}),
         borderLeftWidth: 1,
         borderLeftColor: color('border'),
+        // 带方向的投影：向左侧投，暗示「从右边推进来」
+        boxShadow: shadowDrawer(),
       }}
     >
       {/* 面板是一列：头部固定，内容区自己滚（滚动归调用方，因为每个抽屉的列宽不同）。
@@ -71,7 +74,7 @@ export function Drawer(props: DrawerProps) {
           <Text
             testID={props.testID ? `${props.testID}-title` : undefined}
             class="text-foreground"
-            style={{ flex: 1, fontSize: 16, fontWeight: 600, numberOfLines: 1 }}
+            style={{ flex: 1, fontSize: font('lg'), fontWeight: 600, numberOfLines: 1 }}
           >
             {props.title}
           </Text>

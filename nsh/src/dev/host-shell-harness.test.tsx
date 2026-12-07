@@ -382,8 +382,8 @@ test('忙时：发送 = 排队（显示「已排队 N 条」，可逐条移出�
   await app.type('id:host-input', '排队一')
   await app.press('id:host-send')
 
-  // 忙时发送那颗改叫「排队发送」，停止键同时在（两颗都是此刻可能真要做的动作）
-  await app.waitFor('text:排队发送', { timeout: 10_000 })
+  // 忙时发送那颗改叫「排队发送」—— 它是纯图标键（15 篇 §3.3），文案只在无障碍名里
+  await app.waitFor('label:排队发送', { timeout: 10_000 })
   expect(app.shows('id:host-stop')).toBe(true)
 
   await app.type('id:host-input', '排队二')
@@ -679,7 +679,7 @@ test('设置：外观 / 聊天 / 快捷输入 / 存储 / 关于 五组都能用'
 
   // 聊天：自动压缩＋阈值（数字字段提交时会变成数字，替身原样合并回去）
   await app.press('id:host-settings-nav-chat')
-  await app.press('id:host-settings-auto-compress-on')
+  await app.press('id:host-settings-auto-compress')
   await app.type('id:host-settings-auto-compress-threshold', '80')
   await app.press('id:host-settings-save')
   await app.waitUntil(() => texts().includes('没有改动'), { timeout: 10_000 })
@@ -724,6 +724,10 @@ test('审批卡：AI 提问画成选项（不是允许/拒绝）；选中后提�
   expect(texts()).toContain('方案 B')
   // 选中一项 → 「提交」才可点（空回执时它不是按钮，点了也只会被电脑侧拒）
   await app.press('text:方案 A')
+  // 动作按钮走 `xs` 档（桌面端 `.inline-interaction-btn { min-height: 22 }`）
+  await app.waitFor('id:ask-2-choose', { timeout: 10_000 })
+  expect(app.layout('id:ask-2-choose')?.height).toBe(22)
+  expect(app.layout('id:ask-2-deny')?.height).toBe(22)
   await app.press('id:ask-2-choose')
 
   // 答掉后卡片消失（引擎回了 ok）
@@ -732,4 +736,180 @@ test('审批卡：AI 提问画成选项（不是允许/拒绝）；选中后提�
     await app.wait(50)
   }
   expect(texts()).not.toContain('选哪个方案？')
+}, 60_000)
+
+test('侧栏：分组头可折叠（收起后组内会话从树上消失，再点回来）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  // 会话一（30 天前）在「更早」组：折叠只收起组内行，组标题与计数仍在
+  await app.waitFor('id:host-group-earlier', { timeout: 10_000 })
+  expect(texts()).toContain('会话一')
+  await app.press('id:host-group-earlier')
+  await app.waitUntil(() => !texts().includes('会话一'), { timeout: 10_000 })
+  expect(texts()).toContain('更早')
+
+  // 再点一次展开：会话回来（折叠态是这一栏的视图状态，不是会话数据）
+  await app.press('id:host-group-earlier')
+  await app.waitUntil(() => texts().includes('会话一'), { timeout: 10_000 })
+}, 60_000)
+
+test('消息气泡：动作条默认不显（悬停这条消息才亮）；用户消息多一个「编辑」', async () => {
+  const app = await openDesktop({ platform: 'windows' })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 默认 `opacity: 0`（桌面端 `.message-actions` 只在悬停消息体时显形），但它**占位置**
+  expect(app.viewStyle('id:host-msg-actions-u2')?.opacity).toBe(0)
+  // 用户消息：时间 + 复制 + 编辑；助手消息没有「编辑后重发」（那是把自己的话放回输入框）
+  expect(app.shows('id:host-msg-copy-u2')).toBe(true)
+  expect(app.shows('id:host-msg-edit-u2')).toBe(true)
+  expect(app.shows('id:host-msg-edit-a3')).toBe(false)
+
+  // 鼠标移到这条消息上 → 动作条显形（显隐走 `group-hover`，行里不建 signal）
+  await app.hover('text:这是会话二的消息')
+  await app.waitUntil(() => app.viewStyle('id:host-msg-actions-u2')?.opacity === 1, {
+    timeout: 10_000,
+  })
+}, 60_000)
+
+test('工具卡：状态点是 8pt 点，成败换色（形状 / 颜色值不写死，与 ui-probe 同口径）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  // 成功的调用：8×8 的圆点上色（`borderRadius` 不在 `viewStyle` 的报告范围内，
+  // 所以「方 vs 圆」只能靠真窗口看 —— 记在 14 篇小差异里）
+  await app.press('text:会话二')
+  await app.waitFor('id:host-tool-status-t2', { timeout: 10_000 })
+  const box = app.layout('id:host-tool-status-t2')!
+  expect(box.width).toBe(8)
+  expect(box.height).toBe(8)
+  const ok = app.viewStyle('id:host-tool-status-t2')?.backgroundColor
+  expect(typeof ok).toBe('string')
+
+  // 失败那条：同一尺寸、不同颜色（红与绿的差别就是「成 / 败」的全部信号）
+  await app.press('text:会话一')
+  await app.waitFor('id:host-tool-status-t-err-s1', { timeout: 10_000 })
+  const failed = app.viewStyle('id:host-tool-status-t-err-s1')?.backgroundColor
+  expect(typeof failed).toBe('string')
+  expect(failed === ok).toBe(false)
+}, 60_000)
+
+test('输入区：发送键 48×36（空输入半透明）；跑起来时容器上方有波浪浮层', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 发送键是纯图标方块（桌面端 `.send-btn { 48×36 }`），不再是带文字的主按钮
+  const send = app.layout('id:host-send')!
+  expect(send.width).toBe(48)
+  expect(send.height).toBe(36)
+  // 空输入：看起来就是不能点的（点下去也不会发出一条空消息）
+  expect(app.viewStyle('id:host-send')?.opacity).toBe(0.5)
+  await app.type('id:host-input', '排队一')
+  await app.waitUntil(() => app.viewStyle('id:host-send')?.opacity === 1, { timeout: 10_000 })
+
+  await app.press('id:host-send')
+  // 「AI 正在…」是输入区上方的浮层（不再在消息列表 footer 里跟着滚）
+  await app.waitFor('id:host-working', { timeout: 10_000 })
+  const working = app.layout('id:host-working')!
+  expect(working.y).toBeLessThan(app.layout('id:host-send')!.y)
+
+  // 跑完之后浮层自己消失
+  await app.press('id:host-stop')
+  await app.waitUntil(() => app.count('id:host-working') === 0, { timeout: 10_000 })
+}, 60_000)
+
+test('提示：确认类走屏幕正中的 Toast（1.6s 自己散，不留常驻 Banner）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 「编辑后重发」会往输入框里填一句并回一句确认（纯本地动作，不碰剪贴板）
+  await app.press('id:host-msg-edit-u2')
+  await app.waitFor('id:toast', { timeout: 10_000 })
+  expect(app.texts().join('\n')).toContain('已放回输入框')
+
+  // 位置在窗口**正中**（不是主区顶部那条 Banner）
+  const box = app.layout('id:toast')!
+  expect(box.y).toBeGreaterThan(200)
+
+  // 自己消失（Banner 做不到这件事：它得手动关）
+  await app.waitUntil(() => app.count('id:toast') === 0, { timeout: 5_000 })
+}, 60_000)
+
+test('超长用户消息：默认折叠到 0.4 窗高（带渐隐）；点「显示更多」放开，渐隐收掉', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:长消息会话')
+  await app.waitFor('id:host-msg-more-u4-long', { timeout: 10_000 })
+
+  const texts = (): string => app.texts().join('\n')
+  expect(texts()).toContain('显示更多')
+
+  // 折叠线 = 0.4 × 800 = 320：量高是「先按自然高度量到一次再折」（折叠态报小不会把自己拉小）
+  await app.waitUntil(
+    () => (app.layout('id:host-msg-bubble-u4-long')?.height ?? Number.MAX_SAFE_INTEGER) <= 321,
+    { timeout: 10_000 },
+  )
+  const collapsed = app.layout('id:host-msg-bubble-u4-long')!
+  expect(collapsed.height).toBeGreaterThan(200)
+
+  // 底部渐隐：100 高、绝对定位在气泡底边（不占布局，不把气泡撑高）
+  const fade = app.layout('id:host-msg-fade-u4-long')!
+  expect(fade).not.toBeNull()
+  expect(fade.height).toBe(100)
+
+  await app.press('id:host-msg-more-u4-long')
+  // 展开后恢复自然高度（200 行 ≈ 4400pt），渐隐与「显示更多」都收起来
+  await app.waitUntil(
+    () => (app.layout('id:host-msg-bubble-u4-long')?.height ?? 0) > 1000,
+    { timeout: 10_000 },
+  )
+  expect(app.count('id:host-msg-fade-u4-long')).toBe(0)
+  expect(texts()).toContain('收起')
+}, 60_000)
+
+test('设置：骨架对齐（抽屉标题 15 / 分组标题 45 / 真开关 44×24 / 分段控件是一条轨道）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+
+  // 抽屉标题：桌面端 `--font-size-lg` = 15（`Drawer` 里读 `font('lg')`；`spanStyle` 取不到
+  // 标题这一层的字号，所以这里只确认它在屏上，字号由 17 篇的大小表徒守）
+  expect(app.texts().join('\n')).toContain('设置')
+
+  // 分组标题：行高 40 + paddingTop 5（吸顶块高 45，底边线在内容区左缘之内）
+  // 抽屉默认开在「数据与配置」，先切到「外观」才量得到它
+  await app.press('id:host-settings-nav-appearance')
+  await app.waitFor('id:host-settings-appearance-head', { timeout: 10_000 })
+  expect(app.layout('id:host-settings-appearance-head')?.height).toBe(45)
+
+  // 外观三态是一条轨道：段之间无缝（三段宽之和 = 轨道宽 - 两侧内距 6）
+  const track = app.layout('id:host-settings-theme')!
+  const segments = ['system', 'light', 'dark'].map(
+    (value) => app.layout('id:host-settings-theme-' + value)!.width,
+  )
+  expect(segments.reduce((sum, width) => sum + width, 0)).toBe(track.width - 6)
+  // 段高 + 上下内距 3 × 2 = 轨道高（选中块就落在轨道里）
+  expect(track.height).toBe(app.layout('id:host-settings-theme-dark')!.height + 6)
+
+  // 聊天：布尔项是真开关（44×24 的轨道 + 20 的滑块），不是「开 / 关」两颗按钮
+  await app.press('id:host-settings-nav-chat')
+  await app.waitFor('id:host-settings-hide-thinking', { timeout: 10_000 })
+  const knob = app.layout('id:host-settings-hide-thinking')!
+  expect(knob.width).toBe(44)
+  expect(knob.height).toBe(24)
+
+  // 点一下就是换值（保存条数出 1 项改动）
+  await app.press('id:host-settings-hide-thinking')
+  await app.waitUntil(() => app.texts().join('\n').includes('有 1 项改动未保存'), {
+    timeout: 10_000,
+  })
 }, 60_000)

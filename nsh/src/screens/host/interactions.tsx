@@ -7,16 +7,18 @@
 // 为什么这块要常驻在「面板之外」（挂在主区工具栏之下，切到检索 / 模型 / 设置面板也不消失）：
 // AI 就卡在它上面等 —— 用户去翻了一眼模型清单，回来还得能接着答。
 
-import { signal } from 'nsh'
+import { Text, View, signal } from 'nsh'
 import {
   answerNotice,
   type AnswerOptions,
   type InteractionAnswerer,
   type InteractionCardEntry,
 } from '../../domain/interaction-view'
+import { copy } from '../../domain/copy'
 import { hostAnswerPlan, hostInteractionDTO } from '../../domain/host-interaction'
 import type { AnswerAction } from '../../shared/remote/index'
 import type { HostStore } from '../../state/host'
+import { font } from '../../ui/tokens'
 import { InteractionCards } from '../interactions'
 
 export interface HostInteractionCardsProps {
@@ -68,5 +70,18 @@ export function HostInteractionCards(props: HostInteractionCardsProps) {
       answering: answering().get(item.requestId),
     }))
 
-  return <InteractionCards store={answerer} entries={entries} />
+  return (
+    <View>
+      {/* 「N 个待你回答」：≥2 张才出现（一张不必报数字，桌面端也这么分） */}
+      {entries().length > 1 ? (
+        <Text
+          class="text-muted-foreground"
+          style={{ fontSize: font('xs'), paddingLeft: 20, paddingTop: 4 }}
+        >
+          {copy.interactionCount(entries().length)}
+        </Text>
+      ) : null}
+      <InteractionCards store={answerer} entries={entries} />
+    </View>
+  )
 }

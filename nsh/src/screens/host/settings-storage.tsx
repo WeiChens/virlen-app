@@ -3,6 +3,8 @@
 // 数字全由 Rust 的 `DbMaintenance` 算（`db_stats`，与桌面端同一份口径）；本端只负责排版与确认。
 // 「整理数据库」（VACUUM）独占连接、可能要几十秒，**必须**先过一道确认框：截图里那一排按钮
 // 最右边那颗要是点了就开始，误触代价太大。
+//
+// 外观走 `ui/settings-form.tsx` 的骨架（一行一个指标，右侧是值），不再用卡片套卡片。
 
 import { Text, View, signal } from 'nsh'
 // 弹层用底座那个（与 `sidebar.tsx` 的删除确认框同一份）：`ui/` 没再包一层，这里不另造
@@ -10,7 +12,8 @@ import { Dialog } from 'nsh/base'
 import { copy } from '../../domain/copy'
 import { formatBytes } from '../../domain/host-settings'
 import type { HostStorageStats, HostStore } from '../../state/host'
-import { Button, Card } from '../../ui'
+import { Button, Card, SettingRow, SettingSection } from '../../ui'
+import { font } from '../../ui/tokens'
 
 export function HostStorageGroup(props: { store: HostStore }) {
   const store = props.store
@@ -36,12 +39,10 @@ export function HostStorageGroup(props: { store: HostStore }) {
   }
 
   return (
-    <Card variant="flat" padding="sm">
-      <View style={{ gap: 10 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text class="text-foreground" style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>
-            {copy.hostSettingsStorage}
-          </Text>
+    <View>
+      <SettingSection
+        title={copy.hostSettingsStorage}
+        aside={
           <Button
             testID="host-storage-refresh"
             label={copy.hostSettingsReload}
@@ -50,10 +51,10 @@ export function HostStorageGroup(props: { store: HostStore }) {
             disabled={busy() !== ''}
             onPress={() => void store.loadStorage()}
           />
-        </View>
-
+        }
+      >
         {stats() ? (
-          <View style={{ gap: 6 }}>
+          <View>
             <StatRow
               testID="host-storage-total"
               label={copy.hostStorageTotal}
@@ -80,16 +81,12 @@ export function HostStorageGroup(props: { store: HostStore }) {
             <StatRow label={copy.hostStorageMessages} value={String(stats()!.messageCount)} />
           </View>
         ) : (
-          <Text testID="host-storage-empty" class="text-muted-foreground" style={{ fontSize: 11 }}>
-            {copy.hostStorageUnavailable}
-          </Text>
+          <SettingRow testID="host-storage-empty" label={copy.hostStorageUnavailable} divider={false} />
         )}
 
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-          {copy.hostStorageHint}
-        </Text>
+        <SettingRow label={copy.hostStorageHint} divider={false} />
 
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 12 }}>
           <Button
             testID="host-storage-checkpoint"
             label={busy() === 'checkpoint' ? copy.hostStorageBusyAction : copy.hostStorageCheckpoint}
@@ -115,7 +112,7 @@ export function HostStorageGroup(props: { store: HostStore }) {
             onPress={() => confirming.set(true)}
           />
         </View>
-      </View>
+      </SettingSection>
 
       <Dialog
         testID="host-storage-confirm"
@@ -158,31 +155,20 @@ export function HostStorageGroup(props: { store: HostStore }) {
           </View>
         </Card>
       </Dialog>
-    </Card>
+    </View>
   )
 }
 
-/** 一行「指标 → 值」。 */
-function StatRow(props: {
-  label: string
-  value: string
-  strong?: boolean
-  testID?: string
-}) {
+/** 一行「指标 → 值」（右侧是数字，`strong` 那一行是总占用）。 */
+function StatRow(props: { label: string; value: string; strong?: boolean; testID?: string }) {
   return (
-    <View
-      testID={props.testID}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-    >
-      <Text class="text-muted-foreground" style={{ flex: 1, fontSize: 12 }}>
-        {props.label}
-      </Text>
+    <SettingRow testID={props.testID} label={props.label}>
       <Text
         class="text-foreground"
-        style={{ fontSize: props.strong ? 14 : 12, fontWeight: props.strong ? 600 : 400 }}
+        style={{ fontSize: props.strong ? font('base') : font('sm'), fontWeight: props.strong ? 600 : 400 }}
       >
         {props.value}
       </Text>
-    </View>
+    </SettingRow>
   )
 }

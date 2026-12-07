@@ -6,12 +6,15 @@
 import { Text, View } from 'nsh'
 import { Button } from './button'
 import { enterMotion } from './motion'
+import { RADIUS_MD, font } from './tokens'
 
 export type BannerVariant = 'error' | 'info'
 
 const LOOK: Record<BannerVariant, string> = {
-  error: 'bg-destructive-soft text-destructive',
-  info: 'bg-muted text-muted-foreground',
+  // error 用红字（error-text）而不是 danger：桌面端错误条的字色比危险按钮深一档
+  error: 'bg-destructive-soft text-error-text',
+  // info 是蓝调中性（桌面端「正在重试」条）：灰底会与普通提示同形，看不出「在重试」
+  info: 'bg-info-soft text-info',
 }
 
 export interface BannerProps {
@@ -36,10 +39,11 @@ export function Banner(props: BannerProps) {
         gap: 8,
         paddingHorizontal: 16,
         paddingVertical: 8,
+        borderRadius: RADIUS_MD,
         ...(motion ? motion.style : {}),
       }}
     >
-      <Text style={{ flex: 1, fontSize: 12 }}>{props.text}</Text>
+      <Text style={{ flex: 1, fontSize: font('sm') }}>{props.text}</Text>
       {props.action ? (
         <Button label={props.action.label} size="sm" variant="ghost" onPress={props.action.onPress} />
       ) : null}

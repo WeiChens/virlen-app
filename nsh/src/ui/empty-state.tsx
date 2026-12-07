@@ -4,6 +4,7 @@
 // 情况（比如桌面右栏没选会话）。文案由页面给，本控件不猜。
 
 import { Text, View } from 'nsh'
+import { font } from './tokens'
 
 export interface EmptyStateProps {
   title: string
@@ -18,11 +19,11 @@ export function EmptyState(props: EmptyStateProps) {
       testID={props.testID}
       style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, gap: 6 }}
     >
-      <Text class="text-muted-foreground" style={{ fontSize: 14 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('base') }}>
         {props.title}
       </Text>
       {props.hint ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {props.hint}
         </Text>
       ) : null}

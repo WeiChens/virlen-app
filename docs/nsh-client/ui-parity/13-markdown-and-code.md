@@ -1,6 +1,10 @@
 # 13 · Markdown 与代码块
 
-> **批**：B4（内容）· **落点**：`TextView`（`nsh/base`）的可用配置 —— **本篇大部分是「查清 nsh 能给什么」**
+> **批**：B4（内容）· **落点**：`nsh/src/ui/markdown.ts`（新）+ 三处 `TextView` 的调用点
+>
+> **状态**：B4 已落地（2026-12）。走了 §4 的**路径 A**：`TextView` 的 `styles.*` 能覆盖绝大部分，
+> 整套读数排版抽到了 `nsh/src/ui/markdown.ts`（消息正文 / 思考正文 / 工具输出 / 摘要共用一份）。
+> 剩下的差距都是「框架不暴露」或「本端不做」，见 §9。
 >
 > 桌面端自己写了一套 Markdown 渲染器（`markdown-renderer.tsx` 9.7 KB + `markdown-renderer.scss` 5 KB），
 > 加一个 Monaco 代码块组件（`code-block.tsx` 26 KB + `code-block.scss` 5.4 KB）。
@@ -9,7 +13,7 @@
 > **能改什么取决于 `TextView` 暴露了什么** —— 这一篇的核心任务是**先把能力摸清楚**，
 > 而不是急着改样式。
 >
-> ⚠️ 本篇的多处结论标着「**待查**」。查完要回填，**不要留着猜**。
+> ⚠️ 本篇第一稿里多处标着「**待查**」，B4 已全部回填（结论优先于段落）。
 
 ---
 
@@ -153,15 +157,20 @@
 | 全屏代码 | 有 | **无** |
 | 语法高亮 | Monaco | **未知** |
 
-**所以本篇第一件事：把 `TextView` 的实际外观截下来，与桌面端逐项比对。**
+**所以本篇第一件事：把 `TextView` 能给什么查清（B4 已做完，见 §3.2 / §3.3）。**
 
 ---
 
-## 3. 第一步：能力摸底（必须先做）
+## 3. 能力摸底（✅ B4 已查完）
 
-### 3.1 截图比对实验
+### 3.1 截图比对实验（未做：开发沙箱无显示后端）
 
-造一条**包含所有 Markdown 元素**的消息，在桌面端与 nsh 端各拍一张：
+→ 改成**读类型 + 无头探针**：`TextViewStyles` 的每个键都能给 `StyleProp<TextStyle>`，
+而 `TextStyle` 继承 `ViewStyle`（可以写 `backgroundColor` / `padding` / `opacity`）——
+所以「能不能改」这一层的答案直接是 **能**，不用截图也能定。
+
+⚠️ 但**改完长什么样**仍然只能靠真窗口看：`styles.*` 不落到 `TextView` 的宿主视图上，
+`app.viewStyle()` 查不到（B4 实测），没有一条能断言的入口。这是本篇最大的验证缺口。
 
 ````markdown
 # 一级标题
@@ -198,75 +207,68 @@ fn main() {
 
 **逐项记录**：字体、字号、颜色、间距、圆角、有没有底边、有没有高亮。
 
-### 3.2 要查的 API
+### 3.2 要查的 API（✅ 全部有结论）
 
-| 问题 | 查哪里 |
+| 问题 | 结论 |
 |---|---|
-| `styles` 里能写哪些键？ | `.nsh/types/nsh/base.d.ts` 的 `TextView` props；`TextStyle` 的字段 |
-| 有没有「代码块」单独的样式通道（`codeBlockClass` / `codeBlockStyle`）？ | 同上 |
-| `options.streaming` 具体做什么？带不带光标？ | 同上 + `https://nsh.dev/elements/textview.md` |
-| `codeBlockActions` 能放几个动作？有图标吗？ | 同上 |
-| 语法高亮是内置还是可关？ | 同上 |
-| 图片怎么渲染（`Image` 还是别的）？ | 同上 |
-| 表格超宽怎么办（横向滚动）？ | 同上 |
+| `styles` 里能写哪些键？ | 50+ 个部件键：`root` / `paragraph` / `heading`+`heading1..6` / `blockquote` / `alert*` / `list` / `listItem` / `listMarker` / `code` / `codeBlock` / `codeBlockHeader` / `codeBlockCode` / `link` / `strong` / `emphasis` / `strikethrough` / `image` / `table` / `tableHead` / `tableHeaderCell` / `tableCell` / `rule` / `details` / `footnote*` …。每键都是 `StyleProp<TextStyle>`，而 `TextStyle extends ViewStyle`（可写 `backgroundColor` / `padding` / `opacity` / `borderRadius`） |
+| 有「代码块」单独的样式通道吗？ | 有：`codeBlock`（整块）/ `codeBlockHeader`（动作行）/ `codeBlockCode`（代码本身）/ `codeBlockScroll`（不折行的横向滚动层） |
+| `options.streaming` 带不带光标？ | 不自带，但另有 `streamingCaret?: JSX.Element`（“Shown inline at the end of the last block”）—— 见 [12 §4](12-reasoning-and-stream.md) |
+| `codeBlockActions` 能放几个？有图标吗？ | 不限；`{ id: 'copy' }` 内置（复制后自己显一下对勾），其余 id 的图标由 `renderCodeBlockAction` 给；按钮悬在代码块右上角，**悬停才现** |
+| 语法高亮是内置还是可关？ | 内置（按语言着色），不能关；换整个代码块走 `renderCodeBlock`（= 自己做高亮，**不做**） |
+| 图片怎么渲染？ | 默认 `<Image>`；可给 `renderImage` 自绘。**不给宽高时按原图尺寸排**（容器不拉伸时，见 [11 §3.4](11-message-bubble.md)） |
+| 表格超宽？ | 框架自带横向滚动层（`tableScroll`），可用 `tableScrollbar={false}` 关掉指示条 |
 
-### 3.3 填这张表
+### 3.3 逐项结论（B4 落地后的代码事实）
 
-| 元素 | 桌面端 | NSH 端（实测） | 能否改 | 结论 |
-|---|---|---|---|---|
-| 正文行高 | 1.6 | ？ | ？ | |
-| 行内代码底色 | `#e8e8ed` | ？ | ？ | |
-| 代码块底色 | `#282c34` | ？ | ？ | |
-| 代码块头栏 | 有（`#323844`） | ？ | ？ | |
-| 语言标签 | 11px 大写 | ？ | ？ | |
-| 复制按钮 | 26×26 | ？ | ？ | |
-| 链接悬停下划线 | 有 | ？ | ？ | |
-| 表格头的底色 | `#efeff5` | ？ | ？ | |
-| 引用块左边线 | 3px 主色 | ？ | ？ | |
-| `h1` 底边 | 有 | ？ | ？ | |
-| 列表缩进 | 20 | ？ | ？ | |
+| 元素 | 桌面端 | NSH 端（`ui/markdown.ts`） | 结论 |
+|---|---|---|---|
+| 正文行高 | 1.6 | `lineHeightOf(14, LINE.body)` = 22 | ✅ |
+| 行内代码 | `#e8e8ed` / `#642dd1` / 圆角 4 / `1 6` / 0.9em 等宽 | `code` 底色 + `code-foreground` + `RADIUS_XS` + 同上 | ✅ |
+| 代码块底色 | `#282c34`（不分明暗） | `code-body-bg`（亮暗同值） | ✅ |
+| 代码块头栏 | `#323844` + 语言标 11 大写 + 复制 26×26 | 无自定义头栏；**语言标签由框架给**（`codeBlockLanguageLabel`，工具输出里关掉），复制走 `codeBlockActions` 的悬停动作行 | ⚠️ 形状不同（见 §9 第 2 条） |
+| 代码正文 | 13 / 1.5 / 等宽 / `14 16` | `codeBlockCode`：13 / 20 / `MONO_FONT`，内距 `14 16` 在 `codeBlock` 上 | ✅ |
+| 链接悬停下划线 | 有 | 无（`link` 能改颜色/下划线，**没有悬停通道**） | ❌ 框架限制 |
+| 表格头底 | `#efeff5` | `table-header-bg`（亮暗各一档） | ✅ |
+| 表格正文底 | `#ffffff` | `table-item-bg` | ✅ |
+| 引用块 | 左 3px 主色 + `f8f9fa` 底 + 右两角 6 + 斜体 | 同（思考块里关底色，只留左边线与斜体） | ✅ |
+| `h1..h4` 字号 | `1.35/1.2/1.1/1.05em` | 同（`em` 跟着正文档位等比缩） | ✅ |
+| 标题行高 | `1.35` | 继承 `root` 的点数（表达不了 em 行高） | ⚠️ 小差异 |
+| 列表缩进 | 20 | `list { paddingLeft: 20 }` + `listItem` 上下 3 | ✅ |
+| 分隔线 | `16 0` + 1px | `rule { marginVertical: 16, borderTopWidth: 1 }` | ✅ |
 
 ---
 
-## 4. 三种处置路径（按摸底结果选）
+## 4. 三种处置路径（✅ 走了路径 A）
 
-### 路径 A · `TextView` 的 `styles` 能覆盖大部分
+### 路径 A · `TextView` 的 `styles` 能覆盖大部分（**实际走的就是它**）
 
-**最好情况**。做法：
+落地位置：`nsh/src/ui/markdown.ts` 的 `markdownStyles({ size, lineRatio, foreground, opacity, surfaces })`。
+三处调用：消息气泡（14 / 1.6 / 前景或 `foreground`）、思考正文（12 / 1.5 / 次要色 / 0.4 不透明 / 关底色）、
+工具输出与摘要（12–13 / 1.5）。
 
 ```tsx
-const MARKDOWN_STYLES = {
-  root: { fontSize: font('base'), lineHeight: 1.6 },
-  // 下面这些键名要按 TextView 的 API 写 —— 是 `p` / `h1` / `code` 这样的标签名，还是 `paragraph` / `heading` 这样的语义名？
-  // 以 base.d.ts 为准。
-}
+styles={markdownStyles({ size: font('base'), lineRatio: LINE.body, foreground: color('foreground') })}
 ```
 
-⚠️ **`styles` 里的颜色只能用 `color()`（已解析值），不能写类名**（`styles` 是对象，不是 class）。
+⚠️ 三条硬约束（写在新文件头注释里）：
 
-### 路径 B · 「代码块」这个元素 `TextView` 表达不了
+1. **颜色只能用 `color()`**（已解析值）——`styles` 是对象不是 class，`bg-*` 写进去会被静默丢弃；
+2. `lineHeight` 只有**点**这一支（没有 em），所以相对行高自己乘：`lineHeightOf(size, ratio)`；
+3. 必须在**渲染期**调用（它读 `color()`，切深浅色要重算）——不要提成模块顶层常量。
 
-如果 `TextView` 的代码块**没有头栏、没有语言标、没有复制按钮**（很可能），
-而桌面端有 —— 这是一处**可见的差异**。
+### 路径 B · 「代码块」表达不了的部分（⚠️ 只做到 B2）
 
-三条路：
+| 路 | 取舍 |
+|---|---|
+| B1 接受无头栏 | 不用（底色 / 等宽 / 内距 / 圆角都改成了桌面端那套） |
+| **B2 用 `codeBlockActions` 补复制** | ✅ **做了**：悬在代码块右上角现形的 ghost 按钮 |
+| B3 自绘代码块 | **不做**（要自己做 Markdown 切分 + 语法高亮） |
 
-| 路 | 做法 | 代价 |
-|---|---|---|
-| B1 | 接受现状（只有一块等高亮代码，无头栏） | 0 |
-| B2 | 用 `codeBlockActions` 补复制按钮（如果它渲染在块内某处） | 小 |
-| B3 | **自己做代码块的渲染**：把 Markdown 里的代码块切出来，用 `View + Text` 自绘（头栏 + 语言 + 复制 + 代码正文），其余仍交给 `TextView` | **大**：要切分 Markdown、要处理流式期间的「半截代码块」、要自己做语法高亮 |
+→ 净差：桌面端有一条 **`#323844` 的头栏**（语言大写标签 + 文件名 + 复制），
+本端是「深色代码块 + 框架的语言标签 + 悬停动作行」。记 §9 第 2 条。
 
-⚠️ **B3 是明确的下策**：`nsh/DESIGN.md` 与技能文档都说「Markdown 是 `TextView`，不要写一个 Markdown 解析器」。
-B3 相当于重写一个部分解析器。**除非头栏信息（语言 + 复制）是硬需求，否则走 B1。**
-
-→ **建议 B1 + B2**：接受「没有头栏」，但确保「复制代码」这个动作**可达**
-（`codeBlockActions` 已经在用）。
-
-### 路径 C · 完全不可配
-
-如果 `TextView` 的样式一个都不给改（只能改 `root`）——
-那就**只改 `root` 的字体与颜色**，其余记进 [19](19-unreachable.md) 的「已知差异」。
+### 路径 C · 完全不可配（❌ 不成立）
 
 ---
 
@@ -282,26 +284,15 @@ nsh 端没有。
 
 ---
 
-## 6. 斜体
+## 6. 斜体（⚠️ 本端已写上 `fontStyle: 'italic'`，但未在真窗口验）
 
-⚠️ **这是一个必须验的点**。
+结论：`TextStyle` **有** `fontStyle`，引用块已写 `fontStyle: 'italic'`。
 
-桌面端为此写了很长的注释（`App.css:490-517`）：界面字体 `AlimamaAgileVF-Thin` **没有 italic 字面**，
-而 `:root` 又设了 `font-synthesis: none`，所以直接 `font-style: italic` **完全无效**。
-桌面端的三件套：
-
-```css
-font-style: italic;
-font-synthesis-style: auto;          /* 只在这一层把合成斜体开回来 */
-font-variation-settings: 'slnt' 12;  /* 变量字体自带的 slnt 轴 → 真斜体 */
-```
-
-nsh 端（字体大概率不同）：
-
-1. 先看 `*斜体*` 在 `TextView` 里**到底斜不斜**（截图）；
-2. 不斜 → 想办法（`TextStyle` 有 `fontStyle` 吗？有 `fontVariationSettings` 吗？）；
-3. 都不行 → 记进 [19](19-unreachable.md)，并**在文档里写清「nsh 里星号斜体不显示」**，
-   免得以后有人以为是渲染 bug。
+但「`*斜体*` 里的星号文字到底斜不斜」取决于框架会不会把 `emphasis` 渲染成 italic 以及**字体有没有 italic 字面** ——
+本端的字体栈是系统字体（`UI_FONT`，不是 `AlimamaAgileVF-Thin`），Windows 的 Segoe UI / 微软雅黑
+都有真 italic 字面，所以**大概率是斜的**。
+⚠️ 但本轮**没有真窗口**验证，也没在 `emphasis` 上叠 `fontStyle`（框架自带的 italic 会被 `styles` 覆盖吗？未验）。
+→ 留一条「待真窗口确认」，不当作已对齐。
 
 ---
 
@@ -316,38 +307,38 @@ nsh 端只有静态高亮。
 
 ### 第 2 条 · `<details>` 折叠块的 WAAPI 高度插值
 
-桌面端用 `details-fold.ts`（5 KB）插值高度。nsh 端 `TextView` 怎么渲染 `<details>` 未知。
-
-→ 先摸底。不支持就记进 [19](19-unreachable.md)。
+桌面端用 `details-fold.ts`（5 KB）插值高度。
+本端：`TextView` 有 `details` / `summary` / `summaryMarker` 三个样式键，所以**渲染得上**，
+但「开合有没有高度动画」未验（框架自己的行为）→ 归零风险，不追。
 
 ### 第 3 条 · 代码块的语言标签与文件名
 
-见 §4 路径 B。若 `TextView` 不暴露，接受差异。
+语言标签：框架的 `codeBlockLanguageLabel` 给了（工具输出里关掉，因为那一段本来就没有语言）。
+文件名：桌面端的 `code-file-name` 没有对应通道 → **不做**。
 
-### 第 4 条 · 表格的横向滚动
+### 第 4 条 · 表格的横向滚动（✅ 框架自带）
 
-桌面端 `table-wrapper { overflow-x: auto }`。nsh 里表格超宽会怎样（换行？裁切？横向滚？）—— 摸底。
+`tableScroll` 就是那个横向滚动层，`tableScrollbar={false}` 可关指示条。无需自己做。
 
 ---
 
 ## 8. DoD 七问
 
-| # | 问题 | 怎么答 |
+| # | 问题 | 代码事实 |
 |---|---|---|
-| 1 | **圆角** | 行内代码 4；代码块 8；表格 6；图片 8 |
-| 2 | **字号** | 正文 14 / **行高 1.6**；`h1..h4` `1.35/1.2/1.1/1.05em`；代码 13 / 行高 1.5 / 等宽；语言标 11 大写 |
-| 3 | **间距** | 段落下距 2；标题 `16 0 8`；列表 `3 0` + 缩进 20；代码块 `margin: 10 0` + 内距 `14 16`；引用块 `10 0` + `8 14` |
-| 4 | **对齐** | 列表的项目符号与文字基线；代码块的等宽对齐；表格列的对齐 |
-| 5 | **颜色** | ★ 代码块 `#282c34` / `#abb2bf` / 头栏 `#323844`；行内代码 `#e8e8ed` / `#642dd1`；引用块左线主色；表格头 `#efeff5` |
-| 6 | **状态** | ① 链接悬停（下划线出现）；② 表格行悬停（变色）；③ 代码块复制按钮悬停；④ 流式中半截代码块（`options.streaming` 的处理）；⑤ 减动效 |
-| 7 | **动效** | ① 链接下划线 150ms；② 代码块复制按钮 150ms；③ 图片出现（`md-image-appear` 0.3s）；④ `<details>` 开合 |
+| 1 | **圆角** | 行内代码 `RADIUS_XS`=4；代码块 `RADIUS_MD`=8；表格 `RADIUS_SM`=6；图片 8 |
+| 2 | **字号** | 正文 14 / 行高 22（1.6）；`h1..h4` `1.35/1.2/1.1/1.05em` + 600；代码 13 / 行高 20 / 等宽；语言标由框架 |
+| 3 | **间距** | 段落下距 2；标题 `16 0 8`；列表 `paddingLeft: 20` + `listItem` 上下 3；代码块 `marginVertical: 10` + 内距 `14 16`；引用块 `marginVertical: 10` + 内距 `8 14` |
+| 4 | **对齐** | 列表符号由框架摆在缩进上（`listMarker` 右对齐到正文）；代码块等宽对齐；表格 `tableScroll` 横向滑 |
+| 5 | **颜色** | ★ 代码块 `code-body-bg` `#282c34` / `code-body-color` `#abb2bf`；行内代码 `code` / `code-foreground`；引用块左线 `primary` + `blockquote-bg`；表头 `table-header-bg` / 正文 `table-item-bg` |
+| 6 | **状态** | ① 链接悬停下划线：❌ 无通道；② 表格行悬停：❌ 无通道；③ 代码块复制按钮：✅ 悬停现形（框架）；④ 流式中半截 Markdown：`options.streaming` 处理（`08 §8.33`）；⑤ 减动效：无自主动效 |
+| 7 | **动效** | ① 链接 150ms：无；② 复制按钮：框架自己给；③ 图片淡入：未设（见 [11 §7](11-message-bubble.md) 第 9 条）；④ `<details>`：框架行为，未验 |
 
-**额外检查**：
-- **流式期间的半截 Markdown**：`**粗体`（未闭合）、`` ``` ``（未闭合代码块）、`| 表格 |`（未闭合）——
-  三种都要看着不崩；
-- 超长代码行（200 字符）：横向滚动还是折行？桌面端是**横向滚动**（`overflow-x: auto`）；
-- 表格 10 列：是否会撑破气泡；
-- **中文与英文混排**的断行位置。
+**额外检查**（本轮实际能做的）：
+- ⚠️ 流式半截 Markdown（未闭合 `**` / ``` ``` `` / 表格）：靠 `options.streaming`，本轮没造新用例（旧用例的流式断言仍在跑）；
+- ⚠️ 超长代码行：框架的 `codeBlockScroll` 是横向滚动（桌面端同）；
+- ⚠️ 表格 10 列：靠 `tableScroll`，不挤破气泡；
+- ⚠️ **改完到底好不好看：本轮无一条可断言的入口**（`styles.*` 不进 `viewStyle`）——这是本篇最大的风险缺口。
 
 ---
 
@@ -356,9 +347,13 @@ nsh 端只有静态高亮。
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
 | 1 | Monaco 编辑器（行号 / 缩进参考线 / 查找 / 右键菜单） | 静态高亮 | C 类 |
-| 2 | 代码块头栏（语言 + 文件名 + 复制） | 待摸底 | 若 `TextView` 不暴露 → 接受 |
-| 3 | 代码块全屏 | 无 | §5，记 roadmap |
-| 4 | `<details>` WAAPI 高度插值 | 待摸底 | §7 第 2 条 |
-| 5 | 斜体三件套（变量字体 `slnt` 轴） | 待验 | §6 |
-| 6 | 表格 `overflow-x: auto` | 待摸底 | §7 第 4 条 |
-| 7 | 代码主题可切换（`domain/code-display/themes.ts` 20 KB） | 无（框架内置一种） | C 类（设置里没有「代码主题」） |
+| 2 | 代码块头栏（`#323844`：语言大写 + 文件名 + 复制 26×26） | 深色代码块 + 框架的语言标签 + **悬停动作行**（复制） | 不做自绘代码块（§4 路径 B3）：要重写 Markdown 切分 + 语法高亮 |
+| 3 | 代码块全屏 | 无 | §5，进 [20](20-roadmap.md) |
+| 4 | `<details>` WAAPI 高度插值 | 框架行为（未验） | §7 第 2 条 |
+| 5 | 斜体三件套（`font-synthesis-style` + `slnt` 轴） | 只写 `fontStyle: 'italic'` | 字体栈不同，大概率不需要那三件；**未真窗口验证**（§6） |
+| 6 | 表格 `overflow-x: auto` | 框架自带 `tableScroll` | ✅ 不算差异 |
+| 7 | 代码主题可切换（20 KB 主题表） | 无（框架内置一种） | C 类（设置里没有「代码主题」） |
+| 8 | 链接悬停加下划线、表头行悬停变色 | 无 | `styles` 没有悬停通道（`hoverStyle` 只给控件，不给 Markdown 部件） |
+| 9 | 标题行高 1.35（相对字号） | 继承 `root` 的点数 | `lineHeight` 只收数字，没有 em |
+| 10 | 行内代码悬停底色 `--inline-code-hover-bg` | 无 | 同上；且只在「可点的行内代码」上用（本端没有） |
+| 11 | 引用块 / 表格在思考块里也有底色 | 思考块里**关掉**（`surfaces: false`） | 一长段旁注里冒出两块色斑比什么都显眼（本端取舍） |

@@ -5,11 +5,14 @@
 // 只有第一个字符落上（同一坑见 `provider-panel.tsx` 文件头）。同一时刻只编辑一条，输入框就只有一个。
 //
 // 它**自带保存**：增删改是行级操作，混进底部那份草稿会让「改一条再切分组」变成一次隐式提交。
+//
+// 外观走 `ui/settings-form.tsx` 的骨架（与桌面端 `.setting-row` 同形），不再用卡片套卡片。
 
 import { Text, View, signal } from 'nsh'
 import { copy } from '../../domain/copy'
 import type { HostQuickInput, HostStore } from '../../state/host'
-import { Button, Card, TextField } from '../../ui'
+import { Button, SettingRow, SettingSection, TextField } from '../../ui'
+import { font } from '../../ui/tokens'
 
 export function HostQuickInputGroup(props: {
   store: HostStore
@@ -62,90 +65,82 @@ export function HostQuickInputGroup(props: {
   }
 
   return (
-    <View style={{ gap: 12 }}>
-      <Card variant="flat" padding="sm">
-        <View style={{ gap: 8 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text class="text-foreground" style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>
-              {copy.hostSettingsQuickInput}
-            </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
-              {copy.hostQuickInputLimit}
-            </Text>
-          </View>
-          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-            {copy.hostQuickInputHint}
-          </Text>
-
-          {items().length === 0 ? (
-            <Text
-              testID="host-quick-input-empty"
-              class="text-muted-foreground"
-              style={{ fontSize: 11 }}
-            >
-              {copy.hostQuickInputEmpty}
-            </Text>
-          ) : (
-            <View style={{ gap: 6 }}>
-              {items().map((item) => (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <View style={{ flex: 1 }}>
-                    <Card
-                      testID={`host-quick-input-row-${item.id}`}
-                      variant={editing() === item.id ? 'selected' : 'option'}
-                      padding="sm"
-                      onPress={() => startEdit(item)}
-                    >
-                      <Text class="text-foreground" style={{ fontSize: 12 }}>
-                        {item.text}
-                      </Text>
-                    </Card>
-                  </View>
-                  <Button
-                    testID={`host-quick-input-delete-${item.id}`}
-                    label={copy.hostQuickInputDelete}
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy()}
-                    onPress={() => remove(item)}
-                  />
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
-      </Card>
-
-      {/* 编辑器：默认就是「新增」那一格 */}
-      <Card variant="flat" padding="sm">
-        <View style={{ gap: 8 }}>
-          <TextField
-            testID="host-quick-input-text"
-            value={text()}
-            placeholder={copy.hostQuickInputPlaceholder}
-            onChange={(value) => text.set(value.slice(0, 100))}
-          />
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
-            {editing() === null ? null : (
+    <SettingSection
+      title={copy.hostSettingsQuickInput}
+      desc={copy.hostQuickInputHint}
+      aside={
+        <Text class="text-muted-foreground" style={{ fontSize: font('2xs') }}>
+          {copy.hostQuickInputLimit}
+        </Text>
+      }
+    >
+      {items().length === 0 ? (
+        <SettingRow
+          testID="host-quick-input-empty"
+          label={copy.hostQuickInputEmpty}
+          divider={false}
+        />
+      ) : (
+        items().map((item, index) => (
+          <SettingRow
+            testID={`host-quick-input-row-${item.id}`}
+            label={item.text}
+            divider={index < items().length - 1 || editing() !== null}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               <Button
-                testID="host-quick-input-cancel"
-                label={copy.cancel}
+                testID={`host-quick-input-edit-${item.id}`}
+                label={copy.edit}
                 size="sm"
                 variant="ghost"
-                onPress={cancel}
+                disabled={busy()}
+                onPress={() => startEdit(item)}
               />
-            )}
+              <Button
+                testID={`host-quick-input-delete-${item.id}`}
+                label={copy.hostQuickInputDelete}
+                size="sm"
+                variant="ghost"
+                disabled={busy()}
+                onPress={() => remove(item)}
+              />
+            </View>
+          </SettingRow>
+        ))
+      )}
+
+      {/* 编辑器：默认就是「新增」那一格 */}
+      <SettingRow
+        label={editing() ? copy.hostQuickInputSave : copy.hostQuickInputAdd}
+        stack={true}
+        divider={false}
+      >
+        <TextField
+          testID="host-quick-input-text"
+          value={text()}
+          placeholder={copy.hostQuickInputPlaceholder}
+          onChange={(value) => text.set(value.slice(0, 100))}
+        />
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
+          {editing() === null ? null : (
             <Button
-              testID="host-quick-input-commit"
-              label={editing() ? copy.hostQuickInputSave : copy.hostQuickInputAdd}
+              testID="host-quick-input-cancel"
+              label={copy.cancel}
               size="sm"
-              variant="primary"
-              disabled={busy() || text().trim() === '' || (!editing() && items().length >= 30)}
-              onPress={commit}
+              variant="ghost"
+              onPress={cancel}
             />
-          </View>
+          )}
+          <Button
+            testID="host-quick-input-commit"
+            label={editing() ? copy.hostQuickInputSave : copy.hostQuickInputAdd}
+            size="sm"
+            variant="primary"
+            disabled={busy() || text().trim() === '' || (!editing() && items().length >= 30)}
+            onPress={commit}
+          />
         </View>
-      </Card>
-    </View>
+      </SettingRow>
+    </SettingSection>
   )
 }

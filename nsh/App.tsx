@@ -13,8 +13,10 @@ import { HostStore } from "./src/state/host";
 import { Shell } from "./src/screens/shell";
 import { attachMainWindow, systemDesktopShell } from "./src/desktop/shell";
 import { describeConnection } from "./src/domain/connection-copy";
+import { copy } from "./src/domain/copy";
 import { layoutFor, sidebarWidthFor } from "./src/domain/layout";
-import { TITLE_BAR_HEIGHT } from "./src/ui";
+import { TitleBar, TITLE_BAR_HEIGHT } from "./src/ui";
+import { color } from "./src/ui/tokens";
 import type { SessionSummaryDTO } from "./src/shared/remote/index";
 
 // 本机模式是首页（与桌面端一致：一开就是对话），所以引擎跟着 app 一起起来，
@@ -154,30 +156,50 @@ function App() {
   };
 
   return (
-    <View class="flex-1 bg-background">
-      {page() === "host" ? (
-        <HostScreen
-          store={host}
-          onOpenConnect={() => page.set("sessions")}
-          onOpenDiagnostics={() => openDiagnostics("host")}
-        />
-      ) : page() === "diagnostics" ? (
-        <ProbeScreen onBack={() => page.set(probeBack())} />
-      ) : store.state().status !== "online" ? (
-        <ConnectScreen
-          store={store}
-          onOpenDiagnostics={() => openDiagnostics("sessions")}
-          onOpenHost={() => page.set("host")}
-        />
-      ) : (
-        <Shell
-          split={split}
-          sidebarWidth={() => sidebarWidthFor(windowSize().width)}
-          onChatPage={() => page() === "chat"}
-          list={sessionList}
-          chat={chatPage}
-        />
-      )}
+    // 窗口底 `window-bg`：只在那圈内容区外框的外侧露出来（与桌面端 `.WindowLayout` 同构）
+    <View class="flex-1" style={{ backgroundColor: color("window-bg") }}>
+      {/*
+       * 窗口条在**根上**（B3 起）：桌面端任何一页都有顶条，而它同时是整窗唯一的拖动区
+       * —— 留在 `host/index.tsx` 里的话，connect / sessions / probe 三页整窗不能拖。
+       */}
+      <TitleBar title={copy.appName} />
+      {/*
+       * 内容区：三边 1px 浅描边（桌面端 `.window-content`：`border: 1px solid border-color-light`
+       * + `border-top: none`）。顶边不画 —— 它贴着标题栏，画了就是两条线。
+       */}
+      <View
+        class="flex-1"
+        style={{
+          borderWidth: 1,
+          borderTopWidth: 0,
+          borderColor: color("border-light"),
+          overflow: "hidden",
+        }}
+      >
+        {page() === "host" ? (
+          <HostScreen
+            store={host}
+            onOpenConnect={() => page.set("sessions")}
+            onOpenDiagnostics={() => openDiagnostics("host")}
+          />
+        ) : page() === "diagnostics" ? (
+          <ProbeScreen onBack={() => page.set(probeBack())} />
+        ) : store.state().status !== "online" ? (
+          <ConnectScreen
+            store={store}
+            onOpenDiagnostics={() => openDiagnostics("sessions")}
+            onOpenHost={() => page.set("host")}
+          />
+        ) : (
+          <Shell
+            split={split}
+            sidebarWidth={() => sidebarWidthFor(windowSize().width)}
+            onChatPage={() => page() === "chat"}
+            list={sessionList}
+            chat={chatPage}
+          />
+        )}
+      </View>
     </View>
   );
 }

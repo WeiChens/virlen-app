@@ -374,6 +374,8 @@ UI 用例抓到的真问题：第一版把单条工具调用当成普通消息�
    让一个普通 View **就是**系统按钮（含 Win11 悬停贴靠布局），拖动走 `desktop={{ windowDrag: true }}`
    （双击最大化、拖到屏幕边缘贴靠都由平台处理）。悬停底色走 `hoverStyle`（原生状态样式，不过 JS），
    theme.json 为此加了 `bar-hover` / `bar-close-hover` 两个 token。
+   （**2026-12 追记**：B2 对齐桌面端后，最小/最大悬停改用 `primary-hover`，`bar-hover` 已从 `theme.json` 删除；
+   悬停旋转也只用 `hoverStyle` 的 `transform` 做到了 —— 见 `docs/nsh-client/ui-parity/07-window-shell.md`。）
 2. **默认落点改成首页**。Tauri 一开就是对话，nsh 原来先落在配对页。现在 `page` 初值是 `host`，
    连接电脑 / 诊断收进侧栏底部（诊断页的返回落点跟着入口走）；配对页的「本机模式」按钮反向保留。
 3. **欢迎态直接发**。桌面端「没选会话时输入 = 开新对话」。`HostStore.send` 因此在没有当前会话时

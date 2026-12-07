@@ -1,6 +1,11 @@
 # 18 · 浮层族与层级表
 
-> **批**：B5（交互）· **落点**：`nsh/src/ui/drawer.tsx` / `menu.tsx` / `card.tsx`（选项行）+ 各页面的 `Dialog`
+> **批**：B5（交互）· **落点**：`nsh/src/ui/{layers,toast,menu,icon-button}.tsx`
+>
+> **状态**：B5 已落地（2026-12）：层级表（`ui/layers.ts`）+ Toast（`ui/toast.tsx`，并接管了原来的 `notice` 条）
+> + ContextMenu 的 8 项细调。Tooltip 在 **B3 就已经有了**（`ui/icon-button.tsx` 的 `tooltipBubble()`，
+> 本端 §2 / §3.4 的「无 Tooltip」说法已过期）。`Modal` 控件**没抽**：本端没有「品牌色头栏的弹窗」这个场景
+> （唯一的 `Dialog` 是全屏黑底的图片预览），见 §3.2 的新结论。
 >
 > 桌面端有 **5 类浮层**，并且**用一张显式的 `z-index` 表**管它们之间的关系。
 > nsh 端的每一类都有底座可用（`Dialog` / `Sheet` / `ContextMenu` / `Menu`），
@@ -235,37 +240,36 @@ nsh 端的浮层**全部建立在 `nsh/base` 的底座上**（这是对的），
 |---|---|---|
 | Dialog | `nsh/base` `Dialog` | 自己不给外观；⚠️ 默认从窗口左上角排，居中要显式给（`nsh/DESIGN.md` §3） |
 | Sheet（抽屉） | `nsh/base` `Sheet` | 由 `ui/drawer.tsx` 封装 ✅ |
-| ContextMenu | `nsh/base` `ContextMenu` | 由 `ui/menu.tsx` 封装（圆角 10 / 项 8 / 13px） |
-| Toast | **无** | nsh 端用 `Banner` / `notice` 文字（在主区顶部） |
-| Tooltip | **无** | nsh 端没有 tooltip（所以 [09 §3.2](09-chat-header.md) 不能把文字按钮换成图标） |
+| ContextMenu | `nsh/base` `ContextMenu` | 由 `ui/menu.tsx` 封装（**B5 已对齐**：圆角 6 / 最小宽 132 / 项内距 `5 10` / 项圆角 4 / 12pt / 阴影） |
+| Toast | 自绘 `ui/toast.tsx`（`ToastHost` 挂在本机模式根上） | **B5 已落地**：屏幕正中、`pointerEvents: 'none'`、1.6s 自散 |
+| Tooltip | `nsh/base` `Tooltip` | **B3 已有**（`ui/icon-button.tsx` 的 `tooltipBubble()`：深底白字 / 圆角 6 / 延迟 500ms） |
 | Select | **无** | 用 `Button` 一排 / `Menu` |
 
 | # | 项 | 桌面端 | NSH 端 | 处理 |
 |---|---|---|---|---|
-| 1 | **层级表** | 显式 9 档（100 → 9999） | 无全局表，靠 `zIndex` 逐个给 | ★ 见 §3.1 |
-| 2 | Dialog 遮罩 | `rgba(0,0,0,.5)` / `.7` | `bg-black/60`（图片预览）/ 默认 | 补 `overlay` token |
-| 3 | Dialog 顶偏移 | 30（让出标题栏） | 默认全屏 | 见 §3.2 |
-| 4 | Dialog 内容圆角 | 8 | 默认（内容宽） | 给 |
-| 5 | Dialog 头栏 | **品牌色** | 无头栏（内容自己写标题） | 见 §3.2 |
-| 6 | Dialog 内容宽 | `90%` / `max 1500` / `max-h 90vh` | 由内容定 | 给 |
-| 7 | ContextMenu 圆角 | 6 | 10 | 改 |
-| 8 | ContextMenu 项内距 | `5 10` | `10 7` | 改 |
-| 9 | ContextMenu 项圆角 | 4 | 8 | 改 |
-| 10 | ContextMenu 项字号 | 12 | 13 | 改 |
-| 11 | ContextMenu 阴影 | `--shadow-md` | 无 | 加 |
-| 12 | 禁用项 | 文字色变三级，**不降透明** | 框架默认 | 查 |
-| 13 | **Toast** | 屏幕正中，圆角 5，0.3s scaleX | **无** | ★ 见 §3.3 |
-| 14 | **Tooltip** | 4 方向三角，11px，`#333` | **无** | ★ 见 §3.4 |
+| 1 | **层级表** | 显式 9 档（100 → 9999） | `ui/layers.ts` 已建（约定；只有 toast 真用它） | ✅ 见 §3.1 |
+| 2 | Dialog 遮罩 | `rgba(0,0,0,.5)` / `.7` | `overlay` token 已有（`#00000080` / `#000000b3`） | ✅ |
+| 3 | Dialog 顶偏移 | 30（让出标题栏） | 没有该场景（唯一 Dialog 是全屏图片预览） | — |
+| 4 | Dialog 内容圆角 | 8 | 同上 | — |
+| 5 | Dialog 头栏 | **品牌色** | 无此控件（见 §3.2） | ❌ 不做 |
+| 6 | Dialog 内容宽 | `90%` / `max 1500` / `max-h 90vh` | 同上 | — |
+| 7–12 | ContextMenu 六项 | 6 / `5 10` / 4 / 12 / 阴影 / 不降透明 | **全部对齐** | ✅ §3.5 |
+| 13 | **Toast** | 屏幕正中，圆角 5，0.3s 入场 | **已落地**（缺出场动画） | ✅ §3.3 |
+| 14 | **Tooltip** | 4 方向三角，11px，`#333` | B3 已有（无三角箭头） | ✅（小差异） |
 | 15 | 确认框 | 12px / 按钮 `7 18` / 圆角 6 | 用 `Dialog` + 按钮 | 近似 |
 
 ---
 
 ## 3. 落地方案
 
-### 3.1 先建一张层级表（★ 最优先）
+### 3.1 先建一张层级表（✅ 已落地：`ui/layers.ts`）
 
 nsh 的 `zIndex` 是**局部的**（同一层父容器内比较），没有全局栈。
 但这不代表不需要约定 —— **约定的作用是不让它「碰巧能用」**。
+
+落地形态就是下面这段（去掉了没用到的 `usageDrawer`，其余一字不差）；**当前只有 `toast` 真的用了它**
+（其余几层由 `nsh/base` 的 `Dialog` / `Sheet` / `ContextMenu` / `Tooltip` 自己管，
+本端给不给 zIndex 都改不了它们的相对顺序）。
 
 ```ts
 // nsh/src/ui/layers.ts
@@ -296,15 +300,18 @@ export const LAYER = {
 } as const
 ```
 
-⚠️ **落地前先测一件事**：同一个 `Dialog` 里弹一个 `ContextMenu`，menu 会不会被遮罩盖住？
-- 若被盖住 → 需要把 menu 挂在比 modal 更高的层级（可能需要 `nsh/base` 的 `Popover` 支持 `zIndex`）；
-- 若 `Dialog` 的子元素天然在遮罩之上 → OK。
+⚠️ **一项仍未验的层叠实验**：同一个 `Dialog` 里弹一个 `ContextMenu`，menu 会不会被遮罩盖住？
+**必须在真窗口做**（无头 runner 没有真实层叠）。本端目前没有「弹窗里开右键菜单」的场景
+（唯一的 `Dialog` 是图片预览），所以它挡不住任何已完成的功能。
 
-**这个实验必须在真窗口做**（无头 runner 没有真实层叠）。
+### 3.2 抽一个 `Modal` 控件（❌ 本轮**不做**，附理由）
 
-### 3.2 抽一个 `Modal` 控件（`ui/modal.tsx`）
+**不做理由**：本端没有「品牌色头栏的模态弹窗」这个场景 —— 唯一的 `Dialog` 是图片预览
+（全屏黑底 + 图 + 关闭），桌面端的 `Modal` 在 nsh 端没有对应屏幕；
+为一个零消费者的控件写封装，只会多一份没人维护的外观代码。
+若以后要弹「确认删除库」这类真模态框），再照 §1.2 建（数都在上表里）。
 
-现在 nsh 端每个页面自己写 `<Dialog>` + 内容 + 按钮。桌面端 `Modal` 是统一组件（头栏 / 体 / 脚）。
+下面是当时的方案（保留供后用）：
 
 ```tsx
 /**
@@ -340,16 +347,24 @@ export interface ModalProps {
 nsh 端如果 `Dialog` 全屏，遮罩会盖住自绘标题栏 → **看起来标题栏被压暗了**。
 → 试一试 `style={{ marginTop: 30, height: '100%' }}` 或用 `Dialog` 的 `popupStyle`。
 
-### 3.3 Toast（`ui/toast.tsx`）
+### 3.3 Toast（✅ 已落地：`ui/toast.tsx`）
 
-nsh 端现在用 `Banner`（主区顶部一条）代替 toast。两者语义不同：
+nsh 端原来用 `Banner`（主区顶部一条）代替 toast。两者语义不同：
 
 - **Banner** = 需要读的错误 / 提示（不自动消失）；
-- **Toast** = 一次性的确认（「已复制」「已取消压缩」），**1.5–2s 后自己消失**。
+- **Toast** = 一次性的确认（「已复制」「已放回输入框」），**1.6s 后自己消失**。
 
-nsh 端现在把「已复制」这类也走 `notice`（Banner）→ 屏幕上多一条常驻的字，要手动关。
+**落地形态**（与下面的方案相比只有三处差别，都已验证）：
 
-**落地**：一个极简实现：
+1. `pointerEvents: 'none'` **必须写在 `style` 里**（它是 `ViewStyle` 字段）：写成外层属性类型不过，
+   写成 `pointer-events` 会被静默丢 —— 两种错法都是「整窗忽然点不动」；
+2. `ToastHost` 挂在 **`HostScreen` 的根上**（不是 `App` 的根）：本机模式是提示的唯一生产者，
+   而挂在 `App` 根上时无头用例的窗根不是 `App`，断言就什么都看不到；
+3. `store.notice` 在 `HostScreen` 里由一个 effect 消费一条就清一条（`untracked`），
+   再交给 `showToast` —— 否则同一句会被下一次重算再弹一遍。
+
+**入场**：`createMotion` 的 `enter`（`opacity 0→1` + `scale 0→1`，300ms）。
+**出场仍不做**（§4 第 2 条）：桌面端的 `scaleX` 出场要一层「延迟卸载」状态机，收益不值。
 
 ```tsx
 // 一个 window 级的 signal 存当前 toast，配一个绝对定位的居中 View
@@ -389,15 +404,16 @@ export function ToastHost() {
 nsh 用 `createMotion` 做一个 `scaleX` 通道的入场（`05` 的工具箱里有）。
 出场需要「延迟移除」——**若太复杂就只做入场**（记小差异）。
 
-### 3.4 Tooltip（`ui/tooltip.tsx`）
+### 3.4 Tooltip（✅ B3 就已落地，本节标题已过期）
 
-**这一项的价值被低估了**：nsh 端现在**没有 tooltip**，导致：
+B3 做消息动作条时就已经落了：`ui/icon-button.tsx` 的 `tooltipBubble()`
+（底座是 `nsh/base` 的 `Tooltip`：深底白字 / 圆角 6 / `SHADOW_TOOLTIP` / `delay: 500`），
+工具栏图标按钮、侧栏开关、消息动作条都在用。
 
-- [09 §3.2](09-chat-header.md) 的「工具栏五颗文字按钮」无法换成图标（换了用户不认识）；
-- [06](06-icons.md) 的所有图标按钮都缺一个「这是什么」的出口；
-- 输入区的 token 环形进度的「123k / 200k」也依赖它。
+**与桌面端的差距**只有一条：没有**四方向的三角箭头**（桌面端用 `::after` + border 画的）。
+小三角的价值在「不遮住触发元」；本端靠偏移（默认在下方）也能读，记小差异。
 
-**落地难点**：
+下面是当时的可行性分析（结论：能做，且确实做成了）：
 
 | 要素 | 可行性 |
 |---|---|
@@ -415,27 +431,25 @@ nsh 用 `createMotion` 做一个 `scaleX` 通道的入场（`05` 的工具箱里
 ⚠️ **如果没有 hover 事件，tooltip 就做不了**（只能 `onPress` 触发，那不是 tooltip）。
 → **这是「有 tooltip 才能换图标」这条链的关键前置**。先验它。
 
-### 3.5 ContextMenu 的细调（低成本，高收益）
+### 3.5 ContextMenu 的细调（✅ 已全部落地）
 
-| 项 | 现值 | 改为 |
-|---|---|---|
-| 外框圆角 | `RADIUS` = 10 | `RADIUS_SM` = 6 |
-| 外框最小宽 | 168 | 132 |
-| 项内距 | `paddingHorizontal: 10, paddingVertical: 7` | `paddingHorizontal: 10, paddingVertical: 5` |
-| 项圆角 | `RADIUS_INNER` = 8 | `RADIUS_XS` = 4 |
-| 项字号 | 13 | `font('sm')` = 12 |
-| 危险色 | `destructive`（`#c0392b`） | `danger`（`#e53e3e`，[02 §3 第 9 条](02-tokens.md)） |
-| 阴影 | 无 | `SHADOW_MD` |
-| 禁用项 | 框架默认 | 文字色 `muted-foreground-weak`，**不降 opacity** |
+| 项 | 落地值 |
+|---|---|
+| 外框圆角 | `RADIUS_SM` = 6 |
+| 外框最小宽 | **132** |
+| 项内距 | `paddingHorizontal: 10, paddingVertical: 5` |
+| 项圆角 | `RADIUS_XS` = 4 |
+| 项字号 | `font('sm')` = 12 |
+| 危险色 | `danger`（文字色）+ 悬停底 `danger-soft` |
+| 阴影 | `shadowMd()` |
+| 禁用项 | 文字色 `muted-foreground-weak`，**不降 opacity** |
 
-> 这 8 行改动就是「右键菜单看起来是不是同一个应用」的全部。**成本极低，先做。**
+> 这 8 行就是「右键菜单看起来是不是同一个应用」的全部。
 
 ### 3.6 Dialog 的「内容宽 / 圆角 / 阴影」
 
-统一在 `ui/modal.tsx`（§3.2）里给，不要每个页面自己写。
-
-⚠️ **现存的图片预览**（`messages.tsx` 的 `ImageViewer`）会用新 `Modal` 吗？
-它是「全屏黑底 + 图 + 关闭按钮」，与 `Modal` 的形状不同 → **保持独立**，只把遮罩色换成 `overlay` token。
+无消费者（§3.2 一样的理由）：唯一的 `Dialog` 是图片预览，遮罩已经用 `overlay` token，
+宽 / 圆角 / 阴影由它自己的形状定（全屏黑底）。
 
 ---
 
@@ -452,8 +466,8 @@ nsh 支持 `backdropFilter`（`types.d.ts:359`），**能做**。
 
 ### 第 2 条 · Toast 的出场动画（`scaleX(0)`）
 
-需要「延迟移除」。`nsh` 的 `createMotion` 支持 `exit` 吗？（`MotionOptions` 只有 `enter`？查）
-不支持 → 只做入场。记小差异。
+需要「延迟移除」。`createMotion` 只有 `enter`（`MotionOptions` 没有 exit 通道）→ **只做入场**。
+要做就得再加一层「先播出场、播完再卸载」的状态机，而它自己要再持一个 signal —— 收益不值。
 
 ### 第 3 条 · 命令面板（`Command`）
 
@@ -463,23 +477,23 @@ nsh 支持 `backdropFilter`（`types.d.ts:359`），**能做**。
 
 ## 5. DoD 七问
 
-| # | 问题 | 怎么答 |
+| # | 问题 | 代码事实 |
 |---|---|---|
-| 1 | **圆角** | Modal 内容 8、menu 6、menu 项 4、toast 5、tooltip 6、select 下拉 8 |
-| 2 | **字号** | Modal 标题 14/500、menu 项 12、toast 14、tooltip 11、确认框 12 |
-| 3 | **间距** | Modal 头 `8 12` / 体 `12 16` / 脚 `12 16`；menu 外 4 / 项 `5 10`；toast 8；tooltip `5 10` |
-| 4 | **对齐** | Modal 居中；toast **屏幕正中**；tooltip 贴触发器；menu 从鼠标点长开 |
-| 5 | **颜色** | Modal 头**品牌色** + 白字；遮罩 `.5`/`.7`；menu 底 `popover`；toast 底 `theme-color`；tooltip `#333`/`#fff` |
-| 6 | **状态** | ① 悬停（menu 项）；② 禁用（menu 项：文字变淡不降透明）；③ 危险（红字）；④ Esc 关闭；⑤ 点外部关闭；⑥ **焦点环**；⑦ **焦点困在模态内**（Dialog 自带） |
-| 7 | **动效** | Modal：遮罩淡入 0.2s + 内容上移 30px 0.3s；menu：从点 `scale(.3)` 长开 0.13s 弹出曲线；toast：`scaleX` 0.3s；tooltip：淡入 0.15s |
+| 1 | **圆角** | menu 6 / menu 项 4 / toast 5 / tooltip 6；Modal 不存（无此控件） |
+| 2 | **字号** | menu 项 12；toast 14；tooltip 11；确认框（无） |
+| 3 | **间距** | menu 外 4 / 项 `5 10`；toast 8；tooltip `5 10` |
+| 4 | **对齐** | toast **屏幕正中**（全屏层 `alignItems/justifyContent: center`）；tooltip 贴触发器（底座给）；menu 从鼠标点长开（底座给） |
+| 5 | **颜色** | menu 底 `popover`；toast 底 `popover` + `SHADOW_SM`；tooltip 深底白字；遮罩 `overlay`（图片预览用） |
+| 6 | **状态** | ① menu 项悬停 `accent`；② 禁用项文字三级色、不降透明；③ 危险项 `text-danger` + `danger-soft` 悬停底；④ Esc / 点外关（底座）；⑤ 焦点困在 Dialog 内（底座） |
+| 7 | **动效** | menu 从点 `scale(.3)` → 1（底座）；toast 入场 300ms（`opacity`+`scale`）；tooltip 淡入（底座） |
 
 **额外检查（本篇特有，逐条做实验）**：
-1. **「弹窗里的右键菜单」能弹出来吗？**（桌面端为此把 menu 设在 z-index 2000）
-2. **Modal 里的 Select 下拉能盖住 Modal 吗？**
-3. **Modal 遮罩是否盖住了自绘标题栏**（桌面端 `top: 30px` 让出来了）？
-4. **toast 出现时能否点击下面的东西**（`pointer-events: none`）？
-5. **两个浮层叠加**（抽屉里开 Modal）：谁在上面？
-6. **深浅两档**：所有浮层的底与遮罩在深色下都有层次吗？
+1. **「弹窗里的右键菜单」能弹出来吗？** ⚠️ **未验**（无真窗口 / 无该场景）
+2. **Modal 里的 Select 下拉能盖住 Modal 吗？** ⚠️ 不适用（本端无 Modal）
+3. **Modal 遮罩是否盖住了自绘标题栏**？ ⚠️ 不适用
+4. **toast 出现时能否点击下面的东西**：✅ `pointerEvents: 'none'`（用例只钉了「它会自己消失」，点穿未验）
+5. **两个浮层叠加**（抽屉里开 Modal）：⚠️ 未验（本端无此组合）
+6. **深浅两档**：⚠️ 未拍（开发沙箱无显示后端）
 
 ---
 
@@ -488,9 +502,10 @@ nsh 支持 `backdropFilter`（`types.d.ts:359`），**能做**。
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
 | 1 | 全局 `z-index` 表 | 局部 `zIndex` + `ui/layers.ts` 的约定 | nsh 没有跨父容器的全局栈 |
-| 2 | Toast 屏幕正中 + `scaleX` 出入场 | 现在无 Toast（用 Banner）；新增后只做入场 | 出场需要延迟移除支持 |
-| 3 | Tooltip 4 方向三角 + hover 触发 | 现在无（`Popover` 能否当 tooltip 待验） | 缺 hover 事件通道 |
-| 4 | `backdrop-filter: blur()` 的毛玻璃 | 支持，但 Windows 上的观感待验 | 实现不同 |
-| 5 | Modal 头栏品牌色 | 现在内容自己写标题（建议抽 `Modal`） | 见 §3.2 |
+| 2 | Toast 屏幕正中 + `scaleX` 出入场 | 屏幕正中 + `scale` 入场，**无出场** | `createMotion` 只有 `enter` |
+| 3 | Tooltip 4 方向三角箭头 | 无三角（深底白字 + 偏移） | 三角要靠两个旋转 45° 的 `View` 或 SVG；偏移已足够读 |
+| 4 | `backdrop-filter: blur()` 的毛玻璃 | 支持，但 Windows 上的观感待验 | 实现不同（本轮未在真窗口看） |
+| 5 | Modal 头栏品牌色 | **没有 Modal 控件** | 本端无此屏幕（§3.2） |
 | 6 | 命令面板 `Command` | 无 | C 类（无命令面板功能） |
 | 7 | `.no-mask` 无遮罩模态 | 无 | 无该场景需求 |
+| 8 | toast 变宽时从中心向两侧展开（`scaleX`） | 等比 `scale` | `keyframes` 的 `scaleX` 键未验；等比缩放在 2~10 个字上视觉等价 |

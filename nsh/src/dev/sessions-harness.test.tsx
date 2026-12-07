@@ -170,7 +170,10 @@ test("提问：选项可选中，提交后卡片消失", async () => {
   expect(app.texts()).toContain("先改哪一处？");
   // 未选时「提交」不是可点按钮（空回执发不出去）
   await app.press("id:c1-option-0");
-  expect(app.texts()).toContain("✓ 甲");
+  // 选中是**状态**（真圆点 + 主色描边），不再是正文前缀「✓ 」：屏幕阅读器与用例都读 checked
+  // （`accessibility()` 把 checked 报成字符串 "true" / "false"）
+  expect(app.accessibility("id:c1-option-0")?.checked).toBe("true");
+  expect(app.accessibility("id:c1-option-1")?.checked).not.toBe("true");
 
   await app.press("id:c1-choose");
   await app.waitUntil(() => !app.texts().some((text) => text.includes("先改哪一处")));
