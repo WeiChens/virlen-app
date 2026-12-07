@@ -596,6 +596,10 @@ export const copy = {
   // ── 摘要卡（`role:'summary'`，压缩产物）──
   hostSummaryTag: '上下文已压缩',
   hostSummaryTokens: (n: string) => `压缩后约 ${n}`,
+  /** 摘要卡右键菜单：搬一条摘要去新会话（桌面端 `转移到新对话`）。 */
+  hostSummaryTransfer: '转移到新对话',
+  hostSummaryTransferred: '已转移到新对话',
+  hostSummaryTransferFailed: '转移到新对话失败',
 
   // ── 工作目录（会话级，只在会话开始前可改）──
   /** 工具栏那颗入口（与侧栏行尾那个路径是同一件事，只是这里能改）。 */

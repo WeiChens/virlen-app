@@ -766,6 +766,28 @@ export class HostStore {
   }
 
   /**
+   * 把一条压缩摘要转移到新对话（桌面端 `transferSummaryToNewSession` 同一口径）：
+   * 以当前会话为模板新建一个会话、把那条摘要**按值拷贝**成它的首条消息，然后切过去。
+   *
+   * 落库、新 id、模板字段（Provider / 模型 / 目录 / 提示词）全在 Rust（`host.rs::transfer_summary`）：
+   * 本端没有「直接写一条消息」的能力，也不能拿「发一句空话」冒充 —— 那会真的跑一轮。
+   */
+  async transferSummary(messageId: string): Promise<boolean> {
+    const session = this.current()
+    if (!session) return false
+    const reply = parse(await this.engine.transferSummary(session.id, messageId))
+    const created = reply.session as HostSession | undefined
+    if (!reply.ok || !created) {
+      this.error.set(reply.error ?? copy.hostSummaryTransferFailed)
+      return false
+    }
+    await this.openSession(created.id)
+    if (this.currentId !== created.id) return false
+    this.notice.set(copy.hostSummaryTransferred)
+    return true
+  }
+
+  /**
    * 补一页更早的历史（顶部「加载更早」与贴顶自动回补都走它）。
    *
    * 补到「够一屏」为止，判据用 `buildRows` 的**行数**而不是消息条数：一屏里要是大半是

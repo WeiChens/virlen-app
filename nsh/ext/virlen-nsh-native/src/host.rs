@@ -1389,6 +1389,24 @@ fn title_of(text: &str) -> String {
     }
 }
 
+/**
+ * 「转移到新对话」的模板字段：换 id、换时间，**其余跟源会话一致**（Provider / 模型 / 提示词 /
+ * 工作目录 / Agent / 白名单）—— 搬的是上下文，不是换个环境重开。
+ *
+ * 置顶与归档不搬：它们是那条会话在侧栏里的位置，新会话应当从空白开始。
+ * 抽成纯函数是为了能单测「搬什么、不搬什么」（真落库的路径由用例的替身引擎 + 桌面端同一口径钉）。
+ */
+fn transferred_session(mut source: Session, new_id: &str, now: i64) -> Session {
+    source.id = new_id.to_owned();
+    source.messages = Vec::new();
+    source.created_at = now;
+    source.updated_at = now;
+    source.pinned = false;
+    source.archived = false;
+    source.tags = Vec::new();
+    source
+}
+
 fn new_session(
     id: &str,
     title: &str,
@@ -2286,6 +2304,87 @@ impl HostEngine {
         summary(&state)
     }
 
+    /// 把一条压缩摘要「转移到新对话」：以源会话为模板新建会话，把那条摘要**按值拷贝**成
+    /// 新会话的第一条消息（新 id，不动源会话）。
+    ///
+    /// 与桌面端 `transferSummaryToNewSession` 同一口径：标题 / Provider / 模型 / 工作目录 /
+    /// 系统提示词全部沿用源会话（搬的是上下文，不是换个环境重开）；置顶与归档不搬。
+    /// 本路径不跑引擎，所以会话行与消息都得自己落库。
+    ///
+    /// 回包与其它会话写操作同形（`session` 是新会话视图）：界面拿它切过去，再按需 `open_session` 拉消息。
+    pub async fn transfer_summary(
+        this: Instance<Self>,
+        session_id: String,
+        message_id: String,
+    ) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+
+        let repo = state.db.repo.clone();
+        let source_id = session_id.clone();
+        let source = match state
+            .rt
+            .spawn(async move { repo.get_session(&source_id).await })
+            .await
+        {
+            Ok(Ok(Some(session))) => session,
+            Ok(Ok(None)) => return error_json("会话不存在（可能已被删除）"),
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("读取会话失败：{}", e)),
+        };
+
+        // 摘要可能落在尾部窗口之外：这里要的是「按 id 找到那一条」，所以整段读回来。
+        // 只认 `role:'summary'` —— 别的角色的消息搬进新会话就是一条没头没尾的上下文。
+        let repo = state.db.repo.clone();
+        let wanted = message_id.clone();
+        let found = match state
+            .rt
+            .spawn(async move {
+                let messages = repo.get_messages(&session_id).await?;
+                Ok::<Option<Message>, String>(
+                    messages
+                        .into_iter()
+                        .find(|message| message.id == wanted && message.role == "summary"),
+                )
+            })
+            .await
+        {
+            Ok(Ok(Some(message))) => message,
+            Ok(Ok(None)) => return error_json("找不到这条摘要（可能已被删除或不是压缩产物）"),
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("读取消息失败：{}", e)),
+        };
+
+        let session = transferred_session(
+            source,
+            &format!("sess-{}", uuid::Uuid::new_v4()),
+            now_ms(),
+        );
+
+        if let Err(e) = save_session(&state, &session).await {
+            return error_json(&e);
+        }
+
+        // 按值拷贝：新 id（跨会话复用消息 id 会让「按 id 定位」在两条会话里都命中）
+        let mut copy = found;
+        copy.id = format!("msg-{}", uuid::Uuid::new_v4());
+        let repo = state.db.repo.clone();
+        let new_id = session.id.clone();
+        match state
+            .rt
+            .spawn(async move { repo.append_messages(&new_id, &[copy]).await })
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return error_json(&e),
+            Err(e) => return error_json(&format!("写入摘要失败：{}", e)),
+        }
+
+        session_reply(&state, &session)
+    }
+
     /// 会话列表（库里已有的，按 `updated_at` 降序；`working` 是本进程的实时标记）。
     pub async fn sessions(this: Instance<Self>) -> String {
         let state = match this.with(|h| h.state_of()) {
@@ -3180,6 +3279,52 @@ mod tests {
         )
         .unwrap();
         SqliteSettingsRepo::new(Arc::new(Mutex::new(conn)))
+    }
+
+    /// 「转移到新对话」只换身份，不换模板：Provider / 模型 / 提示词 / 目录 / Agent 全沿，
+    /// 置顶与归档不沿（新会话从空白开始）。
+    #[test]
+    fn transferred_session_keeps_the_template_and_drops_placement() {
+        let resolved = Resolved {
+            conn: None,
+            model_id: "m1".to_owned(),
+            provider_name: "DeepSeek".to_owned(),
+        };
+        let mut source = new_session(
+            "sess-old",
+            "会话二",
+            &resolved,
+            false,
+            "E:\\code\\virlen",
+            "你是助手",
+        );
+        source.pinned = true;
+        source.archived = true;
+        source.tags = vec!["a".to_owned()];
+        source.agent_id = Some("agent-1".to_owned());
+        source.allowed_tools = Some(vec!["read_file".to_owned()]);
+        source.messages = vec![Message {
+            id: "m".to_owned(),
+            role: "summary".to_owned(),
+            content: serde_json::json!("摘要"),
+            ..Message::default()
+        }];
+
+        let next = transferred_session(source, "sess-new", 1234);
+        assert_eq!(next.id, "sess-new");
+        assert_eq!(next.created_at, 1234);
+        assert_eq!(next.updated_at, 1234);
+        assert_eq!(next.title, "会话二");
+        assert_eq!(next.model_id, "m1");
+        assert_eq!(next.system_prompt, "你是助手");
+        assert_eq!(next.workspace.as_deref(), Some("E:\\code\\virlen"));
+        assert_eq!(next.agent_id.as_deref(), Some("agent-1"));
+        assert_eq!(next.allowed_tools.as_deref(), Some(&["read_file".to_owned()][..]));
+        // 位置 / 归档 / 标签不搬，消息清空（摘要另走 `append_messages`）
+        assert!(!next.pinned);
+        assert!(!next.archived);
+        assert!(next.tags.is_empty());
+        assert!(next.messages.is_empty());
     }
 
     #[test]

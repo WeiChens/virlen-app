@@ -52,7 +52,7 @@ import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../dom
 import type { MessageDTO } from '../../shared/remote/index'
 import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
-import { Button, EmptyState, Icon, IconButton } from '../../ui'
+import { Button, ContextMenu, EmptyState, Icon, IconButton, type MenuAction } from '../../ui'
 import { markdownStyles } from '../../ui/markdown'
 import { BLINK_KEYFRAMES, BLINK_MS, DURATION, PULSE_KEYFRAMES, PULSE_MS } from '../../ui/motion'
 import {
@@ -66,6 +66,7 @@ import {
   lineHeightOf,
   rgbaOf,
 } from '../../ui/tokens'
+import { HostInteractionCards } from './interactions'
 
 /**
  * 气泡列的最大宽度：桌面端 `.message-body { max-width: 90% }`（相对消息列）。
@@ -173,6 +174,25 @@ const codeViewer = signal<{ language: string | null; code: string } | null>(null
 function openCodeBlock(event: TextViewCodeActionEvent): void {
   if (event.id !== 'expand') return
   codeViewer.set({ language: event.code.language ?? null, code: event.code.code })
+}
+
+/**
+ * 消息流尾部的待应答卡（桌面端把它挂在消息列表 footer，跟着对话滚）。
+ *
+ * 为什么要单独一个组件、而不是在 `footer` 里直接写条件：`{cond() ? <A/> : null}` 在值一变时
+ * **整块重插**，而这里重插意味着用户刚选的选项与展开的高危原文全部丢掉（那些存在卡片自己的
+ * signal 里）；`<If>` 只在这一格真翻的时候换分支。这一层还兼着「消息流本体不读 `interactions`」：
+ * 读在它里面，就不会因为一张新卡到达而把整个列表（连同滚动位置）重插。
+ */
+function InteractionsFooter(props: { store: HostStore }) {
+  return (
+    <If when={props.store.interactions().length > 0}>
+      {/* 左右 20 与消息列对齐；下边 8 + 每张卡自己的 `marginBottom 6` = 桌面端的 14 */}
+      <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 }}>
+        <HostInteractionCards store={props.store} />
+      </View>
+    </If>
+  )
 }
 
 export interface HostMessagesProps {
@@ -374,12 +394,11 @@ export function HostMessages(props: HostMessagesProps) {
           measureVisible()
         }}
         empty={<EmptyState title={copy.hostNoMessages} hint={copy.hostEmptyHint} />}
-        footer={() => (
-          /* 「AI 正在…」不再在这里：它是输入区上方的波浪浮层（15 篇 §4.1）——
-             放在 footer 里会跟着列表滚，用户上翻看历史时信号就滚出视野了。
-             `ListSlot` 不接受 null，所以给一块空视图。 */
-          <View />
-        )}
+        /* 「AI 正在…」不在 footer 里：它是输入区上方的波浪浮层（15 篇 §4.1）——
+           放在这里会跟着列表滚，用户上翻看历史时信号就滚出视野了。
+           待应答卡相反：**就该**跟着正文滚（桌面端 `.inline-interactions` 同样挂在消息流尾部），
+           这样「AI 卡在等什么」与「上文说到哪」在同一屏。 */
+        footer={<InteractionsFooter store={store} />}
         children={(row) => (
           <Row
             row={row}
@@ -389,6 +408,7 @@ export function HostMessages(props: HostMessagesProps) {
             imageUrl={(ref) => store.attachmentUrl(ref)}
             onCopyMessage={copyMessage}
             onEditMessage={editMessage}
+            onTransferSummary={(messageId) => void store.transferSummary(messageId)}
             onOpenImage={(url) => viewer.set(url)}
             overflowing={overflowing}
             collapseLimit={collapseLimit}
@@ -526,6 +546,8 @@ function Row(props: {
   collapseLimit: () => number
   /** 量到一次自然高度就回报给页面层（取最大值，见 `HostMessages` 里那张表） */
   onMeasure: (id: string, height: number) => void
+  /** 摘要卡右键菜单：「转移到新对话」（`messageId` 是压缩产物那条） */
+  onTransferSummary: (messageId: string) => void
 }) {
   const message = (): MessageDTO | null => {
     const row = props.row()
@@ -606,6 +628,8 @@ function Row(props: {
           message={() => message()!}
           expanded={() => props.isExpanded(key())}
           onToggle={() => props.onToggle(key())}
+          onCopy={props.onCopyMessage}
+          onTransfer={() => props.onTransferSummary(message()!.id)}
         />
       ) : null}
       {group().length > 0 ? (
@@ -1237,11 +1261,25 @@ function SystemRow(props: {
   message: () => MessageDTO
   expanded: () => boolean
   onToggle: () => void
+  /** 复制全文（菜单里那颗；与气泡动作条同一个出口） */
+  onCopy: (text: string) => void
+  /** 转移到新对话（只对摘要卡有意义） */
+  onTransfer: () => void
 }) {
   const label = (): { tag: string; preview: string } => systemLabel(props.message())
   const summary = (): { tag: string; meta: string | null } | null =>
     (props.message() as HostMessageDTO).summary ? summaryView(props.message()) : null
-  return (
+
+  /**
+   * 右键菜单（桌面端摘要消息也有「复制 / 转移到新对话」）：
+   * 左键仍然是展开 / 收起，右键才是菜单 —— 两条入口互不吞。
+   */
+  const actions = (): readonly MenuAction[] => [
+    { label: copy.copyMessage, onSelect: () => props.onCopy(props.message().text) },
+    { label: copy.hostSummaryTransfer, onSelect: () => props.onTransfer() },
+  ]
+
+  const card = (
     <View
       class="bg-card"
       onPress={summary() ? props.onToggle : undefined}
@@ -1287,6 +1325,17 @@ function SystemRow(props: {
         </Text>
       ) : null}
     </View>
+  )
+
+  // 摘要卡才给右键菜单（普通系统提示没有“可搬的东西”）
+  return summary() ? (
+    <ContextMenu
+      testID={`host-summary-menu-${props.message().id}`}
+      trigger={card}
+      actions={actions}
+    />
+  ) : (
+    card
   )
 }
 

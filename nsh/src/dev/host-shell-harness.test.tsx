@@ -10,11 +10,15 @@ import { expect, open, test } from 'nsh/test'
  * 无头引擎默认给的是手机尺寸（390×844）：本机模式是**桌面端本身**，在 390 宽下
  * 侧栏 260 一占，主区只剩 130 —— 工具栏里的标题被挤成 0 宽、直接从树上消失，
  * 测出来的失败与真窗口无关。尺寸在 `open` 时给，免得多一次先按手机宽的布局。
+ *
+ * `height` 只在「短窗下会不会溢出」那类用例里给（设置左列要滚、消息区一屏装不下）。
  */
-async function openDesktop(options: { storage?: Record<string, string>; platform?: 'windows' } = {}) {
+async function openDesktop(
+  options: { storage?: Record<string, string>; platform?: 'windows'; height?: number } = {},
+) {
   const app = await open('./host-shell-harness.tsx', {
     width: 1200,
-    height: 800,
+    height: options.height ?? 800,
     storage: options.storage ?? null,
     // 无头默认是 iOS：要模拟**右键**（桌面才有鼠标）的用例必须报成桌面平台
     platform: options.platform ?? null,
@@ -528,6 +532,35 @@ test('压缩：面板给占用与两种方式 → 压完摘要卡进列表且折
   await app.waitUntil(() => texts().includes('第二行'), { timeout: 10_000 })
 }, 60_000)
 
+test('摘要卡：右键「转移到新对话」→ 新会话只有这条摘要，源会话不动', async () => {
+  const app = await openDesktop({ platform: 'windows' })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.press('id:host-compress')
+  await app.waitFor('id:host-compress-panel', { timeout: 10_000 })
+  await app.press('id:host-compress-ai')
+  await app.waitFor('id:host-compress-report', { timeout: 10_000 })
+  await app.press('id:host-compress-back')
+  await app.waitFor('text:上下文已压缩', { timeout: 10_000 })
+
+  // 右键摘要卡：菜单是「复制 / 转移到新对话」（左键仍是展开，两入口不吞）
+  await app.rightClick('text:上下文已压缩')
+  await app.waitFor('text:转移到新对话', { timeout: 10_000 })
+  await app.press('text:转移到新对话')
+
+  // 切过去了：只有那条摘要（源会话的第一条用户消息不跟过来）
+  await app.waitUntil(() => texts().includes('已转移到新对话'), { timeout: 10_000 })
+  await app.waitUntil(
+    () => texts().includes('这是一段很长的压缩摘要') && !texts().includes('这是会话二的消息'),
+    { timeout: 10_000 },
+  )
+  // 模板字段跟源会话一致：侧栏多了一条同名的会话（两行同名 + 工具栏标题）
+  expect(app.count('text:会话二')).toBe(3)
+}, 60_000)
+
 test('工作目录：空会话可改且立即生效；已开始的会话只给解释与「新建对话」', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
@@ -723,6 +756,30 @@ test('设置抽屉：Esc 关闭（桌面平台）', async () => {
   await app.waitUntil(() => app.count('id:host-settings-drawer') === 0, { timeout: 10_000 })
 }, 60_000)
 
+test('设置左列：短窗装不下时可滚（424 高 → 滚到最后一项「关于」）', async () => {
+  const app = await openDesktop({ height: 424 })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+
+  const about = (): ReturnType<typeof app.layout> => app.layout('id:host-settings-nav-about')
+  // 业务底：12 项 × 41pt ≈ 500pt，424 高的窗里最后几项在左列视口之外
+  const before = about()
+  expect(before?.clipped ?? true).toBe(true)
+
+  // 左列自己滚：判据用**位置真的上移**，不用 `clipped` ——
+  // 真机滚到底后 y 已 372（视口 79..424）仍是 `clipped: true`（它按祖先链给，见下方注）
+  await app.scroll('id:host-settings-nav-scroll', 200)
+  await app.waitUntil(() => {
+    const now = about()
+    return !!now && !!before && now.y < before.y - 40
+  }, { timeout: 10_000 })
+
+  // 滚下来就能点：右列切到「关于」
+  await app.press('id:host-settings-nav-about')
+  await app.waitUntil(() => app.texts().join('\n').includes('Native Shell'), { timeout: 10_000 })
+}, 60_000)
+
 test('审批卡：AI 提问画成选项（不是允许/拒绝）；选中后提交 → 卡片收起', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
@@ -752,6 +809,41 @@ test('审批卡：AI 提问画成选项（不是允许/拒绝）；选中后提�
     await app.wait(50)
   }
   expect(texts()).not.toContain('选哪个方案？')
+}, 60_000)
+
+test('待应答卡挂在消息流尾部（跟着正文滚，左缘 30）：不再钉在工具栏之下', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  await app.type('id:host-input', '帮我提问一下方案')
+  await app.press('id:host-send')
+  await app.waitFor('text:选哪个方案？', { timeout: 10_000 })
+
+  const card = app.layout('id:ask-2-card')
+  const list = app.layout('id:host-messages')
+  const message = app.layout('text:这是会话二的消息')
+  expect(card).not.toBeNull()
+  expect(list).not.toBeNull()
+  expect(message).not.toBeNull()
+  if (!card || !list || !message) return
+
+  // 在消息列表**里面**（footer）：卡顶在最后一条消息之下、卡底不出列表
+  expect(card.y).toBeGreaterThan(list.y)
+  expect(card.y).toBeGreaterThan(message.y + message.height - 1)
+  expect(card.y + card.height).toBeLessThanOrEqual(list.y + list.height + 1)
+  // 左缘 = 外层 20 + 卡的 marginLeft 10 = 30（桌面端 `.inline-interaction-card`）
+  const inset = Math.round(card.x - list.x)
+  expect(inset).toBeGreaterThanOrEqual(29)
+  expect(inset).toBeLessThanOrEqual(31)
+
+  // 上翻到顶：卡跟着正文滚出去（这正是「钉在工具栏之下」做不到的那件事）
+  await app.scroll('id:host-messages', -400)
+  await app.waitUntil(() => {
+    const now = app.layout('id:ask-2-card')
+    return !now || now.y < card.y - 20 || now.clipped
+  }, { timeout: 10_000 })
 }, 60_000)
 
 test('侧栏：分组头可折叠（收起后组内会话从树上消失，再点回来）', async () => {

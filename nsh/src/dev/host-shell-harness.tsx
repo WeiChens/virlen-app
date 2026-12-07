@@ -51,6 +51,10 @@ const TEXTS: Record<string, string> = {
   s2: '这是会话二的消息',
 }
 
+/** 「转移到新对话」造出来的会话 → 它的消息（真引擎落库，见 `host.rs::transfer_summary`）。 */
+const transferredMessages = new Map<string, unknown[]>()
+let transferSeq = 0
+
 /** 一条图片引用（形状合法：64 位小写 hex + 扩展名，与 `attachment::parse_ref` 同一套判据）。 */
 const IMAGE_REF = `attachment://${'a'.repeat(64)}.png`
 /** 16×16 纯红 PNG（真 PNG 字节）：真窗口里一眼能看出图到底画没画出来。 */
@@ -59,6 +63,9 @@ const PNG_DATA_URL =
 
 /** 会话二的正文：用户 / 助手 / 工具 / 助手，用来在真窗口前看清三类气泡与工具卡。 */
 function messagesOf(sessionId: string): unknown[] {
+  // 「转移到新对话」造出来的会话：替身的库里没有它们，单独记一份
+  const moved = transferredMessages.get(sessionId)
+  if (moved) return moved
   // 空会话：一条消息都没有（工作目录只在会话开始前可改，见 `host.rs`）
   if (sessionId === 's3') return []
   // 超长用户消息：200 行 × 22pt 行高 ≈ 4400pt，远过 0.7 × 800 = 560 的折叠线
@@ -567,6 +574,29 @@ const engine = {
       mode: 'ai',
     }),
   compress: async () => JSON.stringify(compressReply()),
+  /**
+   * 转移到新对话：替身搬的是**最近一次压缩产物的形状**；真引擎按 id 从库里取
+   * （`host.rs::transfer_summary`，包括「找不到就报错」那几条）。
+   */
+  transferSummary: async (sessionId: string, messageId: string) => {
+    const source = sessions.find((item) => item.id === sessionId)
+    if (!source) return JSON.stringify({ ok: false, error: '会话不存在（可能已被删除）' })
+    if (messageId !== 'sum-1') {
+      return JSON.stringify({ ok: false, error: '找不到这条摘要' })
+    }
+    transferSeq += 1
+    const session: FakeSession = {
+      ...source,
+      id: `s-tr-${transferSeq}`,
+      updatedAt: NOW,
+      pinned: false,
+      archived: false,
+    }
+    const copied = compressReply().message as Record<string, unknown>
+    transferredMessages.set(session.id, [{ ...copied, id: `sum-tr-${transferSeq}` }])
+    sessions = [session, ...sessions]
+    return JSON.stringify({ ...summary(), session })
+  },
   cancelCompress: () => JSON.stringify({ ok: true, cancelled: true }),
   // 设置：快照 / 写入（默认值、夹取、白名单都由 `host_settings.rs` 的单测钉）
   settings: async () => JSON.stringify({ ok: true, settings: hostSettings }),

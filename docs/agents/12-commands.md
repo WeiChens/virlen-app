@@ -39,7 +39,8 @@ cd nsh
 nsh check                    # 类型检查（唯一一份；顺带重生成 .nsh/types）
 nsh build                    # 打包（含 scripts/assert-isolation.mjs 的隔离护栏）
 nsh test                     # 无头用例（**主门禁**，与 CI 同级）
-node scripts/test-windows.mjs src/dev/shots.test.tsx   # 真机门禁：**按文件跑**（不给就报错，不默认全量）
+node scripts/test-windows.mjs src/dev/shots.test.tsx   # 真机截图批：**按文件跑**（不给就报错，不默认全量）
+node scripts/test-windows.mjs src/dev/motion-shots.test.tsx   # 动效真窗口校验（隔几十毫秒拍两帧比 PNG 字节；无头下自动跳过）
 node scripts/test-windows.mjs --all                    # 真机全量（发布前一次，约 3.5 分钟）
 ```
 

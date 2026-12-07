@@ -3,8 +3,9 @@
 > **批**：B5（交互）· **落点**：`nsh/src/screens/interactions/{index,frame,card-*}.tsx`、`nsh/src/ui/button.tsx`
 >
 > **状态**：B5 已落地（2026-12）。尺寸与内部结构全部对齐桌面端行内卡（圆角 6 / 头 8 / 体 `0 10 8` /
-> 真圆点选项 / 动作按钮 `xs` 档 22 高 / 「N 个待你回答」）。**位置没改**：仍在主区工具栏之下（不是消息流 footer），
-> 理由见 §3.1 的「保留原因」。
+> 真圆点选项 / 动作按钮 `xs` 档 22 高 / 「N 个待你回答」）。**位置已改**（B8）：对话面板里它进消息流
+> footer（跟着正文滚，与桌面端同形），**其余四个面板里仍挂在工具栏之下**（两处都渲染，互斥）。
+> 详 [§3.1](#31-位置从主区顶部移到消息流底部)。
 >
 > 待应答卡片是「AI 卡在等用户」的那块 —— 它是**唯一会拦住整轮对话**的界面元素。
 > 桌面端把它做成了**极紧凑的行内卡**（挂在消息流底部，跟着滚），**不是弹窗**。
@@ -310,7 +311,7 @@ nsh 端**有两条渲染路径**：
 
 | # | 项 | 结果（代码事实） |
 |---|---|---|
-| 1 | 位置 | **未改**（主区工具栏之下，跨面板常驻），理由见 §3.1 |
+| 1 | 位置 | **改**（B8）：对话面板进消息流 footer；其余四面板仍常驻工具栏之下，见 §3.1 |
 | 2 | 卡外距 | 外层 `paddingLeft: 20, paddingTop: 4`；卡 `marginLeft/Right: 10`（左缘 **30**）、`marginBottom: 6` ✅ |
 | 3 | 卡圆角 | `CARD_RADIUS = 6`（`frame.tsx`）✅ |
 | 4 | 卡底 | `class="bg-secondary"`（`#f7f7f8` / `#181825`）✅ |
@@ -332,46 +333,53 @@ nsh 端**有两条渲染路径**：
 
 ## 3. 落地方案
 
-### 3.1 位置：从「主区顶部」移到「消息流底部」（★ 本轮**未改**，附理由）
+### 3.1 位置：从「主区顶部」移到「消息流底部」（✅ B8 已落地，两处都渲染）
 
-**保留原因**（优先于手册）：`screens/host/interactions.tsx` 的文件头写的是刻意取舍 ——
-「AI 就卡在它上面等 —— 用户去翻了一眼模型清单，回来还得能接着答」；
-而移进 `List` 的 footer 后，切到检索 / 模型 / 压缩 / 工作目录四个面板时就看不到待应答卡了。
-按项目约定「代码 > DESIGN > 手册」，保留常驻，只把**尺寸与内部结构**对齐桌面端（这才是 1:1 的主体）。
+**旧取舍**（B5，当时没改）：`screens/host/interactions.tsx` 的文件头写的是刻意取舍 ——
+「AI 就卡在它上面等 —— 用户去翻了一眼模型清单，回来还得能接着答」；移进 `List` 的 footer 后，切到检索 /
+模型 / 压缩 / 工作目录四个面板时就看不到待应答卡了。
 
-**已落地的部分**：外距 `paddingLeft: 20` + `paddingTop: 4`、卡 `marginLeft: 10`（左缘 30）、
-卡间 `marginBottom: 6`。这些数与桌面端 `.inline-interactions { padding: 4px 20px 14px; gap: 6 }`
-+ `.inline-interaction-card { margin-left: 10 }` 一致。
+**B8 的做法：两侧都要，靠 `panel()` 互斥**（[20](20-roadmap.md) 第 16 条选的就是这一侧）：
 
-⚠️ 一个副作用（若以后真移）：卡片不再「全局常驻」—— 用户在检索面板 / 模型面板时就看不到待应答卡。
-保留侧的代偿已经存在：侧栏的琥珀点（`08 §8.24`）。
+| 面板 | 位置 | 理由 |
+|---|---|---|
+| 对话 | `HostMessages` 的 `List.footer` | 与桌面端同形：「AI 卡在等什么」与「上文说到哪」在同一屏 |
+| 检索 / 模型 / 压缩 / 工作目录 | 工具栏之下（原位置） | 那几个面板**没有消息流**可挂，而卡不能因为换面板就丢 |
 
-改法：把 `HostInteractionCards` 从 `index.tsx` 的工具栏下方移到 `HostMessages` 的
-`List` 的 `footer`（与现在「正在工作」那一行同一个位置）。
+落地细节（两个都不是多余的）：
+
+- **footer 传的是元素不是函数**（`footer={<InteractionsFooter store={store} />}`）：`ListSlot` 两种都收，
+  但传函数意味着由 `List` 决定什么时候重造——而 `InteractionCards` 的选中项 / 展开态存在
+  它自己的 signal 里，重造就丢。传元素时元素在 `HostMessages` 的 body 里建一次（那里不读
+  `interactions`），组件实例就稳。
+- **里面用 `<If when=…}>` 而不是 `{cond() ? … : null}`**：后者值一变就**整块重插**，
+  新卡到达时会把「刚选的选项」抹掉；`If` 只在这一格真翻的时候换分支。
+- 外寑 `paddingHorizontal: 20` + 卡自己 `marginLeft: 10` → 左缘 **30**（桌面端同值）；
+  「N 个待你回答」那行的左内距改由外寑给（以前自带 20，叠出 40）。
+
+⚠️ 一个后果（与桌面端一致）：用户上翻看历史时卡在视口之外 —— 侧栏的琥珀点仍是「别处有待回答」的出口（`08 §8.24`）。
+
+改法（已落地）：`HostInteractionCards` 进 `HostMessages` 的 `List.footer`，而 `index.tsx` 里那块
+只在 `panel() !== 'chat'` 时渲染。
 
 ```tsx
-// messages.tsx 的 footer
-footer={() => (
-  <View>
-    {store.interactions().length > 0 ? (
-      <View style={{ paddingTop: 4, paddingBottom: 14, gap: 6 }}>
-        {store.interactions().length > 1 ? (
-          <Text class="text-muted-foreground" style={{ paddingHorizontal: 20, fontSize: 11 }}>
-            {copy.interactionCount(store.interactions().length)}
-          </Text>
-        ) : null}
-        <HostInteractionCards store={store} />
+// messages.tsx：单独一个组件，消息流本体不读 `interactions`
+function InteractionsFooter(props: { store: HostStore }) {
+  return (
+    <If when={props.store.interactions().length > 0}>
+      <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 }}>
+        <HostInteractionCards store={props.store} />
       </View>
-    ) : null}
-    {store.working() ? <View>…</View> : null}
-  </View>
-)}
+    </If>
+  )
+}
+// … footer={<InteractionsFooter store={store} />}
 ```
 
-⚠️ **一个副作用**：卡片不再「全局常驻」。如果用户在检索面板 / 模型面板，就看不到待应答卡。
-桌面端在那种情况下也没有 —— 但桌面端的「其他会话有待应答」在侧栏有琥珀点（`08 §8.24` 已做）。
+⚠️ 两个都不能改成「顺手」写法：传函数会在每次列表重算时重造卡片（选中项丢），
+`{cond() ? … : null}` 会在新卡到达时整块重插（选中项也丢）。
 
-→ 保留侧栏的琥珀点作为「别处有待回答」的出口即可。
+→ 侧栏的琥珀点仍作「别处有待回答」的出口。
 
 ### 3.2 卡片尺寸
 
@@ -541,7 +549,7 @@ C 类。见 §3.4。
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 挂在消息流 footer（跟着滚） | 主区工具栏之下（跨面板常驻） | 刻意取舍：卡在等用户回答，切面板不能把它弄丢（代码注释与 §3.1） |
+| 1 | 挂在消息流 footer（跟着滚） | **已对齐**（B8：对话面板进 footer；其余四面板仍常驻工具栏之下） | 那几个面板没有消息流可挂；两处互斥，不会出现两张卡 |
 | 2 | 高中危靠「折叠 + 危险色边框」 | 高危走二次确认（展开 + 勾选） | nsh 的做法更安全 |
 | 3 | 待执行内容是 Monaco | `TextView` 的 Markdown 代码块（深底、可复制） | 无 Monaco |
 | 4 | 选项用真圆点 / 方框 | **已对齐** | — |

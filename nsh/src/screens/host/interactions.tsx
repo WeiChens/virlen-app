@@ -4,8 +4,9 @@
 // 这里只做两件适配：引擎载荷 → 卡片 DTO、卡片动作 → 引擎回执 —— 两个方向都是纯函数，
 // 在 `domain/host-interaction.ts` 里被逐条钉过。
 //
-// 为什么这块要常驻在「面板之外」（挂在主区工具栏之下，切到检索 / 模型 / 设置面板也不消失）：
-// AI 就卡在它上面等 —— 用户去翻了一眼模型清单，回来还得能接着答。
+// 这块**渲染两处**（16 篇 §3.1）：对话面板里进消息流 footer（跟着正文滚，与桌面端同形），
+// 检索 / 模型 / 压缩 / 工作目录那四个面板里仍挂在工具栏之下（切面板不能把「AI 卡在等什么」弄丢）。
+// 两处同一个组件、同一份状态键（`requestId`），所以切面板不会把勾选与展开丢掉。
 
 import { Text, View, signal } from 'nsh'
 import {
@@ -72,12 +73,10 @@ export function HostInteractionCards(props: HostInteractionCardsProps) {
 
   return (
     <View>
-      {/* 「N 个待你回答」：≥2 张才出现（一张不必报数字，桌面端也这么分） */}
+      {/* 「N 个待你回答」：≥2 张才出现（一张不必报数字，桌面端也这么分）。
+          左右内距由调用方给（消息流 footer 与工具栏之下都是 20），这里不再加 —— 加了会变成 40。 */}
       {entries().length > 1 ? (
-        <Text
-          class="text-muted-foreground"
-          style={{ fontSize: font('xs'), paddingLeft: 20, paddingTop: 4 }}
-        >
+        <Text class="text-muted-foreground" style={{ fontSize: font('xs'), paddingTop: 4 }}>
           {copy.interactionCount(entries().length)}
         </Text>
       ) : null}

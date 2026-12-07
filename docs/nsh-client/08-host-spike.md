@@ -991,10 +991,27 @@ nsh test                 236 tests: 236 passed（原 233，+2 TS + 1 Rust）
 | `outcome` 三态 | `done` / `skipped` / `cancelled`。后两者**不是失败**：界面只给一条 notice，不弹错误条 |
 | `screens/host/compress-panel.tsx` | 主区第五屏：占用 + 两种方式（标「默认」）+ 不可逆说明 + 压缩中可停止 + 结果行 |
 | 摘要卡 | `role:'summary'` → 「上下文已压缩」+ 方式 · 压缩后约 X + **一行预览**；点开才渲染全文（复用工具卡那套展开态） |
+| `transferSummary(sessionId, messageId)` | 摘要卡右键「转移到新对话」（B8）：以源会话为模板新建一个，把那条摘要按值拷成首条消息（新 id），**不动源会话**。真引擎在 `host.rs::transfer_summary`：换 id / 换时间 / 置顶与归档不搬，Provider·模型·目录·提示词全沿（见下表） |
 
 结果行长这样（真窗口截图核对）：
 `已压缩（AI 摘要）：90k（45%）→ 12.5k（6%），用时 1.2s，摘要调用 3k tok`。
 「摘要调用」与「压缩后占用」是**两个口径**（这次花掉的 / 之后每轮的大小），分开写才不会被读成「花了 90k 只省下 8k」。
+
+**四、「转移到新对话」为什么要加一个原生方法**
+
+桌面端这条走的是 `createSession()` + `cmd_replace_session_messages`（前端能建会话、能整表回写）。
+nsh 端没有那两个能力，`HostEngine` 里也**没有任何写消息的方法** —— 能碰到消息的只有 `send`（真跑一轮）
+与 `compress`（产出摘要）。所以它在 `host.rs` 里是一个新方法，而不是界面层的组合：
+
+| 步骤 | 做法 |
+|---|---|
+| 取模板 | `repo.get_session(source)` —— 标题 / Provider / 模型 / 系统提示词 / 工作目录 / Agent / 白名单全部照搬 |
+| 取摘要 | `repo.get_messages(source)` 里按 id 找 **`role:'summary'`** 那条（找不到就报错，不退化成「随便搬一条」） |
+| 换身份 | `transferred_session()`（纯函数，可单测）：新 id / `created_at=updated_at=now` / 消息清空 / 置顶与归档不搬 |
+| 落库 | `upsert_session` + `append_messages([拷贝])`；拷贝换新消息 id（跨会话复用 id 会让「按 id 定位」在两条会话里都命中） |
+
+界面侧只有两层：摘要卡的外框包在 `ContextMenu` 里（右键 → 「复制 / 转移到新对话」，左键仍是展开）、
+`store.transferSummary()` 拿到新会话后 `openSession()` 切过去并给一条 `已转移到新对话` 的 Toast。
 
 **验证**
 
@@ -1825,10 +1842,20 @@ could not load module 'virlen-nsh-native'
 ```
 cd nsh
 node scripts/test-windows.mjs src/dev/shots.test.tsx               # 截图批 8 条，~25s（改任何界面前）
-node scripts/test-windows.mjs src/dev/host-shell-harness.test.tsx  # 界面总门禁 33 条，~1m50s
+node scripts/test-windows.mjs src/dev/motion-shots.test.tsx        # 动效校验 3 条，~15s（改 motion.ts 后）
+node scripts/test-windows.mjs src/dev/host-shell-harness.test.tsx  # 界面总门禁 36 条，~1m50s
 node scripts/test-windows.mjs App.test.tsx                         # 4 条：2 过 + 2 条豁免，~15s
 node scripts/test-windows.mjs --all                                # 全量，发布前一次，~3m40s
 ```
+
+**动效怎么在真窗口上验（B8）**：`app.screenshot()` 回 PNG 字节，所以「隔几十毫秒拍两帧、逐字节比」
+就能回答「它到底动没动」。两条纪律：
+
+- **必须配静止对照**（先证「不动时两帧完全相同」）：否则光标闪烁、重绘噪声都能让断言通过；
+- **先把焦点从输入框挤开**（`Tab`）：光标 0.53s 一轮，不摘掉它，对照永远红。
+
+⚠️ **一次性入场动效拍不到**（Toast / logo / 展开淡入）：`waitFor` / `press` 都要等 app 静下来才返回，
+到手时动画已经落定（实测「两帧不同」= false）。这类只能靠真窗口肉眼或录屏。
 
 两张表都在脚本里，**每条必须写理由**（没理由不许进表）：
 

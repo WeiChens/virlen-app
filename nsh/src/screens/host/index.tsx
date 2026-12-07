@@ -484,9 +484,12 @@ export function HostScreen(props: HostScreenProps) {
               />
             ) : null}
 
-            {/* 待应答的交互（命令 / 脚本、MCP、AI 提问三类）：AI 就卡在它上面等着；不随面板切换消失。
-                外距照桌面端 `.inline-interactions`：左右 20（卡的 `marginLeft: 10` 再推 10 → 左缘 30） */}
-            {store.interactions().length > 0 ? (
+            {/* 待应答的交互（命令 / 脚本、MCP、AI 提问三类）：AI 就卡在它上面等着。
+                对话面板里它进消息流 footer（跟着正文滚、与桌面端同形，见 `messages.tsx` 的
+                `InteractionsFooter`）；**其余四个面板里仍挂在这里** —— 用户去翻一眼模型清单 /
+                检索 / 压缩 / 工作目录，回来还得能接着答，而那几个面板没有消息流可挂。
+                两处不会同时出现（`panel()` 已经互斥），所以不存在“两张卡”。 */}
+            {panel() !== 'chat' && store.interactions().length > 0 ? (
               <View style={{ paddingLeft: 20, paddingTop: 4, paddingBottom: 8 }}>
                 <HostInteractionCards store={store} />
               </View>

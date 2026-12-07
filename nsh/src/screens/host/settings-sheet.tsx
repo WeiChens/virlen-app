@@ -117,17 +117,22 @@ export function HostSettingsSheet(props: HostSettingsSheetProps) {
       topInset={TITLE_BAR_HEIGHT}
     >
       <View style={{ flexDirection: 'row', flex: 1 }}>
-        {/* 左列：分组导航（桌面端 180 宽的 settings-sidebar，底色 sidebar / 右边 1px） */}
+        {/* 左列：分组导航（桌面端 180 宽的 settings-sidebar，底色 sidebar / 右边 1px）。
+            外寑一层 `Scroll`：12 项 × 41pt ≈ 500pt，窗高小于 540 时最后几项就出屏了
+            （桌面端为此外层写的就是 `overflow-y: auto`，17 篇小差异 11）。
+            `flex: 1` 是纵向填满（外层默认列向）—— 不写就是内容高，Scroll 没得可滚。 */}
         <View
           class="bg-sidebar"
           style={{ width: 180, borderRightWidth: 1, borderRightColor: color('border') }}
         >
-          <NavTabs
-            testID="host-settings-nav"
-            items={GROUPS}
-            value={props.group}
-            onChange={(value) => props.onGroup(value as SettingsGroup)}
-          />
+          <Scroll testID="host-settings-nav-scroll" style={{ flex: 1 }}>
+            <NavTabs
+              testID="host-settings-nav"
+              items={GROUPS}
+              value={props.group}
+              onChange={(value) => props.onGroup(value as SettingsGroup)}
+            />
+          </Scroll>
         </View>
 
         {/* 右列：内容 + 底部保存条 */}

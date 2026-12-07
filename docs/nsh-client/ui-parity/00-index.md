@@ -111,6 +111,8 @@ Git 面板、轨迹视图、token 统计图表、知识库/MCP/技能/Agent/Hook
 > （`could not load module 'virlen-nsh-native'`：测试文件自己不能运行期 import 原生模块，那是 app bundle 的特权）。
 > 别手敲全量：`node nsh/scripts/test-windows.mjs <file>` 只跑那一个（**不给参数就报错**），`--all` 才是全量。
 
+| **B8** | 交互收尾（四项半天活） | [16](16-interactions.md) 待应答卡位置 · [17](17-settings.md) 左列 `Scroll` · [11](11-message-bubble.md) 摘要卡右键 · [15](15-composer.md) 动效 | B7 已把真机通道打开，四项都能当场验 | 四项各自有可复现的用例（无头或真机） | ✅ 2026-12（对话面板的待应答卡进消息流 footer，其余四面板仍常驻；设置左列可滚；摘要卡右键「转移到新对话」——**为此新增了原生方法** `host.rs::transfer_summary`；`src/dev/motion-shots.test.tsx` 用两帧 PNG 字节对比验了波浪字与思考竖线，并配一条**静止对照**。一次性入场动效（Toast / logo）拍不到，理由写在那个文件尾） |
+
 ---
 
 ## 4. 验收方式（每批出口都跑这一套）
