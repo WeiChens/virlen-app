@@ -13,6 +13,7 @@ import { TextView } from 'nsh/base'
 import type { MessageDTO, RuntimeDTO, SessionSummaryDTO } from '../../shared/remote/index'
 import { timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
+import { hasAnsi } from '../../domain/ansi'
 import { fenced } from '../../domain/markdown'
 import {
   systemLabel,
@@ -24,6 +25,7 @@ import {
 import { sessionTitle } from '../../domain/session-view'
 import type { ChatStore } from '../../state/chat'
 import type { InteractionsStore } from '../../state/interactions'
+import { AnsiText } from '../../ui/ansi-text'
 import { AppBar, Banner, Button, Card, Icon, Screen } from '../../ui'
 import { color } from '../../ui/tokens'
 import { InteractionCards } from '../interactions'
@@ -344,7 +346,12 @@ function ToolDetail(props: { message: () => MessageDTO }) {
           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
             {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
           </Text>
-          <TextView markdown={fenced(props.message().text)} selectable={true} codeBlockLanguageLabel={false} />
+          {hasAnsi(props.message().text) ? (
+            // 命令输出带色（B9）：两屏（本机 / 客端）同一套渲染，外壳与代码块共用
+            <AnsiText testID={`chat-ansi-${props.message().id}`} text={props.message().text} />
+          ) : (
+            <TextView markdown={fenced(props.message().text)} selectable={true} codeBlockLanguageLabel={false} />
+          )}
         </View>
       ) : null}
       {!view().omitted && !props.message().text.trim() && !view().deferred ? (

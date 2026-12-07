@@ -173,6 +173,30 @@ function messagesOf(sessionId: string): unknown[] {
       ].join('\n'),
       timestamp: NOW + 600,
     },
+    // 带 ANSI 的命令输出（B9）：真窗口里要看出颜色（粗体黄 / 绿 / 红）；
+    // 无头里能钉的是「转义不露头」与「`\r` 重画只留最后一次」。行尾故意带两段进度。
+    // 位置在 `a4` 之前：这一组不能当最后一条助手正文（通知正文取的就是那一条）。
+    {
+      id: 'a7',
+      role: 'assistant',
+      content: '跑一下 clippy：',
+      toolCalls: [
+        { id: 'call-4', name: 'execute_command', input: { command: 'cargo clippy --all-targets' } },
+      ],
+      timestamp: NOW + 350,
+    },
+    {
+      id: 't5',
+      role: 'tool',
+      content:
+        '\x1b[1m\x1b[33mwarning\x1b[0m: unused variable: `total`\n' +
+        '  \x1b[34m-->\x1b[0m src/agent/loop.rs:12:9\n' +
+        '\x1b[32m   Compiling\x1b[0m virlen-core v0.1.0\n' +
+        '   10%\r  100%\n' +
+        '\x1b[31merror\x1b[0m: could not compile `virlen-core`',
+      toolCallId: 'call-4',
+      timestamp: NOW + 360,
+    },
     // 改文件的工具卡（diff 展开态）：中间改一行 + 尾部插一行，首尾都还有上下文
     {
       id: 'a4',

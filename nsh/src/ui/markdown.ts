@@ -11,7 +11,7 @@
 // 3. 只覆盖**看得见的差**：桌面端标题的 `1.35/1.2/1.1/1.05em` 用 `em` 就能表达，
 //    但标题的 `line-height: 1.35` 表达不了（会继承 root 的点数），这一条记在 13 篇小差异里。
 
-import type { TextStyle } from 'nsh'
+import type { TextStyle, ViewStyle } from 'nsh'
 import type { TextViewStyles } from 'nsh/base'
 import { MONO_FONT, LINE, RADIUS_MD, RADIUS_SM, RADIUS_XS, color, font, lineHeightOf } from './tokens'
 
@@ -23,6 +23,34 @@ const CODE_PADDING_H = 16
 /** 表格单元格内距（桌面端 `th, td { padding: 8px 12px }`）。 */
 const CELL_PADDING_V = 8
 const CELL_PADDING_H = 12
+
+/**
+ * 代码块的**外壳**：底 / 圆角 / 描边 / 内距 / 外距。
+ *
+ * ⚠️ 唯一源：Markdown 代码块（下面的 `codeBlock`）与 ANSI 输出（`ui/ansi-text.tsx`）共用它 ——
+ * 两边各写一份就会出现「底色改了一处、另一处还是旧的」，而这类差在无头用例里看不出来。
+ */
+export function codeBlockSurface(): ViewStyle {
+  return {
+    backgroundColor: color('code-body-bg'),
+    borderRadius: RADIUS_MD,
+    borderWidth: 1,
+    borderColor: color('border'),
+    marginVertical: 10,
+    paddingVertical: CODE_PADDING_V,
+    paddingHorizontal: CODE_PADDING_H,
+  }
+}
+
+/** 代码块正文的字体三件套（等宽 / 13 / 行高 1.5 / 字色 `code-body-color`）。 */
+export function codeBlockTextStyle(): TextStyle {
+  return {
+    fontFamily: MONO_FONT,
+    fontSize: CODE_SIZE,
+    lineHeight: lineHeightOf(CODE_SIZE, LINE.reasoning),
+    color: color('code-body-color'),
+  }
+}
 
 export interface MarkdownStyleOptions {
   /** 正文字号（消息 14 / 思考 12 / 摘要 13）。 */
@@ -73,21 +101,8 @@ export function markdownStyles(options: MarkdownStyleOptions): TextViewStyles {
       paddingVertical: 1,
     },
     // 代码块：桌面端**不分明暗**的深色底（`#282c34`），圆角 8、1px 描边、外距 10
-    codeBlock: {
-      backgroundColor: color('code-body-bg'),
-      borderRadius: RADIUS_MD,
-      borderWidth: 1,
-      borderColor: color('border'),
-      marginVertical: 10,
-      paddingVertical: CODE_PADDING_V,
-      paddingHorizontal: CODE_PADDING_H,
-    },
-    codeBlockCode: {
-      fontFamily: MONO_FONT,
-      fontSize: CODE_SIZE,
-      lineHeight: lineHeightOf(CODE_SIZE, LINE.reasoning),
-      color: color('code-body-color'),
-    },
+    codeBlock: codeBlockSurface(),
+    codeBlockCode: codeBlockTextStyle(),
     // 链接：主色、无下划线（桌面端悬停才加下划线 —— `styles` 表达不了悬停，见小差异）
     link: { color: color('primary'), textDecorationLine: 'none' },
     strong: { fontWeight: 600 },

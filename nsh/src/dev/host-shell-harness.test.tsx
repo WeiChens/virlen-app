@@ -391,6 +391,33 @@ test('工具卡：改文件的调用展开后是 diff（不再摊一份入参 JS
   expect(shown).not.toContain('expected_hash')
 }, 60_000)
 
+test('命令输出带 ANSI：转义不露头、按颜色分段（B9）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 折叠态不出（与其它工具卡一致）
+  expect(app.count('id:host-ansi-t5')).toBe(0)
+  await app.press('id:host-tool-t5')
+  await app.waitFor('id:host-ansi-t5', { timeout: 10_000 })
+
+  const shown = app.texts().join('\n')
+  // 正文在（三段颜色区都读得到字）
+  expect(shown).toContain('unused variable')
+  expect(shown).toContain('src/agent/loop.rs:12:9')
+  expect(shown).toContain('Compiling')
+  expect(shown).toContain('could not compile')
+  // 转义序列不许以任何形态露头
+  expect(shown).not.toContain('\u001b')
+  expect(shown).not.toContain('[1m')
+  expect(shown).not.toContain('[0m')
+  expect(shown).not.toContain('[33m')
+  // `\r` 回行首重画：只留最后一次的进度（不留下前半截）
+  expect(shown).toContain('100%')
+  expect(shown).not.toContain('10%')
+}, 60_000)
+
 test('忙时：发送 = 排队（显示「已排队 N 条」，可逐条移出）', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })

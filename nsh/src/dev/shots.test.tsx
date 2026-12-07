@@ -129,3 +129,17 @@ test('截图：锚点列表（多条用户消息才出现）', async () => {
   await app.wait(SETTLED)
   await shot(app, 'anchors')
 }, 90_000)
+
+// 带 ANSI 的命令输出（B9）：颜色只能靠这张图看 —— span 是 `<Text>` 的子元素，
+// 不是可查询视图（无头里 `id:host-ansi-t5` 查得到外壳，查不到每一段的颜色）。
+// 图里要能同时看到：黄色警告、蓝色箭头、绿色 Compiling、红色 error，且没有 `[1m` 这种字面量。
+test('截图：命令输出 · ANSI 颜色（警告 / 编译 / 报错 + 进度重画）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  await app.press('id:host-tool-t5')
+  await app.waitFor('id:host-ansi-t5', { timeout: 10_000 })
+  expect(app.count('id:host-ansi-t5')).toBe(1)
+  await app.wait(SETTLED)
+  await shot(app, 'ansi-output')
+}, 60_000)

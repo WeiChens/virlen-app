@@ -32,6 +32,7 @@ import { Dialog, TextView } from 'nsh/base'
 import type { TextViewCodeActionEvent } from 'nsh/base'
 import { formatDuration, timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
+import { hasAnsi } from '../../domain/ansi'
 import { fenced } from '../../domain/markdown'
 import {
   buildRows,
@@ -53,6 +54,7 @@ import type { MessageDTO } from '../../shared/remote/index'
 import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
 import { Button, ContextMenu, EmptyState, Icon, IconButton, type MenuAction } from '../../ui'
+import { AnsiText } from '../../ui/ansi-text'
 import { markdownStyles } from '../../ui/markdown'
 import { BLINK_KEYFRAMES, BLINK_MS, DURATION, PULSE_KEYFRAMES, PULSE_MS } from '../../ui/motion'
 import {
@@ -1523,13 +1525,22 @@ function ToolDetail(props: { message: () => MessageDTO }) {
               <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
                 {`${copy.toolOutputTitle}${view().meta ? ` · ${view().meta}` : ''}`}
               </Text>
-              <TextView
-                markdown={fenced(props.message().text)}
-                selectable={true}
-                codeBlockLanguageLabel={false}
-                codeBlockActions={CODE_ACTIONS}
-                styles={textStyles()}
-              />
+              {hasAnsi(props.message().text) ? (
+                // 命令输出带色（B9）：走 ANSI 渲染（外壳与代码块共用 `codeBlockSurface`）；
+                // 没有转义的一律仍是 `TextView` —— 代码块动作 / 语言标签 / 选中都照旧
+                <AnsiText
+                  testID={`host-ansi-${props.message().id}`}
+                  text={props.message().text}
+                />
+              ) : (
+                <TextView
+                  markdown={fenced(props.message().text)}
+                  selectable={true}
+                  codeBlockLanguageLabel={false}
+                  codeBlockActions={CODE_ACTIONS}
+                  styles={textStyles()}
+                />
+              )}
             </>
           )}
         </View>
