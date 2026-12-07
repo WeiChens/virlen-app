@@ -2,8 +2,12 @@
 //
 // 与客端的 `ChatStore` 的分工：那份管的是**远端窗口**（两阶段加载 / 回补 / 重连 resync），
 // 这里管的是**本机引擎**—— 消息由引擎直落 SQLite，事件经 `onEvent` 回来。
-// 因此这里不做增量拼装以外的事：`assistant_message_updated` 带的是**全文**（`patch.content`），
-// 收到就整条替换，不需要 delta 对齐那套（那是给窄带链路用的）。
+//
+// 流式：引擎跑一轮时会先发 `assistant_message_created`（空正文 + `streaming:true`），之后约 33ms 一帧
+// `assistant_message_updated`，payload **只带增量**（`patch.contentDelta` / `patch.reasoningDelta`）；
+// 定稿帧（工具调用后 / 本轮结束）才带全文。拼接口径只有一处：`applyAssistantPatch`
+//（`domain/host-messages.ts`）。一轮真正结束时仍以库为权威重拉一次（`finishRun`），
+// 流式期间的拼接只负责「尽快上屏」。
 //
 // ⚠️ 事件里的 `sessionId` 必须与当前会话一致才应用：用户在跑的同时切到别的会话时，
 // 旧会话的事件不能写进新会话的消息表。
@@ -13,7 +17,7 @@ import { HostEngine } from 'virlen-nsh-native'
 import { copy } from '../domain/copy'
 import { previewText, type RunNotice } from '../domain/host-notify'
 import type { EngineMessage } from '../domain/host-messages'
-import { imageRefsOf, textOf, toMessageDTOs } from '../domain/host-messages'
+import { applyAssistantPatch, imageRefsOf, textOf, toMessageDTOs } from '../domain/host-messages'
 import { buildRows } from '../domain/message-rows'
 import { formatBytes } from '../domain/host-settings'
 
@@ -1686,19 +1690,9 @@ export class HostStore {
       // 创建事件还没到（或这条不在本会话窗口）→ 不凭空造一条缺 role 的消息
       return
     }
-    const current = list[index]
     const next = list.slice()
-    next[index] = {
-      ...current,
-      ...(typeof patch.content === 'string' || Array.isArray(patch.content)
-        ? { content: patch.content }
-        : {}),
-      ...(typeof patch.streaming === 'boolean' ? { streaming: patch.streaming } : {}),
-      ...(Array.isArray(patch.toolCalls) ? { toolCalls: patch.toolCalls as EngineMessage['toolCalls'] } : {}),
-      ...(typeof patch.reasoningContent === 'string'
-        ? { reasoningContent: patch.reasoningContent }
-        : {}),
-    }
+    // 增量的拼接口径只在 `applyAssistantPatch` 一处（纯函数，有用例）
+    next[index] = applyAssistantPatch(list[index], patch)
     this.messages.set(next)
   }
 

@@ -51,6 +51,8 @@ export interface HostMessageDTO extends MessageDTO {
   reasoning?: string
   /** 这条还在流式追加（引擎的 `streaming`）：思考区据此说「思考中」而不是一个已定的时长 */
   streaming?: boolean
+  /** 思考用时（毫秒，引擎的 `reasoningElapsedMs`）：只有「思考结束」之后的那几帧才带 */
+  reasoningElapsed?: number
 }
 
 /** `virlen-core` 的 `Message`（serde camelCase，见 `agent/types.rs`）。 */
@@ -64,6 +66,8 @@ export interface EngineMessage {
   isError?: boolean | null
   timestamp: number
   streaming?: boolean | null
+  /** 思考用时（毫秒）：引擎在「思考结束」时算好，随之后的帧一起下发 */
+  reasoningElapsedMs?: number | null
   /** 压缩产物（`role:'summary'`）才有：压缩方式 + 压缩后的上下文占用（core `ui_data` 原样） */
   uiData?: { compressMode?: string; contextTokens?: number } | null
 }
@@ -112,6 +116,17 @@ export function imagesOf(message: MessageDTO): readonly string[] {
 /** 思考过程全文（没有就是空串）；界面上不应该凭它猜「思考了多久」。 */
 export function reasoningOf(message: MessageDTO): string {
   return (message as HostMessageDTO).reasoning ?? ''
+}
+
+/**
+ * 思考用时（毫秒，`null` = 引擎还没算出来）。
+ *
+ * 只取引擎给的值：思考刚开始的那几秒没有这个数（引擎在「思考结束」时才算），
+ * 界面在它缺席时什么都不显示 —— 不自己拿时间戳减一个出来。
+ */
+export function reasoningElapsedOf(message: MessageDTO): number | null {
+  const value = (message as HostMessageDTO).reasoningElapsed
+  return typeof value === 'number' && value >= 0 ? value : null
 }
 
 /** `assistant.toolCalls[]` 的索引：`toolCallId` → 名字与入参。 */
@@ -169,6 +184,9 @@ function convert(
   if (typeof message.reasoningContent === 'string' && message.reasoningContent.trim()) {
     dto.reasoning = message.reasoningContent
   }
+  if (typeof message.reasoningElapsedMs === 'number' && message.reasoningElapsedMs >= 0) {
+    dto.reasoningElapsed = message.reasoningElapsedMs
+  }
   if (message.streaming === true) dto.streaming = true
   if (call) {
     dto.toolName = call.name
@@ -204,6 +222,48 @@ export function toolInputOf(message: MessageDTO): unknown {
 /** 流式定稿判据：引擎在正文追加期间把 `streaming` 置 true。 */
 export function isStreaming(message: EngineMessage): boolean {
   return message.streaming === true
+}
+
+/**
+ * 把一帧 `assistant_message_updated` 的补丁合并进那条消息（纯函数，输入不改、输出新对象）。
+ *
+ * 引擎**流式期间只回增量**（`agent/llm_round.rs` 的 `flush_stream_state`，约 33ms 一帧）：
+ * `contentDelta` 拼在现有正文后面、`reasoningDelta` 拼在现有思考后面。若每帧回全量，
+ * 单帧载荷会随正文变长而线性增长（O(n²)）—— 所以这里的拼接不是可选项，漏了它就是「气泡一直是空的，
+ * 直到这一轮结束重拉库才出现」。
+ *
+ * 定稿帧（工具调用后 / 本轮结束）反过来带**全文** `content` / `reasoningContent`，整条覆盖；
+ * 思考快照被模型改写时也是 `reasoningContent` 覆盖。
+ *
+ * 一帧里同时有全文与增量时**以全文为准**：桌面端（`services/chat/event-handler.ts` 的
+ * `resolveAssistantPatch`）写的是「增量优先」，而那样会把已经含在全文里的那一段再拼一遍（正文翻倍）。
+ * 引擎现实里不会发这种帧，这里只选一个不会错的方向，不镜像那个写法。
+ */
+export function applyAssistantPatch(
+  message: EngineMessage,
+  patch: Record<string, unknown>,
+): EngineMessage {
+  const next: EngineMessage = { ...message }
+  const full = patch.content
+  if (typeof full === 'string' || Array.isArray(full)) {
+    next.content = full
+  } else if (typeof patch.contentDelta === 'string' && typeof next.content === 'string') {
+    // 富内容（图片块）不吃增量：那种消息的正文只能由全文帧改
+    next.content = next.content + patch.contentDelta
+  }
+  if (typeof patch.reasoningContent === 'string') {
+    next.reasoningContent = patch.reasoningContent
+  } else if (typeof patch.reasoningDelta === 'string') {
+    next.reasoningContent = `${next.reasoningContent ?? ''}${patch.reasoningDelta}`
+  }
+  if (typeof patch.streaming === 'boolean') next.streaming = patch.streaming
+  if (Array.isArray(patch.toolCalls)) {
+    next.toolCalls = patch.toolCalls as EngineMessage['toolCalls']
+  }
+  if (typeof patch.reasoningElapsedMs === 'number') {
+    next.reasoningElapsedMs = patch.reasoningElapsedMs
+  }
+  return next
 }
 
 /** 12500 → 12.5k（与 core `format_tokens` 同口径：整数 k 不带多余的 .0）。 */

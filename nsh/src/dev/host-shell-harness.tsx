@@ -343,6 +343,40 @@ const engine = {
         // 不推 run-end：模拟「这一轮还在跑」，用例看的是排队的界面
         return
       }
+      if (text.includes('流式')) {
+        // 一轮流的慢镜头：引擎真实节奏是 ~33ms 一帧、每帧只带增量
+        //（`contentDelta` / `reasoningDelta`），这里拉成三拍以便用例在中间态断言。
+        // **不推 run-end**：本替身的「库」里没有这条消息，`finishRun` 会按库重拉把它抹掉──
+        // 几帧是否真的上了屏由这条用例验，收口（库为权威）由 `host.test.ts` 的真引擎用例验。
+        const id = 'a-stream'
+        const patch = (value: Record<string, unknown>): void => {
+          emit({
+            kind: 'event',
+            sessionId,
+            event: { type: 'assistant_message_updated', data: { messageId: id, patch: value } },
+          })
+        }
+        emit({
+          kind: 'event',
+          sessionId,
+          event: {
+            type: 'assistant_message_created',
+            data: { message: { id, role: 'assistant', content: '', timestamp: NOW, streaming: true } },
+          },
+        })
+        patch({ reasoningDelta: '先读一下这段日志。', streaming: true })
+        setTimeout(() => {
+          patch({ reasoningDelta: '\n再确认崩溃点位置。', streaming: true })
+        }, 700)
+        setTimeout(() => {
+          patch({ reasoningDelta: '', reasoningElapsedMs: 1200, streaming: true })
+          patch({ contentDelta: '结论：', streaming: true })
+        }, 1700)
+        setTimeout(() => {
+          patch({ contentDelta: '是超时重试把连接占满了。', streaming: true })
+        }, 2700)
+        return JSON.stringify({ ok: true })
+      }
       emit({ kind: 'run-end', sessionId })
     }, 0)
     return JSON.stringify({ ok: true })

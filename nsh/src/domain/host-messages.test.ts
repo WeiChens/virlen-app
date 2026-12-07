@@ -4,7 +4,15 @@
 // 而 core 写的摘要**没有**那个前缀（`raw` 以 `# Conversation history` 开头，`ai` 是模型自由文本）。
 
 import { expect, test } from 'nsh/test'
-import { reasoningOf, summaryView, toMessageDTOs } from './host-messages'
+import {
+  applyAssistantPatch,
+  reasoningElapsedOf,
+  reasoningOf,
+  summaryView,
+  textOf,
+  toMessageDTOs,
+  type EngineMessage,
+} from './host-messages'
 import { buildRows } from './message-rows'
 
 test('summary 消息：按 role 认，带出方式与压缩后占用', () => {
@@ -69,4 +77,68 @@ test('思考过程与流式标记投影到 DTO；只有思考没有正文也占�
   expect(buildRows([blank]).length).toBe(0)
   // 有思考就要占行，否则界面上就是「发了消息、什么都不动」
   expect(buildRows([dto]).length).toBe(1)
+})
+
+/** 一条空的 assistant（引擎 `assistant_message_created` 的形状） */
+function streaming(overrides: Partial<EngineMessage> = {}): EngineMessage {
+  return { id: 'a1', role: 'assistant', content: '', timestamp: 1, streaming: true, ...overrides }
+}
+
+// 引擎流式期间只回增量（`patch.contentDelta` / `reasoningDelta`）：漏接的后果不是「慢一点」，
+// 而是气泡在整轮结束前一直是空的 —— 这几条钉的就是那个「漏接」。
+test('流式补丁：正文增量逐帧拼接到现有正文上', () => {
+  let message = streaming()
+  message = applyAssistantPatch(message, { contentDelta: '现在', streaming: true })
+  expect(textOf(message.content)).toBe('现在')
+  message = applyAssistantPatch(message, { contentDelta: '是下午三点', streaming: true })
+  expect(textOf(message.content)).toBe('现在是下午三点')
+  expect(message.streaming).toBe(true)
+})
+
+test('流式补丁：思考增量单独拼，正文不受影响', () => {
+  let message = streaming()
+  message = applyAssistantPatch(message, { reasoningDelta: '先看时', streaming: true })
+  message = applyAssistantPatch(message, { reasoningDelta: '间。', streaming: true })
+  expect(reasoningOf(toMessageDTOs([message])[0])).toBe('先看时间。')
+  // 思考帧不带 `contentDelta`：正文必须保持原样（不能被清空）
+  expect(textOf(message.content)).toBe('')
+})
+
+test('流式补丁：定稿帧的全文覆盖已拼的内容', () => {
+  let message = streaming()
+  message = applyAssistantPatch(message, { contentDelta: '半截', streaming: true })
+  // 工具调用后的定稿帧 / 本轮结束帧：带全文 + streaming:false
+  message = applyAssistantPatch(message, {
+    content: '半截正文，已经定稿',
+    reasoningContent: '先看时间。',
+    streaming: false,
+    reasoningElapsedMs: 1200,
+  })
+  expect(textOf(message.content)).toBe('半截正文，已经定稿')
+  expect(message.streaming).toBe(false)
+  const [dto] = toMessageDTOs([message])
+  expect(reasoningOf(dto)).toBe('先看时间。')
+  expect(reasoningElapsedOf(dto)).toBe(1200)
+})
+
+test('流式补丁：一帧里既有全文又有增量时以全文为准（不拼两遍）', () => {
+  const message = applyAssistantPatch(streaming({ content: 'abc' }), {
+    content: 'abcdef',
+    contentDelta: 'def',
+  })
+  expect(textOf(message.content)).toBe('abcdef')
+})
+
+test('流式补丁：宿主不认识 / 不该改的字段原样保留', () => {
+  const before = streaming({ content: '初始' })
+  // usage / model 这类字段本端不消费：不因为「没接」就把已有字段抹掉
+  const after = applyAssistantPatch(before, { usage: { total: 1 }, model: 'm1' })
+  expect(textOf(after.content)).toBe('初始')
+  expect(after.streaming).toBe(true)
+  // 富内容消息（带图）不吃正文增量（否则字符串会盖掉块数组）
+  const rich = applyAssistantPatch(
+    streaming({ content: [{ type: 'text', text: '看图' }] }),
+    { contentDelta: '不该拼上去' },
+  )
+  expect(Array.isArray(rich.content)).toBe(true)
 })

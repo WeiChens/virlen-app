@@ -5,20 +5,33 @@
 //
 // 两条 `List` 纪律（与客端会话页一致，别改成"顺手"写法）：
 // 1. 行内不放状态（单元格会被回收）：展开态按行 key 存在外面；
-// 2. 分支用**反应式条件**（`{cond() ? <A/> : null}`）而不是组件体里的 `if` ——
-//    组件体只跑一次，早返回会把单元格的类型冻在第一次拿到的数据上。
+// 2. 分支用**反应式条件**而不是组件体里的 `if` —— 组件体只跑一次，早返回会把单元格的类型冻在
+//    第一次拿到的数据上。两种反应式条件的区别要分清：`{cond() ? <A/> : null}` 在值一变时是
+//    **整块重插**，`<If when={…}>` 只在这一格真翻的时候换分支。流式期间每 33ms 变一次的东西
+//    （正文 / 思考）必须用后者，否则 `TextView` 每帧从头解析、选中与滚动位置一起丢。
 //
 // 滚动跟随不在这里：交给 `List` 的核心（`maintainVisibleContentPosition`）逐帧比较内容高度 ——
 // 贴底时跟、上翻后不拽人。本端只用 `onScroll` 维护「贴底」一个判据，决定「回到最新」出不出现。
 
-import { Clipboard, Image, List, Text, View, effect, signal, untracked } from 'nsh'
+import {
+  Clipboard,
+  Image,
+  List,
+  Text,
+  View,
+  createAnimatedValue,
+  effect,
+  reduceMotion,
+  signal,
+  untracked,
+} from 'nsh'
 import type { ListRef } from 'nsh'
 import { Dialog, TextView } from 'nsh/base'
+import { formatDuration } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
 import {
   buildRows,
-  countLines,
   systemLabel,
   toolGroupView,
   toolView,
@@ -28,6 +41,7 @@ import {
   toMessageDTOs,
   toolInputOf,
   imagesOf,
+  reasoningElapsedOf,
   reasoningOf,
   summaryView,
 } from '../../domain/host-messages'
@@ -36,6 +50,7 @@ import type { MessageDTO } from '../../shared/remote/index'
 import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
 import { Button, EmptyState, Icon } from '../../ui'
+import { PULSE_KEYFRAMES, PULSE_MS } from '../../ui/motion'
 import { MONO_FONT, RADIUS, color } from '../../ui/tokens'
 
 /** 单条气泡的最大宽度：一行正文在 1280 上不读到串行（桌面端是 90% 且列表封顶）。 */
@@ -342,6 +357,20 @@ function Bubble(props: {
   const reasoning = (): string => reasoningOf(props.message())
   const streaming = (): boolean => (props.message() as HostMessageDTO).streaming === true
   /**
+   * 正文有没有东西可看（有没有非空白字符）。
+   *
+   * ⚠️ 它只当**开关**用（`<If when>`）。流式期间它每帧都变，拿它当普通 JS 条件
+   * （`{cond() ? <TextView/> : null}`）就是每帧把子树重插一次：Markdown 从头解析、
+   * 选中与滚动位置一起丢。`<If>` 只在真翻的时候换分支，里面继续按属性更新。
+   *
+   * 用 `\S` 而不是 `trim().length`：后者会为几十 KB 的正文每帧复制一份字符串。
+   */
+  const hasText = (): boolean => /\S/.test(text())
+  /** 这一条在界面上有没有「泡」：只有思考的时候画一个空气泡就是一坨灰斑 */
+  const hasBubble = (): boolean => hasText() || images().length > 0
+  /** 正在思考：这一轮还在跑、正文还没开始（思考块摊开且竖线闪动） */
+  const thinking = (): boolean => streaming() && !hasText()
+  /**
    * 右键菜单：内置 `copy`（平台「复制选中」）留着，再补两条整条消息的动作。
    *
    * 为什么不用 `Menu.popup`：`TextView` 自己就有右键菜单（选中一小段要能只复制那一小段），
@@ -359,116 +388,168 @@ function Bubble(props: {
 
   return (
     <View style={{ flexDirection: 'row', justifyContent: props.mine ? 'flex-end' : 'flex-start' }}>
-      <View
-        class={props.mine ? 'bg-primary' : 'bg-muted'}
-        style={{
-          maxWidth: BUBBLE_MAX_WIDTH,
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          gap: 6,
-          borderRadius: RADIUS + 4,
-          borderTopLeftRadius: props.mine ? RADIUS + 4 : 4,
-          borderTopRightRadius: props.mine ? 4 : RADIUS + 4,
-        }}
-      >
-        {reasoning().trim() ? (
+      <View style={{ maxWidth: BUBBLE_MAX_WIDTH, gap: 6 }}>
+        {/*
+          思考块在气泡**外面**（与桌面端同形：灰泡只装正文，思考是它上面的一段旁注）。
+          `<If when>` 而不是 `{cond ? … : null}`：后者每帧重算就是每帧整块重插，
+          而流式期间 `reasoning()` 每 33ms 变一次 —— 重插会把 `TextView` 每次从头解析。
+        */}
+        <If when={reasoning()}>
           <ReasoningBlock
             text={reasoning}
-            live={() => streaming() && !text().trim()}
+            thinking={thinking}
+            elapsed={() => reasoningElapsedOf(props.message())}
             expanded={props.reasoningExpanded}
             onToggle={props.onToggleReasoning}
           />
-        ) : null}
-        {images().length > 0 ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {images().map((ref) => (
-              <MessageImage
-                url={props.imageUrl(ref)}
-                onPress={() => {
-                  const url = props.imageUrl(ref)
-                  if (url) props.onOpenImage(url)
-                }}
+        </If>
+        <If when={hasBubble()}>
+          <View
+            class={props.mine ? 'bg-primary' : 'bg-muted'}
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              gap: 6,
+              borderRadius: RADIUS + 4,
+              borderTopLeftRadius: props.mine ? RADIUS + 4 : 4,
+              borderTopRightRadius: props.mine ? 4 : RADIUS + 4,
+            }}
+          >
+            <If when={images().length > 0}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Each of={images()} key={(ref) => ref}>
+                  {(ref) => (
+                    <MessageImage
+                      url={props.imageUrl(ref())}
+                      onPress={() => {
+                        const url = props.imageUrl(ref())
+                        if (url) props.onOpenImage(url)
+                      }}
+                    />
+                  )}
+                </Each>
+              </View>
+            </If>
+            {/*
+              正文：`markdown` 是**属性**绑定（只换值，不换元素），
+              `options.streaming` 让它只重读「正在写的那一块」—— 这是流式每帧都便宜的关键。
+            */}
+            <If when={hasText()}>
+              <TextView
+                markdown={text()}
+                selectable={true}
+                options={{ streaming: streaming() }}
+                contextMenu={contextItems()}
+                onContextMenuSelect={onContextSelect}
+                codeBlockActions={CODE_ACTIONS}
+                // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 分段给
+                styles={{ root: { fontSize: 14, color: color(props.mine ? 'primary-foreground' : 'foreground') } }}
               />
-            ))}
+            </If>
           </View>
-        ) : null}
-        {text() ? (
-          <TextView
-            markdown={text()}
-            selectable={true}
-            // 流式期间只重画变了的块（不然后半段一长，每帧都重排整段）
-            options={{ streaming: streaming() }}
-            contextMenu={contextItems()}
-            onContextMenuSelect={onContextSelect}
-            codeBlockActions={CODE_ACTIONS}
-            // 品牌底上的正文必须是前景色：TextView 不认父级 class，只能从 root 分段给
-            styles={{ root: { fontSize: 14, color: color(props.mine ? 'primary-foreground' : 'foreground') } }}
-          />
-        ) : null}
+        </If>
       </View>
     </View>
   )
 }
 
 /**
- * 思考过程（思考类模型的 `reasoningContent`）：默认折叠，标题行说清「在思考 / 多长」。
+ * 思考过程（思考类模型的 `reasoningContent`）—— 形状照桌面端的 `reasoning-block`：
  *
- * 折叠态给**最后一行**而不是第一行：流式期间最后一行在动，用户一眼能看出没卡住。
- * 折叠态不放全文 —— 能到几万字，铺在气泡里会把对话读成一份草稿。
+ * - 标题行在主色里（思考中改说「正在思考…」），右边是思考用时与展开箭头；
+ * - 正文是次要色 + 左侧一条竖线；流式期间竖线闪动（「还在想」的唯一动态信号）；
+ * - **正文还没开始就整段摊开**，正文一到就收成一行标题（点一下再展开）—— 这是桌面端的口径：
+ *   思考本来就是「答案之前的那一段」，答案来了就该让位。
+ *
+ * 折叠态**不放预览行**：思考能有几万字，一行预览既读不出内容，流式里还会每帧跳一下。
  */
 function ReasoningBlock(props: {
   text: () => string
-  /** 正在思考且还没有正文（标题行改说「思考中…」） */
-  live: () => boolean
+  /** 这一轮还在跑、正文还没开始（标题说「正在思考…」、竖线闪动） */
+  thinking: () => boolean
+  /** 思考用时（毫秒；`null` = 引擎还没算出来） */
+  elapsed: () => number | null
   expanded: () => boolean
   onToggle: () => void
 }) {
-  const lines = (): number => countLines(props.text())
+  /**
+   * 竖线的闪动：原生 keyframes（UI 线程逐帧算，不占 JS）。
+   *
+   * 只在「思考中」跑，退出时停回静止态 —— 否则每一条历史消息都挂着一个恒动的动画。
+   * 开着「减少动效」时不动（静态竖线仍然看得见）。
+   */
+  const pulse = createAnimatedValue(1)
+  let blinking = false
+  effect(() => {
+    if (!props.thinking()) {
+      blinking = false
+      pulse.set(1)
+      return
+    }
+    if (blinking || reduceMotion()) return
+    blinking = true
+    void pulse.keyframes(PULSE_KEYFRAMES, { duration: PULSE_MS, iterations: 'infinite' })
+  })
+  /** 思考正文看不看得到：思考中恒摊开，之后看用户的展开态 */
+  const showText = (): boolean => props.thinking() || props.expanded()
+  const elapsedText = (): string => {
+    const ms = props.elapsed()
+    return ms === null ? '' : formatDuration(ms)
+  }
   return (
-    <View class="bg-card" style={{ borderRadius: RADIUS, paddingHorizontal: 8, paddingVertical: 6, gap: 4 }}>
+    // 形状照桌面端的 `.reasoning-block`（padding 8/10、圆角 8、**无底色**）+ `.reasoning-header`
+    <View style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4 }}>
       <View
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-        onPress={props.onToggle}
-        activeStyle={{ opacity: 0.9 }}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+        // 思考中不给折叠（那时它就该在屏幕上）
+        onPress={props.thinking() ? undefined : props.onToggle}
+        activeStyle={props.thinking() ? undefined : { opacity: 0.85 }}
       >
-        <Text class="text-muted-foreground" style={{ fontSize: 12, fontWeight: 600 }}>
-          {props.live() ? copy.hostReasoningLive : copy.hostReasoning}
+        <Icon name="think" size={14} color={color('primary')} />
+        <Text class="text-primary" style={{ fontSize: 12, fontWeight: 500 }}>
+          {props.thinking() ? copy.hostReasoningLive : copy.hostReasoning}
         </Text>
-        {lines() > 0 ? (
-          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-            {copy.toolLines(lines())}
+        {elapsedText() ? (
+          <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: 400 }}>
+            {elapsedText()}
           </Text>
         ) : null}
-        <View style={{ flex: 1 }} />
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-          {props.expanded() ? copy.collapse : copy.expand}
-        </Text>
+        {/* 箭头紧跟标题（不推到行尾）：桌面端的 `.reasoning-header` 就是这样一排左对齐 */}
+        {props.thinking() ? null : (
+          <View style={{ transform: [{ rotate: props.expanded() ? '0deg' : '-90deg' }] }}>
+            <Icon name="expand" size={14} color={color('muted-foreground')} />
+          </View>
+        )}
       </View>
-      {props.expanded() ? (
-        <TextView
-          markdown={props.text()}
-          selectable={true}
-          codeBlockActions={CODE_ACTIONS}
-          styles={{ root: { fontSize: 12, color: color('muted-foreground') } }}
-        />
-      ) : (
-        <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
-          {lastLine(props.text())}
-        </Text>
-      )}
+      <If when={showText()}>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {/*
+            桌面端那条竖线：正文在它右边；静止时是次要色的 0.4，思考中换成主色并呼吸
+            （颜色与透明度都跟 `thinking` 走，剪掉动画后仍是一条看得见的竖线）。
+          */}
+          <View
+            style={{
+              width: 2,
+              borderRadius: 2,
+              marginVertical: 6,
+              backgroundColor: color(props.thinking() ? 'primary' : 'muted-foreground'),
+              opacity: props.thinking() ? pulse : 0.4,
+            }}
+          />
+          <View style={{ flex: 1 }}>
+            <TextView
+              markdown={props.text()}
+              selectable={true}
+              // 思考也是逐字到的：不开流式就会看到半截的 `**` / 未闭合的代码块
+              options={{ streaming: props.thinking() }}
+              codeBlockActions={CODE_ACTIONS}
+              styles={{ root: { fontSize: 12, lineHeight: 18, color: color('muted-foreground') } }}
+            />
+          </View>
+        </View>
+      </If>
     </View>
   )
-}
-
-/** 最后一行非空文本，超长截断（折叠态的「一眼能看出在动」）。 */
-function lastLine(text: string, max = 80): string {
-  const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim()
-    if (!line) continue
-    return line.length > max ? `…${line.slice(-max)}` : line
-  }
-  return ''
 }
 
 /**

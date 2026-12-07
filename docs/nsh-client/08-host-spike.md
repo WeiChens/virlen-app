@@ -1659,3 +1659,65 @@ nsh test src/dev/host-shot.test.tsx --target windows   六帧逐组核对 + 一�
 
 
 
+### 8.33 流式上屏：思考与正文按帧长出（2026-10）
+
+**现象**：本机模式发一条，气泡整轮都是空的；正文只在 `run-end` 之后随重拉一下子出现。
+上一轮工具卡是活的，唯独「正在写」的那一段看不见 —— 看起来像卡死。
+
+**根因不是 UI，是宿主少了一半拼装。** 引擎流式期间**只回增量**：
+
+| 帧 | 何时 | `patch` 里有什么 |
+|---|---|---|
+| `assistant_message_created` | 开一轮 | 空正文 + `streaming:true` |
+| `flush_stream_state`（~33ms 一帧） | 正文 / 思考在长 | `contentDelta` / `reasoningDelta`（**没有**全文） |
+| `sync_assistant`（思考结束、工具调用后） | 阶段边界 | 全文 `content` + `reasoningContent` + `reasoningElapsedMs` |
+| `finalize_assistant_message` | 这一轮定稿 | 全文 + `streaming:false` |
+
+而 `HostStore.patch()` 当时只认 `patch.content`（全文），每帧都把增量丢掉 —— 正文一直是空串，
+直到 `finishRun` 按库重拉。桌面端一直是对的（`services/chat/event-handler.ts` 的
+`resolveAssistantPatch` 早就同时认两种）。
+
+**修法：拼接口径只留一处。**
+
+1. `domain/host-messages.ts` 新增 `applyAssistantPatch(message, patch)`（纯函数，输入不改）：
+   `contentDelta` / `reasoningDelta` 往后接，`content` / `reasoningContent` 整条覆盖，
+   同一帧两者都有时**以全文为准**（桌面端写的是「增量优先」——那会把已含在全文里的那段再拼一遍，
+   正文翻倍；引擎现实里不会发这种帧，这里只选一个不会错的方向，不镜像那个写法）。
+2. `HostStore.patch()` 只调它，不再自己摸字段。
+3. 消息行：正文与思考都用 `<If when={…}>` 包住「有没有东西」这一层，**只在这一格真翻的时候**换分支；
+   `TextView` 换成 `options={{ streaming }}`，它按块做增量重排（只重读正在长的那一块）。
+
+**为什么不能用 `{cond() ? <TextView/> : null}`**：那是每帧整块重插 —— Markdown 从头解析一遍，
+选中与滚动位置一起丢，几十 KB 的正文在 30fps 下就是肉眼可见的撕裂。`<If>` 与普通三元在
+**取值变化时**的行为不同，流式这种「每 33ms 变一次」的开关必须用前者。
+
+**思考块的形状照桌面端**（`message-bubble.scss` 的 `.reasoning-block`）：无底色（不是一张卡片）、
+`padding 8/10`、圆角 8；标题行主色 12/500 + 14px 思考图标 + 用时 11/400 + 展开箭头；
+正文是次要色 12/18 加左侧 2px 竖线。四处偏离桌面端、都是刻意的：
+
+- 图标用 `ui/icons/think.svg`（桌面端 `ThinkSvg.tsx` 的 `d` 原样搬，1024 画布）——重画一个
+  「差不多的脑子」只会两边都不像；
+- 竖线的动效走 `motion.pulse`（1500ms，透明度 1 → 0.3 → 1），只在 `thinking` 时跑，且
+  `reduceMotion()` 时不起动画（静态竖线仍可见）；
+- 标题在思考中改说「正在思考…」，此时不给折叠（那时它就该在屏幕上）；
+- **正文一到就收起**（不分设置）：思考是「答案之前的那一段」，答案来了就该让位；`hideToolCallThink`
+  仍然管「收起之后默认摊不摊开」那一路。
+
+**验证**
+
+```
+nsh check                       通过
+nsh test                        320 例全绿（本轮新增：domain 5 例 + 宿主 1 例 + UI 2 例）
+nsh test src/dev/host-shot.test.tsx --target windows    六帧逐组核对（临时用例，已删）
+```
+
+无头用例钉的四件事（`host-shell-harness.test.tsx`「流式：…」）：第一拍只有思考时标题是
+「正在思考…」且正文没有空气泡；第二拍正文到了思考收成标题并显示引擎给的 `1.2s`；
+第三拍增量**接在同一段正文后面**（`结论：是超时重试把连接占满了。`，不是新气泡）；
+以及已答完的那条永远不会把几万字思考铺在折叠态里。
+
+**仍缺**：正文 / 思考的入场没有动画（每帧都在变，动画只会抖）；光标没有做（`TextView` 的
+`streamingCaret` 可用，但桌面端也没有，先不加）。
+
+
+

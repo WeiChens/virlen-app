@@ -139,3 +139,8 @@ nsh check                        # 协议层有 breaking change 时从这里暴�
 6. **页面只 import `ui/`**，不直接用 `nsh/base` 的 `Button`，也不在页面里拼颜色 / 圆角；
    缺一个外观 → 先在 `ui/` 加变体。颜色只许写类名或 `color('token')`（**不许写 `var(--x)`**，
    它会被当成非法值静默丢弃 —— 见 `nsh/DESIGN.md` §1）。
+7. **流式的开关用 `<If>`，不用三元**：`{cond() ? <A/> : null}` 在值一变时是**整块重插**
+   （`TextView` 从头解析 Markdown、选中与滚动位置一起丢），只有 `<If when={…}>` 是「只在真翻的时候换分支」。
+   流式期间每 33ms 变一次的东西（正文 / 思考）必须走后者；挤接口径只有一处：
+   `domain/host-messages.ts` 的 `applyAssistantPatch`（引擎只回增量 `contentDelta` / `reasoningDelta`，
+   定稿帧才给全文）。见 `docs/nsh-client/08-host-spike.md` §8.33。

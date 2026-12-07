@@ -8,7 +8,7 @@
 import { expect, test } from 'nsh/test'
 import type { HostEngine } from 'virlen-nsh-native'
 import { HostStore, WELCOME_DRAFT_KEY } from './host'
-import { textOf, imageRefsOf, reasoningOf, type HostMessageDTO } from '../domain/host-messages'
+import { textOf, imageRefsOf, reasoningOf, toMessageDTOs, type HostMessageDTO } from '../domain/host-messages'
 import { copy } from '../domain/copy'
 import { buildRows } from '../domain/message-rows'
 
@@ -1559,6 +1559,78 @@ test('历史分页：一轮结束重拉会话（只得尾部窗口）不会丢�
   expect(store.messages().map((message) => message.id)).toEqual(['m1', 'm2', 'm3', 'm4'])
   // 已经到底过（旧历史里最早那一条以上没有东西了）：入口不该又冒出来
   expect(store.hasOlder()).toBe(false)
+  store.dispose()
+})
+
+/**
+ * 流式：引擎一轮里每 ~33ms 回一帧**增量**（`patch.contentDelta` / `reasoningDelta`）。
+ *
+ * 这条用例钉的是「宿主到底有没有把它们拼起来」—— 漏接的表现不是“慢一点”，而是气泡在整轮结束
+ * 前一直是空的（只剩重拉库的那一刻才一次性出现）。帧形状见
+ * `virlen-core/src/agent/llm_round.rs::flush_stream_state`。
+ *
+ * 不推 `run-end`：它会按库重拉，而替身的「库」里没有这条消息（收口路径由真引擎的用例盖）。
+ */
+test('流式：增量帧逐条拼进那条 AI 消息（正文 / 思考各一条线）', async () => {
+  const engine = fakeEngine()
+  const store = new HostStore({ engine })
+  await store.open()
+  await store.openSession('s1')
+
+  const emit = (line: unknown): void => {
+    ;(engine as unknown as { emit: (text: string) => void }).emit(JSON.stringify(line))
+  }
+  const frame = (patch: Record<string, unknown>): void =>
+    emit({
+      kind: 'event',
+      sessionId: 's1',
+      event: { type: 'assistant_message_updated', data: { messageId: 'a1', patch } },
+    })
+  const message = () => store.messages().find((item) => item.id === 'a1')!
+  const dto = () => toMessageDTOs(store.messages())[0]
+
+  // 创建：空正文 + streaming（引擎一定先发这一条，后面的 patch 才有着落处）
+  emit({
+    kind: 'event',
+    sessionId: 's1',
+    event: {
+      type: 'assistant_message_created',
+      data: { message: { id: 'a1', role: 'assistant', content: '', timestamp: 1, streaming: true } },
+    },
+  })
+  expect(store.messages().length).toBe(1)
+
+  frame({ reasoningDelta: '先看时间。', streaming: true })
+  expect(reasoningOf(dto())).toBe('先看时间。')
+
+  frame({ contentDelta: '现在是', streaming: true })
+  frame({ contentDelta: '下午三点。', streaming: true })
+  expect(textOf(message().content)).toBe('现在是下午三点。')
+  // 还在流：思考块据此说「正在思考…」
+  expect(message().streaming).toBe(true)
+
+  // 定稿帧：全文覆盖 + streaming:false（工具调用后 / 一轮结束时引擎都这么发）
+  frame({ content: '现在是下午三点。', reasoningContent: '先看时间。', reasoningElapsedMs: 1200, streaming: false })
+  expect(textOf(message().content)).toBe('现在是下午三点。')
+  expect(message().streaming).toBe(false)
+  expect(reasoningOf(dto())).toBe('先看时间。')
+
+  // 别的会话的帧不写进当前消息表（用户在跑的同时切走，旧会话仍在推事件）
+  emit({
+    kind: 'event',
+    sessionId: 's2',
+    event: { type: 'assistant_message_updated', data: { messageId: 'a1', patch: { contentDelta: '不该出现' } } },
+  })
+  expect(textOf(message().content)).toBe('现在是下午三点。')
+
+  // 没先收到创建事件的 id：不凭空造一条缺 role 的消息（宁可等，也不错位）
+  emit({
+    kind: 'event',
+    sessionId: 's1',
+    event: { type: 'assistant_message_updated', data: { messageId: 'ghost', patch: { contentDelta: 'x' } } },
+  })
+  expect(store.messages().some((item) => item.id === 'ghost')).toBe(false)
+
   store.dispose()
 })
 

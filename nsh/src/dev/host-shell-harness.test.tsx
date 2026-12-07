@@ -396,20 +396,48 @@ test('忙时：发送 = 排队（显示「已排队 N 条」，可逐条移出�
   await app.waitUntil(() => !texts().includes('已排队'), { timeout: 10_000 })
 }, 60_000)
 
-test('思考过程：默认折叠（最后一行当预览），点开才给全文', async () => {
+test('思考过程：正文到了收成一行标题（不占预览行），点开才给全文', async () => {
   const app = await openDesktop()
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   await app.press('text:会话二')
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
 
   const texts = (): string => app.texts().join('\n')
-  // 折叠态给最后一行（流式里那一行在动 —— 用户一眼能看出没卡住）
+  // 已经答完的那一条：思考折叠成一行标题，正文不在屏上（也不放「最后一行」当预览：
+  // 思考能有几万字，一行预览既读不出内容、流式里还会每帧跳一下）
   await app.waitFor('text:思考过程', { timeout: 10_000 })
-  expect(texts()).toContain('再决定要不要改文件。')
   expect(texts()).not.toContain('先看一下时间。')
+  expect(texts()).not.toContain('再决定要不要改文件。')
 
   await app.press('text:思考过程')
   await app.waitUntil(() => texts().includes('先看一下时间。'), { timeout: 10_000 })
+}, 60_000)
+
+test('流式：思考先摊开上屏，正文逐帧接在后面（不等一轮结束）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  const texts = (): string => app.texts().join('\n')
+  await app.type('id:host-input', '流式一把')
+  await app.press('id:host-send')
+
+  // 第一拍：只有思考 —— 标题说「正在思考…」、思考正文直接摊开（不等正文）
+  await app.waitUntil(() => texts().includes('正在思考…'), { timeout: 10_000 })
+  expect(texts()).toContain('先读一下这段日志。')
+  // 还没有正文：灰气泡不该先画出来（那时它就是一块空灰斑）
+  expect(texts()).not.toContain('结论：')
+
+  // 第二拍：正文第一段到了 → 思考收成标题（并带上引擎给的思考用时）
+  await app.waitUntil(() => texts().includes('结论：'), { timeout: 10_000 })
+  expect(texts()).toContain('思考过程')
+  expect(texts()).toContain('1.2s')
+  // 收起是「跟着正文一起发生」的一刻，给它几帧落地（别在未完成的帧上断言）
+  await app.waitUntil(() => !texts().includes('再确认崩溃点位置。'), { timeout: 5_000 })
+
+  // 第三拍：增量接在同一段正文后面（不是换行也不是新气泡）
+  await app.waitUntil(() => texts().includes('结论：是超时重试把连接占满了。'), { timeout: 10_000 })
 }, 60_000)
 
 test('输入区：草稿按会话分开（切走再切回来还在，且不串台）', async () => {
