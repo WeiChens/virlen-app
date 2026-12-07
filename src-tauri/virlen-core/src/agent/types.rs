@@ -310,6 +310,9 @@ pub enum StreamEvent {
     Idle,
     /// 请求失败，正在重试（provider 在**首次失败后**上报，见 `provider/retry.rs`）。
     ///
+    /// 引擎的续传重试（`llm_round::handle_streaming`）不走本变体也不重新定义事件，
+    /// 而是直接用同一个 `retrying` 事件（`llm_round::emit_retrying`）—— 口径必须只有一份。
+    ///
     /// 为什么不能让用户干等：余额判定之外的一切失败都会重试，最多 `retries × 4s` ——
     /// 这段时间界面如果不说话，用户只能看到「AI 不吭声」，分不清在重试还是卡死。
     /// `error` 是本次失败的原文（界面放在 title 里，条上只显次数）。

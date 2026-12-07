@@ -191,7 +191,7 @@ pub async fn do_llm_round(
         )
         .await
     } else {
-        handle_non_streaming(provider, &request, &mut ctx, cancel).await
+        handle_non_streaming(provider, &request, &mut ctx, cancel, sink, session_id).await
     };
 
     crate::telemetry::track(
@@ -384,7 +384,285 @@ fn flush_stream_state(
     }
 }
 
-/// 流式 LLM 调用处理
+/// 一次流式回合的累积状态 —— **跨「续传重试」的多次尝试共享**。
+///
+/// 为什么不每次尝试重建：`pending` 里可能还扣着上一段正文，节流器 / 思考快照前缀描述的也都是
+/// 「已经发给界面的内容」；重建等于让状态与界面各说一套。
+struct StreamAcc {
+    pending: PendingStream,
+    throttle: StreamEventThrottle,
+    persist_throttle: StreamEventThrottle,
+    /// 上一次收到的思考全量快照：用它算前缀差（provider 发的是累积值，不是增量）
+    reasoning_seen: String,
+    reasoning_start: Option<i64>,
+    /// 续传前的思考快照：新一段思考是「从零开始的快照」，要接在它后面（否则会顶掉前一段）
+    reasoning_prefix: String,
+    /// 续传后模型可能把上一段的尾巴重说一遍 → 缓冲首包做重叠去重（见 [`ResumeDeduper`]）
+    resume: Option<ResumeDeduper>,
+}
+
+impl StreamAcc {
+    fn new() -> Self {
+        Self {
+            pending: PendingStream::default(),
+            throttle: StreamEventThrottle::new(STREAM_THROTTLE_MS),
+            // 落库节流：见 `STREAM_PERSIST_MS`（首次调用即允许——`last_emit_ms` 初值为 0）
+            persist_throttle: StreamEventThrottle::new(STREAM_PERSIST_MS),
+            reasoning_seen: String::new(),
+            reasoning_start: None,
+            reasoning_prefix: String::new(),
+            resume: None,
+        }
+    }
+
+    /// 把积压的增量成帧（不动节流器 —— 本函数也会从「节流器已放行」的路径里调）
+    fn flush(&mut self, ctx: &ToolCallContext, model: &str, sink: &dyn EventSink, session_id: &str) {
+        flush_stream_state(ctx, model, sink, session_id, &self.pending);
+        self.pending.clear();
+    }
+
+    /// 强制成帧：顺手让下一次 `allow()` 立刻放行（流结束 / 静默心跳 / 进入参数累积期）
+    fn flush_now(
+        &mut self,
+        ctx: &ToolCallContext,
+        model: &str,
+        sink: &dyn EventSink,
+        session_id: &str,
+    ) {
+        self.throttle.force_flush();
+        self.flush(ctx, model, sink, session_id);
+    }
+
+    /// 推入一段**新正文**（已过续传去重）并按帧节流下发
+    fn push_content(
+        &mut self,
+        ctx: &mut ToolCallContext,
+        delta: &str,
+        model: &str,
+        sink: &dyn EventSink,
+        session_id: &str,
+        repo: &dyn SessionRepo,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        // 首次输出正式内容 = 思考结束
+        if let Some(start) = self.reasoning_start.take() {
+            if ctx.assistant_message.reasoning_elapsed_ms.is_none() {
+                ctx.assistant_message.reasoning_elapsed_ms = Some(now_ms() - start);
+                sync_assistant(ctx, model, sink, session_id);
+            }
+        }
+        ctx.round_content.push_str(delta);
+        let current = ctx.assistant_message.text_content();
+        ctx.assistant_message.content = Value::String(current + delta);
+        // 崩溃保护：定期把已产出的正文写回 pending 行。进程若在此被杀，重开能看到
+        // 半截回复（由 `repair_tail` 标成「已中断」）—— 否则那次输出会彻底消失。
+        if self.persist_throttle.allow() {
+            repo.persist_streaming_text(session_id, &ctx.assistant_message);
+        }
+        // 节流：累积 delta，满足一帧间隔才批量发送（末尾 MessageStop 强制补发）
+        self.pending.content.push_str(delta);
+        if self.throttle.allow() {
+            self.flush(ctx, model, sink, session_id);
+        }
+    }
+
+    /// 放出去重器里还扣着的正文 —— 流的最后几个字不能因为它还在「等重叠」就丢掉
+    fn release_resume(
+        &mut self,
+        ctx: &mut ToolCallContext,
+        model: &str,
+        sink: &dyn EventSink,
+        session_id: &str,
+        repo: &dyn SessionRepo,
+    ) {
+        if let Some(mut deduper) = self.resume.take() {
+            let rest = deduper.take_rest();
+            self.push_content(ctx, &rest, model, sink, session_id, repo);
+        }
+    }
+
+    /// 开始一次续传：记下去重基准（已产出正文的尾巴）与思考前缀
+    fn begin_resume(&mut self, ctx: &ToolCallContext, prefix: &str) {
+        self.resume = Some(ResumeDeduper::new(prefix));
+        self.reasoning_prefix = ctx.reasoning_content.clone();
+        self.reasoning_seen = ctx.reasoning_content.clone();
+    }
+}
+
+/// 续传首包去重 —— 模型有时会把上一段的尾巴重说一遍（「……结尾」+「结尾，接着写」）。
+///
+/// 做法：把续传后的首段正文缓冲起来，识别「它是不是在重说已产出正文的尾巴」，是就把重叠剥掉。
+/// 难点在于**增量是逐 token 到的**：单个「结」字既可能是「结尾」的开头（要按住），也可能是
+/// 一段全新文字（该立刻放行）。所以不能只比「tail 后缀 == head 前缀」，而要维护**候选重叠长度**：
+/// 只要还有候选活着就继续缓冲，候选举尽才下结论（有重叠剥、没重叠原样放行）；
+/// 超过 [`RESUME_HEAD_MAX`] 字符还判断不了，就按已确认的最长重叠收口。
+struct ResumeDeduper {
+    /// 已产出正文的尾部（字符级，上限 [`RESUME_TAIL_CHARS`]）
+    tail: Vec<char>,
+    /// 续传后已缓冲的首部
+    head: Vec<char>,
+    /// 仍然可能的重叠长度（升序；都满足「head 前缀 == tail 对应后缀的前缀」）
+    alive: Vec<usize>,
+    /// 已确认成立的最长重叠
+    best: usize,
+    /// 已有结论 → 之后原样放行
+    done: bool,
+}
+
+/// 去重基准长度：够覆盖一整句被重说的尾巴。
+const RESUME_TAIL_CHARS: usize = 120;
+/// 去重判定最多缓冲多少个字符：够识别「重说半句话」，又不至于把首字压太久。
+const RESUME_HEAD_MAX: usize = 16;
+
+impl ResumeDeduper {
+    fn new(prefix: &str) -> Self {
+        let all: Vec<char> = prefix.chars().collect();
+        let start = all.len().saturating_sub(RESUME_TAIL_CHARS);
+        let tail: Vec<char> = all[start..].to_vec();
+        Self {
+            alive: (1..=tail.len()).collect(),
+            tail,
+            head: Vec::new(),
+            best: 0,
+            done: false,
+        }
+    }
+
+    /// 推入一段增量；返回可放行的正文（`None` = 还在判断重叠，本段先按住）
+    fn push(&mut self, delta: &str) -> Option<String> {
+        if self.done {
+            return Some(delta.to_string());
+        }
+        let chars: Vec<char> = delta.chars().collect();
+        for (idx, &c) in chars.iter().enumerate() {
+            let i = self.head.len();
+            self.head.push(c);
+            // 候选 m：head 的前 min(len, m) 个字符要等于 tail 从 len-m 开始的那一段
+            {
+                let tail = &self.tail;
+                self.alive
+                    .retain(|&m| i >= m || tail[tail.len() - m + i] == c);
+            }
+            // 满 m 个字符全对上 → 这个重叠成立，转入 `best`
+            let len = self.head.len();
+            if let Some(confirmed) = self.alive.iter().copied().filter(|&m| m == len).max() {
+                self.best = self.best.max(confirmed);
+            }
+            self.alive.retain(|&m| m != len);
+            // 候选举尽 / 缓冲已到上限 → 下结论（同段剩余字符也是新正文，一并结算）
+            if self.alive.is_empty() || len >= RESUME_HEAD_MAX {
+                self.done = true;
+                self.head.extend_from_slice(&chars[idx + 1..]);
+                return Some(self.head[self.best..].iter().collect());
+            }
+        }
+        None
+    }
+
+    /// 流出完了还在缓冲（或中途需要强制成帧）→ 交出剥掉已确认重叠后的剩余
+    fn take_rest(&mut self) -> String {
+        if self.done {
+            return String::new();
+        }
+        self.done = true;
+        self.head[self.best..].iter().collect()
+    }
+}
+
+/// 读到一半失败后的下一步。
+enum ResumePlan {
+    /// 已产出正文 → 把它当 assistant 前缀重发，模型接着写
+    Continue(String),
+    /// 一个字的正文都没产出（首字节前就断了）→ **原样重发**：界面还没有任何内容，不会重复
+    Restart,
+    /// 重发只会重复 / 无意义 → 直接报错
+    Stop,
+}
+
+/// 决定续传策略。
+///
+/// ⚠️ 工具调用一旦发出就不再续传：Anthropic 在 `content_block_stop`、OpenAI 在 `finish_reason`
+/// 才发 `ToolUse`，收到它说明这一轮其实已经结束，重发只会再造一遍工具调用。
+fn resume_plan(ctx: &ToolCallContext) -> ResumePlan {
+    if !ctx.tool_uses.is_empty() {
+        return ResumePlan::Stop;
+    }
+    // 尾随空白会让 Anthropic 直接 400（prefill 不允许以空白结尾），故去尾
+    let text = ctx.round_content.trim_end();
+    if text.trim().is_empty() {
+        return ResumePlan::Restart;
+    }
+    ResumePlan::Continue(text.to_string())
+}
+
+/// 续传请求：把已产出的正文作为 assistant 前缀追加在末尾（模型从此接着写）。
+///
+/// 三个原生协议都吃这条消息：OpenAI 兼容 → `{role:"assistant",content}`；Anthropic → 末尾的
+/// assistant 文本块即官方 prefill；Responses → `input` 末尾的 assistant message。
+/// ⚠️ 不带 `reasoning_content` / `tool_calls`：Anthropic 回传 thinking 块必须带签名（我们没有），
+/// 工具调用则根本走不到这里（见 [`resume_plan`]）。
+fn with_assistant_prefix(request: &ChatRequest, prefix: &str) -> ChatRequest {
+    let mut resumed = request.clone();
+    resumed.messages.push(Message {
+        id: uuid::Uuid::new_v4().to_string(),
+        role: "assistant".to_string(),
+        content: Value::String(prefix.to_string()),
+        timestamp: now_ms(),
+        ..Default::default()
+    });
+    resumed
+}
+
+/// 「请求失败，正在重试」提示 —— provider 的头重试与引擎的续传重试共用一份（口径见 §11.86）。
+///
+/// ⚠️ 它**不是失败**：不写 `sessionRuntime.error`、不点亮错误条；界面只显「在重试」。
+fn emit_retrying(
+    sink: &dyn EventSink,
+    session_id: &str,
+    attempt: u32,
+    max: u32,
+    delay_ms: u64,
+    error: &str,
+) {
+    sink.emit_agent_event(
+        session_id,
+        &AgentEvent::new(
+            "retrying",
+            json!({
+                "attempt": attempt,
+                "max": max,
+                "delayMs": delay_ms,
+                // 原文给界面放在 title 里（条上只显次数）；换行不能再拼进提示文案
+                "error": error,
+            }),
+        ),
+    );
+}
+
+/// 续传 / 整条重发前的一次等待：提示 + 埋点 + 可取消睡眠（流式与非流式共用的唯一入口）。
+async fn wait_retry(
+    attempt: u32,
+    retries: u32,
+    error: &str,
+    cancel: &CancellationToken,
+    sink: &dyn EventSink,
+    session_id: &str,
+) -> Result<(), String> {
+    let delay = crate::agent::provider::retry::retry_delay_ms();
+    let mut notice = |n: crate::agent::provider::retry::RetryNotice<'_>| {
+        emit_retrying(sink, session_id, n.attempt, n.retries, n.delay_ms, n.error);
+    };
+    crate::agent::provider::retry::wait_before_retry(attempt, retries, error, delay, cancel, &mut notice).await
+}
+
+/// 流式 LLM 调用处理 —— **读到一半断线会带着已产出的正文续传**（§11.116）。
+///
+/// provider 的 `send_with_retry` 只盖住「发请求 + 判状态码」；一旦进入读流阶段，增量已经发给
+/// 界面，从头重发会把正文重复输出一遍。所以续传在这里做（`ctx` 里就是已产出的正文）：
+/// 把正文当 assistant 前缀追加到请求末尾，模型接着写，新增量直接续在后面 —— 不丢、不重复。
+/// 一个字的正文都没产出时（首字节前就断）原样重发：界面还没有内容，重发是安全的。
 // 八个参数都是流式回调的上下文（取消信号 / 事件出口 / 落库口各一份），打包成结构体
 // 只会把解构再写一遍（同 `cmd_compress_context` 的取舍）。
 #[allow(clippy::too_many_arguments)]
@@ -398,37 +676,74 @@ async fn handle_streaming(
     session_id: &str,
     repo: &dyn SessionRepo,
 ) -> Result<(), String> {
-    let mut reasoning_start: Option<i64> = None;
-    let mut throttle = StreamEventThrottle::new(STREAM_THROTTLE_MS);
-    // 落库节流：见 `STREAM_PERSIST_MS`（首次调用即允许——`last_emit_ms` 初值为 0）
-    let mut persist_throttle = StreamEventThrottle::new(STREAM_PERSIST_MS);
-    let mut pending = PendingStream::default();
-    // 上一次收到的思考全量快照：用它算前缀差（provider 发的是累积值，不是增量）
-    let mut reasoning_seen = String::new();
+    let retries = provider.retry_count();
+    let mut acc = StreamAcc::new();
+    // 本次尝试用的请求：首次 / 原样重发都是原请求，续传时换成「带 prefill 的副本」
+    let mut resumed: Option<ChatRequest> = None;
+    let mut attempt: u32 = 0;
 
-    let mut on_event = |event: StreamEvent| match event {
-        StreamEvent::TextDelta(delta) => {
-            // 首次输出正式内容 = 思考结束
-            if let Some(start) = reasoning_start.take() {
-                if ctx.assistant_message.reasoning_elapsed_ms.is_none() {
-                    ctx.assistant_message.reasoning_elapsed_ms = Some(now_ms() - start);
-                    sync_assistant(ctx, model, sink, session_id);
-                }
-            }
-            ctx.round_content.push_str(&delta);
-            let current = ctx.assistant_message.text_content();
-            ctx.assistant_message.content = Value::String(current + &delta);
-            // 崩溃保护：定期把已产出的正文写回 pending 行。进程若在此被杀，重开能看到
-            // 半截回复（由 `repair_tail` 标成「已中断」）—— 否则那次输出会彻底消失。
-            if persist_throttle.allow() {
+    loop {
+        let result = {
+            let attempt_request: &ChatRequest = resumed.as_ref().unwrap_or(request);
+            let mut on_event = |event: StreamEvent| {
+                apply_stream_event(event, ctx, &mut acc, model, sink, session_id, repo);
+            };
+            provider.chat_stream(attempt_request, cancel, &mut on_event).await
+        };
+
+        match result {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                // 先把扣在去重器 / 节流器里的正文全放出去：报错 / 重试提示都不该让最后半句话消失
+                acc.release_resume(ctx, model, sink, session_id, repo);
+                acc.flush_now(ctx, model, sink, session_id);
                 repo.persist_streaming_text(session_id, &ctx.assistant_message);
+                // 用户取消不是失败（上层按「保留已产出部分」收尾），也不该再重试
+                if cancel.is_cancelled() || attempt >= retries {
+                    return Err(err);
+                }
+                match resume_plan(ctx) {
+                    ResumePlan::Stop => return Err(err),
+                    ResumePlan::Restart => resumed = None,
+                    ResumePlan::Continue(prefix) => {
+                        resumed = Some(with_assistant_prefix(request, &prefix));
+                        acc.begin_resume(ctx, &prefix);
+                    }
+                }
+                attempt += 1;
+                wait_retry(attempt, retries, &err, cancel, sink, session_id).await?;
             }
-            // 节流：累积 delta，满足一帧间隔才批量发送（末尾 MessageStop 强制补发）
-            pending.content.push_str(&delta);
-            if throttle.allow() {
-                flush_stream_state(ctx, model, sink, session_id, &pending);
-                pending.clear();
+        }
+    }
+}
+
+/// 处理一条流事件（一次流式回合内，跨「续传重试」的多次尝试共用）。
+fn apply_stream_event(
+    event: StreamEvent,
+    ctx: &mut ToolCallContext,
+    acc: &mut StreamAcc,
+    model: &str,
+    sink: &dyn EventSink,
+    session_id: &str,
+    repo: &dyn SessionRepo,
+) {
+    match event {
+        StreamEvent::TextDelta(delta) => {
+            // 续传首包先过去重（模型有时把上一段的尾巴重说一遍）
+            let delta = match acc.resume.take() {
+                Some(mut deduper) => match deduper.push(&delta) {
+                    Some(out) => out,
+                    None => {
+                        acc.resume = Some(deduper);
+                        return;
+                    }
+                },
+                None => delta,
+            };
+            if delta.is_empty() {
+                return;
             }
+            acc.push_content(ctx, &delta, model, sink, session_id, repo);
         }
         StreamEvent::ToolUse(tool_use) => {
             if collect_tool_use(ctx, tool_use, sink, session_id) {
@@ -444,31 +759,16 @@ async fn handle_streaming(
             delay_ms,
             error,
         } => {
-            // 请求失败、马上就要重试：给界面一条「在重试」的提示。
-            // 不能当成 `error`（那会点亮错误条并写进 `sessionRuntime.error`）—— 这次并没有失败，
-            // 只是多等几秒；真正的失败仍由重试耗尽后的 `Err` 走 `error` 事件。
-            sink.emit_agent_event(
-                session_id,
-                &AgentEvent::new(
-                    "retrying",
-                    json!({
-                        "attempt": attempt,
-                        "max": max,
-                        "delayMs": delay_ms,
-                        // 原文给界面放在 title 里（条上只显次数）；换行不能再拼进提示文案
-                        "error": error,
-                    }),
-                ),
-            );
+            // 头重试（发请求 / 判状态码阶段失败）—— 与引擎续传重试共用一个提示出口
+            emit_retrying(sink, session_id, attempt, max, delay_ms, &error);
         }
         StreamEvent::ToolArgsProgress { index, name, chars } => {
             // ① 借这次事件把**积压的正文**发出去。
             //    参数累积期没有正文增量，尾部那段正文本来要憋到 MessageStop 的 force_flush
             //    才可见（用户看到的就是「停在半句话，该轮结束才补全」）。进度事件的到达
             //    恰好是「正文已不再增长」的信号，用它把尾巴补上。
-            throttle.force_flush();
-            flush_stream_state(ctx, model, sink, session_id, &pending);
-            pending.clear();
+            acc.release_resume(ctx, model, sink, session_id, repo);
+            acc.flush_now(ctx, model, sink, session_id);
             // ② 上报进度（provider 已按 TOOL_PROGRESS_INTERVAL_MS 节流，此处不再节流）
             sink.emit_agent_event(
                 session_id,
@@ -481,37 +781,41 @@ async fn handle_streaming(
         StreamEvent::Idle => {
             // 静默心跳（§27）：provider 长时间没有新 chunk 时，把节流器里扣着的
             // 正文 / 思考增量刷出去 —— 无积压则是 no-op（正常流式下几乎不会走到这里）。
-            if !pending.is_empty() {
-                throttle.force_flush();
-                flush_stream_state(ctx, model, sink, session_id, &pending);
-                pending.clear();
+            acc.release_resume(ctx, model, sink, session_id, repo);
+            if !acc.pending.is_empty() {
+                acc.flush_now(ctx, model, sink, session_id);
             }
         }
         StreamEvent::ReasoningContentChange(rc) => {
-            if reasoning_start.is_none() {
-                reasoning_start = Some(now_ms());
+            if acc.reasoning_start.is_none() {
+                acc.reasoning_start = Some(now_ms());
             }
+            // 续传：新一段思考的快照从零开始 —— 接在前一段后面，否则界面上的思考会被整段顶掉
+            let rc = if acc.reasoning_prefix.is_empty() {
+                rc
+            } else {
+                format!("{}{}", acc.reasoning_prefix, rc)
+            };
             ctx.reasoning_content = rc.clone();
             ctx.assistant_message.reasoning_content = Some(rc.clone());
             // 与正文同一道崩溃保护：思考内容也属于「已产出、但只存在内存里」
-            if persist_throttle.allow() {
+            if acc.persist_throttle.allow() {
                 repo.persist_streaming_text(session_id, &ctx.assistant_message);
             }
             // 节流：累积思考**增量**（provider 每次给的是累积快照，这里按前缀差换算）。
             // 前缀对不上（快照被整体改写）→ 标记整段重发，前端按覆盖处理 —— 宁可多发一次，
             // 也不能把两份快照首尾相接拼成重复文本。
-            match rc.strip_prefix(reasoning_seen.as_str()) {
-                Some(extra) => pending.reasoning.push_str(extra),
+            match rc.strip_prefix(acc.reasoning_seen.as_str()) {
+                Some(extra) => acc.pending.reasoning.push_str(extra),
                 None => {
-                    pending.reasoning.clear();
-                    pending.reasoning.push_str(&rc);
-                    pending.reasoning_replace = true;
+                    acc.pending.reasoning.clear();
+                    acc.pending.reasoning.push_str(&rc);
+                    acc.pending.reasoning_replace = true;
                 }
             }
-            reasoning_seen = rc;
-            if throttle.allow() {
-                flush_stream_state(ctx, model, sink, session_id, &pending);
-                pending.clear();
+            acc.reasoning_seen = rc;
+            if acc.throttle.allow() {
+                acc.flush(ctx, model, sink, session_id);
             }
         }
         StreamEvent::MessageStop {
@@ -519,48 +823,68 @@ async fn handle_streaming(
             usage,
         } => {
             // 流结束，若思考尚未结算则在此结算
-            if let Some(start) = reasoning_start.take() {
+            if let Some(start) = acc.reasoning_start.take() {
                 if ctx.assistant_message.reasoning_elapsed_ms.is_none() {
                     ctx.assistant_message.reasoning_elapsed_ms = Some(now_ms() - start);
                     sync_assistant(ctx, model, sink, session_id);
                 }
             }
             if let Some(rc) = reasoning_content {
+                // 同 `ReasoningContentChange`：续传后要接在前一段思考之后
+                let rc = if acc.reasoning_prefix.is_empty() {
+                    rc
+                } else {
+                    format!("{}{}", acc.reasoning_prefix, rc)
+                };
                 ctx.reasoning_content = rc.clone();
                 ctx.assistant_message.reasoning_content = Some(rc.clone());
                 // 终值是权威快照：本帧改发全量覆盖（紧跟其后的 `sync_assistant` 也会带全量兜底）
-                reasoning_seen = rc.clone();
-                pending.reasoning = rc;
-                pending.reasoning_replace = true;
+                acc.reasoning_seen = rc.clone();
+                acc.pending.reasoning = rc;
+                acc.pending.reasoning_replace = true;
             }
             if let Some(u) = usage {
                 ctx.assistant_message.usage = Some(u);
             }
-            // 流结束：强制补发所有剩余增量（含最终内容 / usage）
-            throttle.force_flush();
-            flush_stream_state(ctx, model, sink, session_id, &pending);
-            pending.clear();
+            // 流结束：强制补发所有剩余增量（含最终内容 / usage）。
+            // 去重器里可能还扣着最后几个字 → 先放出来
+            acc.release_resume(ctx, model, sink, session_id, repo);
+            acc.flush_now(ctx, model, sink, session_id);
             // 确保最终状态一定同步（即使没有 pending 增量）
             sync_assistant(ctx, model, sink, session_id);
             // 流结束立即把完整正文落库：从这一刻到上游结算还有工具执行等若干步，
             // 期间被杀也不至于丢掉整轮回复（最多丢掉“未定稿”这个事实）。
             repo.persist_streaming_text(session_id, &ctx.assistant_message);
         }
-    };
-
-    provider
-        .chat_stream(request, cancel, &mut on_event)
-        .await
+    }
 }
 
-/// 非流式 LLM 调用处理
+/// 非流式 LLM 调用处理。
+///
+/// 非流式没有「已产出的内容」可续：失败就是整条重发（界面还没收到正文，不会重复）。
+/// 次数与间隔与流式续传同一套口径（`Provider::retry_count` / `retry_delay_ms`）。
 async fn handle_non_streaming(
     provider: &dyn Provider,
     request: &ChatRequest,
     ctx: &mut ToolCallContext,
     cancel: &CancellationToken,
+    sink: &dyn EventSink,
+    session_id: &str,
 ) -> Result<(), String> {
-    let response = provider.chat(request, cancel).await?;
+    let retries = provider.retry_count();
+    let mut attempt: u32 = 0;
+    let response = loop {
+        match provider.chat(request, cancel).await {
+            Ok(response) => break response,
+            Err(err) => {
+                if cancel.is_cancelled() || attempt >= retries {
+                    return Err(err);
+                }
+                attempt += 1;
+                wait_retry(attempt, retries, &err, cancel, sink, session_id).await?;
+            }
+        }
+    };
     if let Value::String(s) = &response.content {
         ctx.round_content = s.clone();
         ctx.assistant_message.content = Value::String(s.clone());
@@ -1230,5 +1554,205 @@ mod tests {
         assert!(events
             .iter()
             .all(|(_, v)| v["data"]["fullContent"].is_null()));
+    }
+
+    // ==================== 续传重试（§11.116） ====================
+
+    /// 「读到一半断线」的 mock：第 1 次吐完 `first` 后报错（真实报文见 `provider/sse.rs`），
+    /// 之后每次吐 `second` 后正常结束 —— 正是「回复中网络抽风」的形状。
+    struct BrokenMidwayProvider {
+        first: Vec<&'static str>,
+        second: Vec<&'static str>,
+        /// 每次尝试收到的 messages（用来断言续传请求带上了 prefill）
+        seen: std::sync::Mutex<Vec<Vec<Message>>>,
+        /// 吐正文前先发一条 ToolUse（模拟工具已收齐后才断）
+        with_tool: bool,
+        /// 之后每次都失败（次数耗尽用例）
+        always_fail: bool,
+    }
+
+    impl BrokenMidwayProvider {
+        fn new(first: Vec<&'static str>, second: Vec<&'static str>) -> Self {
+            Self {
+                first,
+                second,
+                seen: std::sync::Mutex::new(Vec::new()),
+                with_tool: false,
+                always_fail: false,
+            }
+        }
+
+        fn attempts(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl Provider for BrokenMidwayProvider {
+        async fn chat(
+            &self,
+            _request: &ChatRequest,
+            _cancel: &CancellationToken,
+        ) -> Result<Message, String> {
+            unreachable!("续传测试只走 chat_stream")
+        }
+
+        // 与设置默认值一致；用例把等待压到 1ms（`set_retry_delay_for_test`）
+        fn retry_count(&self) -> u32 {
+            3
+        }
+
+        async fn chat_stream(
+            &self,
+            request: &ChatRequest,
+            _cancel: &CancellationToken,
+            on_event: &mut (dyn FnMut(StreamEvent) + Send),
+        ) -> Result<(), String> {
+            let attempt = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(request.messages.clone());
+                seen.len()
+            };
+            let deltas = if attempt == 1 { &self.first } else { &self.second };
+            if self.with_tool {
+                on_event(StreamEvent::ToolUse(ToolUseContent {
+                    type_: "tool_use".into(),
+                    id: "t1".into(),
+                    name: "read_file".into(),
+                    input: json!({ "path": "a.txt" }),
+                }));
+            }
+            for d in deltas {
+                on_event(StreamEvent::TextDelta((*d).to_string()));
+            }
+            if self.always_fail || attempt == 1 {
+                return Err("SSE read failed: error decoding response body".into());
+            }
+            on_event(StreamEvent::MessageStop {
+                reasoning_content: None,
+                usage: None,
+            });
+            Ok(())
+        }
+    }
+
+    /// 跑一轮，返回最终正文（无工具调用的场景）
+    fn run_round(provider: &dyn Provider, sink: &TestEventSink) -> Result<String, String> {
+        let cancel = CancellationToken::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(do_llm_round(
+            &session(),
+            provider,
+            &[],
+            &[],
+            &cancel,
+            sink,
+            "s1",
+            None,
+            None,
+            1,
+            &crate::session_db::NoopSessionRepo,
+            &Default::default(),
+        ))
+        .map(|o| o.assistant_message.text_content())
+    }
+
+    /// 读到一半断线 → **带着已产出的正文续传**：不丢、不重复、显「重试」而不是错误。
+    ///
+    /// 回归背景（用户报）：响应头能重试，但回复中网络一断就整轮报错且不再尝试，
+    /// 典型报文 `SSE read failed: error decoding response body`。
+    #[test]
+    fn stream_broken_midway_resumes_with_partial_text() {
+        crate::agent::provider::retry::set_retry_delay_for_test(1);
+        let provider = BrokenMidwayProvider::new(vec!["前半句", "，还在写"], vec!["后半句", "。"]);
+        let sink = TestEventSink::new();
+        let content = run_round(&provider, &sink).expect("续传后应成功");
+
+        // ① 不丢：两段的正文都在，且顺序正确
+        assert_eq!(content, "前半句，还在写后半句。");
+
+        // ② 续传请求末尾带上了已产出的正文（assistant prefill）—— 模型才能「接着写」
+        {
+            let seen = provider.seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "断线应再试一次");
+            assert!(seen[0].last().is_none(), "首次请求不应带 prefill");
+            let prefill = seen[1].last().expect("续传请求应有消息");
+            assert_eq!(prefill.role, "assistant");
+            assert_eq!(prefill.text_content(), "前半句，还在写");
+            assert!(
+                prefill.reasoning_content.is_none() && prefill.tool_calls.is_none(),
+                "prefill 不得带思考与工具调用（思考块要签名、工具已发就不再续传）"
+            );
+        }
+
+        // ③ 是「在重试」而不是失败：错误条不该点亮
+        assert!(count_events(&sink, "retrying") >= 1);
+        assert_eq!(count_events(&sink, "error"), 0);
+    }
+
+    /// 首字节前就断（一个字正文都没产出）→ 原样重发，内容不重复
+    #[test]
+    fn stream_broken_before_output_restarts_clean() {
+        crate::agent::provider::retry::set_retry_delay_for_test(1);
+        let provider = BrokenMidwayProvider::new(vec![], vec!["完整回复"]);
+        let sink = TestEventSink::new();
+        let content = run_round(&provider, &sink).expect("重发后应成功");
+        assert_eq!(content, "完整回复");
+        let seen = provider.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].is_empty(), "没有可续的内容时应原样重发（不带 prefill）");
+    }
+
+    /// 续传时模型把上一段的尾巴重说一遍 → 只保留一份
+    #[test]
+    fn resume_drops_repeated_tail() {
+        crate::agent::provider::retry::set_retry_delay_for_test(1);
+        let provider = BrokenMidwayProvider::new(
+            vec!["这是上一段的", "结尾"],
+            vec!["结尾", "，接着写"],
+        );
+        let sink = TestEventSink::new();
+        let content = run_round(&provider, &sink).expect("续传后应成功");
+        assert_eq!(content, "这是上一段的结尾，接着写");
+    }
+
+    /// 工具调用已收齐后才断：不续传（重发只会再造一遍工具调用），按失败收场
+    #[test]
+    fn stream_broken_after_tool_use_does_not_resume() {
+        crate::agent::provider::retry::set_retry_delay_for_test(1);
+        let mut provider = BrokenMidwayProvider::new(vec!["看图"], vec!["再来"]);
+        provider.with_tool = true;
+        let sink = TestEventSink::new();
+        let err = run_round(&provider, &sink).expect_err("不应续传");
+        assert!(err.contains("SSE read failed"));
+        assert_eq!(provider.attempts(), 1, "工具已发出就不该再发请求");
+    }
+
+    /// 次数用尽：原始报文原样交出（与头重试同一口径），不无限重试
+    #[test]
+    fn stream_resume_gives_up_after_retries() {
+        crate::agent::provider::retry::set_retry_delay_for_test(1);
+        let mut provider = BrokenMidwayProvider::new(vec!["写一半"], vec!["写一半"]);
+        provider.always_fail = true;
+        let sink = TestEventSink::new();
+        let err = run_round(&provider, &sink).expect_err("应报错");
+        assert!(err.contains("SSE read failed"));
+        assert_eq!(provider.attempts(), 4, "retries=3 → 总共 4 次尝试");
+    }
+
+    /// 去重器：正常续写首字就放行；重叠的尾巴被剥掉（且不会无限压着不吐）
+    #[test]
+    fn resume_deduper_strips_overlap_only() {
+        // 无重叠 → 立刻放行（零延迟，正常续写不该被缓冲）
+        let mut d = ResumeDeduper::new("前面的结尾");
+        assert_eq!(d.push("全新"), Some("全新".to_string()));
+        assert_eq!(d.push("后续"), Some("后续".to_string()));
+
+        // 整段缓冲都还在重叠里 → 先按住（`None`），凑满「结尾」就下结论：重叠 2 字全剥
+        let mut d = ResumeDeduper::new("前面的结尾");
+        assert_eq!(d.push("结"), None);
+        assert_eq!(d.push("尾"), Some(String::new()));
+        // 结论已定 → 之后原样放行
+        assert_eq!(d.push("，继续"), Some("，继续".to_string()));
     }
 }

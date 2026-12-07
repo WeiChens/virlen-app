@@ -161,6 +161,15 @@ pub trait Provider: Send + Sync {
     /// 工厂 / `create_native_provider` 的签名就不用为了它改一遍（调用点有七处）。
     /// 默认空实现：桥接 provider 不重试（它在 JS 侧，重试会重复已发出的流式事件）。
     fn set_retry_count(&self, _count: u32) {}
+
+    /// 「请求失败重试次数」（`0` = 不重试）—— 与 [`Provider::set_retry_count`] 成对。
+    ///
+    /// 引擎要它来做**流式续传**：provider 的 `send_with_retry` 只盖住「发请求 + 判状态码」，
+    /// 读到一半断线时只能由引擎决定「要不要带着已产出的正文重发」（见
+    /// `llm_round::handle_streaming`）。默认 `0`：桥接 provider 与测试替身不续传。
+    fn retry_count(&self) -> u32 {
+        0
+    }
 }
 
 // ==================== Provider 工厂 ====================

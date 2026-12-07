@@ -14,10 +14,16 @@
 //! - 次数来自设置 `modelRequestRetryCount`（默认 [`DEFAULT_RETRY_COUNT`]），间隔固定
 //!   [`RETRY_DELAY_MS`]（4 秒）。
 //!
-//! ## 为什么重试放在 provider 里，而不是包住整个 run
+//! ## 重试分两层（各管一段，不能混）
 //!
-//! 请求一旦进入流式阶段，增量已经发给界面了 —— 重试会把它重复输出一遍。所以这里只重试
-//! 「还没拿到任何响应体」的那一步（发请求 + 判状态码）；流式读取中途的失败照旧直接抛。
+//! 1. **头重试**（本文件，`send_with_retry`）：只盖「发请求 + 判状态码」这一步，在 provider 内；
+//! 2. **续传重试**（`llm_round::handle_streaming`）：响应头已到、流读到一半断线（典型报文
+//!    `SSE read failed: error decoding response body`）—— 已产出的正文就是「接着写」的前缀，
+//!    由引擎带着它重发，增量不重复也不丢。
+//!
+//! 第一层绝不能包住整个 run（增量已经发给界面，从头重发会重复输出）；第二层能这么做，
+//! 是因为它把已产出的正文当作 assistant 前缀交给了模型。两层共用本文件的
+//! [`RETRY_DELAY_MS`] 与 [`wait_before_retry`]（同一套节奏、同样可被取消打断）。
 //!
 //! ## 错误文案为什么要两行
 //!
@@ -35,6 +41,33 @@ use std::time::Duration;
 /// 用户口径是「4 秒内再次重试」：取固定 4 秒而不是指数退避 —— 间隔可预期，界面提示也只需要
 /// 说「马上重试」，不必做倒计时。
 pub const RETRY_DELAY_MS: u64 = 4_000;
+
+/// 测试用的等待时长覆盖（`u64::MAX` = 未设置）。
+///
+/// 真睡 4 秒会把「续传重试」相关用例的墙钟拖垮，故留一个进程级开关（只编译在测试里）。
+#[cfg(test)]
+static TEST_RETRY_DELAY_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// 一次重试前要等多久（ms）—— 生产路径恒为 [`RETRY_DELAY_MS`]。
+///
+/// 单独抽成函数（而不是各处直接引常量）是为了让引擎侧的续传重试在测试里能把等待压到 1ms：
+/// 它不存在「调用方传 delay」的位置（见 `llm_round::handle_streaming`）。
+pub fn retry_delay_ms() -> u64 {
+    #[cfg(test)]
+    {
+        let v = TEST_RETRY_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if v != u64::MAX {
+            return v;
+        }
+    }
+    RETRY_DELAY_MS
+}
+
+#[cfg(test)]
+pub(crate) fn set_retry_delay_for_test(ms: u64) {
+    TEST_RETRY_DELAY_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// 默认重试次数（首次之外再试的次数）。
 ///
@@ -186,6 +219,38 @@ pub struct RetryNotice<'a> {
     pub error: &'a str,
 }
 
+/// 一次重试前的等待：埋点 + 提示 + 可取消睡眠 —— **唯一实现**。
+///
+/// 两个调用方：`drive`（发请求 / 判状态码阶段的头重试）与 `llm_round::handle_streaming`
+/// （读完一半断线的续传重试）。两处必须同一套节奏（`RETRY_DELAY_MS` + 可被取消打断），
+/// 否则总会出现「一种失败能停、另一种停不了」。
+///
+/// 返回 `Err(MSG_CANCELLED)` = 等待期间用户点了停止。
+pub async fn wait_before_retry(
+    attempt: u32,
+    retries: u32,
+    error: &str,
+    delay_ms: u64,
+    cancel: &CancellationToken,
+    on_notice: &mut (dyn FnMut(RetryNotice<'_>) + Send),
+) -> Result<(), String> {
+    crate::telemetry::track(
+        "provider.request.retry",
+        serde_json::json!({ "attempt": attempt, "max": retries }),
+    );
+    on_notice(RetryNotice {
+        attempt,
+        retries,
+        delay_ms,
+        error,
+    });
+    // 等待也要能被取消：用户点「停止」后不该再睡满 4 秒才响应
+    tokio::select! {
+        _ = cancel.cancelled() => Err(MSG_CANCELLED.into()),
+        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => Ok(()),
+    }
+}
+
 /// 重试驱动器：`attempt` 返回 `Retryable` 就等 `delay_ms` 再试，最多 `retries` 次。
 ///
 /// 与 HTTP 解耦（`AttemptResult` 抽象掉 reqwest）是为了能单测「试了几次 / 什么时候放弃」——
@@ -216,21 +281,7 @@ where
                     return Err(e);
                 }
                 tried += 1;
-                crate::telemetry::track(
-                    "provider.request.retry",
-                    serde_json::json!({ "attempt": tried, "max": retries }),
-                );
-                on_retry(RetryNotice {
-                    attempt: tried,
-                    retries,
-                    delay_ms,
-                    error: &e,
-                });
-                // 等待也要能被取消：用户点「停止」后不该再睡满 4 秒才响应
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(MSG_CANCELLED.into()),
-                    _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-                }
+                wait_before_retry(tried, retries, &e, delay_ms, cancel, on_retry).await?;
             }
         }
     }

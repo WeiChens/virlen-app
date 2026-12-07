@@ -361,10 +361,6 @@ impl NativeResponsesProvider {
         }
     }
 
-    fn retry_count(&self) -> u32 {
-        self.retry.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     fn store_metrics(&self, metrics: RequestMetrics) {
         *self.metrics.lock().unwrap() = Some(metrics);
     }
@@ -619,6 +615,10 @@ impl Provider for NativeResponsesProvider {
     fn set_retry_count(&self, count: u32) {
         self.retry
             .store(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn retry_count(&self) -> u32 {
+        self.retry.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     async fn chat(
