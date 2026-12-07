@@ -60,7 +60,7 @@
 | 10 | ~~**ANSI 剥色渲染**（命令输出带颜色）~~ | [19 B1](19-unreachable.md) | ✅ **B9 已落地（简化版）**：`domain/ansi.ts` 剥 SGR / 其它 CSI / OSC + 16 个前端色语义名（256 色与真彩按通道近似）+ `\r` 回行首重画；`ui/ansi-text.tsx` 复用代码块外壳（`codeBlockSurface`）。**不做**：光标 / 交互 / 背景色 / 反显 |
 | 11 | **轨迹的表格版**（若引擎暴露数据） | [19 F1](19-unreachable.md) | 2 天 |
 | 12 | ~~**token 统计页**~~ | [19 F2](19-unreachable.md) | ❌ **B6 摸底：数据不下行** —— 协议只有 `host.session.context`，没有用量 / 费用那一路 → 已移到 §2.2 |
-| 13 | **只读工作区文件树** | [19 D1](19-unreachable.md) | 3–5 天。✅ **协议层已有**：桌面端 `host.file.list`（`src/bridge/file-source.ts::listFiles`，含 ACL + `safePath` + 白名单投影）。**nsh 端要新写的比「接线」多一层**：`HostEngine` 现在 42 个方法（B8 加了 `transfer_summary`）里没有任何文件列表，得新增一个原生方法 + 一个端口实现，再是树组件与文件类型图标族 |
+| 13 | ~~**只读工作区文件树**~~ | [19 D1](19-unreachable.md) | ✅ **B10 已落地**：原生 `HostEngine::list_files`（`host.rs::list_dir_json`）—— 相对**会话工作目录**，`normalize_rel_path` 吃掉 `..`（弹到根就停）+ `resolve_safe_path` + `root_contains_path` 三重过闸才 `read_dir`；`domain/file-tree.ts` 拍平 / 排序 / 三档图标（与共享包同一比较器）；`screens/host/file-tree.tsx` 用 `List` 懒加载，收起不清缓存；500 条上限在原生侧截并回 `total`。**不做**：拖拽 / 重命名 / 删除 / 预览（`@` 补全仍是 #14） |
 | 14 | **`@` 路径补全**（依赖 13） | [19 D3](19-unreachable.md) | 1 天 |
 | 15 | ~~**滚动条主题**（先封 `ui/scroll`，再套 `ScrollbarTheme`）~~ | [10 §6](10-message-list.md) | ⚠️ **B7 试过：本平台不出条**（全局 `setTheme` / `always` / 逐视图三段全试）→ 配置留在 `ui/scrollbar.ts`，记 [19 H5](19-unreachable.md) |
 | 16 | ~~**待应答卡进消息流 footer**~~ | [16 §3.1](16-interactions.md) | ✅ **B8 已落地**：对话面板进 `List.footer`，其余四面板仍常驻工具栏之下（`panel()` 互斥，两处都渲染）。两个坑写进 16 篇：footer 传**元素**（不是函数）+ 里面用 `<If>`（不是 `{cond() ? …}`），否则新卡到达会把已选中的选项抹掉 |
@@ -94,6 +94,7 @@
 | **B7 收尾第二批** | 10 锚点 · 13 全屏 · 14 清卡片 · 10 滚动条 | 三项都有真机截图（`nsh test --target windows`） | ✅ 2026-12（锚点列表 / 代码块全屏 / `todo_write` 清单卡 / `Scrollbar` 主题（本平台不出条）/ 真机截图批 `src/dev/shots.test.tsx`；另修：`Toggle` 滑块甩出轨道、`Dialog` 贴顶不居中、浮层压在遮罩上。B7 补完：**输入区拖拽 / 粘贴本地图片**（`onFileDrop` 只给 `uris` → 读文件放原生 `attach_image_path`，不走 JS 的 `fs` 能力）。**另收口真机门禁**：`host-shell-harness` 真机 33/33（原 30 过 / 3 红）—— 前台判据做成可注入 + 像素断言走 `expectPt`（±1pt），见 [08 §8.35](../08-host-spike.md)） |
 | **B8 交互收尾** | 16 待应答卡 · 17 设置左列 · 11 摘要卡 · 15 动效 | 四项都在门禁里有可复现的用例 | ✅ 2026-12（待应答卡进消息流 footer（其余四面板仍常驻，`panel()` 互斥）/ 设置左列 `Scroll`（424 高窗里滚到最后一项）/ 摘要卡右键「转移到新对话」（**新加原生方法** `host.rs::transfer_summary` + 模板字段单测）/ 动效真窗口两帧对比（波浪字 + 思考竖线 + 静止对照）。无头 `353 tests` 全过；新增的 `src/dev/motion-shots.test.tsx` 只在 `--target windows` 下有断言，无头下自动跳过） |
 | **B9 输出可读性** | 19 B1（xterm 简化版）· 14 工具卡 | 一条用例钉住「转义不露头」，一张真机图钉住「颜色真的是颜色」 | ✅ 2026-12（`domain/ansi.ts` 10 条单测 + `ui/ansi-text.tsx`；本机 / 客端两屏同一套渲染。**关键事实**：span 是 `<Text>` 的子元素、**不是可查询视图**（探针实测子 span `testID` 命中 0），所以颜色只能真机截图看 —— 新增 `shots.test.tsx` 的 `ansi-output` 一条，图里能同时看到黄警告 / 蓝箭头 / 绿 Compiling / 红 error。门禁：`nsh check` / `build` / `test` **365 条全过**、真机 harness 37/37、真机 shots 9/9） |
+| **B10 文件树** | 19 D1（只读版） | Rust 单测钉「出不了工作目录 / 排序 / 三条错误文案」；一条界面用例钉「点会话才出现、展开才拉、空与错各说一句」；一张真机图钉住观感 | ✅ 2026-12（原生 `HostEngine::list_files` + `domain/file-tree.ts`（拍平 / 排序 / 三档图标）+ `screens/host/file-tree.tsx`（`List` 懒加载）；顺手修了两个真机才显形的问题：`List` 在固定高度盒里必须 `flex-1`、组件里提前 `return null` 之后不会再被重跑。门禁：Rust 单测 1 条、`nsh test` **374 全过**、真机 harness 37/37 · 文件树 1/1 · shots 10/10。**不做**：拖拽 / 重命名 / 预览 / `@` 补全） |
 
 **每批之间都要跑一遍**：
 ```powershell

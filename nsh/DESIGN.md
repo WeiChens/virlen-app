@@ -462,8 +462,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 29. **B7（真机截图通道 + 最后三件）**：这一轮最大的产出不是功能，是**验证通道** ——
     `nsh test <file> --target windows` 会起真 Windows 宿主，那时 `app.screenshot()` 才出图（headless 明确「draws nothing」）。
-    固化在 `src/dev/shots.test.tsx`（9 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 清单卡 / 滚动条 / 锚点 / 命令输出 ANSI，产物 `tmp-shots-*.png` 已 gitignore）；
-    无头下这 9 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
+    固化在 `src/dev/shots.test.tsx`（10 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 清单卡 / 滚动条 / 锚点 / 命令输出 ANSI / 文件树，产物 `tmp-shots-*.png` 已 gitignore）；
+    无头下这 10 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
     ① **抓到并修掉一个 333 条用例全绿也看不见的 bug**：`Toggle` 的滑块用 `thumbStyle.transform: translateX`
     在真机上甩到轨道外（截图里胶囊被咬掉一口）；改用 `marginLeft`（`position:'absolute', right:2` 同样可行）。
     布局断言只量轨道（44×24 是对的），无头又画不出图 —— 这类错误只有截图能抓。
@@ -488,6 +488,15 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     ② **token 在浅深两档取同一组值**：代码块底 `code-body-bg` 两档都是 `#282c34`，用语义 token（`danger` / `success`）
     会在浅色档的深底上暗到看不清 —— 这 16 个值是按 One Dark 的深底调的。
     ③ **`\r` 不能只当时空白剥掉**：cargo / npm 用 CR 刷进度，真剥不看就留下一排半截进度行；按终端语义回行首重画才对。
+
+31. **B10（只读文件树）**：19 篇 D1 的「将来」落地 —— 原生 `HostEngine::list_files` + `domain/file-tree.ts`
+    （拍平 / 排序 / 三档图标）+ `screens/host/file-tree.tsx`（`List` 懒加载，收起不清缓存）。两条真机之外的经验：
+    ① **`List` 在固定高度的盒子里必须 `class="flex-1"`**：只给父 `View` 高度、不给它撑满，它**一条都不画** ——
+    无头里表现为「外壳 `id:` 查得到、里面的 `text:` 等不到」，很像「数据没回来」，实际是布局问题。
+    ② **组件里提前 `return null` 之后不会再被重跑**：`HostFileTree` 原先在「还没选会话」时 `return null`，
+    之后选会话再也不出现（父层重渲染也不会把它叫回来）；由父层判 `currentId()` 条件渲染才对。
+    ③ **只读也得过闸**：`normalize_rel_path`（吃掉 `..`，弹到根就停）→ `resolve_safe_path` → `root_contains_path`
+    三重过去才 `read_dir`；软链指到根外面就 fail-closed 报错。这条口径与原生工具是同一套，不能另写一份。
 
 ## 8. 键盘快捷键（唯一源）
 
