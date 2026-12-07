@@ -112,6 +112,7 @@ Git 面板、轨迹视图、token 统计图表、知识库/MCP/技能/Agent/Hook
 > 别手敲全量：`node nsh/scripts/test-windows.mjs <file>` 只跑那一个（**不给参数就报错**），`--all` 才是全量。
 
 | **B8** | 交互收尾（四项半天活） | [16](16-interactions.md) 待应答卡位置 · [17](17-settings.md) 左列 `Scroll` · [11](11-message-bubble.md) 摘要卡右键 · [15](15-composer.md) 动效 | B7 已把真机通道打开，四项都能当场验 | 四项各自有可复现的用例（无头或真机） | ✅ 2026-12（对话面板的待应答卡进消息流 footer，其余四面板仍常驻；设置左列可滚；摘要卡右键「转移到新对话」——**为此新增了原生方法** `host.rs::transfer_summary`；`src/dev/motion-shots.test.tsx` 用两帧 PNG 字节对比验了波浪字与思考竖线，并配一条**静止对照**。一次性入场动效（Toast / logo）拍不到，理由写在那个文件尾） |
+| **B9** | 输出可读性（xterm 简化版） | [19](19-unreachable.md) B1 · [14](14-tool-cards.md) 工具卡输出 | 19 篇里剩下的一条「将来」；纯前端、自包容，能当场用门禁钉住 | 一条用例钉「转义不露头 + `\r` 重画」，一张真机图钉「颜色真的是颜色」 | ✅ 2026-12（`domain/ansi.ts` 剥 SGR / 其它 CSI / OSC，前色归 16 个语义名 `ansi-*`（256 色与真彩按通道近似），`\r` 回行首重画；`ui/ansi-text.tsx` 与代码块共用 `codeBlockSurface()`。本机 / 客端两屏都接了。**颜色无头验不了**：span 是 `<Text>` 子元素、`testID` 命中 0，只能靠 `shots.test.tsx` 的 `ansi-output` 真机图） |
 
 ---
 

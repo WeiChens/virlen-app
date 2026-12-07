@@ -238,6 +238,8 @@
 - 单卡多了一枚 **12pt 的箭头**（展开时 `rotate(180deg)`，200ms）——桌面端单卡没有它，但本端靠它告诉用户「这行能点」（记 §8）；
 - 工具卡的 `Icon check/close` **删了**，换成状态点（桌面端就是圆点）；
 - 工具输出与入参 JSON 的 `TextView` 开始走 `ui/markdown.ts` 的读数排版 —— 代码块变成深色 `#282c34`（以前是框架默认）。
+- **命令输出的 ANSI 颜色已还原**（B9）：带转义时改走 `ui/ansi-text.tsx`（外壳仍是 `codeBlockSurface()`），
+  没有转义的一律仍是 `TextView` —— 代码块动作 / 语言标签 / 选中都照旧。
 
 ---
 
@@ -458,3 +460,5 @@ C 类（无终端控件）。→ [19](19-unreachable.md)。
 | 11 | 展开态按卡片的 `margin: 4px 25px` 内缩 | 同 | ✅ |
 | 12 | 折叠行 `max-width: 95%` / `width: fit-content` | `alignSelf: 'flex-start'` + `maxWidth: '95%'` | `fit-content` 在 nsh 里的等价写法（实测不带 `alignSelf` 就被拉满） |
 | 13 | 状态点形状：失败是方 | 同 | 但 `viewStyle` 不报 `borderRadius`，**无头验不了**（只能真窗口看） |
+| 14 | 终端块：SGR 全支持（256 色 / 真彩 / 背景色 / 反显 / 光标） | 16 个前端色语义名（`ansi-*`）；256 色与真彩按通道**近似**；背景色 / 反显 / 光标不做 | 不做终端（`19 B1`）。代码块底在深浅两档都是 `#282c34`，所以两档用同一组值 —— 语义 token（`danger` / `success`）在浅色档的深底上暗到看不清 |
+| 15 | 输出可选中、可查找 | 可选中（`selectable` 在外层 `View` 上）；**颜色不能断言** | span 是 `<Text>` 的子元素，不是可查询视图（探针实测：子 span 的 `testID` 命中 0）—— 颜色只能靠 `shots.test.tsx` 的真机图看，无头只能钉「转义不露头」 |

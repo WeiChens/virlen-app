@@ -57,7 +57,7 @@
 | 7 | ~~**输入区拖拽文件**~~ | [15 §5 第 3 条](15-composer.md) | ✅ **B7 已落地**（拖入 2px 虚线遮罩；`onFileDrop` 只给 `uris` → 字节由原生 `attach_image_path` 按路径读；粘贴走同一条路。⚠️ **读文件不能走 JS 的 `fs`**：`nsh test` 宿主一律拒 `capabilities.fs.read`） |
 | 8 | **token 环形进度** | [15 §3.5](15-composer.md) | 1 天（含 tooltip） |
 | 9 | ~~**「转移到新对话」**（摘要消息右键）~~ | [11 §5 第 4 条](11-message-bubble.md) | ✅ **B8 已落地**。答案：**引擎原本没这个能力** —— `HostEngine` 里没有任何写消息的方法（能碰消息的只有 `send` = 真跑一轮与 `compress` = 产摘要），所以先加了原生 `transfer_summary`（模板字段 / 新 id / 落库全在 Rust），再是摘要卡右键菜单 |
-| 10 | **ANSI 剥色渲染**（命令输出带颜色） | [19 B1](19-unreachable.md) | 1 天 |
+| 10 | ~~**ANSI 剥色渲染**（命令输出带颜色）~~ | [19 B1](19-unreachable.md) | ✅ **B9 已落地（简化版）**：`domain/ansi.ts` 剥 SGR / 其它 CSI / OSC + 16 个前端色语义名（256 色与真彩按通道近似）+ `\r` 回行首重画；`ui/ansi-text.tsx` 复用代码块外壳（`codeBlockSurface`）。**不做**：光标 / 交互 / 背景色 / 反显 |
 | 11 | **轨迹的表格版**（若引擎暴露数据） | [19 F1](19-unreachable.md) | 2 天 |
 | 12 | ~~**token 统计页**~~ | [19 F2](19-unreachable.md) | ❌ **B6 摸底：数据不下行** —— 协议只有 `host.session.context`，没有用量 / 费用那一路 → 已移到 §2.2 |
 | 13 | **只读工作区文件树** | [19 D1](19-unreachable.md) | 3–5 天。✅ **协议层已有**：桌面端 `host.file.list`（`src/bridge/file-source.ts::listFiles`，含 ACL + `safePath` + 白名单投影）。**nsh 端要新写的比「接线」多一层**：`HostEngine` 现在 42 个方法（B8 加了 `transfer_summary`）里没有任何文件列表，得新增一个原生方法 + 一个端口实现，再是树组件与文件类型图标族 |
@@ -93,6 +93,7 @@
 | **B6 设置与收尾** | 17 设置 · 19 清单 · 本篇 | 12 组逐个对齐；19 每条都有结论 | ✅ 2026-12（设置骨架按 `general-settings.scss` 重做：左列 180 / `sidebar` 底 / 导航图标 18 + `10 12` / 选中 `accent-strong` 填实 / 内容 24 / 分组标题 16-600-40 吸顶 / 行 `12 0` / 行标题 14-500；新控件 `SettingSection`+`SettingRow` / `Segmented` / `Toggle`（底座 `Switch`）+ 新 token `toggle-off`。19 的五处「待查」全部落实到结论（A3 头栏做不了 / B3 F2 协议无那两路 / D1 协议已有文件列表 / I3 有 `onFileDrop`）+ D4 图片比例已能做。**未做**：截图与人眼对拍（无显示后端）；左列超长时的 `Scroll` 已由 B8 补上） |
 | **B7 收尾第二批** | 10 锚点 · 13 全屏 · 14 清卡片 · 10 滚动条 | 三项都有真机截图（`nsh test --target windows`） | ✅ 2026-12（锚点列表 / 代码块全屏 / `todo_write` 清单卡 / `Scrollbar` 主题（本平台不出条）/ 真机截图批 `src/dev/shots.test.tsx`；另修：`Toggle` 滑块甩出轨道、`Dialog` 贴顶不居中、浮层压在遮罩上。B7 补完：**输入区拖拽 / 粘贴本地图片**（`onFileDrop` 只给 `uris` → 读文件放原生 `attach_image_path`，不走 JS 的 `fs` 能力）。**另收口真机门禁**：`host-shell-harness` 真机 33/33（原 30 过 / 3 红）—— 前台判据做成可注入 + 像素断言走 `expectPt`（±1pt），见 [08 §8.35](../08-host-spike.md)） |
 | **B8 交互收尾** | 16 待应答卡 · 17 设置左列 · 11 摘要卡 · 15 动效 | 四项都在门禁里有可复现的用例 | ✅ 2026-12（待应答卡进消息流 footer（其余四面板仍常驻，`panel()` 互斥）/ 设置左列 `Scroll`（424 高窗里滚到最后一项）/ 摘要卡右键「转移到新对话」（**新加原生方法** `host.rs::transfer_summary` + 模板字段单测）/ 动效真窗口两帧对比（波浪字 + 思考竖线 + 静止对照）。无头 `353 tests` 全过；新增的 `src/dev/motion-shots.test.tsx` 只在 `--target windows` 下有断言，无头下自动跳过） |
+| **B9 输出可读性** | 19 B1（xterm 简化版）· 14 工具卡 | 一条用例钉住「转义不露头」，一张真机图钉住「颜色真的是颜色」 | ✅ 2026-12（`domain/ansi.ts` 10 条单测 + `ui/ansi-text.tsx`；本机 / 客端两屏同一套渲染。**关键事实**：span 是 `<Text>` 的子元素、**不是可查询视图**（探针实测子 span `testID` 命中 0），所以颜色只能真机截图看 —— 新增 `shots.test.tsx` 的 `ansi-output` 一条，图里能同时看到黄警告 / 蓝箭头 / 绿 Compiling / 红 error。门禁：`nsh check` / `build` / `test` **365 条全过**、真机 harness 37/37、真机 shots 9/9） |
 
 **每批之间都要跑一遍**：
 ```powershell

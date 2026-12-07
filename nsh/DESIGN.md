@@ -462,8 +462,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 29. **B7（真机截图通道 + 最后三件）**：这一轮最大的产出不是功能，是**验证通道** ——
     `nsh test <file> --target windows` 会起真 Windows 宿主，那时 `app.screenshot()` 才出图（headless 明确「draws nothing」）。
-    固化在 `src/dev/shots.test.tsx`（6 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 锚点，产物 `tmp-shots-*.png` 已 gitignore）；
-    无头下这 6 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
+    固化在 `src/dev/shots.test.tsx`（9 条：设置×2 / 消息流 / 检索面板 / 代码块全屏 / 清单卡 / 滚动条 / 锚点 / 命令输出 ANSI，产物 `tmp-shots-*.png` 已 gitignore）；
+    无头下这 9 条只跑导航（`screenshot` 拒绝「needs a real platform」时吞掉该错，其余错误照抛）。
     ① **抓到并修掉一个 333 条用例全绿也看不见的 bug**：`Toggle` 的滑块用 `thumbStyle.transform: translateX`
     在真机上甩到轨道外（截图里胶囊被咬掉一口）；改用 `marginLeft`（`position:'absolute', right:2` 同样可行）。
     布局断言只量轨道（44×24 是对的），无头又画不出图 —— 这类错误只有截图能抓。
@@ -478,6 +478,16 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     headless-only API 在真机无效（不是产品问题），1 条是 **DPR 舍入**（`expect 45` 实得 `44.66666793823242`）——
     所以真机断言要带 ±1pt 容差，否则会在 CI 里假红。
     未做：输入区拖拽 —— 桌面宿主 `onFileDrop` 只给 `uris`（`files` 为空），读内容需要 `capabilities.fs.read`（未授权）。
+
+30. **B9（ANSI 简化版）**：19 篇 B1 的「将来」兑现成 300 行 —— `domain/ansi.ts` 管语义（SGR / 256 色与真彩按通道近似 /
+    `\r` 回行首重画），`ui/ansi-text.tsx` 管外观（16 个 `ansi-*` token + 与 Markdown 代码块共用的 `codeBlockSurface()`）。
+    ① **先探针后写码**：`<Text>` 里嵌套 `<Text>` 结构上成立（文本拼成 `abbc`），但子 span **不是可查询视图**
+    （子 `testID` 的 `count` 命中 0，`layout` 也是 null）—— 「颜色对不对」在无头里根本问不出来，只能真机截图看。
+    所以回归判据只能是「文本里不再出现 `\x1b` / `[1m`」+「`\r` 重画只留最后一次」，颜色交给
+    `shots.test.tsx` 的 `ansi-output` 那张图（图里能同时看到黄警告 / 蓝箭头 / 绿 Compiling / 红 error）。
+    ② **token 在浅深两档取同一组值**：代码块底 `code-body-bg` 两档都是 `#282c34`，用语义 token（`danger` / `success`）
+    会在浅色档的深底上暗到看不清 —— 这 16 个值是按 One Dark 的深底调的。
+    ③ **`\r` 不能只当时空白剥掉**：cargo / npm 用 CR 刷进度，真剥不看就留下一排半截进度行；按终端语义回行首重画才对。
 
 ## 8. 键盘快捷键（唯一源）
 
