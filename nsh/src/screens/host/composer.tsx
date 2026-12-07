@@ -6,12 +6,13 @@
 // 发送失败要把原文放回输入框 —— 用户敲的字不能因为一次失败就没了。
 
 import { Image, Picker, Text, View, createAnimatedValue, effect, keymap, reduceMotion, signal, untracked } from 'nsh'
-import type { InputRef } from 'nsh'
+import type { InputRef, PasteEvent } from 'nsh'
+import { fileNameOf, fileUriToPath, isImagePath } from '../../domain/attach'
 import { copy } from '../../domain/copy'
 import { WELCOME_DRAFT_KEY, type HostQueuedMessage, type HostQuickInput, type HostStore } from '../../state/host'
 import { Button, Icon, IconButton, TextField } from '../../ui'
 import { DURATION, WAVE_KEYFRAMES, waveTiming } from '../../ui/motion'
-import { RADIUS_MD, RADIUS_XL, color, font } from '../../ui/tokens'
+import { BORDER_WIDTH_THICK, RADIUS_MD, RADIUS_XL, color, font, rgbaOf } from '../../ui/tokens'
 
 /**
  * 文本域的静止高与上限（桌面端 `textarea { min-height: 67; max-height: 400 }`）。
@@ -51,6 +52,13 @@ export interface HostComposerProps {
 export function HostComposer(props: HostComposerProps) {
   const composing = signal(false)
   const height = signal(MIN_HEIGHT)
+  /**
+   * 有本地文件正拖在输入区上方：画一圈虚线（桌面端 `.input-wrapper::after`）。
+   *
+   * `onFileDragEnter` 只给路径与按文件名猜的 MIME，不读文件 —— 所以「拖进来」时**不做**任何 IO，
+   * 只在 drop 时读。
+   */
+  const dropActive = signal(false)
   /** 待发图片的本机预览（key = 附件引用）：`blob:` URL，移除 / 发送成功后要 revoke。 */
   const previews = signal<Readonly<Record<string, string>>>({})
   /** 输入框 ref（普通变量：不参与渲染）：切草稿时用它下发光标。 */
@@ -123,22 +131,57 @@ export function HostComposer(props: HostComposerProps) {
   const pickImages = async (): Promise<void> => {
     try {
       const picked = await Picker.pickImages({ multiple: true, maxDimension: 1600, quality: 0.85 })
-      for (const image of picked) {
-        const before = props.store.pendingImages().length
-        const bytes = new Uint8Array(await image.file.arrayBuffer())
-        await props.store.attachImage({ name: image.file.name, type: image.file.type, bytes })
-        const added = props.store.pendingImages()
-        if (added.length > before) {
-          previews.set({
-            ...previews(),
-            [added[added.length - 1].url]: URL.createObjectURL(image.file),
-          })
-        }
-      }
+      for (const image of picked) await addFile(image.file)
     } catch (e) {
       // 没授予 picker 能力 / 平台没有选择器：说清卡在哪一步，不要静默失败
       props.store.error.set(`${copy.hostImageFailed}：${String(e)}`)
     }
+  }
+
+  /**
+   * 把一个 `File` 收成待发图（picker 与粘贴共用）：它自带字节，`arrayBuffer()` 直接读。
+   * 落盘没成功就不建预览（否则会出现一张点了取消的幽灵缩略图）。
+   */
+  const addFile = async (file: File): Promise<void> => {
+    const before = props.store.pendingImages().length
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    await props.store.attachImage({ name: file.name, type: file.type, bytes })
+    const added = props.store.pendingImages()
+    if (added.length === before) return
+    previews.set({ ...previews(), [added[added.length - 1].url]: URL.createObjectURL(file) })
+  }
+
+  /**
+   * 拖拽 / 粘贴进来的**本地文件**：按路径落成附件（字节由原生模块读，见 `host.ts::attachImagePath`）。
+   *
+   * 预览用附件引用换来的 `data:` URL（本端没有自定义协议，与历史图片同一条路）。
+   * 非图片整批跳过但**报一次**：拖 5 个文件只要其中 3 张图时，剩下 2 张不该静默消失。
+   */
+  const addPaths = async (uris: readonly string[]): Promise<void> => {
+    const skipped: string[] = []
+    for (const uri of uris) {
+      const path = fileUriToPath(uri)
+      if (!path || !isImagePath(path)) {
+        skipped.push(path ? fileNameOf(path) : uri)
+        continue
+      }
+      const ref = await props.store.attachImagePath(path)
+      if (!ref) continue
+      await props.store.ensureAttachmentUrl(ref)
+      const src = props.store.attachmentUrl(ref)
+      if (src) previews.set({ ...previews(), [ref]: src })
+    }
+    if (skipped.length > 0) props.store.error.set(copy.hostDropNotImage(skipped.join('、')))
+  }
+
+  /**
+   * 粘贴：剪贴板里的图**带字节**（截图、网页上复制的图），文件管理器里复制的文件**只有路径**。
+   *
+   * 两种都收；文本仍由输入框自己插入（`pasteBehavior` 默认），这里不拦。
+   */
+  const pasteFiles = async (e: PasteEvent): Promise<void> => {
+    for (const file of e.files) await addFile(file)
+    if (e.uris.length > 0) await addPaths(e.uris)
   }
 
   /** 移除一张待发图（预览一起 revoke）。 */
@@ -180,7 +223,17 @@ export function HostComposer(props: HostComposerProps) {
 
   return (
     // `position: relative`：波浪字是绝对定位的浮层，不占布局（否则出现 / 消失会推一下消息区）
-    <View style={{ paddingHorizontal: 10, paddingBottom: 6, position: 'relative' }}>
+    <View
+      testID="host-composer"
+      style={{ paddingHorizontal: 10, paddingBottom: 6, position: 'relative' }}
+      // 本地文件拖进来只画提示（enter 不读盘）；真正读文件在 drop 时做一次
+      onFileDragEnter={() => dropActive.set(true)}
+      onFileDragLeave={() => dropActive.set(false)}
+      onFileDrop={(e) => {
+        dropActive.set(false)
+        void addPaths(e.uris)
+      }}
+    >
       {/*
        * 「AI 正在…」波浪字（桌面端 `.working-indicator`）：浮在容器上方 **18px**，跟着输入区跑。
        *
@@ -296,12 +349,39 @@ export function HostComposer(props: HostComposerProps) {
             // 描边常驻但透明：聚焦时只换颜色，不换厚度（否则内容会跳 1pt）
             borderColor: 'transparent',
             borderRadius: INPUT_RADIUS,
+            // 拖拽虚线与它同级绝对定位
+            position: 'relative',
           }}
           // 桌面端 `.input-wrapper:focus-within`：底变白 + 描边主色。
           // 用原生状态样式（不跑 JS）：写进 signal 的话每敲一个字都要重算，
           // 而聚焦态属于外层 —— 重算会让原生 `Input` 重插（§8.9 / §8.18）
           focusWithinStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}
         >
+          {/*
+           * 拖拽悬停：一圈 **2px 虚线**（桌面端 `.input-wrapper::after`）。
+           * 绝对定位 + `pointerEvents: none`：不吃点击，也不让内容跳 1pt。
+           */}
+          {dropActive() ? (
+            <View
+              testID="host-drop-hint"
+              accessible={true}
+              accessibilityLabel={copy.hostDropHint}
+              style={{
+                position: 'absolute',
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                // 不吃点击：它盖在输入框上方，挡住就点不到输入区
+                pointerEvents: 'none',
+                borderWidth: BORDER_WIDTH_THICK,
+                borderStyle: 'dashed',
+                borderColor: color('primary'),
+                borderRadius: INPUT_RADIUS,
+                backgroundColor: rgbaOf('background', 0.5),
+              }}
+            />
+          ) : null}
           <TextField
             testID="host-input"
             variant="plain"
@@ -319,6 +399,7 @@ export function HostComposer(props: HostComposerProps) {
             onChange={(value) => props.store.setDraft(draftKey(), value)}
             onSelectionChange={(start) => props.store.setDraftCursor(draftKey(), start)}
             onSubmit={() => send()}
+            onPaste={(e) => void pasteFiles(e)}
             onComposition={(active) => composing.set(active)}
             onContentHeight={(next) => height.set(Math.min(Math.max(next, MIN_HEIGHT), MAX_HEIGHT))}
           />

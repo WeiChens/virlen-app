@@ -490,6 +490,10 @@ export const copy = {
   hostImageAdd: '添加图片',
   hostImageRemove: '移除这张图',
   hostImageFailed: '添加图片失败',
+  /** 拖拽 / 粘贴进来的一批里混了非图片：只说被跳过的那些名。 */
+  hostDropNotImage: (names: string) => `只支持图片，已跳过：${names}`,
+  /** 拖拽悬停时输入区里那圈虚线的无障碍说明（视觉上只有一条虚线）。 */
+  hostDropHint: '放开以添加图片',
   hostImageUnavailable: '图片不可用',
   /** 缩略图点开后的全屏预览（看报错堆栈 / 截图细节）。 */
   hostImageClose: '关闭预览',
@@ -503,6 +507,8 @@ export const copy = {
   // ── 复制与消息动作 ──
   /** 代码块右上角那颗（内置 `copy`，复制后自己显示一会儿对勾）。 */
   copyCode: '复制代码',
+  /** 代码块右上角另一颗：整块铺满窗口看（长行 / 报错堆栈）。 */
+  codeFullscreen: '全屏查看',
   /** 气泡右键菜单：整条消息（与「复制选中」是两件事）。 */
   copyMessage: '复制这条消息',
   /** 用户消息：放回输入框改完再发（原消息保留）。 */
@@ -518,6 +524,8 @@ export const copy = {
   hostJumpLatest: '回到最新',
   /** 消息区顶部：再往上还有更早的历史（点一下补一页，贴顶也会自动补）。 */
   hostLoadOlder: '加载更早的消息',
+  /** 右侧锚点小点的无障碍文案（读屏要能说清「点它去哪」）。 */
+  hostAnchorJump: (index: number) => `跳到第 ${index} 条消息`,
   hostLoadingOlder: '正在加载更早的消息…',
   hostOlderFailed: '加载更早的消息失败',
   /** 忙时发送 = 排队（引擎对同一会话的第二个 send 恒失败）。 */

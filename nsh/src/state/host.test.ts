@@ -62,6 +62,28 @@ test('本机模式：发一条 → 引擎跑完（工具 + 正文）→ 落库�
   store.dispose()
 }, 90_000)
 
+test('本机模式：拖拽进来的本地图片按路径落成附件（字节走原生模块，不吃 JS 的 fs 能力）', async () => {
+  const store = new HostStore({ dataDir: '' })
+  await store.open()
+  await store.openSession(null)
+
+  // 真文件：`nsh test` 的 cwd 是 nsh 目录。读文件的是 Rust（`attach_image_path`），
+  // 所以这条在测试宿主里也能真跑通 —— 换成 JS 的 `fs/promises.readFile` 就会被
+  // `capabilities.fs.read` 拒（见 docs/nsh-client/ui-parity/10-message-list.md）。
+  const ref = await store.attachImagePath('src/dev/fixtures/dot.png')
+  expect(ref !== null && ref.startsWith('attachment://')).toBe(true)
+  expect(store.pendingImages().length).toBe(1)
+  expect(store.pendingImages()[0].name).toBe('dot.png')
+
+  // 非图片：不进待发列表，错误文案由 Rust 给（前端不自己编一份）
+  const before = store.pendingImages().length
+  expect(await store.attachImagePath('nsh.json')).toBe(null)
+  expect(store.pendingImages().length).toBe(before)
+  expect(store.error() ?? '').toContain('只能添加图片')
+
+  store.dispose()
+}, 90_000)
+
 test('本机模式：两个新会话各自独立，列表按更新时间给出', async () => {
   const store = new HostStore({ dataDir: '' })
   await store.open()

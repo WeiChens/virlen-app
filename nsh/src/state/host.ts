@@ -15,6 +15,7 @@
 import { signal } from 'nsh'
 import { HostEngine } from 'virlen-nsh-native'
 import { copy } from '../domain/copy'
+import { fileNameOf } from '../domain/attach'
 import { previewText, type RunNotice } from '../domain/host-notify'
 import type { EngineMessage } from '../domain/host-messages'
 import { applyAssistantPatch, imageRefsOf, textOf, toMessageDTOs } from '../domain/host-messages'
@@ -969,6 +970,24 @@ export class HostStore {
       return
     }
     this.pendingImages.set([...this.pendingImages(), { url, name: image.name }])
+  }
+
+  /**
+   * 拖拽 / 粘贴进来的**本地文件**：按路径落成附件并加入待发列表，返回引用（界面拿来预览）。
+   *
+   * 字节由原生模块读（`attach_image_path`）：JS 侧的 `fs/promises.readFile` 要过
+   * `capabilities.fs.read`，测试宿主里直接拒；而且拖拽只该读用户拖进来的那一个路径。
+   * 扩展名不是图片 / 读不到 / 太大都由 Rust 侧拒绝，错误原样落到 `error`。
+   */
+  async attachImagePath(path: string): Promise<string | null> {
+    const reply = parse(await this.engine.attachImagePath(path))
+    const url = reply.ok && typeof reply.url === 'string' ? reply.url : ''
+    if (!url) {
+      this.error.set(reply.error ?? copy.hostImageFailed)
+      return null
+    }
+    this.pendingImages.set([...this.pendingImages(), { url, name: fileNameOf(path) }])
+    return url
   }
 
   /** 从待发列表移除一张（输入区那颗小叉）。 */

@@ -100,7 +100,11 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
         .map(|(_, ext)| *ext)
 }
 
-fn mime_for_ext(ext: &str) -> Option<&'static str> {
+/// 扩展名（不带点）→ MIME；认不出的返回 `None`。
+///
+/// 公开给宿主层顺手用：nsh 端 `attach_image_path` 按拖入 / 粘贴的文件名判类型，
+/// 走的就是这张表（两张表迟早对不上，表现是「同一个 png 一个入口能发、另一个入口不能」）。
+pub fn mime_for_ext(ext: &str) -> Option<&'static str> {
     EXT_MIME
         .iter()
         .find(|(known, _)| *known == ext)

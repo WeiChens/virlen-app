@@ -13,7 +13,7 @@
 //   所以打字不会重插原生 `Input`）。
 
 import { View } from 'nsh'
-import type { JSX, InputRef } from 'nsh'
+import type { JSX, InputRef, PasteEvent } from 'nsh'
 import { Input } from 'nsh/base'
 import { RADIUS, color, font } from './tokens'
 
@@ -46,6 +46,13 @@ export interface TextFieldProps {
   onComposition?: (composing: boolean) => void
   /** 用户挪了光标 / 改了选区（UTF-16）。只有按会话记光标时才需要，纯透传。 */
   onSelectionChange?: (start: number, end: number) => void
+  /**
+   * 用户粘贴了（含剪贴板里的图片与文件管理器复制的文件）：纯透传。
+   *
+   * 文本照旧正常插入（默认 `pasteBehavior`）—— 页面的回调只负责「顺手把带来的文件收下」，
+   * 不该拦掉用户粘的文字。
+   */
+  onPaste?: (e: PasteEvent) => void
   /** 内容变大 / 变小时报高度，页面据此调整 `height`。 */
   onContentHeight?: (height: number) => void
   /** 原生输入框的 ref（`focus()` / `setSelection()`）：页面要把焦点送进来时用。 */
@@ -62,6 +69,7 @@ export function TextField(props: TextFieldProps) {
     props.onComposition?.(composing)
   const onSelectionChange = ({ start, end }: { start: number; end: number }): void =>
     props.onSelectionChange?.(start, end)
+  const onPaste = (e: PasteEvent): void => props.onPaste?.(e)
   const onContentSizeChange = ({ size }: { size: { height: number } }): void =>
     props.onContentHeight?.(size.height)
 
@@ -105,6 +113,7 @@ export function TextField(props: TextFieldProps) {
           onSubmit={onSubmit}
           onCompositionChange={onCompositionChange}
           onSelectionChange={onSelectionChange}
+          onPaste={onPaste}
           onContentSizeChange={onContentSizeChange}
         />
       </View>
@@ -136,6 +145,7 @@ export function TextField(props: TextFieldProps) {
       onSubmit={onSubmit}
       onCompositionChange={onCompositionChange}
       onSelectionChange={onSelectionChange}
+      onPaste={onPaste}
       onContentSizeChange={onContentSizeChange}
     />
   )

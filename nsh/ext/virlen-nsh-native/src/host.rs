@@ -41,7 +41,7 @@ use virlen_core::agent::{
     },
     usage,
 };
-use virlen_core::attachment::{parse_ref, AttachmentStore, PREFIX as ATTACHMENT_PREFIX};
+use virlen_core::attachment::{mime_for_ext, parse_ref, AttachmentStore, PREFIX as ATTACHMENT_PREFIX};
 use virlen_core::hooks::ProviderFacts;
 use virlen_core::host::cli_host::BUNDLE_IDENTIFIER;
 use virlen_core::host::CliHost;
@@ -2520,6 +2520,55 @@ impl HostEngine {
         let store = AttachmentStore::new(&state.data_dir);
         // 写盘不能占着 JS 线程：一张大图落盘在慢盘上是几十毫秒
         match state.rt.spawn_blocking(move || store.write(&mime, &bytes)).await {
+            Ok(Ok(name)) => serde_json::json!({
+                "ok": true,
+                "url": format!("{}{}", ATTACHMENT_PREFIX, name),
+            })
+            .to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("落盘图片失败: {}", e)),
+        }
+    }
+
+    /// 按**路径**把一张图落成附件（拖拽 / 粘贴文件管理器里复制的文件用），引用格式同 `attach_image`。
+    ///
+    /// 为什么由 Rust 读、而不是 TS 侧的 `fs/promises.readFile`：后者在任何宿主都要过
+    /// `capabilities.fs.read`（`nsh test` 里直接被拒；真机靠 nsh.json 没写 capabilities 段默认全允许，
+    /// 见 [sandbox-and-capabilities](https://nsh.dev/docs/sandbox-and-capabilities.md)），而这里只读
+    /// **用户显式拖入 / 粘贴的那一个路径** —— 比给整个 app 开一个读根窄得多。
+    /// 扩展名仍是白名单（`mime_for_ext`）：这条通道不能变成任意文件读取口。
+    pub async fn attach_image_path(this: Instance<Self>, path: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let file = std::path::PathBuf::from(path);
+        let ext = match file.extension().and_then(|e| e.to_str()) {
+            Some(ext) => ext.to_ascii_lowercase(),
+            None => return error_json("只能添加图片（文件没有扩展名）"),
+        };
+        let Some(mime) = mime_for_ext(&ext) else {
+            return error_json(&format!("只能添加图片（不支持 .{}）", ext));
+        };
+        let store = AttachmentStore::new(&state.data_dir);
+        let limit = MAX_IMAGE_BYTES;
+        // 读与落盘都在 blocking 线程：8MB 的图在慢盘上是几十毫秒，不能占着 JS 线程
+        match state
+            .rt
+            .spawn_blocking(move || -> Result<String, String> {
+                // 先看大小再读：把 200MB 的文件读进内存再拒，等于白占一次内存
+                let meta = std::fs::metadata(&file).map_err(|e| format!("读不到这个文件：{}", e))?;
+                if !meta.is_file() {
+                    return Err("只能添加文件，不能是目录".to_string());
+                }
+                if meta.len() as usize > limit {
+                    return Err(format!("图片太大（最多 {} MB）", limit / 1024 / 1024));
+                }
+                let bytes = std::fs::read(&file).map_err(|e| format!("读不到这个文件：{}", e))?;
+                store.write(mime, &bytes)
+            })
+            .await
+        {
             Ok(Ok(name)) => serde_json::json!({
                 "ok": true,
                 "url": format!("{}{}", ATTACHMENT_PREFIX, name),
