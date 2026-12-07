@@ -1284,6 +1284,10 @@ function ChatView() {
       typeof performance !== 'undefined' ? performance.now() : Date.now()
     // 数据侧准备（清未读 / 懒加载 / 修复 / 锚点索引）与手机接口层共用同一入口，否则两份必分叉。
     // 不 await：清未读在首个 await 之前同步完成
+    //
+    // ⚠️ 回收必须在 `activateSession` **之前**：目标会话若刚好被回收，懒加载会因「已加载标记还在」
+    // 直接跳过，界面就是空的（§11.118）。把目标会话作为 keep 传进去，旧会话靠「最近用过」保留。
+    sessionStore.releaseMessageWindows(sessionId)
     const prep = activateSession(sessionId)
     chatState.setValue('currentSessionId', sessionId)
     // 切换会话时从该会话运行时恢复错误信息（跨会话不丢失）

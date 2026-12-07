@@ -3,7 +3,10 @@
 export { userChoiceState } from './userChoiceState'
 export type { UserChoiceState } from './userChoiceState'
 
-export { sessionStore } from './sessionStore'
+export {
+  sessionStore,
+  KEEP_RECENT_MESSAGE_WINDOWS,
+} from './sessionStore'
 
 export {
   sessionRuntimeState,

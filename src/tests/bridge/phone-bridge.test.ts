@@ -260,6 +260,55 @@ describe('store-bridge —— 事件推送', () => {
     expect(added).toHaveLength(0)
   })
 
+  /**
+   * §11.118：快照只存指纹（不再留一份完整 JSON），但「变没变」的判定必须照旧。
+   * 用**等长**改写（abcdef → ABCXYZ）证明比较不是只看长度。
+   */
+  it('消息正文被等长改写 → message.updated（快照存指纹）', async () => {
+    sessionStore.saveSession(makeSession('s-snap-1', '快照'))
+    const h = setup()
+    await h.caller.call('host.session.subscribe', { sessionId: 's-snap-1' })
+
+    const added: Array<HostEvents['host.event.message.added']> = []
+    const updated: Array<HostEvents['host.event.message.updated']> = []
+    h.sub.subscribe('host.event.message.added', (p) => added.push(p))
+    h.sub.subscribe('host.event.message.updated', (p) => updated.push(p))
+
+    addSessionMessage('s-snap-1', {
+      id: 'u-snap',
+      role: 'user',
+      content: 'abcdef',
+      timestamp: Date.now(),
+    })
+    await waitFor(() => added.some((e) => e.message.id === 'u-snap'))
+
+    updateSessionMessage('s-snap-1', 'u-snap', { content: 'ABCXYZ' })
+    await waitFor(() => updated.some((e) => e.message.id === 'u-snap'))
+    expect(updated[updated.length - 1].message.text).toBe('ABCXYZ')
+  })
+
+  /** §11.118：手机订阅中的会话不能被切会话回收 —— 否则手机端会被 messages.reset 打回尾部窗口。 */
+  it('手机订阅中的会话不被回收（不推 messages.reset）', async () => {
+    sessionStore.saveSession(makeSession('s-lease-1', '租约'))
+    const h = setup()
+    await h.caller.call('host.session.subscribe', { sessionId: 's-lease-1' })
+    addSessionMessage('s-lease-1', {
+      id: 'u-lease',
+      role: 'user',
+      content: 'hi',
+      timestamp: Date.now(),
+    })
+    await waitFor(() => sessionStore.getSession('s-lease-1')!.messages.length > 0)
+
+    const resets: unknown[] = []
+    h.sub.subscribe('host.event.session.messages.reset', (p) => resets.push(p))
+    sessionStore.releaseMessageWindows(null, 0)
+    await flush()
+
+    expect(sessionStore.getSession('s-lease-1')!.messages).toHaveLength(1)
+    expect(resets).toHaveLength(0)
+  })
+
   it('运行时变化 → runtime.changed', async () => {
     sessionStore.saveSession(makeSession('s-rt-1', '运行时'))
     const h = setup()

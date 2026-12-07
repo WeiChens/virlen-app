@@ -1,3 +1,4 @@
+import { sessionStore } from '@/ui/store'
 import { track } from '@/utils/telemetry'
 import { PHONE_EVENTS, setSubscribedCount } from './telemetry'
 
@@ -12,6 +13,11 @@ import { PHONE_EVENTS, setSubscribedCount } from './telemetry'
  */
 export class SubscriptionRegistry {
   private readonly ids = new Set<string>()
+  /**
+   * 每个订阅会话的消息窗口租约（§11.118）：手机正在看的会话，桌面切走也不能被回收 ——
+   * 回收会让 store-bridge 把「窗口没了」当成「消息被删」，手机端正在读的位置被打回尾部窗口。
+   */
+  private readonly leases = new Map<string, () => void>()
 
   /**
    * 加入订阅集合。
@@ -20,6 +26,10 @@ export class SubscriptionRegistry {
   add(sessionId: string, reason: string = 'subscribe'): void {
     const already = this.ids.has(sessionId)
     this.ids.add(sessionId)
+    // 一份订阅 = 一份租约（重复 add 不叠加，否则 remove 一次减不干净）
+    if (!already) {
+      this.leases.set(sessionId, sessionStore.retainMessageWindow(sessionId))
+    }
     setSubscribedCount(this.ids.size)
     track(PHONE_EVENTS.subAdd, {
       session_id: sessionId,
@@ -31,6 +41,11 @@ export class SubscriptionRegistry {
 
   remove(sessionId: string): void {
     const existed = this.ids.delete(sessionId)
+    const release = this.leases.get(sessionId)
+    if (release) {
+      release()
+      this.leases.delete(sessionId)
+    }
     setSubscribedCount(this.ids.size)
     if (existed) {
       track(PHONE_EVENTS.subRemove, { session_id: sessionId, count: this.ids.size })
@@ -50,6 +65,8 @@ export class SubscriptionRegistry {
       track(PHONE_EVENTS.subClear, { count: this.ids.size })
     }
     this.ids.clear()
+    for (const release of this.leases.values()) release()
+    this.leases.clear()
     setSubscribedCount(0)
   }
 }

@@ -31,6 +31,24 @@ function listFingerprint(): string {
 }
 
 /**
+ * 消息快照指纹（§11.118）。
+ *
+ * 快照只需要回答「这条消息的投影变没变」，不需要正文本身 —— 以前存 `JSON.stringify(DTO)`，
+ * 等于给每条消息再留一份完整正文（含工具参数），手机订阅几个大会话就是几十 MB。
+ * 两路 32 位 FNV-1a（不同种子）+ 长度：碰撞概率与 64 位哈希同量级。
+ */
+export function snapshotFingerprint(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 0x01000193)
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b)
+  }
+  return `${text.length.toString(36)}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`
+}
+
+/**
  * ⚠️ 所有指纹函数都必须无条件读取底层 observable（即使未订阅），只把订阅中的纳入输出。
  * MobX 只跟踪推导函数实际读到的 observable，跳过读取会导致之后的变化收不到推送。
  */
@@ -156,7 +174,7 @@ export function createStoreBridge(
   subscriptions: SubscriptionRegistry,
   options: StoreBridgeOptions = {},
 ): StoreBridge {
-  /** 已发出的消息快照：sessionId → (messageId → DTO 序列化) */
+  /** 已发出的消息快照：sessionId → (messageId → 完整投影的指纹)，正文本身不留（见 `snapshotFingerprint`） */
   const emitted = new Map<string, Map<string, string>>()
   /** 流式进度：sent = 已下发的正文（增量基准） */
   const streaming = new Map<string, { messageId: string; seq: number; sent: string }>()
@@ -185,18 +203,18 @@ export function createStoreBridge(
         if (!isTransferableMessage(m)) continue
         seen.add(m.id)
         /*
-         * 变更检测用完整投影，发送用档位投影：若把档位投影存进快照，切到精简档时
-         * 「别的消息变化引起的整会话 diff」会抹掉已收到的正文。快照永远存与档位无关的完整投影。
+         * 变更检测用完整投影（取指纹），发送用档位投影：若把档位投影存进快照，切到精简档时
+         * 「别的消息变化引起的整会话 diff」会抹掉已收到的正文。快照永远是**与档位无关**的完整投影。
          */
         const full = toMessageDTO(m, toolCalls, 'full', { sessionId: s.id })
-        const json = JSON.stringify(full)
+        const fingerprint = snapshotFingerprint(JSON.stringify(full))
         const payload = tier === 'lean' ? toMessageDTO(m, toolCalls, 'lean', { sessionId: s.id }) : full
         const prev = map.get(m.id)
         if (prev === undefined) {
-          map.set(m.id, json)
+          map.set(m.id, fingerprint)
           emit('host.event.message.added', { sessionId: s.id, message: payload })
-        } else if (prev !== json) {
-          map.set(m.id, json)
+        } else if (prev !== fingerprint) {
+          map.set(m.id, fingerprint)
           emit('host.event.message.updated', { sessionId: s.id, message: payload })
         }
       }

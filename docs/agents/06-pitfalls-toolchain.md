@@ -259,3 +259,25 @@
 另外顺手修的同源 bug：`build_command_result` 的 32000 上限原来按**字节**截（`&result[..MAX]`），多字节字符跨过切点会直接 panic（中文输出命中率不低），且文案说的是 characters —— 现已按字符计量与切割。
 
 守卫：`src/tests/utils/stream-window.test.ts`（零拷贝 / 行对齐 + SGR / 长行兑底 / 不拆代理对 / 反复裁剪收敛）、`tests/infrastructure/output-store.test.ts`（超水位只留尾部 + `outputClipped` / 未超不改写 / `reset` 整段替换）、`tests/ui/user-terminal.test.tsx`（切走不落地推送且游标不动 / 切回一次补齐）、`cargo test -p virlen-core execute::common::runner`（字符截断不 panic + `trim_live_window` 行对齐 / 中文兑底不按字节切）。
+
+**11.118 用久了 webview（renderer）内存单调上涨：消息窗口从来没有被释放过（用户报「是不是会话消息数据没清理」→ 已修，2026-12-08）** —— 现象：连着用几天、切过的会话越来越多，`msedgewebview2.exe --type=renderer` 的内存一路涨，重启应用就回落。**不是流式泄漏**（正文是整条替换 + tool 消息按 `toolCallId` 去重，流式产生的是垃圾不是常驻），是「已经加载过的会话消息没有任何回收策略」。真机库实测（`%APPDATA%\JianWeichen.virlen\virlen.db`，只读统计）：库 **1070MB** / 214 会话 / 87,770 条消息 / 正文合计 **364MB**；单会话最大 **3,864 条 / 17.3MB**；**214 个会话里 122 个从未压缩**。四条来源：
+
+**(a) `sessionStore.value.sessions[].messages` 是全应用唯一没有上限的常驻数据**：释放只有「删除会话 / 清空」三个入口，**切会话只把新会话的窗口读进来，旧的原地不动**（`loadedMessageIds` 同理只增不删）。
+
+**(b) 发送前会把窗口一路扩到最旧**：`prepareMessagesForSend` → `sessionStore.ensureContextLoaded` 是「从尾部往前拉，直到窗口里出现 summary 才停」；**没有 summary 就退化为全量**（122 个会话命中）。一条消息发出去，整段历史（最大 17MB）就留在渲染进程里了。
+
+**(c) 文本进 JS 还要翻倍**：SQLite 是 UTF-8，JS 字符串中文是 UTF-16（17MB → ~34MB），再叠加 MobX `deep` observable 对每条消息对象的代理（`value` 是 deep observable，`store-bridge` 的 reaction 靠它追正文，不能简单改 `ref`）。
+
+**(d) 手机桥再存一份全文**：`bridge/store-bridge.ts` 的 `emitted` 给每个「手机订阅中」会话的**每条消息**存一份 `JSON.stringify(toMessageDTO(m,'full'))`，含完整正文与工具参数，只在消息被删时清理 —— 等于第二份消息正文。
+
+同源但与本条无关的两个大头（未改，留待产品决策）：`side-panel` 的标签**按会话分桶且永不卸载**（Monaco / xterm / 3D 纹理 / 浏览器全常驻，头注释第 6 条就是这条取舍）；`local-image-service` 的 blob 缓存 **64 张 × 单张上限 32MB**（最坏 2GB，且 blob 不计入 JS heap，DevTools 看不见）。
+
+五条口径：
+
+1. **切走即回收，且必须在 `activateSession` 之前**：`chat-view::handleSelectSession` 先 `sessionStore.releaseMessageWindows(sessionId)` 再 `activateSession`。反过来写有个必现坑 —— 目标会话若刚好被回收，`ensureMessagesLoaded` 会因「已加载标记还在」直接跳过，界面就是空的。
+2. **只清内存，不发 `messagesChanged`**：发了既会触发落库，也会让 store-bridge 把「回收」误判成「消息被删」推 `messages.reset`。
+3. **四类会话一律跳过**：`working` / `paused`（引擎随时追加，清空后新消息只剩孤儿一条）、有回补请求在飞（`olderLoads`，请求回来会把窗口写回去）、**被外部租用的**（见第 4 条）。保留 `userMessageIndex`（只含 id + 摘要，右锚点用）与 `messagePaging`（切回重新加载会覆盖）。
+4. **手机订阅 = 消息窗口租约**：`subscription.ts` 在 `add` / `remove` / `clear` 里成对调 `sessionStore.retainMessageWindow` / 释放函数（一份订阅一份租约，重复 `add` 不叠加）。否则手机正在读的会话被桌面回收 → `messages.reset` → 手机端正在读的位置被打回尾部窗口（数据不丢，但体验是回退）。
+5. **快照只存指纹，不存正文**：`store-bridge::snapshotFingerprint`（两路 32 位 FNV-1a + 长度，碰撞概率与 64 位哈希同量级）。变更检测仍按**与档位无关的完整投影**比较，只是把比较结果从整份 JSON 换成指纹 —— 等长改写也必须检出（守卫里就是这么测的）。
+
+守卫：`src/tests/services/session-release-windows.test.ts`（只回收非当前 / 不发 messagesChanged / working 跳过 / 租约跳过与释放 / 索引与分页保留 / 回收后重新加载）、`src/tests/bridge/phone-bridge.test.ts`（正文**等长**改写仍推 `message.updated` / 手机订阅中的会话不被回收且不推 `messages.reset`）。

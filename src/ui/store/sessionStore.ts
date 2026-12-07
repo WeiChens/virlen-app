@@ -7,7 +7,7 @@ import type { SessionRepo, UserMessageRef } from '@/infrastructure/sessionRepo'
 import { sessionRepo } from '@/infrastructure/sessionRepo'
 import { track, trackError, hashText } from '@/utils/telemetry'
 import { settingsState } from './settingStore'
-import { getSessionRuntime } from './sessionRuntimeStore'
+import { getSessionRuntime, sessionRuntimeState } from './sessionRuntimeStore'
 
 /** 每次 SQL 取的原始消息条数（尾部窗口 / 回补步长） */
 export const MESSAGE_PAGE_SIZE = 60
@@ -16,6 +16,12 @@ export const MESSAGE_PAGE_SIZE = 60
  * 每页「可见行」下限：不足则继续向更早取。工具调用密集的页折成一两行，按原始条数给页会看不到新内容。
  */
 export const MESSAGE_MIN_VISIBLE = 50
+
+/**
+ * 除当前会话外，还保留几个「最近用过」的消息窗口 —— 切回去不必重新拉。
+ * 口径见 `releaseMessageWindows`（§11.118）。
+ */
+export const KEEP_RECENT_MESSAGE_WINDOWS = 2
 
 /** 单会话的消息分页状态 */
 export interface MessagePaging {
@@ -38,6 +44,10 @@ class SessionStore {
   } = { sessions: [], messagePaging: {}, userMessageIndex: {} }
   /** 已加载过消息的会话 id 集合（避免重复拉取） */
   private loadedMessageIds = new Set<string>()
+  /** 最近把消息窗口读进内存的会话（最近的在前；只服务于回收取舍，不进 observable） */
+  private recentMessageIds: string[] = []
+  /** 外部持有者（手机订阅）给消息窗口下的租约：命中即不回收，见 `retainMessageWindow` */
+  private messageWindowLeases = new Map<string, number>()
   /** 已加载过用户消息索引的会话 id 集合 */
   private loadedUserIndexIds = new Set<string>()
   /** 「消息变更」订阅者（UI 镜像同步的兜底）。普通 Set：订阅关系不参与响应式，避免自触发。 */
@@ -70,6 +80,7 @@ class SessionStore {
       // 消息未加载，切到该会话时懒加载
       this.loadedMessageIds.clear()
       this.loadedUserIndexIds.clear()
+      this.recentMessageIds = []
       runInAction(() => {
         this.value.sessions = sessions
         this.value.messagePaging = {}
@@ -136,6 +147,7 @@ class SessionStore {
         }
       })
       this.loadedMessageIds.add(sessionId)
+      this.touchRecentMessages(sessionId)
       track('session.messages.lazyload', {
         session_id: hashText(sessionId),
         message_count: page.messages.length,
@@ -173,6 +185,106 @@ class SessionStore {
   isMessagesFullyLoaded(sessionId: string): boolean {
     return (
       this.loadedMessageIds.has(sessionId) && !this.hasMoreMessages(sessionId)
+    )
+  }
+
+  // 消息窗口回收（§11.118）
+
+  /**
+   * 回收非当前会话的消息窗口。
+   *
+   * 为什么要它：消息窗口是全应用**唯一没有上限**的常驻数据 —— 以前只有删除会话才释放，
+   * 于是「打开过的会话数 × 各自加载过的历史」一直留在渲染进程里（本机实测单会话最大
+   * 3864 条 / 17MB 文本，进 JS 后 UTF-16 还要翻倍）。
+   *
+   * 四条口径：
+   * 1. **只清内存，不发 `messagesChanged`**：发了既会触发落库，也会让手机 bridge 把「回收」
+   *    误判成「消息被删」推 `messages.reset`；
+   * 2. **正在跑 / 暂停等回答的会话跳过**：引擎随时往里追加，清空后新消息就成了孤儿一条；
+   * 3. **有回补请求在飞 / 被手机订阅（租约）的跳过**：前者回来会把窗口写回去，后者回收会让
+   *    手机端正在读的位置被打回尾部窗口；
+   * 4. 保留 `userMessageIndex`（右锚点用，只含 id + 摘要）与 `messagePaging`（切回时会重新拉并覆盖）。
+   *
+   * @param currentSessionId 当前正在看的会话（永远保留）
+   * @param keepOthers 另外再留几个最近用过的
+   * @returns 实际回收的会话数
+   */
+  releaseMessageWindows(
+    currentSessionId: string | null,
+    keepOthers: number = KEEP_RECENT_MESSAGE_WINDOWS,
+  ): number {
+    const keep = new Set<string>()
+    if (currentSessionId) keep.add(currentSessionId)
+    let others = 0
+    for (const id of this.recentMessageIds) {
+      if (others >= keepOthers) break
+      if (keep.has(id) || !this.loadedMessageIds.has(id)) continue
+      keep.add(id)
+      others++
+    }
+    const released: string[] = []
+    let releasedMessages = 0
+    runInAction(() => {
+      const sessions = this.value.sessions
+      let next: Session[] | null = null
+      for (let i = 0; i < sessions.length; i++) {
+        const session = sessions[i]
+        if (keep.has(session.id) || session.messages.length === 0) continue
+        const rt = sessionRuntimeState.value.sessions[session.id]
+        if (rt?.working || rt?.paused) continue
+        if (this.olderLoads.has(session.id)) continue
+        if (this.messageWindowLeases.has(session.id)) continue
+        if (!next) next = [...sessions]
+        next[i] = { ...session, messages: [] }
+        released.push(session.id)
+        releasedMessages += session.messages.length
+      }
+      if (next) this.value.sessions = next
+    })
+    if (released.length === 0) return 0
+    const drop = new Set(released)
+    for (const id of released) this.loadedMessageIds.delete(id)
+    this.recentMessageIds = this.recentMessageIds.filter((id) => !drop.has(id))
+    track('session.messages.release', {
+      session_count: released.length,
+      message_count: releasedMessages,
+      keep_count: keep.size,
+    })
+    return released.length
+  }
+
+  /**
+   * 为某会话的消息窗口加一份租约（返回释放函数，幂等）。
+   *
+   * 用途：手机订阅某会话期间，桌面切走也不能回收 —— 否则 `store-bridge` 会把「窗口没了」
+   * 当成「消息被删」推 `messages.reset`。
+   */
+  retainMessageWindow(sessionId: string): () => void {
+    this.messageWindowLeases.set(
+      sessionId,
+      (this.messageWindowLeases.get(sessionId) ?? 0) + 1,
+    )
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (this.messageWindowLeases.get(sessionId) ?? 0) - 1
+      if (next > 0) this.messageWindowLeases.set(sessionId, next)
+      else this.messageWindowLeases.delete(sessionId)
+    }
+  }
+
+  /** 该会话的消息窗口是否被外部租用（回收时跳过） */
+  isMessageWindowLeased(sessionId: string): boolean {
+    return this.messageWindowLeases.has(sessionId)
+  }
+
+  /** 记一次「消息窗口在内存里」的最近使用顺序（去重前插 + 上限） */
+  private touchRecentMessages(sessionId: string): void {
+    const rest = this.recentMessageIds.filter((id) => id !== sessionId)
+    this.recentMessageIds = [sessionId, ...rest].slice(
+      0,
+      KEEP_RECENT_MESSAGE_WINDOWS + 1,
     )
   }
 
@@ -414,7 +526,10 @@ class SessionStore {
       this.loadedMessageIds.delete(id)
       this.loadedUserIndexIds.delete(id)
       this.olderLoads.delete(id)
+      this.messageWindowLeases.delete(id)
     }
+    const dropped = new Set(ids)
+    this.recentMessageIds = this.recentMessageIds.filter((id) => !dropped.has(id))
   }
 
   // 持久化
@@ -483,6 +598,7 @@ class SessionStore {
       this.value.sessions = [...this.value.sessions, session]
       // 新建会话：内存态即全部消息，标记已加载避免被 DB 空数据覆盖
       this.loadedMessageIds.add(session.id)
+      this.touchRecentMessages(session.id)
       this.loadedUserIndexIds.add(session.id)
       this.value.messagePaging = {
         ...this.value.messagePaging,
@@ -645,6 +761,8 @@ class SessionStore {
     this.loadedMessageIds.clear()
     this.loadedUserIndexIds.clear()
     this.olderLoads.clear()
+    this.recentMessageIds = []
+    this.messageWindowLeases.clear()
     this.repo.saveDiff(oldSessions, [])
   }
 
