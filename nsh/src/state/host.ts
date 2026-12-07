@@ -20,6 +20,8 @@ import { previewText, type RunNotice } from '../domain/host-notify'
 import type { EngineMessage } from '../domain/host-messages'
 import { applyAssistantPatch, imageRefsOf, textOf, toMessageDTOs } from '../domain/host-messages'
 import { buildRows } from '../domain/message-rows'
+import type { FileEntry } from '../domain/file-tree'
+import { FileTreeState, type FileListResult } from './file-tree'
 import { formatBytes } from '../domain/host-settings'
 
 /**
@@ -516,6 +518,23 @@ export class HostStore {
   readonly hasOlder = signal(false)
   /** 正在补更早的一页：按钮禁用，贴顶自动回补也不重复发请求 */
   readonly loadingOlder = signal(false)
+
+  /**
+   * 侧栏文件树（一棵树 = 一个会话的工作目录）。
+   *
+   * 挂在 store 上而不是侧栏组件里：组件函数体会随 signal 重跑，组件里 `new` 出来的对象留不住
+   * 展开态（`signal()` 能留，对象不能）。读的是原生 `list_files` —— 路径相对工作目录，
+   * `..` 弹到根就停，出不了那个目录。
+   */
+  readonly fileTree = new FileTreeState(async (sessionId, path): Promise<FileListResult> => {
+    const reply = parse(await this.engine.listFiles(sessionId, path))
+    if (!reply.ok) return { ok: false, error: reply.error ?? copy.hostFilesFailed }
+    return {
+      ok: true,
+      entries: Array.isArray(reply.entries) ? (reply.entries as FileEntry[]) : [],
+      total: typeof reply.total === 'number' ? reply.total : null,
+    }
+  })
 
   private readonly engine: HostEngine
   private listener: number

@@ -381,6 +381,31 @@ const notifications: NotificationSink = {
   onPress: () => () => {},
 }
 
+/**
+ * 工作区文件树的夹具（侧栏 B10 / 19 D1）。
+ *
+ * 四种状态各给一条：能展开的目录（`src` → `src/dev`）、空目录（`docs`）、
+ * 读不到的目录（`broken` 不在表里 → 回 `ok:false`）、文件（按扩展名出图标）。
+ * 真列盘的排序 / `..` / 错误文案由 `host.rs` 的单测钉，这里只管「点了会发生什么」。
+ */
+const FILE_TREE: Record<string, { name: string; isDir: boolean; size: number }[]> = {
+  '': [
+    { name: 'src', isDir: true, size: 0 },
+    { name: 'docs', isDir: true, size: 0 },
+    { name: 'broken', isDir: true, size: 0 },
+    { name: 'README.md', isDir: false, size: 1024 },
+    { name: 'package.json', isDir: false, size: 320 },
+  ],
+  src: [
+    { name: 'dev', isDir: true, size: 0 },
+    { name: 'ui', isDir: true, size: 0 },
+    { name: 'app.tsx', isDir: false, size: 2048 },
+  ],
+  'src/dev': [{ name: 'shots.test.tsx', isDir: false, size: 900 }],
+  'src/ui': [{ name: 'tokens.ts', isDir: false, size: 512 }],
+  docs: [],
+}
+
 const engine = {
   ready: true,
   onEvent: (listener: (line: string) => void) => {
@@ -495,6 +520,12 @@ const engine = {
   // 图片：落盘与读回都给定值（真落盘由 `host.rs` / core 的单测钉）
   attachImage: async () => JSON.stringify({ ok: true, url: IMAGE_REF }),
   readAttachment: async () => JSON.stringify({ ok: true, dataUrl: PNG_DATA_URL }),
+  // 文件树：按夹具回包（`_sessionId` 不用：夹具不分会话）
+  listFiles: async (_sessionId: string, path: string) => {
+    const entries = FILE_TREE[path]
+    if (!entries) return JSON.stringify({ ok: false, error: `目录不存在：/${path}` })
+    return JSON.stringify({ ok: true, relPath: path, absPath: `/w/${path}`, entries })
+  },
   cancel: () => JSON.stringify({ ok: true }),
   answer: async () => JSON.stringify({ ok: true }),
   importSettings: async () => JSON.stringify({ ok: true, demo: false }),

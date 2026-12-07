@@ -143,3 +143,22 @@ test('截图：命令输出 · ANSI 颜色（警告 / 编译 / 报错 + 进度�
   await app.wait(SETTLED)
   await shot(app, 'ansi-output')
 }, 60_000)
+
+// 侧栏文件树（B10 / 19 D1）：展开两层 + 空目录 + 读失败一行，四件事在一张图里都能看见
+// （图标 / 缩进 / 「这个目录是空的」/ 红色的「目录不存在：/broken」）。
+test('截图：侧栏文件树（展开两层 + 空目录 + 读失败）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('id:host-file-tree', { timeout: 10_000 })
+  await app.waitFor('text:README.md', { timeout: 10_000 })
+  await app.press('id:host-file-src')
+  await app.waitFor('text:app.tsx', { timeout: 10_000 })
+  await app.press('text:dev')
+  await app.waitFor('text:shots.test.tsx', { timeout: 10_000 })
+  await app.press('id:host-file-broken')
+  await app.waitFor('text:目录不存在：/broken', { timeout: 10_000 })
+  await app.press('id:host-file-docs')
+  await app.waitFor('text:这个目录是空的', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'file-tree')
+}, 60_000)

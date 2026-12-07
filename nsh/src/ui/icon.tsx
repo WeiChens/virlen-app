@@ -33,6 +33,7 @@ import deleteIcon from './icons/delete.svg'
 import drag from './icons/drag.svg'
 import edit from './icons/edit.svg'
 import expand from './icons/expand.svg'
+import file from './icons/file.svg'
 import folder from './icons/folder.svg'
 import globe from './icons/globe.svg'
 import history from './icons/history.svg'
@@ -83,6 +84,7 @@ const GLYPHS = {
   drag,
   edit,
   expand,
+  file,
   folder,
   globe,
   history,

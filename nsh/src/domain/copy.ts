@@ -633,6 +633,15 @@ export const copy = {
   hostWorkspaceFailed: '设置工作目录失败',
   hostWorkspaceNeedSession: '先打开一个会话',
 
+  // ── 侧栏文件树（只读 / 懒加载，见 19 D1）──
+  /** 「重新读取」那颗按钮的屏幕阅读器标签。 */
+  hostFilesReload: '重新读取',
+  hostFilesEmpty: '这个目录是空的',
+  hostFilesLoading: '正在读取…',
+  hostFilesFailed: '读取目录失败',
+  /** 500 条是原生侧的上限（与桌面端同档）：超了要说清，别让人以为目录只有这些。 */
+  hostFilesTruncated: (shown: number, total: number) => `只显示前 ${shown} 项（共 ${total} 项）`,
+
   /** 侧栏是拖宽的（不是两档）：这两句是收起 / 展开那颗按钮的屏幕阅读器标签。 */
   hostSidebarShow: '显示侧栏',
   hostSidebarHide: '收起侧栏',

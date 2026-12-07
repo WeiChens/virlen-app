@@ -23,6 +23,7 @@ import { Dialog } from 'nsh/base'
 import { timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { bucketOf, filterSessions, groupSessions, type SessionBucket } from '../../domain/session-group'
+import { HostFileTree } from './file-tree'
 import type { HostSession, HostStore } from '../../state/host'
 import { Badge, Button, ContextMenu, EmptyState, Icon, TextField, type MenuAction } from '../../ui'
 import {
@@ -240,6 +241,11 @@ export function HostSidebar(props: HostSidebarProps) {
           }
         />
       )}
+
+      {/* 工作目录文件树（19 D1 的「将来」）：只读 + 懒加载，展开态在 store 里。
+          「没有会话就不画」由这里判：组件里提前 `return null` 的话，它一旦先渲染成空，
+          后面换出会话时不会再被重跑（无头用例冲过一次）。 */}
+      {props.currentId() ? <HostFileTree store={store} sessionId={props.currentId} /> : null}
 
       <View
         style={{

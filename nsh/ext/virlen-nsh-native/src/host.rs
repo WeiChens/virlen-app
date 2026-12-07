@@ -45,6 +45,8 @@ use virlen_core::attachment::{mime_for_ext, parse_ref, AttachmentStore, PREFIX a
 use virlen_core::hooks::ProviderFacts;
 use virlen_core::host::cli_host::BUNDLE_IDENTIFIER;
 use virlen_core::host::CliHost;
+use virlen_core::agent::native_tools::resolve_safe_path;
+use virlen_core::sandbox::paths::{canonicalize_path, root_contains_path};
 use virlen_core::security::SandboxIgnoreRule;
 use virlen_core::session_db::{open_session_db, MessagePage, SearchCursor, SessionDb};
 
@@ -65,6 +67,10 @@ const MESSAGE_PAGE_CHUNK: usize = 60;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 /// 附件回收的宽限期：与桌面端 `commands/session_db.rs::GC_GRACE` 同一份（避开“刚进发送队列的图”）
 const ATTACHMENT_GRACE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// 一次列目录最多回多少条（桌面端 `virlen-remote` 的 `FILE_LIST_MAX_ENTRIES` 同一档）。
+///
+/// 上千项的目录搬过 IPC 一次就够卡，而界面要的是「知道有那么多个」—— 超了就带上 `truncated`。
+const FILE_LIST_MAX_ENTRIES: usize = 500;
 
 /// 从桌面端数据根导入的键 —— **只列引擎在这条宿主上真的会读的**：编辑器 / MCP / 小组件那一类
 /// 在 NSH 上没有消费方，搬过来只会让「这份配置到底谁说了算」变模糊。
@@ -2279,6 +2285,53 @@ impl HostEngine {
         session_reply(&state, &session)
     }
 
+    /// 列一个目录（侧栏只读文件树的数据源）。
+    ///
+    /// `path` 相对**会话工作目录**（`''` = 根），与本端工具的相对路径同口径；根依次取会话自己
+    /// 的目录 → 端级设置 → 用户主目录（`workspace_of`，与 `send` 交给引擎的沙盒根同一份）。
+    ///
+    /// ⚠️ 只读也要过闸：这是把目录内容露给界面的一道口子 —— 路径归一化（吃掉 `..`）与「必须仍在
+    /// 根之下」（软链指到外面就 fail-closed）都与原生工具同一套实现，见 `list_dir_json`。
+    pub async fn list_files(this: Instance<Self>, session_id: String, path: String) -> String {
+        let state = match this.with(|h| h.state_of()) {
+            Ok(state) => state,
+            Err(e) => return error_json(&e),
+        };
+        let session = match load_session(&state, &session_id).await {
+            Ok(session) => session,
+            Err(e) => return error_json(&e),
+        };
+        // 会话记了自己的目录就现建一份安全策略（沙盒根 = 那个目录），与 `send` 里 `security` 的
+        // 取舍逐字一致 —— 两处不一致会出现「树里看得见、工具读不到」这种自相矛盾
+        let (root, security) = match session
+            .workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+        {
+            Some(dir) => (
+                dir.to_owned(),
+                security_of(
+                    &state.settings,
+                    dir,
+                    state.skills_dir.clone(),
+                    state.sandbox_ignore_rules.clone(),
+                ),
+            ),
+            None => (state.workspace.clone(), state.security.clone()),
+        };
+        // 列目录是 IO：几百项的目录在慢盘上是几十毫秒，不能占着 NSH 引擎线程
+        match state
+            .rt
+            .spawn_blocking(move || list_dir_json(&root, &path, &security))
+            .await
+        {
+            Ok(Ok(value)) => value.to_string(),
+            Ok(Err(e)) => error_json(&e),
+            Err(e) => error_json(&format!("列目录失败: {}", e)),
+        }
+    }
+
     /// 删一个会话（消息随库级联删）。
     ///
     /// 正在回复的会话拒：引擎那一轮还在往里写，删到一半就是孤儿消息 + 一条「回复中」的幽灵会话。
@@ -3226,6 +3279,133 @@ fn settings_json(state: &HostState) -> Value {
     snapshot
 }
 
+// ==================== 工作区文件树（只读列目录） ====================
+
+/// 相对路径归一化：`\\` → `/`，吃掉空段与 `.`，`..` 弹一级。
+///
+/// 与桌面端 `virlen-remote` 的 `normalizeRelPath` 同语义：**相对根**归一化，`../x` 弹到根
+/// 就停在根，不会真往上一级走。少了这一步，`a/../..` 这类输入只能靠 realpath 兜底，
+/// 而 realpath 在目录不存在时什么也返回不了。
+fn normalize_rel_path(input: &str) -> String {
+    let raw = input.replace('\\', "/");
+    let mut out: Vec<&str> = Vec::new();
+    for segment in raw.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out.join("/")
+}
+
+/// 错误文案里的路径写法：根就叫 `/`（界面上根的位置显示的就是这个名字）。
+fn rel_label(rel: &str) -> String {
+    if rel.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{rel}")
+    }
+}
+
+/// 一条目录项的中间形态（排序在 JSON 之前做，字段才拆得开）。
+struct DirEntryView {
+    name: String,
+    is_dir: bool,
+    size: u64,
+    mtime_ms: Option<u64>,
+}
+
+/// 列目录并按界面的口径排好序（目录在前、名字不区分大小写）。
+///
+/// 抽成自由函数是为了能在单测里直接调（`Instance` 拉不起来）；它不做「哪个会话」的判断 ——
+/// 根与安全策略都由调用方给进来。
+fn list_dir_json(root: &str, rel_path: &str, security: &NativeToolSecurity) -> Result<Value, String> {
+    if root.trim().is_empty() {
+        return Err("这个会话没有工作目录：先选一个目录再浏览".to_owned());
+    }
+    let rel = normalize_rel_path(rel_path);
+    let resolved = resolve_safe_path(&rel, "r", security)?;
+    // 归一化只吃掉 `..`；根是软链、或路径中间有一段指向外面时，还是得比一次真实路径
+    let canon_root = canonicalize_path(Path::new(root));
+    let canon_target = canonicalize_path(Path::new(&resolved));
+    if !root_contains_path(&canon_root, &canon_target) {
+        return Err(format!("不在工作目录内：{}", rel_label(&rel)));
+    }
+    if !canon_target.exists() {
+        return Err(format!("目录不存在：{}", rel_label(&rel)));
+    }
+    if !canon_target.is_dir() {
+        return Err(format!("不是文件夹：{}", rel_label(&rel)));
+    }
+
+    let dir = std::fs::read_dir(&canon_target).map_err(|e| format!("读不到这个目录：{}", e))?;
+    let mut all: Vec<DirEntryView> = Vec::new();
+    for entry in dir {
+        // 单个条目读不出来（权限 / 竞态中被删）不该把整页打断：跳过它，剩下的照列
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        // metadata 跟着软链走：软链指向目录时就该显示成能展开的目录（真展开时上面那道
+        // realpath 会拦住「指到根外面」的那一支）
+        let meta = entry.metadata().ok();
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        all.push(DirEntryView {
+            name,
+            is_dir,
+            size: if is_dir {
+                0
+            } else {
+                meta.as_ref().map(|m| m.len()).unwrap_or(0)
+            },
+            mtime_ms: meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64),
+        });
+    }
+    all.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let total = all.len();
+    all.truncate(FILE_LIST_MAX_ENTRIES);
+    let truncated = total > all.len();
+    let entries: Vec<Value> = all
+        .into_iter()
+        .map(|entry| {
+            let mut item = serde_json::json!({
+                "name": entry.name,
+                "isDir": entry.is_dir,
+                "size": entry.size,
+            });
+            if let Some(ms) = entry.mtime_ms {
+                item["mtimeMs"] = Value::from(ms);
+            }
+            item
+        })
+        .collect();
+    let mut out = serde_json::json!({
+        "ok": true,
+        "relPath": rel,
+        // 桌面端协议回的是同一个字段（根目录时就是根本身），界面拿它显示「这份树是哪棵」      
+        "absPath": canon_target.to_string_lossy().replace('\\', "/"),
+        "entries": entries,
+    });
+    if truncated {
+        out["truncated"] = Value::Bool(true);
+        out["total"] = Value::from(total);
+    }
+    Ok(out)
+}
+
 fn error_json(message: &str) -> String {
     serde_json::json!({ "ok": false, "error": message }).to_string()
 }
@@ -3849,6 +4029,56 @@ mod tests {
             blocked.contains("3 条消息") && blocked.contains("新建对话"),
             "{blocked}"
         );
+    }
+
+    /// 文件树的数据源：归一化吃掉 `..`、目录排在前、`size` 是字节；列到文件 / 不存在都要说清。
+    ///
+    /// 这三条错文案是界面能给出的全部提示（侧栏里只有一行位置），所以逐条钉住。
+    #[test]
+    fn list_dir_normalizes_sorts_and_explains_errors() {
+        let dir = temp_dir("list");
+        std::fs::create_dir_all(dir.join("src").join("deep")).unwrap();
+        std::fs::write(dir.join("b.txt"), "hello").unwrap();
+        std::fs::write(dir.join("A.md"), "x").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let sec = security_of(&Map::new(), &root, None, Vec::new());
+
+        let value = list_dir_json(&root, "", &sec).unwrap();
+        let names: Vec<&str> = value["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        // 目录在前；名字不区分大小写（`A.md` 排在 `b.txt` 前）
+        assert_eq!(names, vec!["src", "A.md", "b.txt"]);
+        assert_eq!(value["entries"][2]["size"], 5);
+        assert_eq!(value["relPath"], "");
+        assert_eq!(
+            value["absPath"],
+            canonicalize_path(&dir).to_string_lossy().replace('\\', "/")
+        );
+
+        // 子目录 + `..` 弹回根：仍然只列根，不会真的往上一级走
+        let nested = list_dir_json(&root, "src/deep/../..", &sec).unwrap();
+        assert_eq!(nested["relPath"], "");
+        assert_eq!(nested["entries"].as_array().unwrap().len(), 3);
+
+        // 子目录本身：`relPath` 是拼出来的，里面只有那一层
+        let sub = list_dir_json(&root, "src", &sec).unwrap();
+        assert_eq!(sub["relPath"], "src");
+        assert_eq!(sub["entries"][0]["name"], "deep");
+
+        assert!(list_dir_json(&root, "b.txt", &sec)
+            .unwrap_err()
+            .contains("不是文件夹"));
+        assert!(list_dir_json(&root, "nope", &sec)
+            .unwrap_err()
+            .contains("目录不存在"));
+        // 没有工作目录就不该去列整个磁盘
+        assert!(list_dir_json("  ", "", &sec).unwrap_err().contains("没有工作目录"));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 自动提示词跟着目录走；定制过的不动（换目录不该悄悄覆盖 Agent 带来的提示词）。
