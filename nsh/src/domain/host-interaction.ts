@@ -10,13 +10,8 @@
 // ⚠️ 分级规则与桌面端 `src/bridge/approval-policy.ts` 是**跨实现镜像**（nsh 不引用 /src）：
 // 改一边必须同步另一边，否则同一张卡片在两端要的摩擦等级不同（安全面不能分叉）。
 
-import {
-  answerActionError,
-  normalizeChoiceAnswer,
-  type AnswerAction,
-  type AnswerRejectReason,
-  type InteractionDTO,
-} from '../shared/remote/index'
+import { answerActionError, normalizeChoiceAnswer } from './answer'
+import type { AnswerAction, AnswerRejectReason, InteractionDTO } from './host-dto'
 import type { AnswerOptions } from './interaction-view'
 import type { HostInteraction } from '../state/host'
 
@@ -152,7 +147,7 @@ export type HostAnswerBlocked = AnswerRejectReason
  * 一次点击 → 引擎回执载荷。
  *
  * `blocked` 表示**不发请求**（本地就能判定的三种：动作对不上类型 / 高风险没勾选 / 空回执），
- * 由界面显示同一套人话（`answerNotice`，与客端共用）。
+ * 由界面显示同一套人话（`answerNotice`）。
  */
 export type HostAnswerPlan = { payload: unknown } | { blocked: HostAnswerBlocked }
 

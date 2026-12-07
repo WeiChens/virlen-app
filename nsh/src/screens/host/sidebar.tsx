@@ -4,10 +4,6 @@
 // 动作属于那一行，铺在底部就得先选中再说，既多一步也占掉列表高度。
 // 右键只能靠鼠标发现，所以底部另留一颗「会话操作」（同一份菜单、可上键盘、用例点得到）。
 //
-// 与客端的 `screens/sessions` 不是一份东西：那边是「连另一台电脑」的会话窗口（有链路、
-// 有断开），这里是本机引擎直读的会话表。共用的是视觉口径（行高、字号、选中态）——所以
-// 两处的行都写成「标题 + 时间 + 状态点」，不各造一套。
-//
 // 选中态读 `store.current()`：`List` 会回收单元格，行里只能读 signal，不能把 id 存进闭包。
 //
 // 分组与搜索的判据都在 `domain/session-group.ts`（纯函数，有用例）：这里只把它们拼成
@@ -44,9 +40,6 @@ export interface HostSidebarProps {
   onRename: (session: HostSession) => void
   /** 搜索框的 ref：主区要能用快捷键把焦点送进来（`mod+k`，见 `screens/host/index.tsx`）。 */
   searchInputRef?: (node: InputRef) => void
-  /** 回配对 / 客端页。 */
-  onOpenConnect: () => void
-  onOpenDiagnostics: () => void
 }
 
 /** `List` 的一行：组标题或会话（同一个 List 才有统一的回收与滚动）。 */
@@ -312,23 +305,6 @@ export function HostSidebar(props: HostSidebarProps) {
             />
           </View>
         ) : null}
-
-        <View style={{ flexDirection: 'row', gap: 6 }}>
-          <Button
-            testID="host-open-connect"
-            label={copy.hostConnectDesktop}
-            size="sm"
-            variant="ghost"
-            onPress={props.onOpenConnect}
-          />
-          <Button
-            testID="host-open-diagnostics"
-            label={copy.diagnostics}
-            size="sm"
-            variant="ghost"
-            onPress={props.onOpenDiagnostics}
-          />
-        </View>
       </View>
 
       {/*

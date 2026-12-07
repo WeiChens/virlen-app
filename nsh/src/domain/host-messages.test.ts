@@ -1,11 +1,13 @@
 // 压缩摘要（`role:'summary'`）的投影与折叠态文案（纯函数，可单测）。
 //
-// 为什么不靠正文前缀认：`systemLabel` 那套 `[上下文摘要]` 是客端早年从桌面拷贝的口径，
+// 为什么不靠正文前缀认：`[上下文摘要]` 那套前缀来自桌面端的 systemLabel，
 // 而 core 写的摘要**没有**那个前缀（`raw` 以 `# Conversation history` 开头，`ai` 是模型自由文本）。
 
 import { expect, test } from 'nsh/test'
 import {
   applyAssistantPatch,
+  isInterrupted,
+  isStreamingUi,
   reasoningElapsedOf,
   reasoningOf,
   summaryView,
@@ -54,6 +56,31 @@ test('非 summary 的系统消息不带压缩字段（照旧走 systemLabel）',
   ])
   expect(dto.role).toBe('system')
   expect(dto.summary).toBeUndefined()
+})
+
+test('中断标记：`pending` 与 `interrupted` 都算「已中断」，且不再当成还在流式', () => {
+  const [pending, repaired, live, plain] = toMessageDTOs([
+    // 引擎落的未定稿占位还留在库里：进程崩在轮次中途，`streaming` 也没人清
+    {
+      id: 'p',
+      role: 'assistant',
+      content: '半截',
+      timestamp: 1,
+      streaming: true,
+      uiData: { pending: true },
+    },
+    // `repair_tail` 修过的行：标成「已中断」，模型看到的是「这条被截断了」
+    { id: 'r', role: 'assistant', content: '半截', timestamp: 2, uiData: { interrupted: true } },
+    { id: 'l', role: 'assistant', content: '写完', timestamp: 3, streaming: true },
+    { id: 'n', role: 'assistant', content: '正常', timestamp: 4 },
+  ])
+  expect(isInterrupted(pending)).toBe(true)
+  expect(isInterrupted(repaired)).toBe(true)
+  // 关键：库里留着 `streaming` 也不能算在跑 —— 否则重开崩掉的会话会看到光标一直闪
+  expect(isStreamingUi(pending)).toBe(false)
+  expect(isStreamingUi(plain)).toBe(false)
+  expect(isInterrupted(live)).toBe(false)
+  expect(isStreamingUi(live)).toBe(true)
 })
 
 test('思考过程与流式标记投影到 DTO；只有思考没有正文也占一行', () => {

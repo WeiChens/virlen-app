@@ -1,6 +1,6 @@
 // 本机模式的待应答交互区：命令 / 脚本审批、MCP 审批、AI 提问三类 + 高风险二次确认 + 暂存。
 //
-// 卡片的**外观与安全规则不在这里**：`screens/interactions/*` 是唯一一份（客端也在用）。
+// 卡片的**外观与安全规则不在这里**：`screens/interactions/*` 是唯一一份。
 // 这里只做两件适配：引擎载荷 → 卡片 DTO、卡片动作 → 引擎回执 —— 两个方向都是纯函数，
 // 在 `domain/host-interaction.ts` 里被逐条钉过。
 //
@@ -17,7 +17,7 @@ import {
 } from '../../domain/interaction-view'
 import { copy } from '../../domain/copy'
 import { hostAnswerPlan, hostInteractionDTO } from '../../domain/host-interaction'
-import type { AnswerAction } from '../../shared/remote/index'
+import type { AnswerAction } from '../../domain/host-dto'
 import type { HostStore } from '../../state/host'
 import { font } from '../../ui/tokens'
 import { InteractionCards } from '../interactions'

@@ -4,28 +4,28 @@
 // 高风险没标出来、终端内确认多给了「暂存」、应答被拒却提示成功……
 // 全是静默的（界面看起来正常），只有纯函数能被逐条钉住。
 //
-// 动作合法性不在这里：那是协议语义，用共享包的 `answerActionError`（两端同一份）。
+// 动作合法性不在这里：那是协议语义，用 `domain/answer.ts` 的 `answerActionError`。
 
 import type {
   AnswerAction,
   AnswerRejectReason,
   InteractionDTO,
   InteractionOutcome,
-} from '../shared/remote/index'
+} from './host-dto'
 import { copy } from './copy'
 
 /**
  * 卡片要的两样东西：DTO + 「正在提交哪个动作」。
  *
- * 写成结构类型（不是某个 store 的类）：客端的 `InteractionEntry` 与本机模式的条目
- * 都能直接满足它 —— 卡片于是只有一份实现，两边各自提供数据。
+ * 写成结构类型（不是某个 store 的类）：本机模式的条目光满足它就够，卡片只提供数据、
+ * 不管数据从哪来。
  */
 export interface InteractionCardEntry {
   dto: InteractionDTO
   answering?: AnswerAction
 }
 
-/** 应答时可带的两个限定（与共享包的 `host.interaction.answer` 参数同义）。 */
+/** 应答时可带的两个限定（与引擎 `interaction.answer` 的参数同义）。 */
 export interface AnswerOptions {
   /** `action='choose'` 时的选择结果（宽容解析在共享包里）。 */
   value?: unknown
@@ -93,7 +93,7 @@ export function denyLabel(dto: InteractionDTO): string {
  * 能不能「暂存」。
  *
  * 终端内确认**没有暂存语义**（命令已就绪等你按回车，没有可暂存的对象）——
- * 共享包的 `answerActionError` 也是这么判的，这里只决定按钮画不画。
+ * `answerActionError` 也是这么判的，这里只决定按钮画不画。
  */
 export function canShelve(dto: InteractionDTO): boolean {
   return dto.kind === 'authorization' && dto.presentation !== 'terminal'

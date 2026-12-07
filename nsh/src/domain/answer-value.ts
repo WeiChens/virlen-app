@@ -1,10 +1,10 @@
-// `choose` 的应答载荷组装 —— 用共享包的 `normalizeChoiceAnswer`，**不自己拼**。
+// `choose` 的应答载荷组装 —— 用 `domain/answer.ts` 的 `normalizeChoiceAnswer`，**不自己拼**。
 //
 // 为什么不自己拼：电脑侧最终要把它变成给引擎的 `ToolResult`（含 `uiData`），
 // 两端各拼一份必然漂移；漂移的表现是「AI 收到了内容，但桌面消息渲染不出来」这种
-// 看不出错在谁的故障。共享包里那份就是唯一实现，这里只做「给 UI 用的一层壳」。
+// 看不出错在谁的故障。那份实现是唯一一份，这里只做「给 UI 用的一层壳」。
 
-import { normalizeChoiceAnswer } from '../shared/remote/index'
+import { normalizeChoiceAnswer } from './answer'
 
 export interface ChoiceValue {
   selected: string[]

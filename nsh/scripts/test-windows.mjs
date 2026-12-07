@@ -2,7 +2,7 @@
 // 真机门禁：跑指定的用例文件（`nsh test <file> --target windows`），把**已知的真机环境差异**
 // 从红里摘出去，剩下的任何红都非零退出。
 //
-// 为什么不默认全量：真机全量 253 条要 3m29s，而且其中 5 个文件（测引擎 / store 的）**注定红**
+// 为什么不默认全量：真机全量要 3m 以上，而且其中两份文件（测引擎 / store 的）**注定红**
 // —— 测试文件的 bundle 拿不到原生模块，只有 app 的 bundle 注册（见 NATIVE_ONLY 与 docs/nsh-client/08 §8.35）。
 // 于是这里不给默认值：**说清要跑哪个文件**，脚本只跑那一个。
 //
@@ -10,7 +10,7 @@
 //   node nsh/scripts/test-windows.mjs src/dev/shots.test.tsx              截图批（~15s，改任何界面前先跑）
 //   node nsh/scripts/test-windows.mjs src/dev/host-shell-harness.test.tsx 界面总门禁（~1m50s，33 条）
 //   node nsh/scripts/test-windows.mjs src/dev/host-attach.test.tsx        输入区加图（~10s）
-//   node nsh/scripts/test-windows.mjs --all                               全量（~3m30s，发布前跑一次）
+//   node nsh/scripts/test-windows.mjs --all                               全量（~3m 以上，发布前跑一次）
 //
 // ⚠️ 要显示后端，故不进 CI。改完界面自己挑最贴近的那个文件跑，别每次都 --all。
 
@@ -23,7 +23,7 @@ const TIMEOUT_MS = 20 * 60 * 1000
 /**
  * 真机验不了的文件（**只在这一个错误上豁免**）：**测试文件自己的 import 图里**有原生模块。
  * 判据不是「这个文件测什么」而是「它 import 了谁」：`App.test.tsx` 只看 App.tsx 的依赖树，
- * 那棵树里没有 `state/host.ts`（所以它能跑）；而下面这四份直接 / 间接 import 了它 ——
+ * 那棵树里没有 `state/host.ts`（所以它能跑）；而下面这两份直接 import 了它 ——
  * `new HostEngine(…)` 要构造函数值，那条 import 也不能改成 `import type`。
  *
  * 这些用例只能在无头跑（headless runner 链接了 crate）。显式传它们进来会被直接拒绝（不跑，省时间）；
@@ -31,9 +31,7 @@ const TIMEOUT_MS = 20 * 60 * 1000
  */
 const NATIVE_ONLY = new Set([
   'src/dev/core-spike.test.tsx',
-  'src/state/connection.test.ts',
   'src/state/host.test.ts',
-  'tests/rtc-transport.test.ts',
 ])
 
 const NATIVE_ERROR = "could not load module 'virlen-nsh-native'"
@@ -46,18 +44,9 @@ const NATIVE_ERROR = "could not load module 'virlen-nsh-native'"
  */
 const CASE_SKIP = new Map([
   [
-    'App.test.tsx › 重复点按不会起两条线程',
-    '前提是「两次 press 落在同一轮（5 行 × 120ms = 600ms）内」；真机 press 间隔更长，第二轮因此是' +
-      '**合法**开始（`stop_flag` 已被上一轮清空），出 10 行不是缺陷。这个时序在真机控制不了',
-  ],
-  [
     'App.test.tsx › 关闭 → 藏到托盘不退出；再次启动 → 窗口回来',
     '真机测试宿主里托盘起不来（`Tray.set` 抛错）→ `shell.ts::closeRequested` 按设计走 `quit()`：' +
       '托盘没起来就不能只隐藏窗口（否则没有召回路径）。产品行为正确，是这条用例的前提不成立',
-  ],
-  [
-    'src/dev/sessions-harness.test.tsx › 中文输入法：组合中的拼音不算正文，结束后 Enter 才发',
-    '`app.compose` 文档：「Headless and on macOS for now」—— Windows 真机不支持，报 ERR_NSH_TEST_UNSUPPORTED',
   ],
 ])
 
@@ -72,7 +61,7 @@ const all = args.includes('--all')
 const explicit = args.filter((arg) => !arg.startsWith('-')).map(normalize)
 
 if (!all && explicit.length === 0) {
-  console.error('✗ 说清要跑哪个文件（不默认全量：全量 3m29s，其中 5 个文件注定红）。')
+  console.error('✗ 说清要跑哪个文件（不默认全量：全量 3m 以上，其中 2 份文件注定红）。')
   console.error('')
   console.error('  node nsh/scripts/test-windows.mjs <file>…     只跑这些（推荐）')
   console.error('  node nsh/scripts/test-windows.mjs --all       全量（发布前）')

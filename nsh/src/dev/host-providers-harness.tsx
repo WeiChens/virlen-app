@@ -175,7 +175,7 @@ void store.open()
 function Harness() {
   return (
     <View class="flex-1">
-      <HostScreen store={store} onOpenConnect={() => {}} onOpenDiagnostics={() => {}} />
+      <HostScreen store={store} />
     </View>
   )
 }

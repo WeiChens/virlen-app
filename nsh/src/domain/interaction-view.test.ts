@@ -4,8 +4,8 @@
 // 终端内确认多给了「暂存」、空回执被发出去。
 
 import { expect, test } from 'nsh/test'
-import type { InteractionDTO } from '../shared/remote/index'
-import { answerActionError } from '../shared/remote/index'
+import type { InteractionDTO } from './host-dto'
+import { answerActionError } from './answer'
 import { choiceValue } from './answer-value'
 import {
   answerNotice,

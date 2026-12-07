@@ -38,9 +38,9 @@ export function currentToast(): string | null {
 }
 
 /**
- * 提示的宿主：挂在**窗口根**上（`App.tsx`），全窗一层透明容器 + 正中的一块。
+ * 提示的宿主：挂在本机模式的**页面根**上（`screens/host/index.tsx`），全窗一层透明容器 + 正中的一块。
  *
- * 挂根而不是挂某个页面：提示可能来自任何一页（本机模式 / 客端），换页不该把它弄丢。
+ * 挂根而不是挂某个面板：提示可能在任一面板里产生（检索 / 模型 / 压缩 / 目录），切面板不该把它弄丢。
  */
 export function ToastHost() {
   return (

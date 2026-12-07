@@ -359,7 +359,7 @@ nsh 端只有静态高亮。
 |---|---|---|---|
 | 1 | Monaco 编辑器（行号 / 缩进参考线 / 查找 / 右键菜单） | 静态高亮 | C 类 |
 | 2 | 代码块头栏（`#323844`：语言大写 + 文件名 + 复制 26×26） | 深色代码块 + 框架的语言标签 + **悬停动作行**（复制） | 不做自绘代码块（§4 路径 B3）：要重写 Markdown 切分 + 语法高亮 |
-| 3 | 代码块全屏 | 无 | §5，进 [20](20-roadmap.md) |
+| 3 | 代码块全屏（`Dialog` 里重画 + 语言标） | 同（`codeBlockActions` 自加 `expand` 项） | ✅ 已对齐（B7）；差一个查找框 |
 | 4 | `<details>` WAAPI 高度插值 | 框架行为（未验） | §7 第 2 条 |
 | 5 | 斜体三件套（`font-synthesis-style` + `slnt` 轴） | 只写 `fontStyle: 'italic'` | 字体栈不同，大概率不需要那三件；**未真窗口验证**（§6） |
 | 6 | 表格 `overflow-x: auto` | 框架自带 `tableScroll` | ✅ 不算差异 |
@@ -368,3 +368,4 @@ nsh 端只有静态高亮。
 | 9 | 标题行高 1.35（相对字号） | 继承 `root` 的点数 | `lineHeight` 只收数字，没有 em |
 | 10 | 行内代码悬停底色 `--inline-code-hover-bg` | 无 | 同上；且只在「可点的行内代码」上用（本端没有） |
 | 11 | 引用块 / 表格在思考块里也有底色 | 思考块里**关掉**（`surfaces: false`） | 一长段旁注里冒出两块色斑比什么都显眼（本端取舍） |
+| 12 | 段落 `white-space: pre-wrap`：正文里**单个换行**保留成换行 | Markdown 当软换行 → 合并成一个空格 | `TextView` 没有 soft-break 选项（`MarkdownOptions` 只有 math / html / alerts / links / images / frontmatter / mdx / streaming）。要补只能在 `domain/` 里预处理成硬换行（`␠␠\n`）并跳过围栏代码块；**未做**，因为它影响全部消息正文，值得单独一轮 |

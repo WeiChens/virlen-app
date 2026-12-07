@@ -13,7 +13,7 @@
 
 import { Scroll, Text, View } from 'nsh'
 import { TextView } from 'nsh/base'
-import type { AnswerAction, InteractionDTO } from '../../shared/remote/index'
+import type { AnswerAction, InteractionDTO } from '../../domain/host-dto'
 import { copy } from '../../domain/copy'
 import { fenced } from '../../domain/markdown'
 import {

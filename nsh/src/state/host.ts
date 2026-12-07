@@ -1,7 +1,6 @@
 // 本机模式的状态（S0 第 1 步）：一个 `HostEngine`（Rust 侧常驻引擎）+ 它的会话 / 消息 / 事件。
 //
-// 与客端的 `ChatStore` 的分工：那份管的是**远端窗口**（两阶段加载 / 回补 / 重连 resync），
-// 这里管的是**本机引擎**—— 消息由引擎直落 SQLite，事件经 `onEvent` 回来。
+// 消息由引擎直落 SQLite，事件经 `onEvent` 回来（界面只消费事件，不自己判轮次）。
 //
 // 流式：引擎跑一轮时会先发 `assistant_message_created`（空正文 + `streaming:true`），之后约 33ms 一帧
 // `assistant_message_updated`，payload **只带增量**（`patch.contentDelta` / `patch.reasoningDelta`）；

@@ -7,7 +7,7 @@
 // 数字来自 `src/ui/pages/chat/components/inline-interactions/style.scss`：
 // 圆角 6 / 1px 描边 / 头 8 与 gap 6 / 体 `0 10 8` / 左缘 20 + 10 = 30 / 最小宽 `min(100%, 400)`。
 //
-// ⚠️ 这份外观**客端也在用**（`screens/chat/index.tsx`）：改这里等于两端一起变，
+// ⚠️ 这份外观是**唯一一份**：改这里等于消息流 footer 与面板下的卡片一起变，
 // 所以横向内距写在卡上（`marginHorizontal: 10`），由各端的外层再给剩下的 20。
 
 import { Text, View } from 'nsh'

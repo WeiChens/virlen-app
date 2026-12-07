@@ -4,7 +4,7 @@
 // （「看起来卡死」/「明明没在跑却说正在执行」）。所以逐格钉住。
 
 import { expect, test } from 'nsh/test'
-import type { RuntimeDTO } from '../shared/remote/index'
+import type { RuntimeDTO } from './host-dto'
 import {
   RUNNING_TOOLS_MAX,
   canStop,

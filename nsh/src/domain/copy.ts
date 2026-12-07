@@ -9,32 +9,12 @@ export const copy = {
   yesterday: '昨天',
   minutesAgo: (n: number) => `${n}分钟前`,
   hoursAgo: (n: number) => `${n}小时前`,
-  daysAgo: (n: number) => `${n}天前`,
 
-  // ── 会话列表（M3）──
+  // ── 会话列表 ──
   /** 电脑侧允许空标题（新会话还没起名），空白行会被当成「列表坏了」。 */
   untitledSession: '未命名会话',
-  noSessions: '这台电脑上还没有会话',
-  /** 拉列表失败时的前缀，后面接电脑端给的具体原因。 */
-  listFailed: '读取会话列表失败',
   /** 电脑侧权威的 run 状态（本地没有 run 状态，不要推测）。 */
   working: '工作中',
-  pinned: '置顶',
-  disconnect: '断开',
-  back: '返回',
-  retry: '重试',
-  /** 还没拉到列表 —— 此时说「没有会话」是不成立的结论。 */
-  loadingSessions: '正在读取会话列表…',
-
-  // ── 消息流（M4）──
-  loadingMessages: '正在读取消息…',
-  noMessages: '这个会话还没有消息',
-  /** 拉消息失败时的前缀，后面接电脑端给的具体原因。 */
-  messagesFailed: '读取消息失败',
-  loadOlderFailed: '读取更早的消息失败',
-  /** 列表顶端的「还有更早的消息」提示（点它 / 上滑都触发回补）。 */
-  loadOlder: '加载更早的消息',
-  loadingOlder: '正在加载更早的消息…',
 
   // ── 工具卡片 ──
   /** 电脑侧没解析出工具名时的中性文案（**不猜**）。 */
@@ -80,31 +60,15 @@ export const copy = {
   runningToolPrefix: '正在执行',
   /** 拿不到工具名（旧电脑端）时的中性话，不编一个名字。 */
   runningToolFallback: '正在执行工具',
-  /** 并行工具没列全时的计数行。 */
-  runningMore: (n: number) => `等 ${n} 个工具`,
   /** 暂停态：几乎只在电脑端关窗 / 崩溃恢复后出现，所以要说「去电脑上」。 */
   runtimePaused: '已暂存，请在电脑上继续',
   runtimeCompacting: '正在压缩上下文…',
 
-  // ── 输入区（M5）──
-  draftPlaceholder: '说点什么…',
+  // ── 输入区 ──
   send: '发送',
   stop: '停止',
-  /** 点了停止、电脑侧还没收敛（引擎要先收敛交互、清理 pending）。 */
-  stopping: '正在停止…',
-  sending: '发送中…',
-  /** 失败行：点它重发（不新建行）。 */
-  sendFailedRow: '发送失败 · 点击重试',
-  /** 未连接时的那句话必须同时说「没发出去」与「草稿还在」。 */
-  offlineCannotSend: '未连接：这句没有发出去，草稿已保留',
-  sendBusy: '上一条还在回复，等它结束再发',
-  sendSessionGone: '这个会话在电脑上已经不存在了',
-  sendFailedNotice: '发送失败',
-  stopFailed: '停止失败',
-  /** 断链时点停止：与「这句没发出去」分开说，否则用户会以为自己的话没了。 */
-  stopOffline: '未连接：停止指令没有发出去',
 
-  // ── 待应答交互 / 审批（M6）──
+  // ── 待应答交互 / 审批 ──
   interactionChoice: 'AI 提问',
   interactionAuth: '授权确认',
   interactionTerminal: '终端内确认',
@@ -137,8 +101,6 @@ export const copy = {
   /** 列表行右侧的「编辑」入口（快捷输入 / 脱壳规则 / 搜索源）。 */
   edit: '编辑',
   shelve: '暂存',
-  expandBody: '查看原文',
-  collapseBody: '隐藏原文',
   highRiskTitle: '高风险操作，请再次确认',
   /** 高风险卡片默认折起原文时的那句话（不能让用户以为「没内容」就点允许）。 */
   highRiskFoldedHint: '原文已折叠，请展开核对后再决定',
@@ -146,10 +108,7 @@ export const copy = {
   ackHighRisk: '我已核对上述内容，确认放行',
   interactionHostHandled: '电脑已处理',
   interactionExpired: '已过期（电脑侧不再等待）',
-  answerFailed: '应答失败',
-  /** 断链时应答：说清「没发出去」与「卡片还在」（与发送的文案分开，否则像是在说对话）。 */
-  answerOffline: '未连接：应答没有发出去，卡片已保留',
-  /** 五个拒绝原因的人话（`reason` 是协议字段，不直接给人看）——口径照手机端。 */
+  /** 拒绝原因的人话（`reason` 是协议字段，不直接给人看，与桌面端同口径）。 */
   answerNotFound: '该请求已在电脑上处理（或已失效）',
   answerAlreadySettled: '该请求已在电脑上处理',
   answerConfirmRequired: '这是高风险操作，需要二次确认后才能批准',
@@ -157,35 +116,13 @@ export const copy = {
   answerUnsupported: '电脑端不支持该操作',
   answerUnknown: '该请求已失效',
 
-  // ── 登录页（M2 / M7）──
   appName: 'Virlen',
-  connectTagline: '连接到电脑上的 Virlen',
-  pairingPlaceholder: '粘贴配对串（vrp1:… 或配对链接）',
-  /** 配对串的两种「不能连」：没填 / 不像配对串，动作不同（一个是补上，一个是从电脑复制）。 */
-  pairingMissing: '请先粘贴配对串',
-  pairingInvalid: '这不是 Virlen 的配对串',
-  connect: '连接',
-  savedDevices: '已配对的电脑',
-  diagnostics: '诊断',
-  diagnosticsTitle: '链路诊断',
-  probeLines: (n: number) => `已收到 ${n} 行`,
-  probeEmpty: '（还没有输出）',
-
-  // ── 页面标题与空态（M7）──
-  sessionsTitle: '会话',
-  /** 桌面双栏：右栏没选会话（手机上没有这个屏，列表与对话是两个页面）。 */
-  noSessionSelected: '没有选中的会话',
-  noSessionSelectedHint: '从左侧选一个会话开始',
 
   // ── 本机模式（S0 第 1 步）──
   hostTitle: '本机模式',
   /** 桌面端是「一进来就是对话」：没有选中会话时工具栏显示这个标题。 */
   hostWelcomeTitle: '新对话',
   hostWelcomeHint: '在下面输入，直接开始一个新会话',
-  /** 侧栏底部的出口：本机模式是首页之后，客端（手机控制）只能从这里进。 */
-  hostConnectDesktop: '连接电脑',
-  /** 输入区下面那行提示（Enter / Shift+Enter 的分工）。 */
-  composerHint: 'Enter 发送 · Shift+Enter 换行',
   /**
    * 本机模式输入区的那行提示：多带两条最常用的键位。
    *
@@ -270,7 +207,6 @@ export const copy = {
   hostPermissionAllow: '允许',
   hostPermissionAsk: '确认',
   hostPermissionDeny: '禁止',
-  hostPermissionDefault: '默认',
   hostSandboxRules: (n: number) => `沙盒脱壳规则：${n} 条生效`,
   hostSandboxRulesHint: '命中规则的命令免去「脱壳」授权、直接无沙盒执行；列表顺序即优先级。',
   hostRuleAdd: '添加规则',
@@ -308,7 +244,6 @@ export const copy = {
   hostDefaultWorkspace: '默认工作目录',
   hostDefaultWorkspaceHint: '新会话的目录；空 = 用户主目录',
   hostWorkspaceDefaultPlaceholder: '（未设置：新会话用用户主目录）',
-  hostWorkspaceInvalid: '默认工作目录写不进去',
 
   // 图片
   hostSettingsImage: '图片',
@@ -382,15 +317,11 @@ export const copy = {
   hostSettingsAbout: '关于',
   hostAboutVersion: '版本',
   hostAboutShell: '界面框架',
-  hostAboutRuntime: '运行环境',
   hostAboutAuthor: '作者',
   hostAboutEmail: '邮箱',
 
   // 搜索源
   hostSettingsSearch: '搜索源',
-  hostSearchReady: (name: string) => `已启用：${name}`,
-  hostSearchNotReady: '没有可用的默认搜索源：web_search 会用不了',
-  hostSearchCount: (n: number) => `已配置 ${n} 个启用项`,
   hostSearchManageHint: '只启用其中一个作为默认源；key 留空 = 不修改。',
   hostSearchAdd: '添加搜索源',
   hostSearchSourceEmpty: '还没有搜索源',
@@ -429,7 +360,6 @@ export const copy = {
   hostEffortSwitched: (level: string) => (level ? `推理强度：${level}` : '推理强度：跟随模型服务默认'),
   /** 「默认」不是一个具体档位：把实际会下发的那个值说出来，否则用户以为没生效。 */
   hostEffortEffective: (level: string) => `跟随模型服务默认（实际下发：${level}）`,
-  hostEffortNone: '这家模型服务没有可选的推理强度',
 
   // ── 侧栏（搜索 / 分组 / 重命名 / 删除）──
   hostSearchPlaceholder: '搜索会话（标题或工作目录）',
@@ -448,7 +378,6 @@ export const copy = {
   hostDeleteBody: '会话与其中的消息会从本机库里删掉，不能恢复。',
   hostDelete: '删除',
   hostDeleteFailed: '删除会话失败',
-  hostNoSessionsSearch: '还没有会话',
   hostGroupPinned: '置顶',
   hostPin: '置顶',
   hostUnpin: '取消置顶',
@@ -495,6 +424,12 @@ export const copy = {
   /** 拖拽悬停时输入区里那圈虚线的无障碍说明（视觉上只有一条虚线）。 */
   hostDropHint: '放开以添加图片',
   hostImageUnavailable: '图片不可用',
+  /**
+   * 这一轮在生成过程中被打断（进程退出 / 崩溃）：正文保住了，但不是「还在跑」。
+   * 悬停看得到原因（桌面端是同一条 `title`）。
+   */
+  hostInterrupted: '已中断',
+  hostInterruptedHint: '回复在生成过程中被中断（应用退出或崩溃），已保留当时的输出',
   /** 缩略图点开后的全屏预览（看报错堆栈 / 截图细节）。 */
   hostImageClose: '关闭预览',
 
@@ -693,7 +628,6 @@ export const copy = {
   hostFetchModelsDone: (n: number) => `已获取 ${n} 个模型`,
   hostVerifyFailed: '验证连接失败',
   hostVerifyDone: (text: string) => (text.trim() ? `连接可用 · 回复：${text.trim()}` : '连接可用'),
-  hostVerifyNeedsModel: '先填一个模型再验证',
   /** 演示条的入口：打开 Provider 面板（里面同时有「从桌面端导入」）。 */
   hostConfigureProvider: '配置 Provider',
 
@@ -709,8 +643,6 @@ export const copy = {
   trayQuit: '退出 Virlen',
 
   // ── 一期只按文本显示的结构化字段（引用条 / 文件条是二期）──
-  quoteCount: (n: number) => `引用了 ${n} 条消息`,
-  fileCount: (n: number) => `附了 ${n} 个文件`,
   /** 消息卡片左上角的角色标签（最小化区分；设计系统在 M7）。 */
   roleUser: '我',
   roleAssistant: 'AI',

@@ -10,7 +10,7 @@
 // 放在 domain 而不是组件里：这张矩阵的错法全是静默的（少显示一行、多显示一行都不报错），
 // 只有纯函数能被逐格钉住。
 
-import type { RunningToolDTO, RuntimeDTO } from '../shared/remote/index'
+import type { RunningToolDTO, RuntimeDTO } from './host-dto'
 import { copy } from './copy'
 
 /** 尾部最多列几个正在执行的工具（再多就计入「等 N 个」）。 */

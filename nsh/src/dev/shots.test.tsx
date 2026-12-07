@@ -144,6 +144,43 @@ test('截图：命令输出 · ANSI 颜色（警告 / 编译 / 报错 + 进度�
   await shot(app, 'ansi-output')
 }, 60_000)
 
+// 思考块（12 篇）：收起时箭头根本不该出现（桌面端悬停才显）、展开后是常显的 ▾，
+// 思考正文整块 40% 不透明 —— 这三件在无头里只能量到 `opacity` 与位置，"看着够不够淡" 只能看图。
+test('截图：思考块（收起态 / 展开态）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:思考过程', { timeout: 10_000 })
+  // 列表默认停在最新一条，思考块在上面：先往回滚一段。
+  // **不碰标题行**：一碰鼠标就悬在那一行上，收起态那张图里会出现本该悬停才有的 ▸。
+  await app.scroll('id:host-messages', -2000)
+  await app.wait(SETTLED)
+  await shot(app, 'reasoning-collapsed')
+  await app.press('text:思考过程')
+  await app.waitUntil(
+    () => app.texts().join('\n').includes('再决定要不要改文件'),
+    { timeout: 10_000 },
+  )
+  await app.wait(SETTLED)
+  await shot(app, 'reasoning-expanded')
+}, 60_000)
+
+// 流式思考：竖线在呼吸、末尾一颗 7×20 的光标。"光标是不是跟在最后一行后面" 以及"减一级不透明的灰字
+// 在深背景下还读得出来吗" 都只能真窗口看（本端没有运行期切深色的通道，见 DESIGN.md 偏差）。
+test('截图：流式思考中（末尾光标）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  // harness 的「流式」脚本：第一拍只推思考（约 1s），第二拍才给正文
+  await app.type('id:host-input', '流式来一段')
+  await app.keyboard.press('Enter')
+  await app.waitUntil(
+    () => app.texts().join('\n').includes('先读一下这段日志'),
+    { timeout: 20_000 },
+  )
+  await app.wait(120)
+  await shot(app, 'reasoning-streaming')
+}, 90_000)
+
 // 侧栏文件树（B10 / 19 D1）：展开两层 + 空目录 + 读失败一行，四件事在一张图里都能看见
 // （图标 / 缩进 / 「这个目录是空的」/ 红色的「目录不存在：/broken」）。
 test('截图：侧栏文件树（展开两层 + 空目录 + 读失败）', async () => {

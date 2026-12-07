@@ -5,12 +5,6 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-mod probe;
-// M1a 主体：信令 / ICE / guest 链路 / 对外类
-mod ice;
-mod peer;
-mod signaling;
-mod transport;
 // spike：把 virlen-core 链进来验「NSH 能不能当宿主」（见 core_spike.rs）
 #[cfg(feature = "core-spike")]
 mod core_spike;
@@ -21,21 +15,13 @@ mod host;
 #[cfg(feature = "core-spike")]
 mod host_settings;
 
-// 端到端：本地假信令 + 真实 PeerConnection（只在 `cargo test` 里编入）
-#[cfg(test)]
-mod e2e;
-
 /// What the nshm exports to TSX, imported from `virlen-nsh-native`.
 #[native_module("virlen-nsh-native")]
 fn native(registry: &mut Registry) {
     registry
         .register::<Badge>()
         .module::<Format>()
-        .class::<Counter>()
-        // M1 的探针：Rust 类 + 后台线程 + 回调回 TSX（见 probe.rs）
-        .class::<probe::Probe>()
-        // 真实链路：TSX 的 Transport 实现（见 transport.rs）
-        .class::<transport::RtcTransport>();
+        .class::<Counter>();
 
     // spike：宿主能力的验证面（不带 core-spike 时这块整个不在）
     #[cfg(feature = "core-spike")]

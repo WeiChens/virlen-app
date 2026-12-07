@@ -91,6 +91,16 @@ function messagesOf(sessionId: string): unknown[] {
       },
       // 失败的工具调用：状态点是**方**的（不只是变色，形状也变）—— 14 篇 DoD 额外检查里的那条
       { id: 't-err-s1', role: 'tool', content: '命令失败：exit 1', timestamp: NOW + 2, isError: true },
+      // 崩在轮次中途的那条（`ui_data.interrupted` = `repair_tail` 修过，`streaming` 还没清）：
+      // 「已中断」小标要常显、而且不能当成还在流式（见 11 篇 §6 状态 ④）
+      {
+        id: 'a-s1-interrupted',
+        role: 'assistant',
+        content: '我把文件读到一半，进程就退出了。',
+        timestamp: NOW + 3,
+        streaming: true,
+        uiData: { interrupted: true },
+      },
     ]
   }
   return [
@@ -726,8 +736,6 @@ function Harness() {
     <View class="flex-1">
       <HostScreen
         store={store}
-        onOpenConnect={() => {}}
-        onOpenDiagnostics={() => {}}
         notifications={notifications}
         // 「窗口在后台」：通知的两条用例只能这么验（真机跑时窗口有焦点，`focusedWindow()`
         // 回非 null，nsh 又没有窗口级 `blur()` 能让它失焦）。

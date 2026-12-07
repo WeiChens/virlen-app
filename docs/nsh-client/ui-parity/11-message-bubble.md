@@ -3,7 +3,9 @@
 > **批**：B4（内容）· **落点**：`nsh/src/screens/host/messages.tsx` 的 `Bubble` 与 `MessageImage`
 >
 > **状态**：B4 已落地（2026-12）。气泡本体 / 图片 / 悬停动作条 / **超长折叠**都已按桌面端对齐；
-> 只剩引用条没做（C 类 + 协议限制，见 §4）。
+> 2026-10 补上最后两件「有数据只是没画」的：**「已中断」小标**（读 core 的 `ui_data.pending` /
+> `interrupted`）与 **流式期间不出动作条**；图片补了 `fadeDuration: 300`。
+> 剩下没做的：引用条（C 类 + 协议限制，见 §4）。
 >
 > 气泡是「对话界面」的本体。桌面端的气泡有 **7 个可分辨的部分**：
 > 思考块（外置）、气泡本体、图片条、正文、悬停动作条、超长折叠、引用条/文件条。
@@ -235,8 +237,8 @@
 | 6 | 助手底 | `bg-assistant-bubble`（`#f1f1f3e5`，带 alpha）✅ |
 | 7 | 用户右外边距 | 气泡列 `marginRight: 18` ✅（右缘 = 20 + 18 = **38**） |
 | 8 | 最大宽 | `BUBBLE_MAX_WIDTH = '90%'` ✅ |
-| 9 | 图片 | **全落地**：`objectFit: 'contain'` / `maxHeight: 210` / `minWidth: 80` / `maxWidth: '100%'` / 圆角 `RADIUS_MD`(8) / 1px `border` 描边；图片条 `gap: 8` + `marginTop: 8` + 用户侧 `justifyContent: 'flex-end'` —— 不再固定 168×168 正方形（**不写宽高**：`<Image>` 不被拉满时按原图尺寸排，见 §3.4） |
-| 10 | 悬停动作条 | **已落地**：时间（`xs` 次要）+ 复制（20×20 / 字形 13）+ 用户消息多一颗「编辑后重发」；显隐走 `class="opacity-0 group-hover:opacity-100"` + `transitionProperty: opacity` / 150ms，**不建 signal**（行内不建 signal 是 `List` 纪律） |
+| 9 | 图片 | **全落地**：`objectFit: 'contain'` / `maxHeight: 210` / `minWidth: 80` / `maxWidth: '100%'` / 圆角 `RADIUS_MD`(8) / 1px `border` 描边；图片条 `gap: 8` + `marginTop: 8` + 用户侧 `justifyContent: 'flex-end'` —— 不再固定 168×168 正方形（**不写宽高**：`<Image>` 不被拉满时按原图尺寸排，见 §3.4）；加载完成淡入 `fadeDuration: 300`（桌面端 `md-image-appear`） |
+| 10 | 悬停动作条 | **已落地**：时间（`xs` 次要）+ 复制（20×20 / 字形 13）+ 用户消息多一颗「编辑后重发」；显隐走 `class="opacity-0 group-hover:opacity-100"` + `transitionProperty: opacity` / 150ms，**不建 signal**（行内不建 signal 是 `List` 纪律）。2026-10 两处补齐：① 外层那一行**不再挂 opacity**，时间 / 按钮才在内层（否则「已中断」一起被藏）；② **流式期间整条不渲染**（桌面端 `showActions = !streamingUi`），「已中断」琥珀小标（`bg-warning-soft` / `text-warning-strong` / 11pt / 行高 16 / 内距 `0 5` / 圆角 3）**常显且在最左**（`marginRight: 'auto'`） |
 | 11 | 超长折叠 | **已落地**：页面层高度测量表（`heights` signal，取 `max(旧值, 新值)`）+ 气泡 `maxHeight`/`overflow: hidden` + 100px 同色渐隐 + 「显示更多 / 收起」（见 §3.3） |
 | 12 | 流式光标 | 已落地（`streamingCaret` + `StreamingCaret`，见 [12 §4](12-reasoning-and-stream.md)） |
 | 13 | 引用 / 文件 / 技能 chip | 不做（C 类 / 协议不支持），见 §4 |
@@ -246,7 +248,9 @@
 
 - 动作条的**显隐不挂在自己身上**：`group` 在父层、`group-hover:` 在动作条上——否则会连它自己的常显内容一起藏（桌面端专门写注释记过这个坑）；
 - 动作条**占位置**（`marginTop: 4` + 20 高）：与桌面端一样，不搞「显形时才长高」，否则悬停时整条消息会跳一下；
-- 「已中断」那只琥珀小标**没做**：协议里没有「这条被中断」的字段（不编）。
+- 「已中断」已对齐（2026-10）：判据是 `domain/host-messages.ts` 的 `isInterrupted()`（`ui_data.pending` **或** `interrupted`，两个标记同义），
+  并用 `isStreamingUi()` 把这类行从「还在写」里摘出去 —— 库里那行可能还带着 `streaming: true`（引擎的未定稿占位就是这么落的），
+  不摘就是「重开一条崩掉的会话，光标一直闪、动作条永远不出来」。
 
 ---
 
@@ -291,7 +295,10 @@ const pad = (): { horizontal: number; vertical: number } =>
 `app.hover()` 在无头里能驱动它，`app.viewStyle()` 能读到 `opacity` 从 0 变成 1 ——
 `src/dev/ui-probe` 与 `host-shell-harness` 各钉了一条。
 
-⚠️ **动作条里的「已中断」标记要常显**（桌面端如此）。选 C 之后这一点自然满足。
+⚠️ **动作条里的「已中断」标记要常显**（桌面端如此）。2026-10 的做法：外层那一行不挂 `opacity`，
+「时间 + 按钮」单独一层挂 `opacity-0 group-hover:opacity-100`，小标在外层（`marginRight: 'auto'` 顶到最左）——
+「选 C 之后自然满足」不成立：显隐挂在外层时整棵子树一起被藏。另：**流式期间整条不渲染**（桌面端 `showActions = !streamingUi`），
+「已中断」的行反而一定会出现（`isStreamingUi()` 已把它从「还在写」里摘出去）。
 
 ### 3.3 超长折叠（✅ 已落地）
 
@@ -422,15 +429,17 @@ nsh 端一开始没有，因为先要回答「有没有那个能力」：`HostEn
 |---|---|---|
 | 1 | **圆角** | 用户 `16/4/16/16`、助手 `4/16/16/16`（`BUBBLE_RADIUS` / `4`）；图片 `RADIUS_MD`=8；折叠开关 `RADIUS_SM`=6 |
 | 2 | **字号** | 正文 `font('base')`=14 / 行高 `lineHeightOf(14, LINE.body)`=22（= 1.6）；动作条时间 `xs`=11；三个按钮无字 |
-| 3 | **间距** | 用户内距 `8 12`、助手 `10 14`；图片条 `gap: 8` + `marginTop: 8` + `1px` 描边；动作条 `marginTop: 4` + `marginRight: 4` + `gap: 6`；折叠开关 `marginTop: 2` + `marginRight: 2` + `padding 1 6` + `gap: 3`；用户右外边距 18 |
+| 3 | **间距** | 气泡列**没有 `gap`**（桌面端 `.message-body` 也是纯列排，间距由孩子自己给）：思考块下 4 / 折叠开关上 2 / 动作条上 4；用户内距 `8 12`、助手 `10 14`；图片条 `gap: 8` + `marginTop: 8` + `1px` 描边；动作条 `marginTop: 4` + `marginRight: 4` + `gap: 6`；折叠开关 `marginTop: 2` + `marginRight: 2` + `padding 1 6` + `gap: 3`；用户右外边距 18 |
 | 4 | **对齐** | 助手左缘 **28**（行 20 + 气泡列 8）、用户右缘 **38**（20 + 18）、动作条 `justifyContent: flex-end` 对齐气泡右缘 |
 | 5 | **颜色** | 用户底 `primary-fill` + `primary-foreground`；助手底 `assistant-bubble`（带 alpha）；动作条时间 `muted-foreground`、按钮悬停底 `accent` |
-| 6 | **状态** | ① 悬停 → 动作条 `opacity 0 → 1`；② 流式光标（见 12 篇）；③ 图片未拉到 → 80×80 `bg-muted` 占位 + 「图片不可用」；④ 「已中断」**无数据**（协议没有该字段）；⑤ 超长折叠：> 0.7 窗高 → 0.4 窗高 + 渐隐（见 §3.3） |
+| 6 | **状态** | ① 悬停 → 动作条里「时间 + 按钮」那层 `opacity 0 → 1`（外层不透明，否则小标一起被藏）；② **流式期间整条动作条不渲染**；③ 流式光标（见 12 篇）——被中断的行**不**出光标（`isStreamingUi`）；④ 「已中断」琥珀小标常显在最左（`ui_data.pending` / `interrupted`，见 §2.1）；⑤ 图片未拉到 → 80×80 `bg-muted` 占位 + 「图片不可用」；⑥ 超长折叠：> 0.7 窗高 → 0.4 窗高 + 渐隐（见 §3.3） |
 | 7 | **动效** | ① 动作条 `transitionProperty: 'opacity'` / `DURATION.base`(150)；② 光标 1.2s 闪烁；③ 折叠开关的箭头 `transform rotate 180°` + `DURATION.base` |
 
 **额外检查**（本轮实际能做的）：
 - ✅「3 张图换行不超出气泡」：图片条 `flexWrap` + `maxWidth: '100%'`，harness 里那张图能拉到真盒子；
-- ✅ 「动作条默认不显、悬停显形」：`host-shell-harness` 两条断言（`opacity 0 → 1`）；
+- ✅ 「动作条默认不显、悬停显形」：`host-shell-harness` 两条断言（内层 `opacity 0 → 1`）；
+- ✅ 「已中断」常显且在最左 / 不在悬停层里 / 不出流式光标：`host-shell-harness` 一条用例（`badge.x < hover.x`、
+  `hover.opacity === 0`、`count('id:host-streaming-caret') === 0`），判据本身在 `src/domain/host-messages.test.ts`；
 - ✅ 「粘 200 行日志的折叠」：`host-shell-harness` 一条用例（折叠 ≤ 0.4 窗高 + 渐隐 100 + 展开后 > 1000）；
 - ⚠️ 「深浅两档各拍一次」：开发沙箱无显示后端，**未拍**（颜色用的是 token 名，不是十六进制）。
 
@@ -440,14 +449,14 @@ nsh 端一开始没有，因为先要回答「有没有那个能力」：`HostEn
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 动作条含「耗时」与「删除」（+ 用户消息的「保存到快捷输入」） | 只有「时间 + 复制」，用户消息多一颗「编辑后重发」 | 本端没有「本轮耗时」字段（只有思考用时）与「删除单条」的引擎能力；快捷输入的面板在设置里 |
+| 1 | 动作条含「耗时」与「删除」（+ 用户消息的「保存到快捷输入」） | 只有「时间 + 复制」，用户消息多一颗「编辑后重发」 | 「删除单条」是引擎能力缺失；「本轮耗时」是引擎没有这个字段（桌面端是前端算完写进 `ui_data.agentElapsedMs`，本端没有「写单条消息」的 repo 接口）；快捷输入的面板在设置里 |
 | 2 | 动作条图标悬停时**字形**也变主文字色 | 悬停只变底（`accent`），字形一直是 `muted-foreground` | `IconButton` 的字形颜色是**属性**（`color()` 返回值），不是 class，没有「悬停换色」的通道 |
-| 3 | 「已中断」琥珀小标常显 | 无 | 协议里没有「这条被中断」的字段（不编） |
+| 3 | 「已中断」琥珀小标常显 | **已对齐**（2026-10）：琥珀小标在最左、常显；被中断的行不再当流式 | — |
 | 4 | 超长折叠（>70vh → 40vh + 渐变） | 同（`>` 0.7 窗高 → `0.4` 窗高 + 100px 渐隐） | 判据存的是历史最大高度：窗宽拉大后可能仍折叠（§3.3 边界 2） |
 | 5 | 引用 / 文件 / 技能 chip 条 | 无 | C 类或协议不支持（§4） |
 | 6 | 右键分目标三套菜单 | 一套（`TextView` 自带 + 复制 / 编辑） | 够用 |
 | 7 | `::selection` 用户气泡内用 `--usermsg-selected-bg` | 框架默认 | 无选区色 API（[02 §4 第 3 条](02-tokens.md)） |
 | 8 | 摘要卡「转移到新对话」 | **已对齐**（右键菜单；`HostEngine.transferSummary`） | — |
-| 9 | 图片加载后淡入（`md-image-appear` 0.3s） | 无（`<Image>` 的 `fadeDuration` 没给） | 无头里看不出；要的话加 `fadeDuration: 300` 一行 |
+| 9 | 图片加载后淡入（`md-image-appear` 0.3s） | `fadeDuration: 300`（给在 `<Image>` 上，宿主不支持时退成立即显示） | 无头里拍不到，只能真窗口看 |
 | 10 | 图片圆角 8 可见 | 圆角 8 写在 style 里，但 `viewStyle` 不报 `borderRadius` | 用例只能钉尺寸/底色，圆角只能真窗口看（§3.4） |
 | 11 | 展开 / 收起后把气泡顶部拉回视野（`useRowToggleHold`） | 不补偿（交给 `List` 的贴底跟随） | 要另做「量位置 → 页面层 `scrollToIndex`」，与折叠本身无关（§3.3 边界 3） |

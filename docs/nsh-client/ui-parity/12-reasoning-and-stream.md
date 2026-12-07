@@ -4,10 +4,13 @@
 >
 > **状态**：B4 已落地（2026-12）。原本差的三处（正文 40% 不透明 / 流式光标 / 箭头悬停显形）都已补上；
 > 另顺带修正了两处口径（行高改成相对、用时换成三级色）。
+> **2026-10 复查**：箭头"悬停才显"的**方向反了**（桌面端 `.collapsed` 类是「文本展开」时加的，
+> 所以展开态才是常显）—— 已改；同时补掉气泡列多出的 `gap: 6`、补齐 `.reasoning-elapsed` 的 2pt，
+> 并在真窗口拍了三张图把三处「无头看不出来」的项验完（见 §7 额外检查）。
 >
 > **这一块是 nsh 端做得最接近桌面端的**（`08 §8.33`），形状、字号、竖线呼吸都对上了。
-> 所以本篇的重点不是「改造」，而是**把这套做法写成模板**，并补上三处还缺的：
-> ① 流式光标；② 思考用时的口径；③ 思考块的「思考中 → 收起」过渡。
+> 所以本篇的重点不是「改造」，而是**把这套做法写成模板**（B4 当时还差三处：流式光标 / 思考用时的口径 /
+> 「思考中 → 收起」的过渡，现均已落地）。
 >
 > ⚠️ 流式上屏的**正确性**（增量怎么拼）已经在 `08 §8.33` 里定死了。本篇只讲**外观**。
 
@@ -46,11 +49,11 @@
     .collapsed-icon {                /* 折叠箭头 */
       width: 14px; height: 14px;
       color: var(--text-secondary);
-      transition: transform .2s;
-      transform: rotate(-90deg);     /* 收起态 */
+      transition: transform .2s;     /* 只有 transform：opacity 是瞬时的 */
+      transform: rotate(-90deg);     /* 没带 .collapsed = 文本收起着 → 指向右（▸） */
       fill: var(--accent-color);
-      opacity: 0;                    /* ← 默认不可见！悬停才出现 */
-      &.collapsed { opacity: 1; transform: rotate(0deg); }
+      opacity: 0;                    /* 收起态：默认不可见，悬停标题行才出现 */
+      &.collapsed { opacity: 1; transform: rotate(0deg); }   /* 文本展开 → ▾ 常显 */
     }
   }
 
@@ -90,7 +93,7 @@
 | 正文 | 12px / 行高 **1.5** / 次要色 / **整体 `opacity: .4`** |
 | 正文缩进 | 左竖线 2px + `margin: 6px 8px 6px 0` → 正文左缘 = 竖线右 + 8 |
 | 竖线 | `opacity: .4` 静止；思考中跑 `reasoningAnim`（1.5s 无限，透明度 1→0.4→1 **且颜色主色↔次要色**） |
-| **折叠箭头** | **默认 `opacity: 0`**，悬停整行才出现；收起态 `rotate(-90deg)`，展开态 `rotate(0)` |
+| **折叠箭头** | **`.collapsed` 是「文本展开」时加上的**（`showReasoning ? 'collapsed' : ''`）：展开态 `opacity: 1` + `rotate(0)`（▾ 常显）；文本收起时 `opacity: 0` + `rotate(-90)`（▸，悬停标题行才出现）；`opacity` **无**过渡，只有 `transform` 200ms |
 | **正文 40% 不透明** | **这是思考块最重要的视觉特征** —— 它让读者一眼知道「这是旁注，不是答案」 |
 
 ### 1.2 什么时候摊开 / 收起
@@ -98,8 +101,15 @@
 桌面端（`message-bubble.tsx` 的逻辑）：
 
 - **`reasoningContent` 有内容 → 渲染思考块**；
-- **正在流式、正文还没到 → 展开**（`expanded` 默认由 `hideToolCallThink` 设置决定）；
+- **正在流式、正文还没到 → 展开**（那一句 `isReasoningTime`：竖线闪动 + 光标）；
 - **正文到了 → 收起成一行标题**（点一下再展开）。
+
+⚠️ 两个容易读错的地方：
+
+1. **标题行整行被 `{showContent && …}` 包着** —— 没有正文时连图标与文字都不渲染，
+   所以那句 `showContent ? t('思考过程') : t('思考中...')` 里的**「思考中...」实际走不到**。
+2. 收起后**默认不展开**（`useState(false)`）：设置项 `hideToolCallThink` 只影响
+   「没有正文、但有工具调用」那一种——本端把它读成「默认展开」，记 [§8](#8-小差异) 第 8 条。
 
 ### 1.3 流式光标（`.cursor-blink`）
 
@@ -130,17 +140,23 @@
 `messages.tsx` 的 `ReasoningBlock`（约 130 行）：
 
 ```tsx
-// 形状：与桌面端 .reasoning-block 同形
-<View style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4 }}>
-  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+// 形状：与桌面端 .reasoning-block 同形（下外边距 4 对着气泡，见 §3.4）
+<View testID={`host-msg-reasoning-${props.id}`}
+      style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4, marginBottom: 4 }}>
+  <View class="group" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
         onPress={props.thinking() ? undefined : props.onToggle}>
     <Icon name="think" size={14} color={color('primary')} />
     <Text class="text-primary" style={{ fontSize: 12, fontWeight: 500 }}>
       {props.thinking() ? copy.hostReasoningLive : copy.hostReasoning}
     </Text>
-    {elapsedText() ? <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: 400 }}>…</Text> : null}
+    {elapsedText() ? <Text class="text-muted-foreground-weak"
+                          style={{ fontSize: 11, fontWeight: 400, marginLeft: 2 }}>…</Text> : null}
     {props.thinking() ? null : (
-      <View style={{ transform: [{ rotate: props.expanded() ? '0deg' : '-90deg' }] }}>
+      <View testID={`host-msg-reasoning-arrow-${props.id}`}
+            // 展开态常显、文本收起时悬停标题行才显（桌面端的 .collapsed 类是「文本展开」，见 §3.2）
+            class={props.expanded() ? '' : 'opacity-0 group-hover:opacity-100'}
+            style={{ transform: [{ rotate: props.expanded() ? '0deg' : '-90deg' }],
+                     transitionProperty: 'transform', transitionDuration: DURATION.shape }}>
         <Icon name="expand" size={14} color={color('muted-foreground')} />
       </View>
     )}
@@ -152,7 +168,8 @@
                      opacity: props.thinking() ? pulse : 0.4 }} />
       <View style={{ flex: 1 }}>
         <TextView markdown={props.text()} options={{ streaming: props.thinking() }}
-                  styles={{ root: { fontSize: 12, lineHeight: 18, color: color('muted-foreground') } }} />
+                  styles={markdownStyles({ size: font('sm'), lineRatio: LINE.reasoning,
+                                           foreground: color('muted-foreground'), opacity: 0.4, surfaces: false })} />
       </View>
     </View>
   </If>
@@ -166,14 +183,14 @@
 | 标题图标 | 14 | 14 ✅ | ✅ |
 | `gap` | 4 | 4 ✅ | ✅ |
 | 标签 | 12 / 500 / 主色 | `font('sm')` / 500 / `text-primary` | ✅ |
-| 用时 | 11 / 400 / 三级色 | `font('xs')` / 400 / **`text-muted-foreground-weak`** | ✅（B4 从二级色改成三级色） |
-| 箭头位置 | 紧跟标签（**悬停才显形**） | 紧跟标签；**收起态常显、展开态 `opacity-0` + `group-hover:opacity-100`** | ✅（B4 补） |
+| 用时 | 11 / 400 / 三级色 | `font('xs')` / 400 / **`text-muted-foreground-weak`** / `marginLeft: 2` | ✅（B4 从二级色改成三级色；2026-10 补 2pt） |
+| 箭头位置 / 显隐 | 紧跟标签；**展开态常显 ▾**、文本收起时悬停才显 ▸ | 紧跟标签；`expanded` → 常显 ▾，否则 `opacity-0 group-hover:opacity-100` ▸ | ✅（2026-10 纠正：B4 时记反了） |
 | 正文 | 12 / 1.5 / 次要色 / **40% 不透明** | `font('sm')` / `lineHeightOf(12, LINE.reasoning)`=18 / 次要色 / **`opacity: 0.4`** | ✅（B4 补，关键是这条） |
 | 竖线 | 2px，`opacity .4`，思考中呼吸（**含变色**） | 2px，`opacity .4`，思考中呼吸（只透明度） | ⚠️ 变色没做（可接受，`05 §8`） |
 | 竖线↔正文 | 8 | 8 ✅ | ✅ |
 | 竖线 margin | `6 8 6 0` | `marginVertical: 6` ✅ | ✅ |
+| 块的外边距 | `margin: 0 0 4px` | `marginBottom: 4`，气泡列**没有** `gap` | ✅（2026-10 补：以前列 `gap: 6`，比桌面端多 2） |
 | 流式光标 | 7×20 闪烁 | `streamingCaret` + 7×20 主色方块，1.2s 闪 | ✅（B4 补） |
-| 折叠箭头默认隐藏 | 是 | 收起态显示 / 展开态悬停才显 | ✅ |
 
 ---
 
@@ -204,34 +221,29 @@ nsh 端两者都是 100% 不透明、同色、同字号 —— 屏幕上看起�
 
 ⚠️ **`lineHeight` 已改成相对**：`lineHeightOf(font('sm'), LINE.reasoning)` = 18（桌面端 1.5）。
 原来写死的 `18` 在字号档位改动时就不对了（[03 §1.1 第 2 条](03-typography.md)）。
+`TextStyle.lineHeight` 只收**点数**（没有倍数），所以相对行高必须自己乘（`03 §1.2`）。
 
-⚠️ **`lineHeight: 18` 改为相对**：桌面端是 `1.5`。nsh 的 `TextStyle.lineHeight` 接受数字（倍数）还是像素？
-查一下。写死 18 在字号改成别的档位时就不对了（[03 §1.1 第 2 条](03-typography.md)）。
+### 3.2 折叠箭头的悬停显形（✅ 已落地 —— C + `group-hover`，2026-10 纠正方向）
 
-### 3.2 折叠箭头的悬停显形（✅ 已落地 —— 用的是 C + `group-hover`）
+桌面端：`.collapsed-icon` 默认 `opacity: 0`，**悬停整行标题才出现**；而那枚 `.collapsed` 类
+是 `showReasoning ? 'collapsed' : ''` —— **文本展开时**才带上。所以真实规则是：
 
-桌面端：箭头默认 `opacity: 0`，**悬停整行标题才出现**。
-展开态：箭头淡出（因为「展开了」由正文本身表达）。
-收起态：箭头以 `rotate(-90deg)` 存在且可见。
+| 文本 | 类名 | 视觉 |
+|---|---|---|
+| 展开（正文在屏上） | `.collapsed-icon.collapsed` | `opacity: 1` + `rotate(0)` → **▾ 常显** |
+| 收起（只剩标题行） | `.collapsed-icon` | `opacity: 0` + `rotate(-90)` → **▸，悬停标题行才出现** |
 
-nsh 端现在**恒显形**，于是「收起」时箭头一直挂着，占位置也抢注意力。
+也就是说「▾ = 这一块是开的，点一下收起」，与常见折叠块同一个语义。
 
-**落地**（按可行性）：
+⚠️ **别按类名反推**：B4 时把 `collapsed` 读成「文本收起了」，于是做成了相反的一套
+（展开态悬停才显、收起态常显）；真机上对照桌面端才发现。改的时候一起把 `transition`
+收窄成只有 `transform`：桌面端的 `opacity` 是瞬时的，只有 `transform: transform .2s`。
 
-| 路 | 做法 |
-|---|---|
-| **A** | 若 nsh 有 hover 事件（`onHoverIn` / `onHoverOut`）→ 一个 `signal` 控制箭头 `opacity` |
-| **B** | 箭头那个 `View` 自己挂 `hoverStyle` → 鼠标移到箭头附近才显形（范围小，`opacity: 0` 时几乎点不到 → **不行**） |
-| **C** | **恒显形但降低对比**：`color('muted-foreground')` 已是最低，可以再改成「只在收起态显示箭头，展开态不显示」 |
-
-→ **建议 C**：收起态显示箭头（提示「可以点开」），展开态不显示（正文本身说明了它是展开的）。
-这一条**与桌面端的 `is-expanded` 语义一致**，只是少了「悬停淡入」这个动效。记进小差异。
-
-**落地结果（B4）**：C 的语义 + 桌面端的悬停淡入都做到了 —— 标题行加 `class="group"`，
-箭头在展开态是 `opacity-0 group-hover:opacity-100`，收起态常显。
+**落地**：标题行挂 `class="group"`，箭头 `class={expanded() ? '' : 'opacity-0 group-hover:opacity-100'}`。
 关键发现：**`hoverStyle` 只能作用于元素自己，但 `group-hover:` 不是** —— 悬停态由框架在原生的状态样式层应用，
 不跑 JS、也不需要在行里建 signal（`List` 回收单元格那条约束因此不破）。
-`src/dev/ui-probe` 用 `app.hover()` + `app.viewStyle()` 钉着这条运行时事实。
+`src/dev/ui-probe` 用 `app.hover()` + `app.viewStyle()` 钉着这条运行时事实，
+`host-shell-harness` 的思考块用例则把三态（收起 0 / 展开 1 / 收起后悬停标题 1）逐个钉死。
 
 ### 3.3 思考用时的口径
 
@@ -244,6 +256,17 @@ nsh 端现在**恒显形**，于是「收起」时箭头一直挂着，占位置
 流式期间**没有**。所以思考过程中不显示用时 —— 桌面端也一样（它只在思考结束后显示）。
 
 → **无需改**。但要在小差异里记一句：「思考中不显示动态计时，与桌面端一致」。
+
+### 3.4 思考块与气泡之间的外边距（✅ 2026-10 补）
+
+桌面端 `.reasoning-block { margin: 0 0 4px }`，而 `.message-body` 是**纯列排**（没有 `gap`）：
+思考块下 4、`message-content-more` 上 2、`message-actions` 上 4 —— 间距全部由孩子自己给。
+
+本端原来给气泡列写了 `gap: 6`，于是这三处变成了 6 / 8 / 10（各多 2–6pt）。
+**去掉 `gap`**，把思考块的 `marginBottom: 4` 交回给它自己；另两处原本就带 `marginTop`，去掉 `gap` 自然回到桌面端的 4 / 2。
+
+⚠️ **不要再给这一列加 `gap`**：`host-shell-harness` 的思考块用例用两条 `expectPt` 钉住了「思考块底 → 气泡顶 = 4」
+与「气泡底 → 动作条顶 = 4」—— 一加 `gap` 这两条立刻变红。
 
 ---
 
@@ -340,17 +363,20 @@ function StreamingCaret() {
 |---|---|---|
 | 1 | **圆角** | 思考块无底色（圆角不可见）；竖线 `borderRadius: 2`；光标 `borderRadius: 1` |
 | 2 | **字号** | 标签 `font('sm')`=12/500；用时 `font('xs')`=11/400；正文 `font('sm')`=12 / 行高 `lineHeightOf(12, LINE.reasoning)`=**18（= 1.5，相对推导）** |
-| 3 | **间距** | 块内距 `8 10`；标题行 `gap: 4`；竖线↔正文 `gap: 8`；竖线 `marginVertical: 6` |
+| 3 | **间距** | 块内距 `8 10`；标题行 `gap: 4`；竖线↔正文 `gap: 8`；竖线 `marginVertical: 6`；用时 `marginLeft: 2`；块下 `marginBottom: 4`（气泡列无 `gap`） |
 | 4 | **对齐** | 思考块左缘 = 气泡左缘 = **28**（同一列）；标题行一排左对齐：图标 / 标签 / 用时 / 箭头 |
 | 5 | **颜色** | 标题 `text-primary`、用时 `text-muted-foreground-weak`、正文 `muted-foreground` + `opacity: 0.4`；竖线静止 `muted-foreground` × 0.4、思考中主色 + 呼吸 |
-| 6 | **状态** | ① 思考中（「正在思考…」+ 竖线呼吸 + 正文摊开 + 光标）；② 正文到达（改「思考过程 + 用时」+ 收起）；③ 收起/展开（箭头方向 + 悬停显形）；④ 减动效（竖线静止、光标常亮） |
-| 7 | **动效** | ① 竖线呼吸 1500ms ×∞；② 箭头 `transform` 200ms（`DURATION.shape`）；③ 光标 1.2s ×∞；④ 展开/收起无高度动画（与桌面端一致） |
+| 6 | **状态** | ① 思考中（「正在思考…」+ 竖线呼吸 + 正文摊开 + 光标，**无箭头**）；② 正文到达（改「思考过程 + 用时」+ 收起，箭头 ▸ 隐藏）；③ 展开（箭头 ▾ 常显）/ 收起（悬停标题行才显 ▸）；④ 减动效（竖线静止、光标常亮） |
+| 7 | **动效** | ① 竖线呼吸 1500ms ×∞；② 箭头 `transform` 200ms（`DURATION.shape`）—— **`opacity` 是瞬时的**（桌面端也只过渡 `transform`）；③ 光标 1.2s ×∞；④ 展开/收起无高度动画（与桌面端一致） |
 
-**额外检查**（本轮实际能做的）：
+**额外检查**（`nsh test src/dev/shots.test.tsx --target windows` 出的三张图：`reasoning-collapsed` / `reasoning-expanded` / `reasoning-streaming`，2026-10）：
 - ✅「正在思考… → 正文到达 → 收起」整条链路：`host-shell-harness` 的「流式」用例钉着（真引擎路径由 `host-harness` 钉）；
-- ⚠️ 思考正文 500 字：整段铺开（无内部滚动），与桌面端一致；
-- ⚠️ 深色档 40% 不透明的次要色是否还读得出来：**未看**（开发沙箱无显示后端）；
-- ⚠️ 光标末尾是否抖动：无头看不出来，只能真窗口看。
+- ✅ **箭头三态**（无悬停 0 / 展开 1 / 收起后悬停标题行 1）有无头断言，真机图另证「收起时确实什么都不画」「展开时 ▾ 在」；
+- ✅ **光标在末尾**：真机图里那颗 7×20 方块就贴在最后一行文字后（位置由 `streamingCaret` 算）；
+- ✅ **亮色档 40% 不透明仍读得出**：真机图里思考正文明显比正文淡一档，但仍可读；
+- ⚠️ **深色档没看**：本端没有用例层切深色的通道（策略同 `00 §4.2`），只能人工切主题后看一眼；
+- ⚠️ **光标抖不抖**：一张静止帧只能证位置对，抖不抖靠 `streamingCaret` 的实现（本端不自己算位置，没可控变量）；
+- ⚠️ **思考正文 500 字**：整段铺开（无内部滚动），与桌面端一致；真机样例只两行，长文本的观感未拍。
 
 ---
 
@@ -360,8 +386,10 @@ function StreamingCaret() {
 |---|---|---|---|
 | 1 | 思考正文按块加 `opacity: .4`，代码块例外 0.9 | 整块加（代码块也淡） | `styles.root` 只能给一个整体透明度 |
 | 2 | 竖线呼吸含**颜色**渐变（主色↔次要色） | 只透明度 | `keyframes` 单通道 |
-| 3 | 箭头默认 `opacity: 0`、悬停整行才显（任一状态） | 收起态**常显**、展开态悬停才显 | 收起时箭头是「可以点开」的唯一提示，一直挂着比没有强 |
+| 3 | 思考中没有标题行（`{showContent && <div className="reasoning-header">}` 把整行挡住，那句「思考中...」实际走不到） | 保留一行「正在思考…」 | 那一行是「模型在动」的**文字**说明（竖线 / 光标只是动效）；它占的是标题行本来就有的高度，正文到达时不会跳一下 |
 | 4 | 光标是正文末尾的 inline 块，1.2s 闪 | `streamingCaret` 给的方块，同闪 | ✅ 已对齐（位置由框架算） |
 | 5 | `line-height: 1.5` | `lineHeightOf(12, 1.5)` = 18 | ✅ 已改成相对推导 |
-| 6 | 思考中不显示动态计时 | 同 | 引擎不给流式期间的时间戳（两边一致） |
+| 6 | 思考中不显示动态计时 | 同 | 引擎只在阶段边界给 `reasoningElapsedMs`（两边一致） |
 | 7 | 思考块的 `border-radius: 8`（无底色，看不见） | 不设 | 等效 |
+| 8 | 正文一到就收起（`showReasoning` 初值恒 `false`），设置项 `hideToolCallThink` **只管「无正文 + 有工具调用」那一种** | 设置项被读成「默认展开思考」（关掉它的人看到的是展开的） | 本端口径：用户明确关掉「隐藏思考过程」就是希望一进来看到思考；两边只在「关掉那项设置的人」身上不同 |
+| 9 | 单个换行（`\n`）因 `white-space: pre-wrap` **保留成换行** | Markdown 当成软换行 → 合并成一个空格 | `TextView` 没有 soft-break 开关；这是**全消息正文共有**的差异，归 [13](13-markdown-and-code.md) |

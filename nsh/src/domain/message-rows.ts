@@ -9,11 +9,11 @@
 //
 // ⚠️ 与 M4 计划的一处偏差：计划写的是「把 `role:'tool'` 折进发起它的 assistant 的
 // `toolCalls[]`」。**不需要**：现在的 DTO 里 `toolName` / `toolArgs` / `toolArgsFull` /
-// `isError` 已经是电脑侧按 `toolCallId` 反查好的投影（见 `protocol/api.ts` 的 MessageDTO），
+// `isError` 已经是电脑侧按 `toolCallId` 反查好的投影（见 `domain/host-dto.ts` 的 MessageDTO），
 // 客户端再用 assistant 侧索引去合并，只会多出第二份「同一个事实」的来源，而且跨页时
 // assistant 那条可能不在窗口里 —— 那时卡片就只能退化。按消息自身成卡才是唯一稳的形状。
 
-import type { MessageDTO } from '../shared/remote/index'
+import type { MessageDTO } from './host-dto'
 import { copy } from './copy'
 
 /** 列表的一行。 */

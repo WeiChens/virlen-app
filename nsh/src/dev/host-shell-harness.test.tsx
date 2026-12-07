@@ -443,7 +443,8 @@ test('忙时：发送 = 排队（显示「已排队 N 条」，可逐条移出�
 }, 60_000)
 
 test('思考过程：正文到了收成一行标题（不占预览行），点开才给全文', async () => {
-  const app = await openDesktop()
+  // 要验「展开态常显 / 收起态悬停才显」就必须有鼠标：无头默认是 iOS，`hover` 无效
+  const app = await openDesktop({ platform: 'windows' })
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   await app.press('text:会话二')
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
@@ -455,8 +456,30 @@ test('思考过程：正文到了收成一行标题（不占预览行），点�
   expect(texts()).not.toContain('先看一下时间。')
   expect(texts()).not.toContain('再决定要不要改文件。')
 
+  // 箭头与间距（12 篇 §3.2 / §3.4）：收起态**看不见**（悬停标题行才出现 ▸），展开后常显 ▾
+  const arrow = 'id:host-msg-reasoning-arrow-a2'
+  expect(app.viewStyle(arrow)?.opacity).toBe(0)
+  // 思考块下外边距 4（桌面端 `.reasoning-block { margin: 0 0 4px }`）：气泡列没有 `gap`，
+  // 每个孩子自己给间距，所以这里必须是 4 —— 列 gap 一旦加回来就会变成 4+gap
+  const block = app.layout('id:host-msg-reasoning-a2')!
+  const bubble = app.layout('id:host-msg-bubble-a2')!
+  expectPt(bubble.y - (block.y + block.height), 4)
+
   await app.press('text:思考过程')
   await app.waitUntil(() => texts().includes('先看一下时间。'), { timeout: 10_000 })
+  expect(app.viewStyle(arrow)?.opacity ?? 1).toBe(1)
+
+  // 动作条的上外边距 4（桌面端 `.message-actions { margin-top: 4px }`）：同一列里的第二处间距
+  const actions = app.layout('id:host-msg-actions-a2')!
+  expectPt(actions.y - (bubble.y + bubble.height), 4)
+
+  // 再收起：把鼠标移开 → 箭头又看不见了；回到标题行 → 它冒出来（桌面端 `:hover .collapsed-icon`）
+  await app.press('text:思考过程')
+  await app.waitUntil(() => !texts().includes('先看一下时间。'), { timeout: 10_000 })
+  await app.hover('id:host-input')
+  await app.waitUntil(() => app.viewStyle(arrow)?.opacity === 0, { timeout: 10_000 })
+  await app.hover('id:host-msg-reasoning-header-a2')
+  await app.waitUntil(() => app.viewStyle(arrow)?.opacity === 1, { timeout: 10_000 })
 }, 60_000)
 
 test('流式：思考先摊开上屏，正文逐帧接在后面（不等一轮结束）', async () => {
@@ -897,7 +920,7 @@ test('消息气泡：动作条默认不显（悬停这条消息才亮）；用�
   await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
 
   // 默认 `opacity: 0`（桌面端 `.message-actions` 只在悬停消息体时显形），但它**占位置**
-  expect(app.viewStyle('id:host-msg-actions-u2')?.opacity).toBe(0)
+  expect(app.viewStyle('id:host-msg-actions-hover-u2')?.opacity).toBe(0)
   // 用户消息：时间 + 复制 + 编辑；助手消息没有「编辑后重发」（那是把自己的话放回输入框）
   expect(app.shows('id:host-msg-copy-u2')).toBe(true)
   expect(app.shows('id:host-msg-edit-u2')).toBe(true)
@@ -905,9 +928,30 @@ test('消息气泡：动作条默认不显（悬停这条消息才亮）；用�
 
   // 鼠标移到这条消息上 → 动作条显形（显隐走 `group-hover`，行里不建 signal）
   await app.hover('text:这是会话二的消息')
-  await app.waitUntil(() => app.viewStyle('id:host-msg-actions-u2')?.opacity === 1, {
+  await app.waitUntil(() => app.viewStyle('id:host-msg-actions-hover-u2')?.opacity === 1, {
     timeout: 10_000,
   })
+}, 60_000)
+
+test('中断的消息：「已中断」小标常显在最左，时间与按钮仍要悬停才亮', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话一')
+  await app.waitFor('id:host-msg-interrupted-a-s1-interrupted', { timeout: 10_000 })
+
+  // 常显：没悬停也看得见（桌面端 `.action-interrupted` 不在 `.opacity-0` 那一组里 ——
+  // 挂在外层就会被一起藏掉，这是桌面端专门记过的坑）
+  expect(app.viewStyle('id:host-msg-interrupted-a-s1-interrupted')?.opacity ?? 1).toBe(1)
+  // 而时间 / 按钮那层仍是默认透明
+  expect(app.viewStyle('id:host-msg-actions-hover-a-s1-interrupted')?.opacity).toBe(0)
+
+  // 小标在最左、按钮组在最右（`margin-right: auto` 把空余空间吃掉）
+  const badge = app.layout('id:host-msg-interrupted-a-s1-interrupted')!
+  const hover = app.layout('id:host-msg-actions-hover-a-s1-interrupted')!
+  expect(badge.x).toBeLessThan(hover.x)
+
+  // 被中断的那条不算「还在写」：库里还留着 `streaming: true`，但光标不能一直闪
+  expect(app.count('id:host-streaming-caret')).toBe(0)
 }, 60_000)
 
 test('工具卡：状态点是 8pt 点，成败换色（形状 / 颜色值不写死，与 ui-probe 同口径）', async () => {

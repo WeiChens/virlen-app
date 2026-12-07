@@ -4,7 +4,7 @@
 // 这些判据不用起界面就能钉住 —— 它们在真机上的错法都是「界面看起来不对，但没有任何报错」。
 
 import { expect, test } from 'nsh/test'
-import type { MessageDTO } from '../shared/remote/index'
+import type { MessageDTO } from './host-dto'
 import {
   buildRows,
   countLines,

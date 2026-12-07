@@ -1,9 +1,9 @@
 // 本机模式的消息流：与桌面端同形 —— 用户的右对齐品牌气泡、助手的左侧灰气泡、工具卡（浅黄、可展开）。
 //
-// 行模型不在这里：切行（连续工具合成一组、空正文不占行）在 `domain/message-rows.ts`，
-// 与客端会话页共用同一套判据 —— 这里只负责摆控件。
+// 行模型不在这里：切行（连续工具合成一组、空正文不占行）在 `domain/message-rows.ts` ——
+// 这里只负责摆控件。
 //
-// 两条 `List` 纪律（与客端会话页一致，别改成"顺手"写法）：
+// 两条 `List` 纪律（别改成"顺手"写法）：
 // 1. 行内不放状态（单元格会被回收）：展开态按行 key 存在外面；
 // 2. 分支用**反应式条件**而不是组件体里的 `if` —— 组件体只跑一次，早返回会把单元格的类型冻在
 //    第一次拿到的数据上。两种反应式条件的区别要分清：`{cond() ? <A/> : null}` 在值一变时是
@@ -45,12 +45,14 @@ import {
   toMessageDTOs,
   toolInputOf,
   imagesOf,
+  isInterrupted,
+  isStreamingUi,
   reasoningElapsedOf,
   reasoningOf,
   summaryView,
 } from '../../domain/host-messages'
 import { toolDiff, type DiffHunk, type DiffLine, type ToolDiff } from '../../domain/tool-diff'
-import type { MessageDTO } from '../../shared/remote/index'
+import type { MessageDTO } from '../../domain/host-dto'
 import type { HostMessageDTO } from '../../domain/host-messages'
 import type { HostStore } from '../../state/host'
 import { Button, ContextMenu, EmptyState, Icon, IconButton, type MenuAction } from '../../ui'
@@ -677,7 +679,12 @@ function Bubble(props: {
   const text = (): string => props.message().text
   const images = (): readonly string[] => imagesOf(props.message())
   const reasoning = (): string => reasoningOf(props.message())
-  const streaming = (): boolean => (props.message() as HostMessageDTO).streaming === true
+  const streaming = (): boolean => isStreamingUi(props.message())
+  /**
+   * 这一轮在生成过程中被打断（库里的 `ui_data.pending` / `interrupted`）：正文保住了，
+   * 但不是「还在跑」—— 光标不能一直闪，动作条要出来（否则连复制都点不到）。
+   */
+  const interrupted = (): boolean => isInterrupted(props.message())
   /**
    * 正文有没有东西可看（有没有非空白字符）。
    *
@@ -729,11 +736,15 @@ function Bubble(props: {
        * 用户侧 `margin-right: 18`（桌面端 `.user .message-content`）—— 右侧留出滚动条与呼吸。
        */}
       <View
+        /*
+         * 没有 `gap`：桌面端 `.message-body` 也是纯列排，间距由每个孩子自己的外边距给
+         * （思考块下 4 / 「显示更多」上 2 / 动作条上 4）。以前这里是 `gap: 6`，于是这三处
+         * 分别是 6 / 8 / 10，比桌面端各多 2–6pt。
+         */
         style={{
           maxWidth: BUBBLE_MAX_WIDTH,
           marginLeft: props.mine ? 0 : BUBBLE_INSET,
           marginRight: props.mine ? 18 : 0,
-          gap: 6,
         }}
       >
         {/*
@@ -743,6 +754,7 @@ function Bubble(props: {
         */}
         <If when={reasoning()}>
           <ReasoningBlock
+            id={props.message().id}
             text={reasoning}
             thinking={thinking}
             elapsed={() => reasoningElapsedOf(props.message())}
@@ -888,49 +900,81 @@ function Bubble(props: {
           </View>
         </If>
         {/*
-         * 动作条（桌面端 `.message-actions`）：时间 + 复制（+ 用户消息的「编辑后重发」）。
+         * 动作条（桌面端 `.message-actions`）：时间 + 复制（+ 用户消息的「编辑后重发」），
+         * 左边一只**常显**的「已中断」小标。
          *
-         * 两条口径：① 显隐只看「鼠标是否在这条消息上」（`group-hover`），默认 `opacity-0`；
-         * ② 它占位置（与桌面端一样），否则悬停时整条消息会跳一下。
+         * 三条口径：
+         * ① 悬停显形只挂在**时间与按钮**那一层 —— 桌面端专门记过这个坑：`opacity` 挂在外层会把
+         *    「已中断」一起藏掉，而它是这一轮的结果信息，应该常显；
+         * ② 它占位置（与桌面端一样），否则悬停时整条消息会跳一下；
+         * ③ 流式期间整条不出现（桌面端 `showActions = !streamingUi`）：正在写的时候没有
+         *    「复制这一条」与「编辑后重发」的意义，多一行只是把正文往下推。
          */}
-        <View
-          testID={`host-msg-actions-${props.message().id}`}
-          class="opacity-0 group-hover:opacity-100"
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 6,
-            marginTop: 4,
-            marginRight: 4,
-            transitionProperty: 'opacity',
-            transitionDuration: DURATION.base,
-          }}
-        >
-          <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
-            {timeText()}
-          </Text>
-          <IconButton
-            testID={`host-msg-copy-${props.message().id}`}
-            name="copy"
-            label={copy.copyMessage}
-            size={ACTION_SIZE}
-            iconSize={ACTION_ICON}
-            tooltip={copy.copyMessage}
-            onPress={() => props.onCopyMessage(text())}
-          />
-          {props.mine ? (
-            <IconButton
-              testID={`host-msg-edit-${props.message().id}`}
-              name="edit"
-              label={copy.editMessage}
-              size={ACTION_SIZE}
-              iconSize={ACTION_ICON}
-              tooltip={copy.editMessage}
-              onPress={() => props.onEditMessage(text())}
-            />
-          ) : null}
-        </View>
+        <If when={!streaming()}>
+          <View
+            testID={`host-msg-actions-${props.message().id}`}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              // `marginRight: 'auto'`（小标上）靠它吃掉空余空间，把后面的按钮顶到最右
+              justifyContent: 'flex-end',
+              gap: 6,
+              marginTop: 4,
+              marginRight: 4,
+            }}
+          >
+            <If when={interrupted()}>
+              <View
+                testID={`host-msg-interrupted-${props.message().id}`}
+                class="bg-warning-soft"
+                tooltip={copy.hostInterruptedHint}
+                style={{ marginRight: 'auto', paddingHorizontal: 5, borderRadius: 3 }}
+              >
+                <Text
+                  class="text-warning-strong"
+                  style={{ fontSize: font('xs'), lineHeight: 16 }}
+                >
+                  {copy.hostInterrupted}
+                </Text>
+              </View>
+            </If>
+            <View
+              testID={`host-msg-actions-hover-${props.message().id}`}
+              class="opacity-0 group-hover:opacity-100"
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                transitionProperty: 'opacity',
+                transitionDuration: DURATION.base,
+              }}
+            >
+              <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
+                {timeText()}
+              </Text>
+              <IconButton
+                testID={`host-msg-copy-${props.message().id}`}
+                name="copy"
+                label={copy.copyMessage}
+                size={ACTION_SIZE}
+                iconSize={ACTION_ICON}
+                tooltip={copy.copyMessage}
+                onPress={() => props.onCopyMessage(text())}
+              />
+              {props.mine ? (
+                <IconButton
+                  testID={`host-msg-edit-${props.message().id}`}
+                  name="edit"
+                  label={copy.editMessage}
+                  size={ACTION_SIZE}
+                  iconSize={ACTION_ICON}
+                  tooltip={copy.editMessage}
+                  onPress={() => props.onEditMessage(text())}
+                />
+              ) : null}
+            </View>
+          </View>
+        </If>
       </View>
     </View>
   )
@@ -948,6 +992,8 @@ function Bubble(props: {
  */
 function ReasoningBlock(props: {
   text: () => string
+  /** 消息 id：只用来挂 `testID`（用例要读标题行 / 箭头的 `opacity` 与位置） */
+  id: string
   /** 这一轮还在跑、正文还没开始（标题说「正在思考…」、竖线闪动） */
   thinking: () => boolean
   /** 思考用时（毫秒；`null` = 引擎还没算出来） */
@@ -980,9 +1026,13 @@ function ReasoningBlock(props: {
     return ms === null ? '' : formatDuration(ms)
   }
   return (
-    // 形状照桌面端的 `.reasoning-block`（padding 8/10、圆角 8、**无底色**）+ `.reasoning-header`
-    <View style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4 }}>
+    // 形状照桌面端的 `.reasoning-block`（padding 8/10、圆角 8、**无底色**、下外边距 4 对着气泡）+ `.reasoning-header`
+    <View
+      testID={`host-msg-reasoning-${props.id}`}
+      style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 4, marginBottom: 4 }}
+    >
       <View
+        testID={`host-msg-reasoning-header-${props.id}`}
         class="group"
         style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
         // 思考中不给折叠（那时它就该在屏幕上）
@@ -994,22 +1044,29 @@ function ReasoningBlock(props: {
           {props.thinking() ? copy.hostReasoningLive : copy.hostReasoning}
         </Text>
         {elapsedText() ? (
-          <Text class="text-muted-foreground-weak" style={{ fontSize: font('xs'), fontWeight: 400 }}>
+          <Text
+            class="text-muted-foreground-weak"
+            // `marginLeft: 2`：桌面端 `.reasoning-elapsed { margin-left: 2px }`（`gap: 4` 之外再加 2）
+            style={{ fontSize: font('xs'), fontWeight: 400, marginLeft: 2 }}
+          >
             {elapsedText()}
           </Text>
         ) : null}
         {/*
          * 箭头紧跟标题（不推到行尾）：桌面端的 `.reasoning-header` 就是这样一排左对齐。
          *
-         * 显隐按桌面端的 `is-expanded` 语义：**收起态常显**（提示「可以点开」），
-         * 展开态默认 `opacity-0`、悬停整行才淡入 —— 展开后箭头再挂着只会抢注意力。
+         * ⚠️ 显隐**不能按桌面端那个类名反推**：`.collapsed-icon.collapsed` 是「文本**展开**」时加上的
+         * （`showReasoning ? 'collapsed' : ''`），所以真实规则与类名相反 ——
+         * **展开态常显 `▾`，收起态 `opacity: 0`（悬停标题行才出现 `▸`）**。
+         * 桌面端的 `opacity` 没有 transition（只有 `transform` 是 200ms），本端照此只过渡 `transform`。
          */}
         {props.thinking() ? null : (
           <View
-            class={props.expanded() ? 'opacity-0 group-hover:opacity-100' : ''}
+            testID={`host-msg-reasoning-arrow-${props.id}`}
+            class={props.expanded() ? '' : 'opacity-0 group-hover:opacity-100'}
             style={{
               transform: [{ rotate: props.expanded() ? '0deg' : '-90deg' }],
-              transitionProperty: 'transform, opacity',
+              transitionProperty: 'transform',
               transitionDuration: DURATION.shape,
             }}
           >
@@ -1114,6 +1171,8 @@ function MessageImage(props: { url: string | null; onPress?: () => void }) {
         <Image
           testID="host-message-image"
           src={props.url}
+          /* 桌面端图片加载完淡入 0.3s（`md-image-appear`）：直接砸出来太硬 */
+          fadeDuration={300}
           style={{
             minWidth: IMAGE_MIN_WIDTH,
             maxHeight: IMAGE_MAX_HEIGHT,

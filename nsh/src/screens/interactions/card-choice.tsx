@@ -8,7 +8,7 @@
 // 选项是**真圆点 / 方框**（不是 `✓ ` 字符前缀），按钮走 `xs` 档（高 22）。
 
 import { Text, View } from 'nsh'
-import type { InteractionDTO } from '../../shared/remote/index'
+import type { InteractionDTO } from '../../domain/host-dto'
 import { choiceValue } from '../../domain/answer-value'
 import { copy } from '../../domain/copy'
 import {

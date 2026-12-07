@@ -1,8 +1,7 @@
 // 本机模式的桌面骨架（S0 第 2 步的界面形态）：标题栏 + 侧栏（会话）+ 主区（对话）。
 //
 // 与桌面端 `chat-view` 的分工一样：左栏只放「有哪些会话」与出口，主区放工具栏、消息流、
-// 输入区。与客端的 `Shell` 不是一份东西 —— 那边是「手机连电脑」的两种自适应骨架（单列 / 双栏），
-// 这里就是桌面端本身，侧栏常驻（可拖宽 / 可收起，见 §8.13）。
+// 输入区。这是本端唯一的骨架：侧栏常驻（可拖宽 / 可收起，见 §8.13）。
 
 import { Text, View, effect, keymap, signal, untracked } from 'nsh'
 import type { InputRef } from 'nsh'
@@ -44,9 +43,6 @@ type Panel = 'chat' | 'search' | 'models' | 'compress' | 'workspace'
 
 export interface HostScreenProps {
   store: HostStore
-  /** 回配对 / 客端页（本机模式是首页之后，这是唯一的出口）。 */
-  onOpenConnect: () => void
-  onOpenDiagnostics: () => void
   /** 通知出口（用例注入替身；默认走系统通知，见 `notifier.ts` 文件头）。 */
   notifications?: NotificationSink
   /**
@@ -353,8 +349,6 @@ export function HostScreen(props: HostScreenProps) {
             searchInputRef={(node) => {
               sidebarSearch = node
             }}
-            onOpenConnect={props.onOpenConnect}
-            onOpenDiagnostics={props.onOpenDiagnostics}
           />
         </ResizablePanel>
 

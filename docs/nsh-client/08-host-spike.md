@@ -1861,29 +1861,189 @@ node scripts/test-windows.mjs --all                                # 全量，�
 
 | 表 | 判据 | 现有条目 |
 |---|---|---|
-| `NATIVE_ONLY`（整文件） | 错误串是「原生模块加载不了」**且**文件在表里 | `core-spike` / `connection.test` / `host.test` / `rtc-transport` |
-| `CASE_SKIP`（单条） | `<文件> › <用例名>` 完全匹配 | 3 条，见下 |
+| `NATIVE_ONLY`（整文件） | 错误串是「原生模块加载不了」**且**文件在表里 | `core-spike` / `host.test`（客端移除后只剩这两份） |
+| `CASE_SKIP`（单条） | `<文件> › <用例名>` 完全匹配 | 1 条，见下 |
 
-三条单条豁免的**真实性质**（都不是缺陷，是真机这个环境里前提不成立）：
+单条豁免的**真实性质**（不是缺陷，是真机这个环境里前提不成立）：
 
-1. **`App.test.tsx › 重复点按不会起两条线程`** —— 谓词是「两次 press 落在同一轮（5 行 × 120ms = 600ms）内」。
-   真机 press 间隔更长，所以第二轮是**合法**开始（`stop_flag` 已被上一轮清空），出 10 行不是缺陷。这个时序在真机控制不了。
-2. **`App.test.tsx › 关闭 → 藏到托盘不退出`** —— 真机测试宿主里托盘起不来（`Tray.set` 抛错）→
+1. **`App.test.tsx › 关闭 → 藏到托盘不退出`** —— 真机测试宿主里托盘起不来（`Tray.set` 抛错）→
    `shell.ts::closeRequested` 按设计走 `quit()`（托盘没起来就不能只隐藏窗口，否则没有召回路径）。产品行为正确，是前提不成立。
-3. **`sessions-harness.test.tsx › 中文输入法…`** —— `app.compose` 文档：「Headless and on macOS for now」，Windows 真机不支持。
+
+> 原文还有两条：`App.test.tsx › 重复点按不会起两条线程`（测已删的 `Probe`）与
+> `sessions-harness.test.tsx › 中文输入法…`（客端删除后整份用例已不存在），随 §8.36 一起移除。
 
 ⚠️ **判据要写成「测试文件 import 了谁」，不是「这个文件测什么」**：`App.test.tsx` 只 import `App.tsx` 的依赖树，
-那棵树里没有 `state/host.ts`，所以它在真机能跑（4 条里 2 条真过）。第一版把它放进 `NATIVE_ONLY`，
-连那 2 条真机覆盖一起丢了 —— 这个修正来自「直接跑 `App.test.tsx`，得到 4 条 2 过 / 2 红」。
+那棵树里没有 `state/host.ts`，所以它在真机能跑（2 条都跑）。第一版把它放进 `NATIVE_ONLY`，
+连那点真机覆盖一起丢了 —— 这个修正来自「直接跑 `App.test.tsx`，看得到逐条结果」。
 
-**四条路径都实测过**：
+**四条路径都实测过**（客端还在时的数；本表只证明脚本行为，不是当前条数）：
 
 | 形态 | 结果 |
 |---|---|
 | 不给参数 | 立刻 exit 2（绝不默认全量） |
 | 传 `NATIVE_ONLY` 里的文件 | 立刻 exit 2 + 指向无头（不白等 3 分钟） |
-| `sessions-harness`（命中 1 条豁免） | 16 条 15 过 / 1 红 → 通过并打印理由 |
-| `--all` | 253 条 246 过 / 7 红 → 11 条豁免 → 通过（222.8s） |
+| 传一个界面文件（命中豁免） | 通过并打印理由 |
+| `--all` | 旧记：253 条 246 过 / 7 红 → 11 条豁免 → 通过（222.8s）；客端移除后条数已变，未重跑全量 |
+
+### 8.36 移除客端：nsh 只留「本机模式」（2026-10）
+
+**为什么**：本机模式从 S0 第 1 步做到 Batch 2（§8.8–§8.29）之后，两套东西并存成了负债 ——
+客端那条链（配对 → 信令 → WebRTC → 远端会话 / 消息 / 审批）占着**两套界面骨架**、两套 store、
+一份 vendored 协议层，而产品方向是「本机（桌面）模式做到底，与 Tauri 桌面端 1:1，再考虑平替」。
+留着它，每改一处行模型 / 卡片 / 文案都要问一遍「客端会不会被带坏」，而客端没有任何使用面。
+
+**删了什么**（TS 共 ~40 个文件）
+
+| 域 | 文件 |
+|---|---|
+| 页面 | `screens/connect`、`screens/sessions/`、`screens/chat/`（4 个）、`screens/shell`、`screens/probe` |
+| 状态 | `state/{connection,sessions,chat,interactions}`（+ 4 份用例 / `chat-send`）、`state/{identity,devices,persist}` |
+| 纯函数 | `domain/{composer,message-window,stream-apply,session-entry,session-view,connection-copy}`（+ 用例） |
+| 协议层 | 整个 `src/shared/`（vendored `remote/` + `endpoint.ts` + `transport/rtc.ts`）、`tests/`（2 份） |
+| 控件 / 用例 | `ui/app-bar`、`ui/screen`（只有客端页在用）、`dev/sessions-harness*` |
+| 脚本 | `scripts/sync-remote.mjs`、`scripts/remote-index.template.txt`（没有镜像要同步了） |
+
+**删了什么（Rust）**：`probe.rs`（RTC 形状的回归探针）、`ice.rs`、`signaling.rs`、`peer.rs`、`transport.rs`、
+`e2e/`（假信令 + 真 `PeerConnection`，3 文件）、`tests/peer_loopback.rs`；`Cargo.toml` 去掉
+`webrtc` / `reqwest` / `futures-util` / `bytes`（`async-trait` / `tokio` / `serde*` / `uuid` 保留 —— 宿主在用）。
+
+**「客端删了，本机模式要的类型怎么办」**：本机模式一直在借用协议层的 DTO（`MessageDTO` /
+`SessionSummaryDTO` / `RuntimeDTO` / `InteractionDTO` …）与两个格式化函数。处理方式与 `copied/` 同一条规矩 ——
+**拷贝并标来源，承认分叉**：
+
+- `domain/host-dto.ts`：本端真正用到的 11 个类型（含 `MessageQuote` / `MessageFileRef` 两个被 `MessageDTO` 引用的）；
+- `domain/answer.ts`：`normalizeChoiceAnswer` / `answerActionError`（两端的应答语义，一行未改）；
+- `domain/tool-args.ts`：`summarizeToolArgs` / `formatToolArgs` / `elideMiddle`（注释按本端口径压过，逻辑未改）。
+
+⚠️ 这三份是**拷贝即分叉**：上游（`virlen-remote`）改了字段 / 判据，本端要手工对一次。
+判据不变的部分（栏位名、`content` 的拼接口径、动作合法性）仍然是**跨实现镜像**，改前先核桌面端。
+
+**保留**：`screens/interactions/`（卡片外观与安全规则本来就是唯一一份，本机模式在用）、
+`domain/answer-value.ts`（`choose` 载荷的 UI 壳）、`domain/session-group.ts`（侧栏分组，纯函数）、
+`ui/` 其余控件、`desktop/shell.ts`（托盘与关闭语义）。`assert-isolation.mjs` 去掉了 vendored 版本戳那条
+校验（不再有 vendored 层），其余规则一字未改。
+
+**顺手带走的两处死代码**：`domain/layout.ts` 的 `layoutFor` / `sidebarWidthFor`（单列 / 双栏判据，只有客端用）
+与 `ui/tokens.ts` 的 `CONTENT_MAX_WIDTH`（只有 `ui/screen.tsx` 用）；`copy.ts` 清掉 55 个已无人引用的键
+（整个「登录页 / 配对 / 诊断 / 远端消息流」段与几条只被客端调用的失败文案）。
+
+**验证**
+
+```
+nsh check / build     全绿（465.4 KB js / 1.3 MB bytecode / 47 assets）
+nsh test              269 tests: 269 passed（原 306）
+assert-isolation.mjs  ✓ 通过
+```
+
+306 → 269 的差：客端与探针的用例（connection 7 / sessions 6 / chat 8 + chat-send 8 / interactions 13 /
+endpoint 3 / rtc-transport 2 / e2e 3 / probe 3 / composer 6 / message-window 6 / stream-apply 11 /
+session-entry 8 …）加 3 条双栏判据 —— **本项没有新增用例**：抽出的三份拷贝由既有用例覆盖
+（行拼装 / 工具卡 / 交互卡片 / 压缩摘要都还在跑）。
+
+**诚实标注**：
+
+- **真机未重跑**（`test-windows.mjs` 里的 `--all` 数字是客端还在时的），安装包也未重打 —— 影响面是
+  「少了四颗 Rust 依赖与 40 个 TS 文件」，`nsh build` 已证打包链路完好；真要发布时跑一次 `--all` + `package`。
+- 抽屉 / 设置 / 面板这些页面的**观感回归靠截图批**（`src/dev/shots.test.tsx`，`--target windows`），本轮未跑。
+- `docs/nsh-client/01`–`07` 与 `10`（手机端坑位）保留为**历史记录**，描述的是已删除的代码；
+  新增内容一律写这一篇（08）。
+
+### 8.37 消息气泡收尾：「已中断」与动作条的显隐分层（2026-10）
+
+**为什么这一轮做它**：客端移除后，产品方向定成「与 Tauri 桌面端 1:1」；用户点名从
+[`ui-parity/11-message-bubble.md`](ui-parity/11-message-bubble.md) 开始。那一篇的 §2.1 里只剩两件
+「有数据、只是没画」的（小差异表把它记成「协议里没有这个字段」），本轮把它们做了。
+
+| # | 改了什么 | 落点 |
+|---|---|---|
+| 1 | **「已中断」琥珀小标常显在最左** | `messages.tsx` 的动作条外层；文案 `copy.hostInterrupted` / `hostInterruptedHint` |
+| 2 | **流式期间整条动作条不渲染**（桌面端 `showActions = !streamingUi`） | 同上（`<If when={!streaming()}>`） |
+| 3 | **图片加载完成淡入 300ms**（桌面端 `md-image-appear`） | `MessageImage` 的 `fadeDuration` |
+
+**关键事实：数据早就在库里，只是没读**。core 的 assistant 消息在轮次开始时先落一条
+`ui_data.pending` 占位（`agent/llm_round.rs`），进程崩在途中就把它留在库里；下次发送前的
+`repair_tail` 再把有正文的那行改成 `ui_data.interrupted`。桌面端就是拿这两个键画那只小标的。
+
+**判据收口在两行纯函数**（`domain/host-messages.ts`）：
+
+- `isInterrupted(message)`：`pending === true` **或** `interrupted === true`（两个标记同义）；
+- `isStreamingUi(message)`：`streaming === true && !isInterrupted(message)`。
+
+⚠️ 第二条不是可选的：未定稿占位那一行同时带着 `streaming: true`，不摘掉就是
+「重开一条崩掉的会话，光标一直闪、动作条永远不出来」。桌面端同一条判据（`streamingUi`）。
+`pending` 只在库里出现 —— 引擎发的 `assistant_message_created` 带的是**另一个**（未标 pending 的）
+拷贝，所以活着的流式消息不会被误判成中断。
+
+**动作条为什么要分两层**：桌面端的 `.message-actions` 把「时间 / 按钮」那一组设成 `opacity: 0`，
+而「已中断」常显 —— 因为父级 `opacity` 会把整棵子树（含小标）一起藏掉，而小标是本轮的结果信息。
+所以本端也分两层：外层不透明（小标 `marginRight: 'auto'` 顶到最左），内层挂
+`opacity-0 group-hover:opacity-100`。
+
+**本轮踩到的坑（半小时）**：给动作条包 `<If>` 时 JSX 注释容器 `{/* … */}` 少写了一个 `}`。
+`nsh check` 报 `TS1005 '}' expected`，`nsh build` 报 `Adjacent JSX elements must be wrapped in an
+enclosing tag`，两边的位置都指向**很远的地方**（973:7，实际错在 907）。下次看到这两条报错而附近
+确实配平，先在改动块里找未闭的 `{/*`。
+
+**门禁**：`nsh test` **271 全过**（原 269，新增两条：`domain/host-messages.test.ts` 的判据 +
+`host-shell-harness.test.tsx` 的「小标常显且在最左 / 悬停层仍 `opacity 0` / 不出流式光标」），
+`nsh check` / `nsh build` / `assert-isolation` 均通过。
+
+**仍然没做的**（写进 11 篇 §7 小差异）：动作条的「本轮耗时」与「删除单条」——前者引擎没有这个
+字段（桌面端是前端算完写进 `ui_data.agentElapsedMs`，而本端没有「写单条消息」的 repo 接口），
+后者没有引擎能力；引用 / 文件 / 技能 chip 仍是 C 类。真机截图未重跑。
+
+### 8.38 思考块复在：**桌面端的类名会把人读反**（2026-10）
+
+**为什么这一轮做它**：用户点名继续 [`ui-parity/12-reasoning-and-stream.md`](ui-parity/12-reasoning-and-stream.md)。
+那一篇的状态写着「B4 已落地」，所以本轮不是重做，而是**拿桌面端源码逐行对一遍**，
+再把这轮新增的真机截图当成证据。一共找到三处，其中一处是**方向错了**。
+
+**① 箭头显隐反了（真 bug）**
+
+桌面端的规则藏在两个文件的交叉处：
+
+```scss
+.collapsed-icon { opacity: 0; transform: rotate(-90deg);
+  &.collapsed { opacity: 1; transform: rotate(0deg); } }
+```
+```tsx
+<CollapsedSvg className={`collapsed-icon ${showReasoning ? 'collapsed' : ''}`} />
+```
+
+`.collapsed` 这个类是**文本展开**（`showReasoning`）时加上的 —— 所以真实规则是
+**展开态常显 ▾、文本收起时 `opacity: 0`（悬停标题行才出现 ▸）**，与类名字面意思相反。
+B4 时按类名反推成「收起态常显」，真机图对照桌面端才发现。顺手把 `transition` 收窄成只有 `transform`：
+桌面端的 `opacity` 本来就是瞬时的（`transition: transform .2s`）。
+
+**教训**：遇到「状态类名 + 嵌套规则」时，**反查是哪个表达式在加这个类**，别从名字推语义。
+
+**② 气泡列多了一个 `gap: 6`**
+
+桌面 `.message-body` 是纯 `flex-direction: column`，间距全由孩子自己给：`.reasoning-block { margin: 0 0 4px }` /
+`.message-content-more { margin: 2px 2px 0 auto }` / `.message-actions { margin-top: 4px }`。
+本端那一列写了 `gap: 6`，于是三处变成 6 / 8 / 10。去掉 `gap` 就回到 4 / 4 / 2 ——
+两条 `expectPt` 钉住了「思考块底→气泡顶 4」与「气泡底→动作条顶 4」，加回 `gap` 立刻变红。
+
+**③ 用时少 2pt**：`.reasoning-elapsed { margin-left: 2px }`（`gap: 4` 之外再加）。
+
+**真机图（第一次用「看图」把思考块看完）**：`nsh test src/dev/shots.test.tsx --target windows`
+新增三条 —— `reasoning-collapsed`（收起态：只有一行「思考过程」，**没有箭头**）、
+`reasoning-expanded`（▾ 常显 + 正文 40% 不透明仍读得出 + 左侧竖线）、
+`reasoning-streaming`（「正在思考…」+ 竖线 + **7×20 光标贴在最后一行末尾**）。
+这一张顺带把 12 篇 DoD 里三个「未看」的项给出了答案：亮色档 40% 可读、光标位置对、
+展开 / 收起两种形态的样子；**深色档仍未看**（本端没有用例层切深色的通道）。
+
+**真机图才看得见的一条新差异（未做）**：单句里的 `\n` 在桌面端因 `white-space: pre-wrap` **保留成换行**，
+本端 Markdown 把它当软换行合并成一个空格 —— 「先看一下时间。\n再决定要不要改文件。」在一张图里就是一行。
+这是全消息正文共有的，记在 [ui-parity/13](ui-parity/13-markdown-and-code.md) §9 第 12 条（要补得在 domain 预处理成硬换行）。
+
+**另一条已知差异（不改）**：桌面端在「没有正文」时**整行标题都不渲染**（`{showContent && …}`），
+它那句「思考中...」实际走不到；本端保留一行「正在思考…」—— 那是「模型在动」的唯一文字说明，
+且占的是标题行本来就有的高度（正文到达时不跳）。记 12 篇 §8 第 3 条。
+
+**门禁**：`nsh test` **273 全过**（原 271：+`shots.test.tsx` 两条真机图，无头下只跑导航；
+`host-shell-harness` 的思考块用例新增箭头三态与两条间距断言，用例数不变）、
+`nsh check` / `nsh build` / `assert-isolation` 均通过；真机 `shots.test.tsx` **13/13**。
 
 
 

@@ -42,7 +42,7 @@ export const EMPTY_CARD_UI: CardUi = {
 export interface InteractionCardsProps {
   store: InteractionAnswerer
   /**
-   * 这次要画的卡片：可见范围由调用方决定（客端按会话过滤，本机模式只画当前会话的）。
+   * 这次要画的卡片：可见范围由调用方决定（本机模式只画当前会话的）。
    *
    * 传函数而不是数组：它参与绑定重算（新卡片到达时要重新画）。
    */

@@ -73,14 +73,11 @@ function checkImportBoundary(file, line, text) {
 // 1) src/** 的代码：跨目录引用 / Web 依赖 / DOM
 for (const file of walk(join(root, 'src'))) {
   if (!CODE_EXT.has(extname(file))) continue
-  // vendored 协议层是**零改动镜像**（连注释一起搬），DOM 规则对它豁免：
-  // 它的注释里就写着 localStorage / document，判它只会逼我们改镜像。
-  const vendored = file.startsWith(join(root, 'src', 'shared', 'remote'))
   const lines = readFileSync(file, 'utf8').split(/\r?\n/)
   lines.forEach((text, i) => {
     for (const [re, why] of RULES) if (re.test(text)) fail(file, i + 1, why, text)
     checkImportBoundary(file, i + 1, text)
-    if (!vendored) for (const [re, why] of DOM_RULES) if (re.test(text)) fail(file, i + 1, why, text)
+    for (const [re, why] of DOM_RULES) if (re.test(text)) fail(file, i + 1, why, text)
   })
 }
 
@@ -96,28 +93,12 @@ for (const name of readdirSync(root)) {
   })
 }
 
-// 3) vendored 协议层必须带版本戳（改了就查不到上游版本）
-const REMOTE = join(root, 'src', 'shared', 'remote')
-const VERSION = join(REMOTE, 'VERSION')
-const stamp = existsSync(VERSION) ? readFileSync(VERSION, 'utf8').trim() : ''
-if (!stamp) {
-  failures.push(`nsh/src/shared/remote/VERSION 缺失或为空（vendored 协议层的版本戳）`)
-} else if (existsSync(REMOTE)) {
-  for (const file of walk(REMOTE)) {
-    if (!CODE_EXT.has(extname(file))) continue
-    const head = readFileSync(file, 'utf8').split(/\r?\n/, 3).join('\n')
-    if (!head.includes(`@virlen-remote ${stamp}`)) {
-      failures.push(`${relative(repoRoot, file)} 缺少版本戳「@virlen-remote ${stamp}」——被手改过？走 scripts/sync-remote.mjs`)
-    }
-  }
-}
-
-// 4) nsh/ 下不许有 package.json（根 pnpm-workspace.yaml 会把它当候选包）
+// 3) nsh/ 下不许有 package.json（根 pnpm-workspace.yaml 会把它当候选包）
 if (existsSync(join(root, 'package.json'))) {
   failures.push('nsh/package.json 存在 —— 会让 pnpm 把 nsh/ 当候选包，删掉它')
 }
 
-// 5) 根 tsconfig 不许把 nsh/ 收进 include（两套 JSX 运行时互殴）
+// 4) 根 tsconfig 不许把 nsh/ 收进 include（两套 JSX 运行时互殴）
 const tsRoot = join(repoRoot, 'tsconfig.json')
 if (existsSync(tsRoot)) {
   const text = readFileSync(tsRoot, 'utf8')

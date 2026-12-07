@@ -135,9 +135,6 @@ export const UI_FONT =
 export const MONO_FONT =
   "Consolas, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', 'Courier New', monospace"
 
-/** 单列内容列的最大宽度：平板与桌面右栏都封顶，一行才不会长到读不动。 */
-export const CONTENT_MAX_WIDTH = 720
-
 /**
  * 投影（桌面端 `--shadow-md` 与几处专用值，见 04 篇 §4.2 / §5.5）。
  *

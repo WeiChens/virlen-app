@@ -7,8 +7,8 @@
 // ⚠️ 工具名 / 入参**只能**从发起它的 assistant 的 `toolCalls[]` 反查（引擎的 tool 消息里没有
 // 工具名）。查不到就留空 —— 与手机端同一条纪律：不猜。
 
-import type { MessageDTO } from '../shared/remote/index'
-import { formatToolArgs, summarizeToolArgs } from '../shared/remote/index'
+import type { MessageDTO } from './host-dto'
+import { formatToolArgs, summarizeToolArgs } from './tool-args'
 import { copy } from './copy'
 
 /**
@@ -18,7 +18,7 @@ import { copy } from './copy'
  * 超 5000 字符会中间省略（正好是 `write_file` 的大文件），路径也被缩短过。
  * 而工具卡的 diff（`domain/tool-diff.ts`）要的就是原文。
  *
- * 为什么不给共享包的 `MessageDTO` 加字段：那是 vendored 快照（勿手改），
+ * 为什么不在 `MessageDTO` 上加字段：那是与桌面端对齐的展示投影（`domain/host-dto.ts`），
  * 加一个只有本端用的字段只会让契约漂移。所以只在本地类型上加，
  * 消费方一律走 `toolInputOf()`（唯一的取值口径，不直接转）。
  */
@@ -27,8 +27,8 @@ export interface HostMessageDTO extends MessageDTO {
   /**
    * 这条消息带的图片引用（`attachment://…` 或 `data:`），顺序与 content 里的块一致。
    *
-   * 为什么不放进共享包的 `MessageDTO`：那是 vendored 快照（勿手改），而且客端拿到的
-   * 是手机上转好的远端引用，两者不是一回事。取值只走 `imagesOf()`。
+   * 为什么不放进 `MessageDTO`：那是与桌面端对齐的展示投影，而图片引用是本端自己的口径。
+   * 取值只走 `imagesOf()`。
    */
   images?: string[]
   /**
@@ -43,9 +43,15 @@ export interface HostMessageDTO extends MessageDTO {
   /** 压缩后的上下文占用（`ui_data.contextTokens`，本地估算） */
   summaryTokens?: number
   /**
+   * 这一轮在生成过程中被打断（core 的 `ui_data.pending` / `ui_data.interrupted`）。
+   *
+   * 取值只走 `isInterrupted()`：判据在 `convert` 里落成这一个布尔，界面不各自去读 uiData。
+   */
+  interrupted?: boolean
+  /**
    * 思考过程（引擎的 `reasoningContent`；思考类模型才有）。
    *
-   * 为什么不放进共享包的 `MessageDTO`：那是 vendored 快照（勿手改），且客端目前不下发它。
+   * 为什么不放进 `MessageDTO`：那是与桌面端对齐的展示投影，思考过程只在本端这一层加。
    * 取值只走 `reasoningOf()`。
    */
   reasoning?: string
@@ -68,8 +74,15 @@ export interface EngineMessage {
   streaming?: boolean | null
   /** 思考用时（毫秒）：引擎在「思考结束」时算好，随之后的帧一起下发 */
   reasoningElapsedMs?: number | null
-  /** 压缩产物（`role:'summary'`）才有：压缩方式 + 压缩后的上下文占用（core `ui_data` 原样） */
-  uiData?: { compressMode?: string; contextTokens?: number } | null
+  /** core 的 `ui_data` 原样：压缩标记与崩溃标记都在这里，没有的键就是没有 */
+  uiData?: {
+    compressMode?: string
+    contextTokens?: number
+    /** 引擎在轮次开始落的**未定稿占位**：库里还留着它 = 进程在那轮中途退出 */
+    pending?: boolean
+    /** `repair_tail` 修过的行：这一轮被中断，正文可能只有半截 */
+    interrupted?: boolean
+  } | null
 }
 
 /** 正文是字符串或 parts[]（图片等富内容一期只取文本 part）。 */
@@ -127,6 +140,32 @@ export function reasoningOf(message: MessageDTO): string {
 export function reasoningElapsedOf(message: MessageDTO): number | null {
   const value = (message as HostMessageDTO).reasoningElapsed
   return typeof value === 'number' && value >= 0 ? value : null
+}
+
+/**
+ * 这一轮是不是在生成过程中被打断。
+ *
+ * 两个标记同义（都来自 core 的 `ui_data`）：`pending` = 引擎落的未定稿占位还留在库里
+ * （进程崩在轮次中途），`interrupted` = `repair_tail` 已经把那一行修成了「已中断」。
+ */
+function hasInterruptMark(ui: EngineMessage['uiData']): boolean {
+  return ui?.pending === true || ui?.interrupted === true
+}
+
+/** 中断标记（`false` = 正常消息）。界面取这一条，不各自去读 `uiData`。 */
+export function isInterrupted(message: MessageDTO): boolean {
+  return (message as HostMessageDTO).interrupted === true
+}
+
+/**
+ * 还在写的那一条（真流式）。
+ *
+ * 被中断的那条库里可能还带着 `streaming: true`（未定稿占位就是这么落的）—— 不能当成在跑：
+ * 否则重开一条崩掉的会话会看见光标一直闪、动作条永远不出来。桌面端同一条判据
+ * （`streamingUi = message.streaming && !interruptedPending`）。
+ */
+export function isStreamingUi(message: MessageDTO): boolean {
+  return (message as HostMessageDTO).streaming === true && !isInterrupted(message)
 }
 
 /** `assistant.toolCalls[]` 的索引：`toolCallId` → 名字与入参。 */
@@ -187,6 +226,7 @@ function convert(
   if (typeof message.reasoningElapsedMs === 'number' && message.reasoningElapsedMs >= 0) {
     dto.reasoningElapsed = message.reasoningElapsedMs
   }
+  if (hasInterruptMark(message.uiData)) dto.interrupted = true
   if (message.streaming === true) dto.streaming = true
   if (call) {
     dto.toolName = call.name

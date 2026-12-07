@@ -104,8 +104,6 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 | 控件 | 变体 / 参数 | 用在哪 |
 |---|---|---|
 | `TitleBar` | `title`（只传名字，不传窗口标题） | **整窗的窗口标题栏**（桌面端 `WindowLayout` 的顶条，B3 起提到 `App.tsx` 根上，任何页都有）：品牌底 30pt / 左内距 5 / logo 20 / 应用名 14-400 / 三颗 30×30 自绘细线按钮（悬停 `primary-hover`、关闭键旋 90°、最大化时画还原两格）；`desktop={{ windowDrag }}` 拖动、`desktop={{ windowControl }}` 直接当系统按钮 |
-| `Screen` | `maxWidth`（默认 720，`undefined` 不封顶） | 每个页面的骨架（底色 + 安全区 + 单列内容列） |
-| `AppBar` | `title` / `subtitle` / `leading` / `trailing` | 会话列表、会话页、诊断页 |
 | `Button` | `variant: primary\|secondary\|ghost\|danger\|outline`，`size: xs\|sm\|md`，`icon`，`stretch`，`radius`（只给明确对应桌面端另一档的地方），`elevated`（主按钮的品牌色投影）；**内容恒定居中** | 全局动作；`outline` 是工具栏那颗「带数据的按钮」（高 28 / 圆角 5 / 12pt / 描边）；`xs` 只给待应答卡的动作行（高 22 / 圆角 6） |
 | `IconButton` | `name` / `label`（必填，屏幕阅读器）/ `size`（默认 32）/ `iconSize`（默认 9/16 方块）/ `active` / `tooltip` | 工具栏动作（28 + 字形 16）、侧栏开关（32 + 18）、返回；`tooltipBubble()` 同时给 `Button` 用 |
 | `ContextMenu` | `trigger` / `actions: () => MenuAction[]` / 受控 `open` | 右键菜单与会话行的动作（§8.30）；外观只在这里：底色 `popover`、描边、行内距、危险项红字 |
@@ -121,7 +119,7 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 | `markdownStyles`（`ui/markdown.ts`，**不是组件**） | `{ size, lineRatio, foreground, opacity?, surfaces? }` | Markdown 的读数排版唯一源（B4）：段落 / 标题 / 行内代码 / 代码块（深色 `code-body-bg`）/ 引用块 / 列表 / 表格 / 分隔线 / 图片圆角。**页面里不要再自己拼 `styles={{ root: … }}`** |
 | `ToastHost` + `showToast`（`ui/toast.tsx`） | `showToast(text, duration = 1600)`；宿主挂在**本机模式根**（`HostScreen`） | 一次性确认（已复制 / 已放回输入框）：屏幕正中、`pointerEvents: 'none'`、1.6s 自散；**错误仍走 `Banner`**（不自动消失） |
 | `LAYER`（`ui/layers.ts`，**不是组件**） | 桌面端那张 z-index 表的常量 | 约定，不是能力：`zIndex` 只在同一父容器内比较。现在只有 `toast` 真用它 |
-| `InteractionFrame` / `InteractionHead` / `InteractionBody`（`screens/interactions/frame.tsx`） | 待应答卡的外框 / 头 / 体（圆角 6 / 头 `padding 8` / 体 `0 10 8`） | **客端也用**：改这里等于两端一起变 |
+| `InteractionFrame` / `InteractionHead` / `InteractionBody`（`screens/interactions/frame.tsx`） | 待应答卡的外框 / 头 / 体（圆角 6 / 头 `padding 8` / 体 `0 10 8`） | 消息流 footer 与面板下的待应答卡（唯一一份实现） |
 
 语义控件（`Input` / `List` / `Scroll` / `TextView` / `Dialog` / `Sheet` / `Tabs`）直接用 `nsh/base`——那是 nsh 的实现，
 包一层只会多一份要同步的代码。侧栏拖宽同理：`ResizablePanelGroup` / `ResizablePanel`（`nsh/base`，
@@ -177,7 +175,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 - 思考块：标题行（图标 + 「思考过程 / 正在思考…」+ 用时 + 箭头）+ 左侧 2pt 竖线 + 12/1.5 的次要色正文（**整块 40% 不透明**）；
   正文到了就收成一行标题，点开才给全文（**折叠态不放预览行** —— 思考能有几万字，一行预览既读不出内容、流式里还会每帧跳）；
-- 动作条：时间 + 复制（+ 用户消息的「编辑后重发」），显隐走 `class="group"` + `group-hover:opacity-100`；
+- 动作条：时间 + 复制（+ 用户消息的「编辑后重发」）在**内层**，显隐走 `class="group"` + `group-hover:opacity-100`；
+  外层那一行不挂 `opacity`（那样会把常显的「已中断」小标一起藏掉），**流式期间整条不出现**；
   右键菜单仍然接在 `TextView` 自己的 `contextMenu` 上（内置「复制选中」+「复制这条消息」），
   **不要**在外面再包一层 `Menu.popup` —— 那会把它抢掉；
 - 工具卡：一行**无框无底**的聚合行（`padding 3 12` / `RADIUS_SM` / `alignSelf: flex-start`）+ 8pt 状态点
@@ -194,7 +193,7 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 附带一条前提：`style` 里的表达式会跟着 signal **重算**（`ui-probe` 钉着，`height: flip() ? 40 : 10`）。
 
 待应答交互（审批 / 提问）区**不是本机模式自己的**：卡片实现只有 [`src/screens/interactions/`](src/screens/interactions)
-一份（客端也在用），本机模式只提供 `InteractionAnswerer` / `InteractionCardEntry`（结构类型）与载荷适配
+一份，本机模式只提供 `InteractionAnswerer` / `InteractionCardEntry`（结构类型）与载荷适配
 （`src/domain/host-interaction.ts`）。新增一类交互 → 先确认引擎载荷能不能映射成 `InteractionDTO`，不要另写一张卡。
 
 **压缩面板**（`screens/host/compress-panel.tsx`）与**摘要卡**（`messages.tsx` 的 `SystemRow`）同样不是控件：
@@ -234,19 +233,16 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 - 事件回调里**不许**用 `currentWindow()`（只在渲染期有效，实测会抛）：用 `<Window ref>` 存下的 `WindowRef`
   （`attachMainWindow`）。点通知也先 `showMainWindow()` —— 窗口可能在托盘里，否则点了像没反应。
 
-## 4. 自适应
+## 4. 布局（只有一种）
 
-| 窗口 | 骨架 | 判据 |
+客端（手机 / 平板的自适应骨架）已于 2026-10 整体移除（见 `docs/nsh-client/08` §8.36），
+现在只有**桌面骨架**一种：
+
+| 项 | 值 | 落点 |
 |---|---|---|
-| 桌面且 ≥ 700 | 双栏：左列表（280，窗口 < 1000 时 220）+ 右对话 | `layoutFor(true, width) === 'two-column'` |
-| 桌面但 < 700 | 退回单列翻页 | 同上 |
-| 手机 / 平板 | 单列，列表与对话是两个页面；内容列封顶 720 | `layoutFor(false, …) === 'single'` |
-
-**本机模式例外（§8.8）**：它是桌面端本身，侧栏默认 260、可拖到 180–500 或收起（§8.13），不走上面的自适应；
-窗口尺寸也按桌面端定（`nsh.json` 1200×800 / 最小 1000×600），标题栏自绘（`titleBar: hidden`，高 30）。
-
-判据是纯函数（[`src/domain/layout.ts`](src/domain/layout.ts)），用例钉住；
-骨架只有一份（[`src/screens/shell.tsx`](src/screens/shell.tsx)），`App.tsx` 与无头用例共用。
+| 侧栏 | 默认 260，可拖 180–500，可收起 | `domain/layout.ts`（`clampHostSidebarWidth`）+ §8.13 |
+| 窗口 | 1200×800 默认、最小 1000×600，标题栏自绘（`titleBar: hidden`，高 30） | `nsh.json` / `App.tsx` |
+| 主区 | 工具栏 42 + 消息流 + 输入区；面板（检索 / 模型 / 压缩 / 目录）占满主区，设置是右侧抽屉 | `screens/host/index.tsx` |
 
 **为什么读 `windowSize()`**：nsh 没有 Tailwind 的响应式前缀（`md:` 一类不会生效），
 断点只能由代码算。计划里「只用 platform.desktop 与断点」在这里落成「platform.desktop + 纯函数断点」。
@@ -267,14 +263,14 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 | 错误条 / 提示条 | 同 `motion.enter`，且不自动消失 | `motion.enter` |
 | 工具卡展开 | 无动画（`expandedKeys` 直接换渲染）；箭头 `transform` 旋转 **200ms**（展开 180°） | `DURATION.shape` |
 | 工具卡状态点 | 失败红方 / 成功绿圆 / 进行中琥珀 + `animationName: 'pulse'` **1000ms 无限**（原生动画，不建 `AnimatedValue`）；减动效时不给这两个字段 | `motion.pulse` |
-| 消息动作条 | 默认 `opacity: 0`，悬停这条消息 → `group-hover:opacity-100`，`transitionProperty: opacity` **150ms** | `DURATION.base` |
+| 消息动作条 | 时间 / 复制在**内层**：默认 `opacity: 0`，悬停这条消息 → `group-hover:opacity-100`，`transitionProperty: opacity` **150ms**；外层那一行不透明（「已中断」常显），流式期间整条不渲染 | `DURATION.base` |
 | 超长消息折叠 / 展开 | 高度**无动画**（折叠只是一个 `maxHeight` 上限，动画它要逐帧量高）；底部渐隐是静态层；「显示更多」的箭头 `transform` 旋转 **180° / 150ms** | `DURATION.base` |
 | 「AI 正在…」波浪字 | 每个字一条 `keyframes`（`transform: translateY` 0 → −6 → 0）**700ms / ease-in-out / 无限**，相邻字相位差 **80ms**（`waveTiming(index)`）；减动效时不动、字仍在 | `WAVE_*` |
 | Toast | 入场 **300ms**（`opacity 0→1` + `scale 0→1`）；**无出场**（`createMotion` 只有 `enter`） | `DURATION.large` |
 | 流式光标 | 正文 / 思考末尾的 7×20 主色方块，`keyframes` 亮→灭→亮 **1200ms 无限**；减动效时常亮 | `BLINK_*` |
 | 流式正文追加 | **无动画**（每帧都在变，动画只会抖；靠 `TextView` 的 `options.streaming` 只重排变化的块）| — |
-| 流式思考追加 | 同正文；标题行改说「正在思考…」，左侧竖线 `keyframes` 透明度 1 → 0.3 → 1 循环 1500ms（「还在想」的唯一动效信号），思考结束即停回 0.4 静止 | `motion.pulse`（1500ms）|
-| 思考块箭头 | 收起态常显、展开态悬停才淡入（`opacity-0 group-hover:opacity-100`），`transform` 200ms | `DURATION.shape` |
+| 流式思考追加 | 同正文；标题行改说「正在思考…」（桌面端那时**没有**标题行，§7 偏差 16），左侧竖线 `keyframes` 透明度 1 → 0.3 → 1 循环 1500ms（「还在想」的唯一动效信号），思考结束即停回 0.4 静止 | `motion.pulse`（1500ms）|
+| 思考块箭头 | **展开态常显 ▾**（`opacity` 无过渡）；文本收起时 `opacity-0 group-hover:opacity-100`（▸，悬停标题行才出现）；两态都只有 `transform` 200ms | `DURATION.shape` |
 | 思考块收起（正文到达）| **无动画**：高度是任意长度 Markdown，与工具卡展开同一个理由（§7 偏差 2）| — |
 | 上滑回补 | **无动画**，靠 `scrollToIndex` 保持阅读位置 | — |
 | 新消息入流 | **无动画**（`List` 会回收单元格，动画会在往回滚时重播） | — |
@@ -351,15 +347,19 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 14. **消息动作：悬停动作条 + 右键菜单两处同源**（B4 补齐了动作条）：「复制这条消息 / 编辑后重发」两条动作
     既在悬停才显形的动作条上，也在右键菜单里；「编辑后重发」**只把正文放回输入框，原消息保留** —— 引擎
-    没有「删掉这条及其之后的回合」的能力，界面不能假装它被取代。「耗时 / 删除 / 已中断」没做（协议里没有
-    后两个字段，耗时只有流式的起止时间）。
+    没有「删掉这条及其之后的回合」的能力，界面不能假装它被取代。
+    「已中断」已对齐（读 core 的 `ui_data.pending` / `interrupted`，见 11 篇 §6 状态 ④）；
+    「耗时 / 删除」没做：前者引擎没有这个字段（桌面端是前端算完写进 `ui_data`），后者没有引擎能力。
 
 15. **忙时发送 = 按会话排队，且队列不落盘**：`HostStore.queues` 只在内存里（切会话 / 重开不丢，关应用就没了）；
     `run-end` 后自动放行下一条，发失败的那条放回队首。没做「排队项可编辑」「延迟发送（定时）」与
     桌面端的队列面板那一套。真窗口下的观感（切会话 + 后台跑完交叠）未验。
 
-16. **思考过程没有「思考用时」**：引擎的 `assistant_message_updated` 里没有任何时间戳（只有全文 patch），
-    所以只给行数与最后一行预览。桌面端的「思考 12s」在本端拿不到同口径数据 —— 不编。
+16. **思考用时取自引擎，思考中不显示计时**：值来自 `Message.reasoning_elapsed_ms`（core 在阶段边界 / 定稿时写入，
+    与桌面端同一份数据），显示在标题行（`xs` / `text-muted-foreground-weak` / `marginLeft: 2`）。
+    **思考中**没有这个数（引擎那时还没算），所以流式那一段只显示「正在思考…」不定时 —— 与桌面端一致。
+    另：桌面端在「没有正文」时**整行标题都不渲染**（`{showContent && …}`，它那句「思考中...」实际走不到），
+    本端保留一行标题；取舍见 `docs/nsh-client/ui-parity/12` §8 第 3 条。
 
 17. **数据根目前与桌面端分开（共库开关已就绪，默认关）**：`App.tsx` 的 `SHARED_DATA_ROOT = false`
     → 用本机模式自己的数据根（`process.dataDir`）；改成 `true` → `<平台数据根>/JianWeichen.virlen`
@@ -411,8 +411,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     未做：① 整条 `brightness(1.1)`（nsh 无 `filter`）；② 内容区三边 1px 外框 + `--window-bg`
     —— 它依赖「窗口条上提到 `App.tsx` 根上」，否则会连标题栏一起框住，见 `docs/nsh-client/ui-parity/07 §3.2`。
 
-24. **窗口条已在整窗层**（B3 修正了 B2 的偏差）：`TitleBar` 上提到 `App.tsx` 根上，`connect / sessions / probe` 三页
-    也有了拖动区与系统三颗按钮；内容区三边 1px 外框 + `window-bg` 底色同时在那一层落的（见偏差 25）。
+24. **窗口条已在整窗层**（B3 修正了 B2 的偏差）：`TitleBar` 上提到 `App.tsx` 根上，
+    整窗都有了拖动区与系统三颗按钮；内容区三边 1px 外框 + `window-bg` 底色同时在那一层落的（见偏差 25）。
 
 25. **B3（骨架）对齐与四处偏差**：侧栏（两行式会话行 / 32 高分组头 + 计数胶囊 + 组内选中竖条 / 26 高胶囊搜索框 /
     头区 `padding: 12` + 底边 / `sidebar` 底色）、主区头部（42 高 / 内距 8 / 开关 32-18 / 图标按钮 28 + tooltip /
@@ -427,11 +427,14 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     大角 16 / 尖角 4、右外边距 18）、**超长折叠**（用户气泡 > 0.7 窗高 → 0.4 窗高 + 100px 同色渐隐 +「显示更多 / 收起」，
     判据来自页面层的高度测量表：`TextView` 没有内容高回调，只能包一层 `onLayout`，而行里不能建 signal ——
     表存 `max(旧值, 新值)`，所以折叠态把自己量小也拉不回去）、图片（按原图尺寸等比 + 高不过 210 + 圆角 8 + 1px 描边 + `gap 8`）、
-    动作条（时间 + 复制 + 用户消息的「编辑」）、思考块（正文 40% 不透明 / 行高相对推导 / 用时三级色 /
-    箭头收起态显形）、流式光标（`streamingCaret`）、工具卡（无框无底的聚合行 + 8pt 状态点 + 三段文字 +
+    动作条（时间 + 复制 + 用户消息的「编辑」）、思考块（正文 40% 不透明 / 行高相对推导 / 用时三级色 +
+    2pt 左边距 / 箭头**展开态常显、文本收起时悬停标题行才显**）、流式光标（`streamingCaret`）、工具卡（无框无底的聚合行 + 8pt 状态点 + 三段文字 +
     展开块）、工具组（组头 + 工具名胶囊 + 左 1px 竖线）、Markdown 读数排版（`ui/markdown.ts`：
     深色代码块 / 行内代码 / 引用块 / 表格 / 列表 / 分隔线）。
-    未做：① 代码块全屏；② 动作条缺「耗时 / 删除 / 已中断」（后者协议里没有这个字段）。
+    气泡列**没有 `gap`**（桌面端 `.message-body` 也是纯列排）：思考块下 4 / 显示更多上 2 / 动作条上 4，
+    全由孩子自己的外边距给 —— 一加回 `gap`，三处就各多出 2–6pt。
+    未做：① 动作条缺「耗时 / 删除」（引擎没有「本轮耗时」字段，也没有删单条的能力；
+    「已中断」已对齐）。代码块全屏已在 B7 解决（偏差 29）。
     折叠的两处取舍：窗宽拉大后判据会滞后（表里是历史最大值）；展开 / 收起不补偿滚动锚点（交给 `List` 跟随）。
     ⚠️ **验证缺口**：`styles.*` 不落到 `TextView` 的宿主视图上，`app.viewStyle()` 查不到 ——
     Markdown 改完长什么样**只能靠真窗口看**（本轮开发沙箱无显示后端）。
@@ -513,6 +516,19 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     ③ **仍然不合并发送 / 停止键**：桌面的停止可以顶掉发送，是因为它没有「忙时排队」；本端忙时两颗都是真实动作。
     真机只看得见颜色与位置 —— 新增 `shots.test.tsx` 的 `composer-image`（缩略条在容器内 / 角标 / 描边），
     `host-attach.test.tsx` 补 `id:host-image-count` 一条断言（角标真的挂上了）。
+
+33. **B12（思考块复在 + 真机验证）**：对照 `message-bubble.tsx` 又找出三处，其中一处是**记反了**：
+    ① **箭头显隐反了** —— 桌面端 `.collapsed-icon.collapsed` 是「文本**展开**」时加的类，所以**展开态常显 ▾**、
+    文本收起时 `opacity: 0`（悬停标题行才出现 ▸）。B4 时按类名反推成「收起态常显」，已在真机对照后发现改回；
+    顺手把 `transition` 收窄成只有 `transform`（桌面端的 `opacity` 是瞬时的）。
+    ② **气泡列的 `gap: 6` 多余** —— 桌面 `.message-body` 是纯列排，间距全由孩子自己给；去掉 `gap` 后
+    思考块下 4 / 显示更多上 2 / 动作条上 4（原来分别是 6 / 8 / 10）。
+    ③ **用时少 2pt**（`.reasoning-elapsed { margin-left: 2px }`）。
+    验证：`shots.test.tsx` 新增 `reasoning-collapsed` / `reasoning-expanded` / `reasoning-streaming` 三张真机图
+    （收起时确实什么都不画 / 展开时 ▾ 在 / 思考时「正在思考…」+ 光标跟在末尾）；`host-shell-harness`
+    把箭头三态（无悬停 0 / 展开 1 / 收起后悬停标题行 1）与两条间距（4 / 4）逐个钉住。
+    仍差的两条记在 `ui-parity/12` §8：**思考中保留标题行**（桌面端那时整行不渲染）、
+    **单个换行被合并成空格**（桌面 `white-space: pre-wrap` 保留它；归 13 篇第 12 条，未做）。
 
 ## 8. 键盘快捷键（唯一源）
 

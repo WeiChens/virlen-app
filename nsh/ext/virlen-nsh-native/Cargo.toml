@@ -34,21 +34,12 @@ quasivision = { version = "=0.2.1", optional = true }
 office_oxide = { version = "=0.1.13", optional = true }
 nsh-core = "0.8.1"
 nsh-base = "0.8.1"
-# 链路（门 B）：webrtc-rs 的 guest 实现。默认特征 = runtime-tokio + crypto-ring，
-# 纯 Rust 加密（不需要系统 OpenSSL）。
-webrtc = "0.21.2"
-# `PeerConnectionEventHandler` 是 `async trait`，实现它要这个宏（webrtc 的示例也这么用）。
+# 引擎的 `ChatHandler` 是 `async trait`，实现它要这个宏。
 async-trait = "0.1"
-# `sync`：跨线程事件队列；`rt-multi-thread`/`macros`/`time`：给 webrtc-rs 一个自己的
-# runtime 线程（它的 `async` 不能跑在 NSH 的引擎线程上，见 peer.rs 文件头）。
+# `sync`：跨线程事件队列；`rt-multi-thread` / `macros`：给宿主一个自己的 runtime 线程
+# （core 的 `async` 不能跑在 NSH 的引擎线程上）。
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
-# 信令：join / signal / status 是普通 POST，events 是 SSE（流式 body）。
-# `rustls-tls` 而非默认的 native-tls：不绑定系统 OpenSSL，三端一致。
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 会话 / 消息 id（与 core 用同一代版本，features 自动合流）
 uuid = { version = "1", features = ["v4"] }
-# DataChannel 的 `send` / 消息体都是 `BytesMut`
-bytes = "1"
