@@ -10,7 +10,7 @@
 // 这里的常量分四组：**颜色**（`color()`）、**圆角 / 描边 / 投影**（02、04 篇）、
 // **字号与行高**（03 篇）、**字体族**。改外观先改这里或 theme.json，页面不自己写数。
 
-import { colorScheme, token } from 'nsh'
+import { colorScheme, signal, token } from 'nsh'
 
 /** 主题 token 的名字（`token()` 的参数）。 */
 export type TokenName = Parameters<typeof token>[0]
@@ -70,32 +70,45 @@ export const BORDER_WIDTH = 1
 export const BORDER_WIDTH_THICK = 2
 
 /**
- * 十档字号（桌面端 `theme.scss` 的 `--font-size-*`，medium 档）。
+ * 三档字号表：**逐项拄桌面端** `theme.scss` 的 `[data-font-size=…]` 三组（不是乘系数：
+ * 桌面端 small→large 不是同一个比例，2xl 以上两档都跳 2）。
  *
- * 为什么不用 `token('font-*')`：theme.json 里的 token 一律是 **string**（`"12px"`），
- * 而 `fontSize` 只收 `number | em | %`，类型上过不去（B0 摸底 U1 的结论）。
- * 所以字号走「TS 常量」这条路，**唯一源就是这一张表** —— 页面里不要写裸 px。
- *
- * 代价：不跟随桌面端那套「字体大小」三档缩放（nsh 没有全局字号通道），见 03 篇 §5 偏差 1。
+ * ⚠️ 唯一源就是这三组：页面里不许写裸 px（写死的那些已改成 `font('md')` 这类，
+ * 否则换档时它们不跟，界面会出现「一半字大一半字小」）。
  */
-export const FONT = {
-  '2xs': 10,
-  xs: 11,
-  sm: 12,
-  md: 13,
-  base: 14,
-  lg: 15,
-  xl: 16,
-  '2xl': 18,
-  '3xl': 20,
-  '4xl': 22,
+export const FONT_LEVELS = {
+  small: { '2xs': 9, xs: 10, sm: 11, md: 12, base: 13, lg: 14, xl: 15, '2xl': 16, '3xl': 18, '4xl': 20 },
+  medium: { '2xs': 10, xs: 11, sm: 12, md: 13, base: 14, lg: 15, xl: 16, '2xl': 18, '3xl': 20, '4xl': 22 },
+  large: { '2xs': 11, xs: 12, sm: 13, md: 14, base: 15, lg: 16, xl: 18, '2xl': 20, '3xl': 22, '4xl': 24 },
 } as const
 
-export type FontTier = keyof typeof FONT
+export type FontLevel = keyof typeof FONT_LEVELS
+export type FontTier = keyof (typeof FONT_LEVELS)['medium']
 
-/** 取一档字号（函数形式：组件体只跑一次，不能先把值取出成常量再用）。 */
+/**
+ * 当前档位（全局 signal，初始中档）。
+ *
+ * 为什么用 signal 而不是「重建整棵树」：`font()` 在渲染期读它，读过的地方会跟着重排
+ * （探针实测，见 `docs/nsh-client/08` §8.43）；重建整棵树会连带丢掉输入框焦点与滚动位置。
+ */
+const level = signal<FontLevel>('medium')
+
+/** 当前字号档位（设置页要显示它）。 */
+export function fontLevel(): FontLevel {
+  return level()
+}
+
+/** 换档（设置里改完立即生效；同值不写，避免无谓重排）。 */
+export function setFontLevel(next: FontLevel): void {
+  if (next !== level()) level.set(next)
+}
+
+/** 中档（基准档：与桌面端不带 `data-font-size` 时同一组数）。 */
+export const FONT = FONT_LEVELS.medium
+
+/** 取一档字号（**必须在渲染期调用**：它在渲染期读当前档位的 signal）。 */
 export function font(tier: FontTier): number {
-  return FONT[tier]
+  return FONT_LEVELS[level()][tier]
 }
 
 /**

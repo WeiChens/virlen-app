@@ -1,10 +1,38 @@
-// 文案（一期中文硬编码；二期接 nsh/i18n 的 locales/ 时整体替换本文件）。
+// 文案：中文是**基准表**（`copyZh`，也是类型源），英文在 `copy-en.ts`。
 //
-// 为什么不是 t() / tpl()：桌面端那套 key 即中文、223KB 的 en-US.json 是 Web 侧资产，
-// 且 NSH 端一期只有中文。抄一份 JSON 只会变成第二份翻译源（见 docs/nsh-client/00 §4）。
+// 用法不变：`copy.hostSettingsTitle`。但 `copy` 是一个 Proxy —— **每次读**都问一次当前语言，
+// 所以两件事必须知道：
+// - 读取发生在渲染期 → 被订阅 → 切语言时那处文字重排（`locale()` 是 signal）；
+// - **模块顶层**读 `copy.xxx` 的地方会被钉死在加载时那种语言上 —— 这类常量表要写成函数
+//   （例如设置抽屉的左列分组 `GROUPS`），否则切语言后它不跟。
+//
+// 为什么不用 `nsh/i18n` 的 `t()`：那边的 key 是字符串，而这里的每个字段已经带好参数语义（
+// 函数 / 对象参数）；用 Proxy 保持调用点零改动，也不用把 300 条文案再搬一次 key。
+// 但 `setLocale()` 仍要调：相对时间这类走 `Intl` 的东西跟着它变。
+
+import { signal } from 'nsh'
+import { setLocale } from 'nsh/i18n'
+import { copyEn } from './copy-en'
+
+/** 界面语言（与桌面端 `settingsState.language` 同值域）。 */
+export type HostLocale = 'zh-CN' | 'en-US'
+
+const locale = signal<HostLocale>('zh-CN')
+
+/** 当前界面语言（设置页要显示它）。 */
+export function hostLocale(): HostLocale {
+  return locale()
+}
+
+/** 换语言：同步 nsh 的 locale（`Intl` 用），再换本表（读取方各自重排）。 */
+export function setHostLocale(next: HostLocale): void {
+  if (next === locale()) return
+  setLocale(next)
+  locale.set(next)
+}
 
 /** 相对时间分档（口径与桌面端 src/utils/time.ts 一致，见 copied/time.ts） */
-export const copy = {
+const copyZh = {
   justNow: '刚刚',
   yesterday: '昨天',
   minutesAgo: (n: number) => `${n}分钟前`,
@@ -123,14 +151,6 @@ export const copy = {
   /** 桌面端是「一进来就是对话」：没有选中会话时工具栏显示这个标题。 */
   hostWelcomeTitle: '新对话',
   hostWelcomeHint: '在下面输入，直接开始一个新会话',
-  /**
-   * 本机模式输入区的那行提示：多带两条最常用的键位。
-   *
-   * 键名不手写，由 `keymap.label()` 按平台拼（Apple 上是 `⌘P`，其余 `Ctrl+P`）；
-   * 键位表本身在 `DESIGN.md` §8（唯一源）。
-   */
-  hostComposerHint: (search: string, fresh: string) =>
-    `Enter 发送 · Shift+Enter 换行 · ${search} 检索 · ${fresh} 新会话`,
   hostDemoShort: '演示模式',
   /** 没有可用模型配置时必须说清「不会出网」，否则用户会以为那是模型回复。 */
   hostDemoNotice: '演示模式：这台机器上没有可用的模型配置，回复由脚本产生，不会出网。',
@@ -173,8 +193,8 @@ export const copy = {
   hostSettingsReload: '重新读取',
   hostSettingsChanged: (n: number) => `有 ${n} 项改动未保存`,
   hostSettingsNoChange: '没有改动',
-  /** 数字字段填的不是数字（或空着）：整次不提交，直接把名字列出来。 */
-  hostSettingsInvalid: (names: string) => `这些项要填数字：${names}`,
+  /** 字段填得不对（数字非数字 / 颜色不是 #RRGGBB）：整次不提交，直接把名字列出来。 */
+  hostSettingsInvalid: (names: string) => `这些项填得不对：${names}`,
   /** 抽屉右上关闭键的屏幕阅读器文案（图标按钮不能只靠图形）。 */
   hostSettingsClose: '关闭设置',
   hostOn: '开',
@@ -207,6 +227,21 @@ export const copy = {
   hostPermissionAllow: '允许',
   hostPermissionAsk: '确认',
   hostPermissionDeny: '禁止',
+  // 权限名与说明（名字是跨端契约，标签只属于本端）
+  hostPermNormal: '终端正常命令',
+  hostPermNormalHint: '安全命令（git status / ls 等）',
+  hostPermInstall: '终端安装命令',
+  hostPermInstallHint: '安装类命令（npm / pip / cargo 等）',
+  hostPermDangerous: '终端危险命令',
+  hostPermDangerousHint: '删除 / 修改系统这类高危命令',
+  hostPermScript: '脚本执行',
+  hostPermScriptHint: '创建并执行脚本文件',
+  hostPermBackground: '后台服务启动',
+  hostPermBackgroundHint: '常驻进程（npm run dev / vite / 文件监听）',
+  hostPermSandboxCommand: '沙盒脱壳·命令',
+  hostPermSandboxCommandHint: 'AI 申请「不使用沙盒」执行命令；与命令风险权限取更严格者',
+  hostPermSandboxScript: '沙盒脱壳·脚本',
+  hostPermSandboxScriptHint: 'AI 申请「不使用沙盒」执行脚本；与脚本权限取更严格者',
   hostSandboxRules: (n: number) => `沙盒脱壳规则：${n} 条生效`,
   hostSandboxRulesHint: '命中规则的命令免去「脱壳」授权、直接无沙盒执行；列表顺序即优先级。',
   hostRuleAdd: '添加规则',
@@ -226,7 +261,8 @@ export const copy = {
   hostRuleDelete: '删除',
   hostRuleSave: '保存规则',
   hostRuleLimit: '最多 50 条',
-  hostRulePatternPlaceholder: (kind: string) =>
+  // 返回类型写死 `string`：不写的话推断成字面量联合，英文表里任何别的字符串都过不了类型
+  hostRulePatternPlaceholder: (kind: string): string =>
     kind === 'js' ? 'function matchCommand(cmd) { return false }' : '命令片段',
 
   // 请求与上下文
@@ -263,7 +299,24 @@ export const copy = {
   hostMemoryRedistillHint: '空闲时自动归并重复记忆（会花 token，可关）',
 
   // 外观
-  hostSettingsAppearance: '外观',
+  hostSettingsAppearance: '通用',
+  /** 分组里的标题（左列是「通用」，那一段的标题用这个 —— 与桌面端同一组命名） */
+  hostSettingsGeneral: '通用设置',
+  hostLanguage: '语言',
+  hostLanguageHint: '界面显示语言',
+  hostLanguageZh: '简体中文',
+  hostLanguageEn: 'English',
+  hostAccentColor: '主题色',
+  hostAccentHint: '按钮 / 选中态 / 链接 / 焦点环都跟着它',
+  hostAccentCustom: '自定义色值',
+  hostAccentHexPlaceholder: '#4F46E5',
+  hostAccentInvalid: '色值要写成 #RRGGBB（也接受 #RGB）',
+  hostAccentReset: '恢复默认',
+  hostFontSize: '字体大小',
+  hostFontSizeHint: '界面与聊天消息的字号（图标与间距不变）',
+  hostFontSizeSmall: '小',
+  hostFontSizeMedium: '中',
+  hostFontSizeLarge: '大',
   hostTheme: '主题',
   hostThemeHint: '跟随系统时，深浅色随操作系统切换',
   hostThemeSystem: '跟随系统',
@@ -360,6 +413,16 @@ export const copy = {
   hostEffortSwitched: (level: string) => (level ? `推理强度：${level}` : '推理强度：跟随模型服务默认'),
   /** 「默认」不是一个具体档位：把实际会下发的那个值说出来，否则用户以为没生效。 */
   hostEffortEffective: (level: string) => `跟随模型服务默认（实际下发：${level}）`,
+
+  // ── 模型气泡（输入区那颗按钮点开，15 篇 §1 小差异第 3 条）──
+  hostModelSearch: '搜索模型或供应商',
+  hostModelSearchClear: '清空输入',
+  hostModelNoMatch: (keyword: string) => `没有匹配「${keyword}」的模型`,
+  hostModelGroupEmpty: '暂无模型，请先获取模型列表',
+  hostModelNoProvider: '暂无可用模型服务',
+  hostModelNoProviderHint: '请先在设置中添加并启用模型服务',
+  /** 气泡底部的入口：推理强度与 Provider 管理留在主区面板。 */
+  hostModelMore: '模型设置与推理强度',
 
   // ── 侧栏（搜索 / 分组 / 重命名 / 删除）──
   hostSearchPlaceholder: '搜索会话（标题或工作目录）',
@@ -657,4 +720,20 @@ export const copy = {
   roleUser: '我',
   roleAssistant: 'AI',
   roleSystem: '系统',
-} as const
+}
+
+/** 文案表的形状（= 中文基准表）：英文表按它逐键对齐，漏一条就编译不过。 */
+export type CopyTable = typeof copyZh
+
+/**
+ * 当前语言的文案表。
+ *
+ * `Symbol` 的问询（框架可能探 `toJSON` / `then` 之类）不参与切表 —— 否则那些探测拿到的
+ * 是 `undefined` 之外的奇怪东西，会掩盖真正的“键敲错了”。
+ */
+export const copy: CopyTable = new Proxy(copyZh, {
+  get: (_, key) => {
+    if (typeof key === 'symbol') return undefined
+    return (locale() === 'en-US' ? copyEn : copyZh)[key as keyof CopyTable]
+  },
+}) as CopyTable

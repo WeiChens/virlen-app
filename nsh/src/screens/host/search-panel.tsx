@@ -12,7 +12,7 @@ import { copy } from '../../domain/copy'
 import { highlightSegments } from '../../domain/search-highlight'
 import type { HostSearchHit, HostSearchRole, HostStore } from '../../state/host'
 import { Badge, Button, EmptyState, TextField } from '../../ui'
-import { RADIUS, color } from '../../ui/tokens'
+import { font, RADIUS, color } from '../../ui/tokens'
 
 export interface HostSearchPanelProps {
   store: HostStore
@@ -25,8 +25,12 @@ export interface HostSearchPanelProps {
 /** 范围：`all` = 跨会话，`session` = 只看当前会话（没有当前会话时这颗按钮不出现）。 */
 type Scope = 'all' | 'session'
 
-/** 角色分段（顺序照桌面端检索弹窗）。`all` 不传角色，其余原样交给引擎。 */
-const ROLES: { key: HostSearchRole; label: string; testID: string }[] = [
+/**
+ * 角色分段（顺序照桌面端检索弹窗）。`all` 不传角色，其余原样交给引擎。
+ *
+ * 写成函数：标签跟着界面语言变（模块顶层只求值一次的话，切语言后它们不跟）。
+ */
+const roles = (): { key: HostSearchRole; label: string; testID: string }[] => [
   { key: 'all', label: copy.hostSearchRoleAll, testID: 'host-search-role-all' },
   { key: 'user', label: copy.hostSearchRoleUser, testID: 'host-search-role-user' },
   { key: 'assistant', label: copy.hostSearchRoleAssistant, testID: 'host-search-role-assistant' },
@@ -127,7 +131,7 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
           ) : null}
         </View>
         <View style={{ flexDirection: 'row', gap: 6 }} testID="host-search-roles">
-          {ROLES.map((item) => (
+          {roles().map((item) => (
             <Button
               testID={item.testID}
               label={item.label}
@@ -158,7 +162,7 @@ export function HostSearchPanel(props: HostSearchPanelProps) {
 
       {store.searchMore() ? (
         <View style={{ paddingHorizontal: 16, paddingBottom: 10, gap: 6 }} testID="host-search-more">
-          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
             {copy.hostSearchMoreHint}
           </Text>
           <Button
@@ -198,12 +202,12 @@ function HitRow(props: {
         <Badge label={props.roleLabel(props.hit().role)} />
         <Text
           class="text-muted-foreground"
-          style={{ flex: 1, fontSize: 11, numberOfLines: 1 }}
+          style={{ flex: 1, fontSize: font('xs'), numberOfLines: 1 }}
         >
           {copy.hostSearchMeta(props.hit().sessionTitle, timeFormat(props.hit().timestamp))}
         </Text>
       </View>
-      <Text class="text-foreground" style={{ fontSize: 13, numberOfLines: 2 }}>
+      <Text class="text-foreground" style={{ fontSize: font('md'), numberOfLines: 2 }}>
         {/* 命中段是同一段话里的 span（框架的口径）：只上底色 + 加粗，不改字。
             ⚠️ 底色**必须**用 `color('search-hit')`：span 上 `class="bg-<自定义 token>"` 实测不上色
             （同一个类名放在 View 上有效），见 DESIGN §3。 */}

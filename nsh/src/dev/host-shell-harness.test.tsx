@@ -872,6 +872,56 @@ test('设置：外观 / 聊天 / 快捷输入 / 存储 / 关于 五组都能用'
   expect(app.shows('id:host-about-version')).toBe(true)
 }, 90_000)
 
+/**
+ * 通用组四项（主题色 / 语言 / 字号 / 非法色）—— 它们都不是「存了下次生效」，而是**即时预览**，
+ * 所以断言也按“不点保存就已经变了”写：人如果点一下看不到变化，只会以为控件坏了。
+ */
+test('通用：语言即时切（含左列）、主题色即时预览、字号即时重排、非法色不提交', async () => {
+  const app = await openDesktop({ platform: 'windows' })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-appearance')
+  await app.waitFor('id:host-settings-accent', { timeout: 10_000 })
+
+  // 1) 语言：不保存就换字；左列分组也要跟着换（那要求 `groups()` 是函数，而不是模块级常量表）
+  await app.press('id:host-settings-language-en-US')
+  await app.waitUntil(() => texts().includes('Language'), { timeout: 10_000 })
+  expect(texts()).toContain('Accent color')
+  expect(app.count('text:Chat') > 0).toBe(true)
+  await app.press('id:host-settings-language-zh-CN')
+  await app.waitUntil(() => texts().includes('语言'), { timeout: 10_000 })
+
+  // 2) 主题色：点「橙」→ 主色按钮（保存）的底跟着换；「恢复默认」→ 回默认
+  //    （色点的选中环读不到：测例的 `ViewStyle` 只有 backgroundColor / opacity）
+  const saveTint = (): string | null | undefined => app.viewStyle('id:host-settings-save')?.backgroundColor
+  const before = saveTint()
+  await app.press('id:host-accent-orange')
+  await app.wait(150)
+  expect(saveTint() === before).toBe(false)
+  await app.press('id:host-accent-reset')
+  await app.wait(150)
+  expect(saveTint()).toBe(before)
+
+  // 3) 字号：切大档 → 同一行文字排得更高（中档 = 12，大档 = 13）
+  const footerHeight = (): number => app.layout('id:host-settings-footer')?.height ?? 0
+  const medium = footerHeight()
+  await app.press('id:host-settings-font-size-large')
+  await app.wait(200)
+  expect(footerHeight()).toBeGreaterThan(medium)
+  await app.press('id:host-settings-font-size-medium')
+  await app.wait(200)
+
+  // 4) 非法色：红字说写法，底部改成“填得不对”且保存不亮
+  await app.clear('id:host-accent-hex')
+  await app.type('id:host-accent-hex', '#12345')
+  await app.waitUntil(() => texts().includes('色值要写成'), { timeout: 10_000 })
+  expect(texts()).toContain('这些项填得不对')
+  await app.clear('id:host-accent-hex')
+}, 90_000)
+
 test('设置抽屉：Esc 关闭（桌面平台）', async () => {
   const app = await openDesktop({ platform: 'windows' })
   await app.waitFor('id:host-session-list', { timeout: 30_000 })

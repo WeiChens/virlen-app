@@ -8,6 +8,7 @@
 // 「无需压缩」，用户只会觉得按钮坏了）。
 
 import { Scroll, Text, View } from 'nsh'
+import { font } from '../../ui/tokens'
 import { copy } from '../../domain/copy'
 import type { HostCompressMode, HostStore } from '../../state/host'
 import { Badge, Banner, Button, Card, EmptyState } from '../../ui'
@@ -45,7 +46,7 @@ export function HostCompressPanel(props: HostCompressPanelProps) {
     <Scroll class="flex-1" testID="host-compress-panel">
       <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', padding: 20, gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text class="text-foreground" style={{ flex: 1, fontSize: 16, fontWeight: 600 }}>
+          <Text class="text-foreground" style={{ flex: 1, fontSize: font('xl'), fontWeight: 600 }}>
             {copy.hostCompressTitle}
           </Text>
           <Button
@@ -57,20 +58,20 @@ export function HostCompressPanel(props: HostCompressPanelProps) {
           />
         </View>
 
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {copy.hostCompressIntro}
         </Text>
 
         <Card variant="flat" padding="sm">
           <View style={{ gap: 4 }}>
-            <Text testID="host-compress-usage" class="text-foreground" style={{ fontSize: 13 }}>
+            <Text testID="host-compress-usage" class="text-foreground" style={{ fontSize: font('md') }}>
               {usage()}
             </Text>
             {blocked() ? (
               <Text
                 testID="host-compress-blocked"
                 class="text-muted-foreground"
-                style={{ fontSize: 12 }}
+                style={{ fontSize: font('sm') }}
               >
                 {blocked() ?? ''}
               </Text>
@@ -94,12 +95,12 @@ export function HostCompressPanel(props: HostCompressPanelProps) {
           <Card variant="option" padding="sm">
             <View style={{ gap: 6 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text class="text-foreground" style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>
+                <Text class="text-foreground" style={{ flex: 1, fontSize: font('base'), fontWeight: 600 }}>
                   {labelOf(mode)}
                 </Text>
                 {isDefault(mode) ? <Badge label={copy.hostCompressDefault} /> : null}
               </View>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
                 {hintOf(mode)}
               </Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -118,7 +119,7 @@ export function HostCompressPanel(props: HostCompressPanelProps) {
 
         {store.compressing() ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text class="text-muted-foreground" style={{ flex: 1, fontSize: 12 }}>
+            <Text class="text-muted-foreground" style={{ flex: 1, fontSize: font('sm') }}>
               {copy.hostCompressCancelHint}
             </Text>
             <Button

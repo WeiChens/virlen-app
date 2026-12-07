@@ -127,10 +127,10 @@ export function HostStorageGroup(props: { store: HostStore }) {
       >
         <Card variant="flat" padding="md">
           <View style={{ width: 340, gap: 12 }}>
-            <Text class="text-foreground" style={{ fontSize: 14, fontWeight: 600 }}>
+            <Text class="text-foreground" style={{ fontSize: font('base'), fontWeight: 600 }}>
               {copy.hostStorageVacuum}
             </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
               {copy.hostStorageHint}
             </Text>
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>

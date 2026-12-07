@@ -15,8 +15,7 @@ import type { TextStyle, ViewStyle } from 'nsh'
 import type { TextViewStyles } from 'nsh/base'
 import { MONO_FONT, LINE, RADIUS_MD, RADIUS_SM, RADIUS_XS, color, font, lineHeightOf } from './tokens'
 
-/** 代码块的三个数（桌面端 `--code-font-size: 13px` / `--code-line-height: 1.5` / 内距 `14 16`）。 */
-const CODE_SIZE = font('md')
+/** 代码块的内距（字号不在这里：它随字体档位变，所以到 `codeBlockTextStyle()` 里现取）。 */
 const CODE_PADDING_V = 14
 const CODE_PADDING_H = 16
 
@@ -42,12 +41,13 @@ export function codeBlockSurface(): ViewStyle {
   }
 }
 
-/** 代码块正文的字体三件套（等宽 / 13 / 行高 1.5 / 字色 `code-body-color`）。 */
+/** 代码块正文的字体三件套（等宽 / `font('md')` / 行高 1.5 / 字色 `code-body-color`）。 */
 export function codeBlockTextStyle(): TextStyle {
+  const size = font('md')
   return {
     fontFamily: MONO_FONT,
-    fontSize: CODE_SIZE,
-    lineHeight: lineHeightOf(CODE_SIZE, LINE.reasoning),
+    fontSize: size,
+    lineHeight: lineHeightOf(size, LINE.reasoning),
     color: color('code-body-color'),
   }
 }

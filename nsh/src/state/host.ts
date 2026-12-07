@@ -150,6 +150,12 @@ export interface HostSettings {
   memoryRedistillEnabled: boolean
   /** 外观：`system` = 跟随系统（`nsh` 的 `setColorScheme` 三态） */
   theme: 'system' | 'light' | 'dark'
+  /** 界面语言（`en-US` = 英文表，其余一律中文） */
+  language: 'zh-CN' | 'en-US'
+  /** 主题色：`#rrggbb`；空串 = 默认色（与桌面端 `accentColor` 同一语义） */
+  accentColor: string
+  /** 字号三档（与桌面端 `[data-font-size]` 同值域） */
+  fontSize: 'small' | 'medium' | 'large'
   /** 隐藏思考过程（消息区默认折叠 `reasoning`） */
   hideToolCallThink: boolean
   /** 一轮结束后自动压缩上下文 */
@@ -247,6 +253,9 @@ export type HostSettingsPatch = Partial<
     | 'memoryNormalTopK'
     | 'memoryRedistillEnabled'
     | 'theme'
+    | 'language'
+    | 'accentColor'
+    | 'fontSize'
     | 'hideToolCallThink'
     | 'contextAutoCompress'
     | 'contextAutoCompressThreshold'
@@ -585,6 +594,9 @@ export class HostStore {
     })
     this.status.set('ready')
     await this.refreshSessions()
+    // 模型清单是输入区气泡与主区面板的共同数据源：第一次打开就拉，别等用户点开什么都不见
+    // （不 await：启动不等它，失败会自写 error，气泡那时改说「暂无可用」）
+    void this.loadCatalog()
   }
 
   /**

@@ -10,6 +10,7 @@
 // `host.rs` 的 `workspace_change_block`）。
 
 import { Scroll, Text, View, signal } from 'nsh'
+import { font } from '../../ui/tokens'
 import { copy } from '../../domain/copy'
 import { recentWorkspaces, type WorkspaceOption } from '../../domain/session-workspace'
 import type { HostStore } from '../../state/host'
@@ -42,7 +43,7 @@ export function HostWorkspacePanel(props: HostWorkspacePanelProps) {
     <Scroll class="flex-1" testID="host-workspace-panel">
       <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', padding: 20, gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text class="text-foreground" style={{ flex: 1, fontSize: 16, fontWeight: 600 }}>
+          <Text class="text-foreground" style={{ flex: 1, fontSize: font('xl'), fontWeight: 600 }}>
             {copy.hostWorkspaceTitle}
           </Text>
           <Button
@@ -54,7 +55,7 @@ export function HostWorkspacePanel(props: HostWorkspacePanelProps) {
           />
         </View>
 
-        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
           {copy.hostWorkspaceIntro}
         </Text>
 
@@ -63,7 +64,7 @@ export function HostWorkspacePanel(props: HostWorkspacePanelProps) {
             <Text
               testID="host-workspace-current"
               class="text-foreground"
-              style={{ fontSize: 13 }}
+              style={{ fontSize: font('md') }}
             >
               {currentPath()
                 ? copy.hostWorkspaceCurrent(currentPath())
@@ -73,7 +74,7 @@ export function HostWorkspacePanel(props: HostWorkspacePanelProps) {
               <Text
                 testID="host-workspace-missing"
                 class="text-destructive"
-                style={{ fontSize: 12 }}
+                style={{ fontSize: font('sm') }}
               >
                 {copy.hostWorkspaceMissing}
               </Text>
@@ -86,7 +87,7 @@ export function HostWorkspacePanel(props: HostWorkspacePanelProps) {
         {store.current() ? (
           started() > 0 ? (
             <View style={{ gap: 8 }} testID="host-workspace-locked">
-              <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+              <Text class="text-muted-foreground" style={{ fontSize: font('md') }}>
                 {copy.hostWorkspaceLocked(started())}
               </Text>
               <View style={{ flexDirection: 'row' }}>
@@ -156,13 +157,13 @@ function WorkspaceForm(props: {
           onPress={() => void save()}
         />
       </View>
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
         {copy.hostWorkspaceHint}
       </Text>
 
       {props.options().length > 0 ? (
         <View style={{ gap: 6 }} testID="host-workspace-recent">
-          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
             {copy.hostWorkspaceRecent}
           </Text>
           {props.options().map((option, index) => (
@@ -175,7 +176,7 @@ function WorkspaceForm(props: {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Text
                   class="text-foreground"
-                  style={{ flex: 1, fontSize: 12, numberOfLines: 1 }}
+                  style={{ flex: 1, fontSize: font('sm'), numberOfLines: 1 }}
                 >
                   {option.path}
                 </Text>

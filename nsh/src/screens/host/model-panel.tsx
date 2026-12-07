@@ -9,6 +9,7 @@
 // 关闭时机），而这块的交互就是「看一眼清单，点一个」—— 占满主区最省事，也不遮挡侧栏。
 
 import { Scroll, Text, View } from 'nsh'
+import { font } from '../../ui/tokens'
 import { copy } from '../../domain/copy'
 import type { HostStore } from '../../state/host'
 import { Badge, Button, Card, EmptyState } from '../../ui'
@@ -45,7 +46,7 @@ export function HostModelPanel(props: HostModelPanelProps) {
     <Scroll class="flex-1" testID="host-model-panel">
       <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', padding: 20, gap: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text class="text-foreground" style={{ flex: 1, fontSize: 16, fontWeight: 600 }}>
+          <Text class="text-foreground" style={{ flex: 1, fontSize: font('xl'), fontWeight: 600 }}>
             {copy.hostModels}
           </Text>
           <Button
@@ -59,7 +60,7 @@ export function HostModelPanel(props: HostModelPanelProps) {
         <Text
           testID="host-model-scope"
           class="text-muted-foreground"
-          style={{ fontSize: 12 }}
+          style={{ fontSize: font('sm') }}
         >
           {copy.hostModelScope(scope())}
         </Text>
@@ -72,7 +73,7 @@ export function HostModelPanel(props: HostModelPanelProps) {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Text
                   class="text-foreground"
-                  style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
+                  style={{ flex: 1, fontSize: font('base'), fontWeight: 600, numberOfLines: 1 }}
                 >
                   {provider.name}
                 </Text>
@@ -80,7 +81,7 @@ export function HostModelPanel(props: HostModelPanelProps) {
                 {provider.hasKey ? null : <Badge label={copy.hostProviderNoKey} variant="danger" />}
               </View>
               {provider.models.length === 0 ? (
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
                   {copy.hostModelsEmpty}
                 </Text>
               ) : null}
@@ -105,7 +106,7 @@ export function HostModelPanel(props: HostModelPanelProps) {
         {effortOptions().length > 0 ? (
           <Card variant="flat" padding="sm">
             <View style={{ gap: 6 }}>
-              <Text class="text-foreground" style={{ fontSize: 14, fontWeight: 600 }}>
+              <Text class="text-foreground" style={{ fontSize: font('base'), fontWeight: 600 }}>
                 {copy.hostEffort}
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -130,7 +131,7 @@ export function HostModelPanel(props: HostModelPanelProps) {
               </View>
               {/* 「默认」不是一个具体档位：把实际会下发的那个值说出来，否则用户以为没生效 */}
               {!effort() && effortEffective() ? (
-                <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
                   {copy.hostEffortEffective(effortEffective())}
                 </Text>
               ) : null}

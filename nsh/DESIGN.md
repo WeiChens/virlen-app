@@ -37,6 +37,11 @@
 | `bar-close-hover` | `#e81123` | 同左 | 关闭键悬停底。最小 / 最大悬停已改用 `primary-hover`（B2），原来那颗半透明白的 `bar-hover` 已删（没有使用点就会有人拿它去当品牌底上的悬停色） |
 | `radius` | `0.625rem` | 同 | 圆角唯一源（`token('radius')`） |
 
+> **主题色（B16）**：上面表里的颜色是 theme.json 的默认值。用户选了主题色时，
+> `theme/accent.ts` 会重算 **8 个** token —— `primary` / `primary-foreground` / `primary-hover` /
+> `primary-soft` / `primary-fill` / `primary-bar` / `focus-ring` / `focus-shadow`（系数与桌面端
+> `accentPalette.ts` 逐字一致）；**其余 token 一个字不换**（单测钉住）。
+
 **B1（UI 1:1 地基）补充的角色**（值与桌面端 `theme.scss` 逐项对齐，出处见 `docs/nsh-client/ui-parity/02-tokens.md`）：
 
 | 分组 | token |
@@ -88,7 +93,14 @@
 十档都在 [`src/ui/tokens.ts`](src/ui/tokens.ts) 的 `FONT` / `font()` 里（**唯一源**）。
 相对行高在同文件的 `LINE` / `lineHeightOf()`（nsh 的 `lineHeight` 只收点，没有 em/%）。
 
-⚠️ **不许在页面里写裸 `fontSize: 13`**：要一个新值先在 `FONT` 里加档（桌面端刚清理过一遍同样的事）。
+**字号三档（B16）**：`FONT_LEVELS.small / medium / large` 逐项照桌面端 `theme.scss` 的
+`[data-font-size]` 三组数（**不是乘系数**：`2xl` 以上两档都跳 2）；`font(tier)` 在**渲染期**读
+全局档位 signal，所以换档即时重排（含设置抽屉自己）。`FONT` 仍是 medium 档的同义词。
+
+⚠️ **不许在页面里写裸 `fontSize: 13`**：要一个新值先在 `FONT_LEVELS` 里加档（桌面端刚清理过一遍同样的事）。
+B16 把 51 处写死的归到了档位 —— **不归就会“一半字大一半字小”**（换档时它们不跟）。
+另一个同样的坑：**表也不能在模块顶层算**（`button.tsx` 的 `SIZE` / `markdown.ts` 的 `CODE_SIZE` 都有过）——
+模块只求值一次，取到的是加载时那一档。
 为什么不用 `theme.json` 的字号 token：它生成的类型是 `string`（`"12px"`），`fontSize` 只收 `number | em | %`，
 类型上过不了（见 ui-parity 20 篇 U1 的结论）。
 
@@ -107,6 +119,7 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 | `Button` | `variant: primary\|secondary\|ghost\|danger\|outline`，`size: xs\|sm\|md`，`icon`，`stretch`，`radius`（只给明确对应桌面端另一档的地方），`elevated`（主按钮的品牌色投影）；**内容恒定居中** | 全局动作；`outline` 是工具栏那颗「带数据的按钮」（高 28 / 圆角 5 / 12pt / 描边）；`xs` 只给待应答卡的动作行（高 22 / 圆角 6） |
 | `IconButton` | `name` / `label`（必填，屏幕阅读器）/ `size`（默认 32）/ `iconSize`（默认 9/16 方块）/ `active` / `tooltip` | 工具栏动作（28 + 字形 16）、侧栏开关（32 + 18）、返回；`tooltipBubble()` 同时给 `Button` 用 |
 | `ContextMenu` | `trigger` / `actions: () => MenuAction[]` / 受控 `open` | 右键菜单与会话行的动作（§8.30）；外观只在这里：底色 `popover`、描边、行内距、危险项红字 |
+| `Popover` | 受控 `open` / `onOpenChange` / `placement`（默认 `top`）/ `align` / `offset`（默认 6）/ `trigger` / `children` | 贴着触发器往上弹的气泡（模型切换，§2.4 偏差 37）；底座是 `nsh/base` 的 `Popover`（锚点 / 点外 / Escape / 翻转 / 跟随滚动），这里只定外观（宽由内容给、圆角 10、描边、`popover` 底、`0 -4px 30px`） |
 | `Drawer` | `open` / `onOpenChange` / `onClose` / `title` / `closeLabel` / `width`（680）/ `topInset`（30） | 右侧抽屉（设置，§8.31）：贴边 680、遮罩 `bg-black/30`、头部标题 + 关闭键；`topInset` 让标题栏与窗口按钮不被盖住 |
 | `NavTabs` | `items` / `value: () => string` / `onChange` | 抽屉左列的分组导航：竖向 tablist，选中块是底座的**原生指示器**（弹簧滑到下一项，不经 JS） |
 | `Logo` | `size` / `animateIn` | 品牌标（标题栏 20、欢迎态 56 + 0.5s 缩放入场）——logo 资源只引一处 |
@@ -290,13 +303,22 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 
 ## 6. 文案
 
-集中在 [`src/domain/copy.ts`](src/domain/copy.ts)，按功能分组：
-会话列表 / 消息流 / 工具卡 / 运行态 / 输入区 / 待应答交互 / 登录页 / 页面标题与空态。
+集中在 [`src/domain/copy.ts`](src/domain/copy.ts)（中文基准表 `copyZh`），英文在
+[`src/domain/copy-en.ts`](src/domain/copy-en.ts)（`CopyTable = typeof copyZh`，**漏一条编译就红**）。
+按功能分组：会话列表 / 消息流 / 工具卡 / 运行态 / 输入区 / 待应答交互 / 设置各分组 / 页面标题与空态。
 
-两条口径：
+三条口径：
 
 - **失败要说「我该做什么」**（不是「被拒绝」）；
-- **两种「没有」不许混**：还没拉到（`正在读取…`）与确实没有（`这个会话还没有消息`）。
+- **两种「没有」不许混**：还没拉到（`正在读取…`）与确实没有（`这个会话还没有消息`）；
+- **新增一条文案就写两份**（英文漏了 TS 会报；但**值写成空串不会报**，`copy.test.ts` 钉了这条）。
+
+**`copy` 是一个 Proxy**（B16）：每次读都问一次当前语言（`locale()` 是 signal），所以切语言时
+在渲染期读过它的地方会重排。两条约束：
+
+1. **模块顶层不要读 `copy.xxx`** —— 那样会被钉死在加载时那门语言（`settings-sheet.tsx` 的
+   `groups()` / `settings-rules.tsx` 的 `kinds()` 就是为此刻意写成函数）；
+2. **带参数的文案写成函数**（英文要拼复数 / 语序不同），不要用字符串模板占位符。
 
 ## 7. 已知偏差与未验证
 
@@ -393,8 +415,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     「Hook 插件」「知识库」—— 它们背后是 `src-tauri/src/commands/{agent,mcp,hooks,rag}.rs`，
     `HostEngine` 里一个方法都没有；其中 Agent 与技能还先要把 `sessions.agent_id` / `sessions.skills`
     写进会话（本端恒 `None`，引擎不会用）。这五个分组做出来只会是「能改但改完没效果」。
-    另外「通用」里的**字体大小 / 界面缩放**也没有对应物（NSH 没有 CSS 缩放与全局字号），
-    主题与主题色只做了主题（`setColorScheme` 三态）。
+    另外「通用」里的**界面缩放**仍没有对应物（nsh 没有全局 zoom / density；见偏差 38），
+    字体大小与主题色 **B16 已补**。
 
 22. **B1（UI 1:1 地基）过后变了外观的控件** —— 这是「有意对齐桌面端」，不是回退：
     ① `Button` 圆角 10 → **8**（设置页 `.btn-primary` / `.btn-secondary` 的真值；桌面端另有 6 与 10 的局部变体，
@@ -463,7 +485,8 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     ② **没有 `Select` 下拉**：本端枚举项都 ≤4 档，分段控件更省一次点击也不吃浮层层级；
     ③ 分组标题的底边线是**满宽**（桌面端也满宽，但 `position: sticky` 在 nsh 里贴的是滚动容器上沿，
     滚动时标题块会盖住行 —— 真窗口观感未验）。
-    未做：17 组里少的那 5 组仍是能力域缺口（偏差 21），主题色 9 档 / 字号三档仍无通道（偏差 21 末段）。
+    未做：17 组里少的那 5 组仍是能力域缺口（偏差 21）；**主题色 9 档 / 字号三档 B16 已补**，
+    只剩界面缩放无通道（偏差 38）。
 
 29. **B7（真机截图通道 + 最后三件）**：这一轮最大的产出不是功能，是**验证通道** ——
     `nsh test <file> --target windows` 会起真 Windows 宿主，那时 `app.screenshot()` 才出图（headless 明确「draws nothing」）。
@@ -575,6 +598,43 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     「切会话」与「一轮结束重拉会话」（`finishRun` → `openSession`）两条路就都有值，不必再加第二个调用点。
     ⑤ 深色档：`dark-composer` 里环随主题重算（`color()` 在 `draw` 里读，是 reactive 的）—— 但轨道 `border`
     （`#2c2c30`）在容器底（`#313244`）上几乎看不见，桌面端同样如此（同吃 `--border-color`），**不是偏差**。
+
+37. **B15（模型气泡）**：两处「和桌面端不一样」其实同根 —— **照样子抄了，但没验它到底成不成立**。
+    ① **底部提示是抄出来的**：桌面端 `input/style.scss` 有 `.input-hint`，但 `src/` 里**零 JSX 引用**
+    （死样式）。当时只看 SCSS 就写了一行「Enter 发送 · Shift+Enter 换行 · Ctrl+P 检索 · Ctrl+N 新会话」，
+    既不对齐又白占 4pt。**已删**。教训：**样式存在 ≠ 界面存在**，抄 CSS 前先找渲染点。
+    ② **「没有弹层」是旧认知**：`model-panel.tsx` 头注释写「一期没有通用弹出层（`Overlay` 要自己管锚点）」，
+    实际 `nsh/base` 有 `Popover`（锚点 / 点外 / Escape / 另一侧没空间翻转 / 跟随触发器滚动 / 进出场 class /
+    `onPosition`）。模型切换已改成向上弹的 300 宽气泡，推理强度与 Provider 管理仍从底部入口进主区面板。
+    ③ **探针钉住四条平台事实**（[`docs/nsh-client/08-host-spike.md`](../docs/nsh-client/08-host-spike.md) §8.42）：
+    无头可测；检索框聚焦时 **↑↓ / Enter 能到 `keymap`**（`when: 'always'` + `overFocused: true`，Enter 还能抢走输入框的 submit）；
+    **Escape 抢不过框架**（`closeOnEscape` 只能控制关不关，不能把键放行 → 本端 Escape 直接关，清词用 ×）；
+    **点外关闭真机行、无头不行**（界面用例不能拿它当判据）。
+    ④ **模型清单改在 `store.open()` 的 ready 之后拉**：以前只有打开主区面板才拉，气泡从输入区直接开就只剩空态。
+    ⑤ 过滤口径**镜像**桌面端 `modals/model-options.ts`（`domain/model-options.ts`，6 条单测钉住）：
+    供应商名命中整组保留、否则只留模型名命中的、空组只在过滤时去掉、顺序不重排、`start` 与 flat 对齐。
+
+38. **B16（通用设置：语言 / 主题色 / 字号）**：三条通道都先探针验过再写码，四条可复用的事实：
+    ① **`setTheme()` 是整份替换，不是合并** —— 只传 `{ light: { primary } }` 会让 theme.json 里其余
+    自定义 token（`card` 从 `#fafafa` → `#ffffff`、`sidebar` / `tool` / `assistant-bubble` 全掉回 shadcn 默认）。
+    所以有 `scripts/gen-theme.mjs` + 生成的 `src/theme/base-theme.ts`（门禁 `--check` 防漂移），
+    主题色 = 全量 + 8 个派生 token。
+    ② **字号可以用 signal 驱动**：`font(tier)` 在渲染期读全局档位 → 重排而不重建树（保焦点）。
+    两个“只在换档时才暴露”的坑：**写死的 `fontSize: 12`**（B16 归了 51 处）与**模块顶层算好的表**
+    （`button.tsx` 的 `SIZE` / `markdown.ts` 的 `CODE_SIZE`）。
+    ③ **effect 会把即时预览刷回库里的值**：设置页三项是“预览 + 保存才落库”，而外观效果每次重渲染后
+    都跑 —— 点 English 后紧接两次 `setHostLocale('zh-CN')`（TMP 日志），界面看着就是“点了没反应”。
+    解法：effect 里记“上次应用过的快照引用”，同一个引用不再重复套。
+    ④ **模块级常量表会被钉死在加载语言**：`copy` 改成 Proxy 后，`settings-sheet.tsx` 的 `GROUPS` /
+    `search-panel.tsx` 的 `ROLES` / `settings-rules.tsx` 的 `KINDS` / `messages.tsx` 的 `CODE_ACTIONS`
+    全改成了函数（或 `computed`），否则切语言后那几处不跟。
+    ⑤ **测试侧读不到界面侧的语言**：`hostLocale()` 在 test bundle 与 app bundle 各一份（同进程也不行）——
+    界面用例只能断言屏幕文本，不能断言模块状态。
+    ⑥ **界面缩放没做**：`nsh` 8.1 只有 `setColorScheme` / `setTheme` / `setLocale` / `setSnapToWindowMargin`，
+    无全局 zoom / density（`windowState().scaleFactor` 是显示器 DPI）。**不摆空控件**。
+    ⑦ 英文表逐键对齐靠 TS 类型（`CopyTable = typeof copyZh`）；“值写成空串”编译不报，所以另有一条
+    单测扫空值。左列分组名英文要短（`Security` / `Requests` / `Data` / `Search` / `Models`）——
+    180 宽下 `Security & permissions` 会截成 `Security &…`（真机图里看到的）。
 
 ## 8. 键盘快捷键（唯一源）
 

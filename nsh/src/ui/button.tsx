@@ -15,7 +15,7 @@ import { Animated, Text, View, createAnimatedValue, reduceMotion } from 'nsh'
 import type { JSX } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import { Icon, type IconName } from './icon'
-import { RADIUS_MD, RADIUS_SM, color, font, rgbaOf, type ColorToken } from './tokens'
+import { RADIUS_MD, RADIUS_SM, color, font, rgbaOf, type ColorToken, type FontTier } from './tokens'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'outline'
 export type ButtonSize = 'xs' | 'sm' | 'md'
@@ -49,12 +49,12 @@ const LOOK: Record<
 
 const SIZE: Record<
   ButtonSize,
-  { height: number; padding: number; font: number; gap: number; icon: number; radius?: number }
+  { height: number; padding: number; gap: number; icon: number; radius?: number; tier: FontTier }
 > = {
   // `xs` 是待应答卡的动作行档（桌面端 `.inline-interaction-btn`：高 22 / 内距 `2 10` / 圆角 6 / 12pt）
-  xs: { height: 22, padding: 10, font: font('sm'), gap: 4, icon: 12, radius: RADIUS_SM },
-  sm: { height: 28, padding: 10, font: font('sm'), gap: 4, icon: 14 },
-  md: { height: 36, padding: 14, font: font('base'), gap: 6, icon: 16 },
+  xs: { height: 22, padding: 10, gap: 4, icon: 12, radius: RADIUS_SM, tier: 'sm' },
+  sm: { height: 28, padding: 10, gap: 4, icon: 14, tier: 'sm' },
+  md: { height: 36, padding: 14, gap: 6, icon: 16, tier: 'base' },
 }
 
 export interface ButtonProps {
@@ -131,7 +131,7 @@ export function Button(props: ButtonProps) {
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: sizeOf().gap }}>
         {props.icon ? <Icon name={props.icon} size={sizeOf().icon} color={color(lookOf().tint)} /> : null}
         {props.label ? (
-          <Text style={{ fontSize: sizeOf().font, fontWeight: 500, numberOfLines: 1 }}>{props.label}</Text>
+          <Text style={{ fontSize: font(sizeOf().tier), fontWeight: 500, numberOfLines: 1 }}>{props.label}</Text>
         ) : null}
         {props.children}
       </View>

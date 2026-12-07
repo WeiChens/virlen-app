@@ -21,8 +21,8 @@
 // 每敲一个字就会换掉原生 Input（焦点丢、只有第一个字符落上）。分组切换同理：`group` 以
 // **取值函数**传进来，父组件不在渲染期读它，切分组才不会把整张表单（连同草稿）重插。
 
-import { Scroll, Text, View, appInfo, signal } from 'nsh'
-import { copy } from '../../domain/copy'
+import { Scroll, Text, View, appInfo, setColorScheme, signal } from 'nsh'
+import { copy, setHostLocale } from '../../domain/copy'
 import {
   commitOf,
   draftOf,
@@ -51,8 +51,9 @@ import {
   Toggle,
   type NavTabItem,
 } from '../../ui'
-import { color } from '../../ui/tokens'
+import { font, color } from '../../ui/tokens'
 import { HostProviderBody } from './provider-panel'
+import { HostAppearanceGroup } from './settings-appearance'
 import { HostQuickInputGroup } from './settings-quick-input'
 import { HostSandboxRulesGroup } from './settings-rules'
 import { HostSearchGroup } from './settings-search'
@@ -73,7 +74,13 @@ export type SettingsGroup =
   | 'providers'
   | 'about'
 
-const GROUPS: NavTabItem[] = [
+/**
+ * 左列分组：与桌面端设置页的导航同一套命名，值是本端的路由键。图标照桌面端那枚搬。
+ *
+ * ⚠️ 写成**函数**而不是常量表：表项里的名字跟着界面语言变，而模块顶层只求值一次 ——
+ * 拿常量表的话切语言后左列不跟（`copy` 是读取时取值的）。下面的选项表同理。
+ */
+const groups = (): NavTabItem[] => [
   { value: 'appearance', label: copy.hostSettingsAppearance, icon: 'system' },
   { value: 'chat', label: copy.hostSettingsChat, icon: 'message' },
   { value: 'data', label: copy.hostSettingsData, icon: 'folder' },
@@ -128,7 +135,7 @@ export function HostSettingsSheet(props: HostSettingsSheetProps) {
           <Scroll testID="host-settings-nav-scroll" style={{ flex: 1 }}>
             <NavTabs
               testID="host-settings-nav"
-              items={GROUPS}
+              items={groups()}
               value={props.group}
               onChange={(value) => props.onGroup(value as SettingsGroup)}
             />
@@ -148,13 +155,13 @@ export function HostSettingsSheet(props: HostSettingsSheetProps) {
 }
 
 /** 沙盒模式与权限三态的取值顺序，与桌面端设置页一致。 */
-const SANDBOX_OPTIONS: { value: HostSettings['sandboxMode']; label: string; hint: string }[] = [
+const sandboxOptions = (): { value: HostSettings['sandboxMode']; label: string; hint: string }[] => [
   { value: 'on', label: copy.hostSandboxOn, hint: copy.hostSandboxOnHint },
   { value: 'readonly', label: copy.hostSandboxReadonly, hint: copy.hostSandboxReadonlyHint },
   { value: 'off', label: copy.hostSandboxOff, hint: copy.hostSandboxOffHint },
 ]
 
-const PERMISSION_OPTIONS: { value: HostPermissionDecision; label: string }[] = [
+const permissionOptions = (): { value: HostPermissionDecision; label: string }[] => [
   { value: 'allow', label: copy.hostPermissionAllow },
   { value: 'ask', label: copy.hostPermissionAsk },
   { value: 'deny', label: copy.hostPermissionDeny },
@@ -165,7 +172,7 @@ const FORMAT_OPTIONS = ['jpeg', 'png', 'webp'] as const
 const DIMENSION_OPTIONS = [1024, 1568, 2048] as const
 
 /** 外观三态（与 `nsh` 的 `setColorScheme` 同一取值域）。 */
-const THEME_OPTIONS: { value: HostSettings['theme']; label: string }[] = [
+const themeOptions = (): { value: HostSettings['theme']; label: string }[] => [
   { value: 'system', label: copy.hostThemeSystem },
   { value: 'light', label: copy.hostThemeLight },
   { value: 'dark', label: copy.hostThemeDark },
@@ -229,7 +236,7 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
   }
 
   const sandboxHint = (): string =>
-    SANDBOX_OPTIONS.find((option) => option.value === draft().sandboxMode)?.hint ?? ''
+    sandboxOptions().find((option) => option.value === draft().sandboxMode)?.hint ?? ''
 
   return (
     <View style={{ flex: 1 }}>
@@ -255,21 +262,19 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
         <View style={{ width: '100%', padding: SETTINGS_PADDING }}>
           {/* 分组切换在这里：只换这一块（表单本体不重建，草稿跟着走） */}
           {props.group() === 'appearance' ? (
-            <SettingSection testID="host-settings-appearance" title={copy.hostSettingsAppearance}>
-              <SettingRow
-                label={copy.hostTheme}
-                desc={copy.hostThemeHint}
-                divider={false}
-              >
-                <Segmented
-                  testID="host-settings-theme"
-                  accessibilityLabel={copy.hostTheme}
-                  items={THEME_OPTIONS}
-                  value={() => draft().theme}
-                  onChange={(value) => patch({ theme: value as HostSettings['theme'] })}
-                />
-              </SettingRow>
-            </SettingSection>
+            <HostAppearanceGroup
+              draft={draft}
+              patch={patch}
+              /* 主题 / 语言即时生效（字号与主题色的预览在那一组自己里），保存才落库 */
+              onTheme={(theme) => {
+                patch({ theme })
+                setColorScheme(theme)
+              }}
+              onLanguage={(language) => {
+                patch({ language })
+                setHostLocale(language)
+              }}
+            />
           ) : null}
 
           {props.group() === 'chat' ? (
@@ -322,7 +327,7 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
                 <Text
                   testID="host-settings-data-dir"
                   class="text-muted-foreground"
-                  style={{ fontSize: 11, numberOfLines: 2 }}
+                  style={{ fontSize: font('xs'), numberOfLines: 2 }}
                 >
                   {base.dataDir}
                 </Text>
@@ -341,7 +346,7 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
                   <Segmented
                     testID="host-settings-sandbox"
                     accessibilityLabel={copy.hostSandboxMode}
-                    items={SANDBOX_OPTIONS}
+                    items={sandboxOptions()}
                     value={() => draft().sandboxMode}
                     onChange={(value) =>
                       patch({ sandboxMode: value as HostSettings['sandboxMode'] })
@@ -375,7 +380,7 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
                   >
                     <Segmented
                       testID={`host-settings-permission-${item.name}`}
-                      items={PERMISSION_OPTIONS}
+                      items={permissionOptions()}
                       value={() => permissionOf(item.name)}
                       onChange={(value) =>
                         setPermission(item, value as HostPermissionDecision)
@@ -533,22 +538,22 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
           {props.group() === 'about' ? (
             <SettingSection title={copy.hostSettingsAbout}>
               <SettingRow label={copy.hostAboutVersion}>
-                <Text testID="host-about-version" class="text-foreground" style={{ fontSize: 13 }}>
+                <Text testID="host-about-version" class="text-foreground" style={{ fontSize: font('md') }}>
                   {versionText()}
                 </Text>
               </SettingRow>
               <SettingRow label={copy.hostAboutShell}>
-                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: font('md') }}>
                   Native Shell
                 </Text>
               </SettingRow>
               <SettingRow label={copy.hostAboutAuthor}>
-                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: font('md') }}>
                   WEI
                 </Text>
               </SettingRow>
               <SettingRow label={copy.hostAboutEmail} divider={false}>
-                <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: font('md') }}>
                   2016645682@qq.com
                 </Text>
               </SettingRow>
@@ -578,7 +583,7 @@ function SettingsBody(props: { store: HostStore; group: () => SettingsGroup }) {
           <Text
             testID="host-settings-footer"
             class="text-muted-foreground"
-            style={{ flex: 1, fontSize: 12 }}
+            style={{ flex: 1, fontSize: font('sm') }}
           >
             {footer()}
           </Text>

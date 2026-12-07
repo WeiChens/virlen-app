@@ -332,10 +332,10 @@ export function HostSidebar(props: HostSidebarProps) {
             borderColor: color('border'),
           }}
         >
-          <Text class="text-foreground" style={{ fontSize: 15, fontWeight: 600 }}>
+          <Text class="text-foreground" style={{ fontSize: font('lg'), fontWeight: 600 }}>
             {copy.hostDeleteTitle}
           </Text>
-          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
             {copy.hostDeleteBody}
           </Text>
           <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>

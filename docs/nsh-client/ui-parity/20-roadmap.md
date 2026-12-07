@@ -72,12 +72,13 @@
 | # | 事项 | 前置 |
 |---|---|---|
 | 16 | 设置里的 **Agent / 技能 / MCP / Hook / 知识库** 五个分组 | `HostEngine` 要新增方法桥接到 `src-tauri/src/commands/{agent,mcp,hooks,rag}.rs`；且 `sessions.agent_id` / `sessions.skills` 要能写入 |
-| 17 | 主题色（9 档 + 取色器） | nsh 要支持运行期重建 theme（[19 H1](19-unreachable.md)） |
-| 18 | 字号三档缩放 | 若 U1 走路径 B，则要引入一个字号 signal 让所有 `fontSize` 读它（[19 H2](19-unreachable.md)） |
-| 19 | **token 统计页**（用量折线 + 表） | 协议加 `host.usage.*`（`usage_ledger` 目前不下行）；`Plot` / `DataTable` 都是现成控件 |
-| 20 | **后台服务面板**（状态 / 日志 / 端口） | 协议加 `host.service.*`（`HostDataSource` 现在一组都没有），日志流还要一个订阅通道 |
+| 17 | ~~**主题色（9 档 + 取色器）**~~ | [19 H1](19-unreachable.md) | ✅ **B16 已做**（不依赖 Rust：`setTheme()` 是运行期通道） |
+| 18 | ~~**字号三档缩放**~~ | [19 H2](19-unreachable.md) | ✅ **B16 已做**（`font()` 读全局 signal，不需要重建树） |
+| 19 | **界面缩放**（webview `setZoom` 的等价物） | nsh 要给一个全局 scale / density 通道（[19 H2](19-unreachable.md)）；自己乘系数不可行 |
+| 20 | **token 统计页**（用量折线 + 表） | 协议加 `host.usage.*`（`usage_ledger` 目前不下行）；`Plot` / `DataTable` 都是现成控件 |
+| 21 | **后台服务面板**（状态 / 日志 / 端口） | 协议加 `host.service.*`（`HostDataSource` 现在一组都没有），日志流还要一个订阅通道 |
 
-> 这 3 项**不是 UI 任务**，动它们要先改 Rust 或等 nsh。
+> 剩下这几项**不是 UI 任务**，动它们要先改 Rust 或等 nsh。
 
 ---
 
@@ -100,6 +101,8 @@
 | **B12 正文换行** | 13 §9 第 12 条 · 12 §8 第 9 条 | 探针钉死框架行为（`ui-probe`）；单测钉五类不能动的地方；真机图里能指出「两行」 | ✅ 2026-10（`domain/soft-break.ts`：只给纯段落续行加行尾两空格；三处调用点。`nsh test` **282 全过**、真机 shots 13/13。剩两处不覆盖：引用块内段落 / 松散列表项段落） |
 | **B13 深色档** | 00 §4.2 · 10 · 11–17 各篇 DoD | 深浅两档都能拍；深色图里能指出「次要信息仍可读」；发现的真差当场修 | ✅ 2026-10（通道 `open({ colorScheme: 'dark' })`；六张深色图 + 1 条无头断言；**修了一处**：「回到最新」圆钮换成 `primary-fg-opacity` + `blur(4px)`。`nsh test` **288 全过**、真机 shots **18/18**） |
 | **B14 占用环** | 15 §3.5 · 20 §1 第 8 条 | 三条纯函数单测（三档阈值 / 端帽补偿 / 小到画不出就不画）+ 一条界面用例（环 / tooltip / 右键两种方式 / 点击压一次）+ 两档真机图 | ✅ 2026-10（`ui/token-ring.tsx` 用 `Canvas` 画环；口径抽到 `domain/token-ring.ts` 好单测；`openSession` 后顺手拉一次 `context`（环的数据源，与压缩面板同一份）。**顺带发现**：`context` 是全局一个 signal，切会话时必须校验 `sessionId`，否则旧值会画到新会话上。门禁：`nsh test` **全过**、真机 shots **20/20**（新增 `token-ring` / `token-ring-critical`，`dark-composer` 里也能看到环随主题重算）） |
+| **B15 模型气泡** | 15 §1 小差异第 3 条 · §2.4 · [08 §8.42](../08-host-spike.md) | 探针先钉 Popover（无头可测、检索框里 ↑↓/Enter 能到 keymap、Escape 抢不过框架、点外关闭真机行无头不行）；然后三条界面用例（气泡 / 会话级 / 检索+键盘）+ 一张真机图 | ✅ 2026-10（`ui/popover.tsx` + `screens/host/model-picker.tsx` + `domain/model-options.ts`（镜像桌面端口径，6 条单测）；顺手把模型清单改成 `openSession` 后拉一次。**删了**输入区底部提示 —— 它是照桌面端死样式 `.input-hint` 抄出来的。`nsh test` **302 全过**、真机 shots **21/21**） |
+| **B16 通用设置** | [17 §5 第 3/4 条](17-settings.md) · [02 §5.1](02-tokens.md) · [03 §5](03-typography.md) | 先探针（`setTheme` / 字号 signal / `t()`+`setLocale`）；三项（语言 / 主题色 / 字号）各自即时预览 + 用例 + 真机图；界面缩放**确认无通道**后不摆控件 | ✅ 2026-10（`setTheme` 是**整份替换** → `scripts/gen-theme.mjs` 生成 `BASE_THEME` + `--check` 防漂；`theme/accent.ts` 镜像桌面端派生（默认色 16 个值对拍）；`copy` 改 Proxy + `copy-en.ts`（TS 类型强制逐键对齐，全量英文）；`FONT_LEVELS` 三档 + 51 处写死字号归位。两个坑：effect 会把即时预览刷回库里的值（加“应用过的快照”守卫）；模块级常量表读 `copy` 会被钉死在加载语言（改函数）。门禁：`nsh test` **317 全过**、`gen-theme --check` / isolation 通过、真机 shots **24/24**（新增 `settings-general` / `-en` / `-dark`）） |
 
 **每批之间都要跑一遍**：
 ```powershell

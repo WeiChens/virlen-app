@@ -12,7 +12,7 @@ import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { focusedWindow } from 'nsh/desktop'
 // 主题是引擎级的（`setColorScheme`）：深浅色不经过我们自己那套 token 重算
 import { setColorScheme } from 'nsh'
-import { copy } from '../../domain/copy'
+import { copy, setHostLocale } from '../../domain/copy'
 import { interactionHeadline } from '../../domain/interaction-view'
 import { hostInteractionDTO } from '../../domain/host-interaction'
 import { showMainWindow } from '../../desktop/shell'
@@ -22,11 +22,12 @@ import {
   HOST_SIDEBAR_MIN_WIDTH,
   clampHostSidebarWidth,
 } from '../../domain/layout'
-import type { HostSearchHit, HostSession, HostStore } from '../../state/host'
+import type { HostSearchHit, HostSession, HostSettings, HostStore } from '../../state/host'
 import { DEFAULT_PREFS, loadPrefs, savePrefs, type UiPrefs } from '../../state/ui-prefs'
 import { Banner, Button, EmptyState, IconButton, Logo, TextField, ToastHost } from '../../ui'
 import { showToast } from '../../ui/toast'
-import { color, font } from '../../ui/tokens'
+import { applyAccentColor } from '../../theme/apply'
+import { color, font, setFontLevel } from '../../ui/tokens'
 import { HostComposer } from './composer'
 import { HostCompressPanel } from './compress-panel'
 import { HostInteractionCards } from './interactions'
@@ -178,13 +179,23 @@ export function HostScreen(props: HostScreenProps) {
   })
 
   /**
-   * 外观：主题跟着设置走。
+   * 外观四项（主题 / 主题色 / 语言 / 字号）：快照到了就落到界面。
    *
-   * 快照还没读到时什么都不做（默认跟随系统）：先把窗口刷成浅色再跳回深色，是肉眼可见的闪一下。
+   * ⚠️ 「上次应用过的那份快照」这句守卫不能删：`effect` 会在重渲染后重跑，而设置页里
+   * 这三项是**即时预览、保存才落库**的 —— 没有守卫时，点「English」后 effect 又把界面
+   * 按库里那份（还是中文）刷回去，表现是「点了没反应」（先有一条 TMP 日志验过：
+   * `setHostLocale en-US` 紧跟两次 `zh-CN`）。
    */
+  let applied: HostSettings | null = null
   effect(() => {
-    const theme = store.settings()?.theme
-    if (theme) setColorScheme(theme)
+    const settings = store.settings()
+    if (!settings || settings === applied) return
+    applied = settings
+    setColorScheme(settings.theme)
+    // 四项都对缺键兑底：旧库 / 替身引擎不一定带回它们（类型上必填，运行时不是）
+    applyAccentColor(settings.accentColor ?? '')
+    setHostLocale(settings.language ?? 'zh-CN')
+    setFontLevel(settings.fontSize ?? 'medium')
   })
 
   /**
@@ -555,7 +566,6 @@ export function HostScreen(props: HostScreenProps) {
               <HostComposer
                 store={store}
                 focusOnSwitch={panel() === 'chat'}
-                modelsOpen={panel() === 'models'}
                 onOpenModels={() => showPanel('models')}
               />
             ) : null}

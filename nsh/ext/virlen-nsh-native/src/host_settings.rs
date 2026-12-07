@@ -47,6 +47,10 @@ const CONTEXT_WINDOW_RANGE: (i64, i64) = (1_000, 10_000_000);
 const AUTO_COMPRESS_RANGE: (i64, i64) = (1, 100);
 /// 外观三态（`nsh` 的 `setColorScheme` 认这三个值，`system` = 跟随系统）
 const THEMES: [&str; 3] = ["system", "light", "dark"];
+/// 界面语言（桌面端 `settingsState.language` 同一取值域；本端只有这两门词典）
+const LANGUAGES: [&str; 2] = ["zh-CN", "en-US"];
+/// 字体大小三档（与桌面端 `theme.scss` 的 `[data-font-size=…]` 三档同值域）
+const FONT_SIZES: [&str; 3] = ["small", "medium", "large"];
 /// 快捷输入模板：桌面端不限条数，这里给个上界 —— 设置表是一行 JSON，写爆了整表都读不出来
 const MAX_QUICK_INPUT_TEMPLATES: usize = 30;
 /// 单条模板文本上限（与桌面端输入框 `maxLength` 一致）
@@ -176,6 +180,54 @@ fn theme_of(settings: &Map<String, Value>) -> &'static str {
         "dark" => "dark",
         _ => "system",
     }
+}
+
+/// 界面语言：认不出来的一律中文（没有词典的语言等于没选）
+fn language_of(settings: &Map<String, Value>) -> &'static str {
+    match text_of(settings, "language") {
+        "en-US" => "en-US",
+        _ => "zh-CN",
+    }
+}
+
+/// 字体大小：认不出来的一律中档（= 桌面端不带 `data-font-size` 的档）
+fn font_size_of(settings: &Map<String, Value>) -> &'static str {
+    match text_of(settings, "fontSize") {
+        "small" => "small",
+        "large" => "large",
+        _ => "medium",
+    }
+}
+
+/// 主题色的规范化：`#rgb` / `#rrggbb`（`#` 可省）→ `#rrggbb` 小写；空串 = 恢复默认色。
+///
+/// ⚠️ 与桌面端 `src/ui/theme/accentPalette.ts::normalizeHex` 逐字一致（那边是唯一源）：
+/// 两边对同一个输入给出不同写法的话，切换端时同一个颜色会被当成两个值。
+fn normalize_accent(raw: &str) -> Option<String> {
+    let text = raw.trim().trim_start_matches('#').to_ascii_lowercase();
+    if text.is_empty() {
+        return None;
+    }
+    if !text.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match text.len() {
+        3 => {
+            let mut out = String::from("#");
+            for c in text.chars() {
+                out.push(c);
+                out.push(c);
+            }
+            Some(out)
+        }
+        6 => Some(format!("#{text}")),
+        _ => None,
+    }
+}
+
+/// 主题色（**有效值**）：非法 / 缺键 → 空串（界面按默认色画，不拿一个不认识的色去算）
+fn accent_color_of(settings: &Map<String, Value>) -> String {
+    normalize_accent(text_of(settings, "accentColor")).unwrap_or_default()
 }
 
 /// 快捷输入模板（只取能用的）：有文本就算，`id` 缺了按位置补一个稳定的。
@@ -315,6 +367,9 @@ pub(crate) fn snapshot(settings: &Map<String, Value>) -> Value {
         "memoryRedistillEnabled":
             virlen_core::agent::memory::redistill::redistill_enabled_from_settings(settings),
         "theme": theme_of(settings),
+        "language": language_of(settings),
+        "accentColor": accent_color_of(settings),
+        "fontSize": font_size_of(settings),
         "hideToolCallThink": bool_of(settings, "hideToolCallThink", true),
         "contextAutoCompress": bool_of(settings, "contextAutoCompress", false),
         "contextAutoCompressThreshold": int_of(settings, "contextAutoCompressThreshold")
@@ -630,6 +685,21 @@ pub(crate) fn apply_patch(patch: &str) -> Result<Map<String, Value>, String> {
             ),
             "memoryRedistillEnabled" => Value::Bool(bool_of_patch(raw, "记忆再蒸馏")?),
             "theme" => Value::String(enum_of(raw, &THEMES, "主题")?),
+            "language" => Value::String(enum_of(raw, &LANGUAGES, "界面语言")?),
+            "fontSize" => Value::String(enum_of(raw, &FONT_SIZES, "字体大小")?),
+            "accentColor" => {
+                let raw = raw
+                    .as_str()
+                    .ok_or_else(|| "主题色必须是字符串".to_owned())?;
+                // 空串 = 恢复默认；其余必须能规范化，否则界面下次读到的是空串（静默变回默认色）
+                if raw.trim().is_empty() {
+                    Value::String(String::new())
+                } else {
+                    Value::String(normalize_accent(raw).ok_or_else(|| {
+                        format!("主题色要写成 #RRGGBB，收到 {}", raw.trim())
+                    })?)
+                }
+            }
             "hideToolCallThink" => Value::Bool(bool_of_patch(raw, "隐藏思考过程")?),
             "contextAutoCompress" => Value::Bool(bool_of_patch(raw, "自动压缩")?),
             "contextAutoCompressThreshold" => {
@@ -793,6 +863,9 @@ mod tests {
     fn snapshot_reports_ui_defaults() {
         let snapshot = snapshot(&Map::new());
         assert_eq!(snapshot["theme"], Value::String("system".into()));
+        assert_eq!(snapshot["language"], Value::String("zh-CN".into()));
+        assert_eq!(snapshot["accentColor"], Value::String(String::new()));
+        assert_eq!(snapshot["fontSize"], Value::String("medium".into()));
         assert_eq!(snapshot["hideToolCallThink"], Value::Bool(true));
         assert_eq!(snapshot["contextAutoCompress"], Value::Bool(false));
         assert_eq!(snapshot["contextAutoCompressThreshold"], Value::from(100));
@@ -835,7 +908,6 @@ mod tests {
         assert!(err.contains("主题"), "{err}");
         let patch = apply_patch(r#"{"contextAutoCompressThreshold":0}"#).unwrap();
         assert_eq!(patch["contextAutoCompressThreshold"], Value::from(1), "夹到 1");
-
         let err = apply_patch(
             r#"{"sandboxIgnoreRules":[
                 {"id":"r1","kind":"text","textMode":"exact","pattern":"ls"},
@@ -862,6 +934,38 @@ mod tests {
             patch["searchProviders"][0].get("apiKey").is_none(),
             "未带密钥时不能凭空写一个空串（那样会把旧密钥洗掉）"
         );
+    }
+
+    /// 外观三键：语言 / 字号只认白名单，主题色统一规范化成 `#rrggbb` 小写；读侧对非法值退回默认
+    #[test]
+    fn appearance_keys_round_trip() {
+        let patch = apply_patch(
+            r##"{"language":"en-US","fontSize":"large","accentColor":"#C2410C"}"##,
+        )
+        .unwrap();
+        assert_eq!(patch["language"], Value::String("en-US".into()));
+        assert_eq!(patch["fontSize"], Value::String("large".into()));
+        assert_eq!(patch["accentColor"], Value::String("#c2410c".into()));
+
+        let patch = apply_patch(r#"{"accentColor":"4f4"}"#).unwrap();
+        assert_eq!(patch["accentColor"], Value::String("#44ff44".into()), "#rgb 展开、# 可省");
+
+        let patch = apply_patch(r#"{"accentColor":"  "}"#).unwrap();
+        assert_eq!(patch["accentColor"], Value::String(String::new()), "空串 = 恢复默认");
+
+        let err = apply_patch(r##"{"accentColor":"#12345"}"##).unwrap_err();
+        assert!(err.contains("主题色"), "{err}");
+        let err = apply_patch(r#"{"language":"ja-JP"}"#).unwrap_err();
+        assert!(err.contains("界面语言"), "{err}");
+        let err = apply_patch(r#"{"fontSize":"huge"}"#).unwrap_err();
+        assert!(err.contains("字体大小"), "{err}");
+
+        // 读侧：库里存了非法值 → 按默认上报（界面不该显示一个引擎不会用的值）
+        let settings = map(r#"{"language":"ja-JP","fontSize":"huge","accentColor":"nope"}"#);
+        let snapshot = snapshot(&settings);
+        assert_eq!(snapshot["language"], Value::String("zh-CN".into()));
+        assert_eq!(snapshot["fontSize"], Value::String("medium".into()));
+        assert_eq!(snapshot["accentColor"], Value::String(String::new()));
     }
 
     /// 合并：没带密钥 → 接上旧的；显式空串 → 清掉；创建时间保留

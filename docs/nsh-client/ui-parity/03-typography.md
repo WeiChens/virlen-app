@@ -136,8 +136,9 @@
   ```
   用法：`style={{ fontSize: font('sm') }}`。
 
-⚠️ **路径 B 的代价：不能跟随「字体大小」设置**（nsh 没有 `data-font-size` 那套）。
-见 §5 第 1 条。
+⚠️ **路径 B 的代价：不跟随「字体大小」设置**（nsh 没有 `data-font-size` 那套）。
+→ **B16 已解决**：`FONT_LEVELS` 三档表 + `font(tier)` 在渲染期读全局 signal，换档即时重排。
+下面这段是当时的形态，保留作历史；现行实现见 `ui/tokens.ts` 头注释。
 
 ### 3.2 逐处替换表
 
@@ -230,7 +231,7 @@
 
 | # | 桌面端 | NSH 端 | 为什么 |
 |---|---|---|---|
-| 1 | 三档`字体大小`缩放（`data-font-size` 覆盖十档） | 固定十档，不跟随设置 | nsh 没有全局字号缩放通道（`nsh/DESIGN.md` §7 偏差 21 已记）。桌面端这条也是设置里的一项，本端设置没有它 |
+| 1 | 三档`字体大小`缩放（`data-font-size` 覆盖十档） | **B16 已对齐**：`FONT_LEVELS` 三档表（逐项照搬桌面端那三组数）+ `font()` 读全局 signal | 不是乘系数：桌面端 `2xl` 以上两档都跳 2；换档即时重排，不重建树（保焦点） |
 | 2 | `AlimamaAgileVF-Thin`（变量字体 + 真斜体） | 系统字体栈 | 见 §3.4；字形宽度不同 → 同样的文字在不同字号下折行位置会差一两个字 |
 | 3 | `Noto Color Emoji`（10 MB，unicode-range 限定） | 系统 emoji 字体 | Windows 上 emoji 风格（Segoe UI Emoji）与 Noto 不同。**只在表情符号出现时可见** |
 | 4 | `--code-font-family` 含 `JetBrains Mono` 等多个候选 | **已对齐**：`MONO_FONT` 照抄桌面端的字面与顺序（`Consolas, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', 'Courier New', monospace`） | B1 已改，原先两边不一致 |

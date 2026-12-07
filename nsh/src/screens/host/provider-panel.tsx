@@ -18,6 +18,7 @@
 // 实测：函数返回子树 `{editor()}` 里打字只进 1 个字符；同样的字段写成组件就正常。
 
 import { Text, View, signal } from 'nsh'
+import { font } from '../../ui/tokens'
 import type { JSX } from 'nsh'
 import { copy } from '../../domain/copy'
 import type {
@@ -129,7 +130,7 @@ export function HostProviderBody(props: HostProviderBodyProps) {
           onPress={() => void store.importSettings()}
         />
       </View>
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
         {copy.hostProvidersHint}
       </Text>
 
@@ -147,7 +148,7 @@ export function HostProviderBody(props: HostProviderBodyProps) {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <Text
                 class="text-foreground"
-                style={{ flex: 1, fontSize: 14, fontWeight: 600, numberOfLines: 1 }}
+                style={{ flex: 1, fontSize: font('base'), fontWeight: 600, numberOfLines: 1 }}
               >
                 {provider.name}
               </Text>
@@ -161,7 +162,7 @@ export function HostProviderBody(props: HostProviderBodyProps) {
                 <Badge label={copy.hostProviderNoKey} variant="danger" />
               )}
             </View>
-            <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: font('xs'), numberOfLines: 1 }}>
               {provider.type} · {provider.baseUrl} ·{' '}
               {copy.hostProviderModelCount(provider.models.length)}
               {provider.hasKey ? ` · ${provider.keyHint}` : ''}
@@ -275,7 +276,7 @@ function ProviderForm(props: {
     <Card variant="plain" padding="sm">
       <View style={{ gap: 8 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text class="text-foreground" style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>
+          <Text class="text-foreground" style={{ flex: 1, fontSize: font('base'), fontWeight: 600 }}>
             {current.existing ? copy.hostProviderEdit : copy.hostProviderAdd}
           </Text>
           <Button
@@ -411,7 +412,7 @@ function ProviderForm(props: {
 function Field(props: { label: string; children: JSX.Element }) {
   return (
     <View style={{ gap: 4 }}>
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
         {props.label}
       </Text>
       {props.children}

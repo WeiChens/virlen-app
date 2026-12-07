@@ -5,7 +5,7 @@
 // 切换会话不丢自己那格字，也不会把上一个会话没发出去的字带到下一个会话里去。
 // 发送失败要把原文放回输入框 —— 用户敲的字不能因为一次失败就没了。
 
-import { Image, Picker, Text, View, createAnimatedValue, effect, keymap, reduceMotion, signal, untracked } from 'nsh'
+import { Image, Picker, Text, View, createAnimatedValue, effect, reduceMotion, signal, untracked } from 'nsh'
 import { Button as BaseButton } from 'nsh/base'
 import type { InputRef, PasteEvent } from 'nsh'
 import { fileNameOf, fileUriToPath, isImagePath } from '../../domain/attach'
@@ -18,10 +18,11 @@ import {
   type HostQuickInput,
   type HostStore,
 } from '../../state/host'
-import { Button, ContextMenu, Icon, IconButton, TextField, TokenRing, tooltipBubble } from '../../ui'
+import { Button, ContextMenu, Icon, IconButton, Popover, TextField, TokenRing, tooltipBubble } from '../../ui'
 import type { MenuAction } from '../../ui'
 import { DURATION, WAVE_KEYFRAMES, waveTiming } from '../../ui/motion'
 import { BORDER_WIDTH_THICK, RADIUS_MD, RADIUS_SM, RADIUS_XL, color, font, rgbaOf } from '../../ui/tokens'
+import { HostModelPicker } from './model-picker'
 
 /**
  * 文本域的静止高与上限（桌面端 `textarea { min-height: 67; max-height: 400 }`）。
@@ -58,17 +59,17 @@ export interface HostComposerProps {
    */
   focusOnSwitch?: boolean
   /**
-   * 点输入区左下的模型按钮（桌面端 `ModelSwitcher` 就在这个位置 —— `.input-toolbar` 里图片按钮之后）。
-   * 本端没有弹层，仍然开主区那块模型面板（`showPanel('models')`）。
+   * 「模型设置与推理强度」—— 模型气泡底部那个入口开的**主区面板**（推理强度与 Provider
+   * 管理都在那儿）。模型本身在气泡里选，不再绕主区。
    */
   onOpenModels?: () => void
-  /** 模型面板是否开着（按钮的选中态；桌面对应 `.model-switcher-trigger.open`）。 */
-  modelsOpen?: boolean
 }
 
 export function HostComposer(props: HostComposerProps) {
   const composing = signal(false)
   const height = signal(MIN_HEIGHT)
+  /** 模型气泡开着没（受控：选择 / Escape / 再点触发器都走这里） */
+  const modelOpen = signal(false)
   /**
    * 有本地文件正拖在输入区上方：画一圈虚线（桌面端 `.input-wrapper::after`）。
    *
@@ -313,12 +314,12 @@ export function HostComposer(props: HostComposerProps) {
         {/* 排队：引擎对同一会话的第二次 send 恒失败，所以忙时按 Enter 是「排队」而不是报错 */}
         {queue().length > 0 ? (
           <View testID="host-queue" style={{ gap: 2 }}>
-            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
               {copy.hostQueueTitle(queue().length)}
             </Text>
             {queue().map((item, index) => (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <Text class="text-foreground" style={{ flex: 1, fontSize: 12, numberOfLines: 1 }}>
+                <Text class="text-foreground" style={{ flex: 1, fontSize: font('sm'), numberOfLines: 1 }}>
                   {queuePreview(item)}
                 </Text>
                 <IconButton
@@ -488,12 +489,29 @@ export function HostComposer(props: HostComposerProps) {
               count={props.store.pendingImages().length}
               onPress={() => void pickImages()}
             />
-            <ModelButton
-              model={modelName()}
-              provider={providerName()}
-              open={props.modelsOpen === true}
-              onPress={props.onOpenModels}
-            />
+            <Popover
+              open={modelOpen()}
+              onOpenChange={(next) => modelOpen.set(next)}
+              placement="top"
+              align="start"
+              offset={6}
+              trigger={
+                <ModelButton model={modelName()} provider={providerName()} open={modelOpen()} />
+              }
+            >
+              <HostModelPicker
+                store={props.store}
+                onPick={(providerId, modelId) => {
+                  // 先关再切：切换是异步的，气泡干等会显得卡（失败由顶部错误条说）
+                  modelOpen.set(false)
+                  void props.store.setSessionModel(providerId, modelId)
+                }}
+                onOpenSettings={() => {
+                  modelOpen.set(false)
+                  props.onOpenModels?.()
+                }}
+              />
+            </Popover>
             <View style={{ flex: 1 }} />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               {/*
@@ -566,10 +584,6 @@ export function HostComposer(props: HostComposerProps) {
             </View>
           </View>
         </View>
-        {/* 底部提示：桌面端 `.input-hint { margin-top: 4 }`，本层是外层 `gap: 4`（不再叠加） */}
-        <Text class="text-muted-foreground" style={{ fontSize: 11, textAlign: 'center' }}>
-          {copy.hostComposerHint(keymap.label('mod+p'), keymap.label('mod+n'))}
-        </Text>
       </View>
     </View>
   )
@@ -580,19 +594,13 @@ export function HostComposer(props: HostComposerProps) {
  *
  * 外观照 `.model-switcher-trigger`：内距 `5 8 5 6`、圆角 6、1px 描边、白底，
  * 内容 = 「Provider 小字（xs 弱色）+ 模型名（sm/500）+ 箭头 10」，封顶 220。
- * 本端没有弹层 —— 点它开的是主区那块模型面板（功能与桌面端一致，形式不同）。
+ * 它只负责外观：开合是 `Popover` 的 `trigger` 语义（按一下 toggle），不要再给它 `onPress`。
  */
-function ModelButton(props: {
-  model: string
-  provider: string
-  open: boolean
-  onPress?: () => void
-}) {
+function ModelButton(props: { model: string; provider: string; open: boolean }) {
   return (
     <BaseButton
       testID="host-models"
       accessibilityLabel={copy.hostModels}
-      onPress={props.onPress}
       style={{
         flexDirection: 'row',
         alignItems: 'center',

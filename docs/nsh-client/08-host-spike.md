@@ -728,7 +728,7 @@ cargo test --lib      24 passed（未新增：检索逻辑在 core，本端只�
 | `when` | 四颗都 `always`（输入框里也生效）。理由见 DESIGN §8：四颗都是非打字键，而 `notEditing` 有个真陷阱 —— 侧栏收起后焦点仍在**已隐藏的搜索框**里（macOS 上按按钮不移焦点），快捷键会一直失效 |
 | `mod+k` | 需要把焦点送进侧栏搜索框：`TextField` 新增了 `inputRef` 透传（`Input` 的 `ref` 有 `focus()` / `setSelection()`），搜索框的 ref 由 `HostSidebar` 的 `searchInputRef` 往上传；**收起时先展开再聚焦**（实测同一轮就能聚焦，不必等下一帧） |
 | `escape` | **面板开着才绑**（`effect` 按 `panel()` 重绑）：对话区不绑，否则输入法组合期的 Esc（取消选字）会被吃掉。检索面板自己绑一条做逐级退（先清关键词、再关），改名条绑一条做取消 |
-| 提示 | 输入区下面那行提示多带两颗键（`copy.hostComposerHint`），键名由 `keymap.label()` 按平台拼（Apple `⌘P`，其余 `Ctrl+P`）—— 文案里不手写键名 |
+| 提示 | ~~输入区下面那行提示多带两颗键~~：它是照桌面端 `.input-hint` 那段**死样式**抄出来的（`src/` 里那条规则零 JSX 引用），B15 已删 |
 
 验证：
 
@@ -2170,6 +2170,93 @@ tooltip 也验了（它是环唯一能读到**具体数字**的地方，环本�
    代码路径只有 `if (compressing()) cancelCompress()` 三行，风险低但不等于验过；
 2. **压缩中的旋转只看了代码，没看真窗口** —— 真机截图是静止帧，旋转 / 呼吸（`RING_SPIN_*`）没有像
    `motion-shots.test.tsx` 那样「拍两帧比字节」（那里同样因为替身引擎没有可复现的压缩中状态而做不了）。
+
+### 8.42 模型气泡：Popover 能用，但 Escape 抢不过框架（2026-10）
+
+15 篇 §1 小差异第 3 条挂着「点模型按钮开主区面板」，理由是 `model-panel.tsx` 头注释里那句
+「一期没有通用弹出层（`Overlay` 要自己管锚点与关闭时机）」。**这个前提是错的**：`nsh/base` 有
+`Popover` —— 锚点、点外关闭、Escape、另一侧没空间就翻转、跟随触发器滚动、进出场 class、`onPosition`
+回报落位，全在。
+
+**探针（临时文件，用完删）钉死四条**：
+
+| 假设 | 结果 |
+|---|---|
+| 无头里 Popover 能开、内容进无障碍树、点得到里面的项 | ✓ |
+| 检索框聚焦时 `keymap.bind('up'/'down'/'enter', { when: 'always', overFocused: true })` 能收到 | ✓（Enter 还把输入框自己的 submit 抢走了，不会顺手提交） |
+| Escape 能不能到 keymap（做桌面端的「第一下清词」） | ✗ **框架的 Popover 先消费**；`closeOnEscape={false}` 只让它不关，键仍到不了业务层 |
+| 点外面关闭 | **真机 ✓ / 无头 ✗** —— 界面用例不能拿它当判据（会永远红） |
+
+**落地**：`ui/popover.tsx`（只管外观：宽 300 / 圆角 10 / 1px 描边 / `popover` 底 / `0 -4px 30px`）；
+`screens/host/model-picker.tsx`（检索、分组、↑↓ 与 Enter、当前项勾、没密钥禁用、底部入口）；
+`domain/model-options.ts`（过滤与拍平，**镜像**桌面端 `modals/model-options.ts`，6 条单测钉住
+「供应商名命中整组保留 / 只留模型名命中的 / 空组只在过滤时去掉 / 顺序不重排 / `start` 对齐」）。
+
+顺手修的一个真问题：**模型清单以前只在打开主区面板时才拉**。气泡从输入区直接开，所以改在
+`store.open()` 的 `status='ready'` 之后拉一次（`void`，失败不拦启动）。
+
+**取舍**：Escape 直接关（差异 17）、清词用 ×；光标滚动用 `scrollToIndex({ viewPosition: 0.5 })`
+（行高固定 30，居中不跳），桌面端是「只滚到看得见」；推理强度与 Provider 管理仍在主区面板。
+
+**门禁**：`nsh test` **302 全过**（+6 条纯函数单测、+1 条界面用例、+1 张真机图）、真机 `shots` **21/21**。
+
+### 8.43 通用设置四项：三条通道 + 一条「没有通道」（2026-10）
+
+桌面端「通用设置」那一页里 NSH 能对的只有四项：**语言 / 主题色 / 字体大小 / 界面缩放**
+（运行日志是卖点，这轮不做）。前三条先探针验过再写码，第四条探完发现**没有通道**，于是不摆控件。
+
+#### 探针（scratch 两个文件，验完已删）
+
+| 问 | 答 |
+|---|---|
+| `setTheme()` 能不能在运行期换主题 | ✓ 能，但它是**整份替换**：只传 `{ light: { primary: '#c2410c' } }` 后 `bg-primary` 变橙，而 **`bg-card` 从 `#fafafa` 掉回 `#ffffff`**（shadcn 默认） |
+| 字号能不能用 signal 驱动 | ✓ `fontSize: 13 * scale()` 随 signal 从 20 → 28（重排，不是重建） |
+| `t()` + `addTranslations` + `setLocale` | ✓ 运行期即时生效（`en-US.probe.hello` → `Hello`） |
+| 有没有全局缩放 | ✗ `nsh` 8.1 只有 `setColorScheme` / `setTheme` / `setLocale` / `setSnapToWindowMargin` |
+
+#### 落地
+
+- **主题色**：`scripts/gen-theme.mjs` 把 `theme.json` 生成成 `src/theme/base-theme.ts`
+  （门禁跑 `node scripts/gen-theme.mjs --check`）；`src/theme/accent.ts` 拿全量再叠 8 个派生 token。
+  **默认色算出来必须等于 theme.json 里现有的 16 个值**（亮/暗 × 8）—— 那条单测就是镜像精度的唯一保证。
+  设置页：9 个色点 + hex 输入 + 恢复默认（没有原生取色器：nsh 无 `input[type=color]`）。
+- **字体大小**：`ui/tokens.ts` 的 `FONT_LEVELS` 三档逐项照 `theme.scss` 的 `[data-font-size]` 三组；
+  `font(tier)` 读全局 signal。51 处写死 `fontSize: N` 归到档位；`button.tsx` 的 `SIZE` 与
+  `markdown.ts` 的 `CODE_SIZE` 从模块顶层搬进函数（否则取到加载时那一档）。
+- **语言**：`copy` 改成 Proxy（读取时按 `locale()` 取表），`copy-en.ts` 与中文表**逐键对齐**
+  （`CopyTable = typeof copyZh`，漏一条编译就红）。`setHostLocale()` 同时调 `setLocale()`（让 `Intl` 跟上）。
+- **界面缩放**：不做。真做只能把尺寸乘系数（几百处，漏一处就是“一半大一半小”），
+  或等框架给全局 scale / density。
+
+#### 两个坑（都只在特定操作下才暴露）
+
+1. **effect 会把即时预览刷回库里的值**：外观四项在 `index.tsx` 一条 effect 里套，而设置页是
+   “预览 + 保存才落库”。点 English 后日志里是 `setHostLocale en-US` 紧跟两次 `zh-CN` ——
+   界面看着就是“点了没反应”。修法：effect 里记“上次应用过的快照引用”，同一个引用不再重复套。
+2. **模块级常量表读 `copy` 会被钉死在加载语言**：`settings-sheet.tsx` 的 `GROUPS`、
+   `search-panel.tsx` 的 `ROLES`、`settings-rules.tsx` 的 `KINDS`、`messages.tsx` 的 `CODE_ACTIONS`
+   全改成函数 / `computed`。
+
+#### 验证
+
+- 单测：`theme/accent.test.ts` 5 条（默认色对拍 / 只换 8 个 token / 空串与非法色 → null /
+  `normalizeHex` / 前景按对比度选）、`domain/hex-color.test.ts` 3 条、`domain/copy.test.ts` 2 条、
+  Rust `appearance_keys_round_trip` 1 条。
+- 界面用例 1 条：语言即时切（**含左列分组**）+ 主题色即时预览与恢复默认 + 字号三档重排 +
+  非法 hex 红字提示且不提交。
+- 真机三张：`settings-general` / `settings-general-en` / `settings-general-dark`。看图发现两处并当场修：
+  ① 选中色点只有“变大”没有环（外层环与内层块同色，连成一团）→ 内层同步缩 4，空出 2pt 背景缝；
+  ② 英文左列截断（`Security &…` / `Requests &…`）→ 英文分组名收短（`Security` / `Requests` / `Data` / `Search` / `Models`）。
+
+#### 两条验证缺口（诚实标注）
+
+1. **没有真机验过“重启后仍生效”**：`hostSettings` 是替身引擎的内存表，真机图只证明“当场生效”；
+   落库路径由 Rust 单测 + `commitOf` 单测盖住。
+2. **测试侧读不到界面侧的语言**：`hostLocale()` 在 test bundle 与 app bundle 各一份（同进程也不行）——
+   界面用例只能断言屏幕文本，不能断言模块状态。
+
+**门禁**：`nsh test` **317 全过**、`gen-theme --check` / `assert-isolation` 通过、`nsh build` 出包 536.5 KB js、
+真机 `shots` **24/24**（新增三张通用图）。
 
 
 

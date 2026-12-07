@@ -21,6 +21,7 @@ import {
   Text,
   View,
   createAnimatedValue,
+  computed,
   effect,
   reduceMotion,
   signal,
@@ -159,12 +160,17 @@ const COLLAPSE_KEEP_RATIO = 0.4
 /** 折叠态底部的渐隐高度（桌面端 `.is-collapsed::after { height: 100px }`）。 */
 const COLLAPSE_FADE = 100
 
-/** 代码块的复制动作：内置 `copy`（复制后自己显示一会儿对勾），文案走 `copy`。 */
-const CODE_ACTIONS = [
+/**
+ * 代码块的复制动作：内置 `copy`（复制后自己显示一会儿对勾），文案走 `copy`。
+ *
+ * 用 `computed` 而不是函数：它是个会传给原生 `TextView` 的数组，每次渲染新建一份会让
+ * 每個可见代码块重建（滚动时白烧渲染）；`computed` 只在语言变了才重算。
+ */
+const codeActions = computed((): { id: string; label: string }[] => [
   { id: 'copy', label: copy.copyCode },
   // `id` 是应用自己的：回来走 `onCodeBlockAction`，框架不管这颗按钮干什么（全屏在 `CodeViewer`）
   { id: 'expand', label: copy.codeFullscreen },
-]
+])
 
 /**
  * 全屏代码的目标（`null` = 没开）。
@@ -830,7 +836,7 @@ function Bubble(props: {
                 options={{ streaming: streaming() }}
                 contextMenu={contextItems()}
                 onContextMenuSelect={onContextSelect}
-                codeBlockActions={CODE_ACTIONS}
+                codeBlockActions={codeActions()}
                 onCodeBlockAction={openCodeBlock}
                 streamingCaret={streaming() ? <StreamingCaret /> : undefined}
                 // 读数排版（段落 / 标题 / 代码块 / 表格 / 引用 / 列表）只在 `ui/markdown.ts` 一处给；
@@ -1108,7 +1114,7 @@ function ReasoningBlock(props: {
               // 思考也是逐字到的：不开流式就会看到半截的 `**` / 未闭合的代码块
               options={{ streaming: props.thinking() }}
               streamingCaret={props.thinking() ? <StreamingCaret /> : undefined}
-              codeBlockActions={CODE_ACTIONS}
+              codeBlockActions={codeActions()}
               styles={markdownStyles({
                 size: font('sm'),
                 lineRatio: LINE.reasoning,
@@ -1360,24 +1366,24 @@ function SystemRow(props: {
         borderRadius: RADIUS + 4,
       }}
     >
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
         {summary()?.tag ?? label().tag}
       </Text>
       {summary()?.meta ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
           {summary()?.meta ?? ''}
         </Text>
       ) : null}
       {/* 折叠态只给一行预览：全文要用户自己点开（与工具卡同一套展开态） */}
       {summary() && !props.expanded() ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 13, numberOfLines: 1 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('md'), numberOfLines: 1 }}>
           {label().preview}
         </Text>
       ) : (
         <TextView
           markdown={keepSoftBreaks(props.message().text)}
           selectable={true}
-          codeBlockActions={CODE_ACTIONS}
+          codeBlockActions={codeActions()}
           styles={markdownStyles({
             size: font('md'),
             lineRatio: LINE.body,
@@ -1386,7 +1392,7 @@ function SystemRow(props: {
         />
       )}
       {summary() ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
           {props.expanded() ? copy.collapse : copy.expand}
         </Text>
       ) : null}
@@ -1566,7 +1572,7 @@ function ToolDetail(props: { message: () => MessageDTO }) {
             markdown={fenced(view().argsFull!)}
             selectable={true}
             codeBlockLanguageLabel={false}
-            codeBlockActions={CODE_ACTIONS}
+            codeBlockActions={codeActions()}
             styles={textStyles()}
           />
         </View>
@@ -1601,7 +1607,7 @@ function ToolDetail(props: { message: () => MessageDTO }) {
                   markdown={fenced(props.message().text)}
                   selectable={true}
                   codeBlockLanguageLabel={false}
-                  codeBlockActions={CODE_ACTIONS}
+                  codeBlockActions={codeActions()}
                   styles={textStyles()}
                 />
               )}
@@ -1695,20 +1701,20 @@ function TodoList(props: { items: readonly TodoItem[] }) {
 function ToolDiffBlock(props: { diff: ToolDiff }) {
   return (
     <View style={{ gap: 6 }}>
-      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('sm') }}>
         {props.diff.path ? `${copy.toolDiffTitle} · ${props.diff.path}` : copy.toolDiffTitle}
       </Text>
       {props.diff.hunks.map((hunk, index) => (
         <View style={{ gap: 2 }}>
           {props.diff.hunks.length > 1 ? (
-            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+            <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
               {copy.toolDiffHunk(index + 1, props.diff.hunks.length, hunk.added, hunk.removed)}
             </Text>
           ) : null}
           <DiffHunkView hunk={hunk} />
         </View>
       ))}
-      <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+      <Text class="text-muted-foreground" style={{ fontSize: font('xs') }}>
         {copy.toolDiffLineHint}
       </Text>
     </View>
@@ -1725,7 +1731,7 @@ function DiffHunkView(props: { hunk: DiffHunk }) {
         <DiffRow line={line} />
       ))}
       {hidden() > 0 ? (
-        <Text class="text-muted-foreground" style={{ fontSize: 11, paddingHorizontal: 6, paddingTop: 2 }}>
+        <Text class="text-muted-foreground" style={{ fontSize: font('xs'), paddingHorizontal: 6, paddingTop: 2 }}>
           {copy.toolDiffMore(hidden())}
         </Text>
       ) : null}
@@ -1749,11 +1755,11 @@ function DiffRow(props: { line: DiffLine }) {
     <View class={band()} style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 6 }}>
       <Text
         class="text-muted-foreground"
-        style={{ fontSize: 11, fontFamily: MONO_FONT, minWidth: 18, textAlign: 'right' }}
+        style={{ fontSize: font('xs'), fontFamily: MONO_FONT, minWidth: 18, textAlign: 'right' }}
       >
         {number()}
       </Text>
-      <Text class={tone()} style={{ fontSize: 12, fontFamily: MONO_FONT, flex: 1 }}>
+      <Text class={tone()} style={{ fontSize: font('sm'), fontFamily: MONO_FONT, flex: 1 }}>
         {`${sign()}${props.line.text || ' '}`}
       </Text>
     </View>

@@ -83,8 +83,9 @@ const FILE_LIST_MAX_ENTRIES: usize = 500;
 /// - 工具依赖：`searchProviders` / `defaultSearchProviderId`（`web_search`）、
 ///   `imageMaxDimension` / `imageConvertFormat` / `imageVisionAnalyzeOptimize`（视觉工具）
 /// - 记忆：`memoryEnabled` / `memoryNormalTopK` / `memoryRedistillEnabled`（记忆注入）
-/// - 界面开关：`theme` / `hideToolCallThink` / `contextAutoCompress` / `contextAutoCompressThreshold` /
-///   `notifyOnComplete` / `quickInputTemplates`（设置抽屉的外观 / 聊天 / 快捷输入三组；
+/// - 界面开关：`theme` / `language` / `accentColor` / `fontSize` / `hideToolCallThink` /
+///   `contextAutoCompress` / `contextAutoCompressThreshold` / `notifyOnComplete` /
+///   `quickInputTemplates`（设置抽屉的通用 / 聊天 / 快捷输入三组；
 ///   桌面端存的与这里同一张表，共库时两边看到的就是同一套）
 const IMPORTED_SETTINGS: &[&str] = &[
     "providers",
@@ -108,6 +109,9 @@ const IMPORTED_SETTINGS: &[&str] = &[
     "memoryNormalTopK",
     "memoryRedistillEnabled",
     "theme",
+    "language",
+    "accentColor",
+    "fontSize",
     "hideToolCallThink",
     "contextAutoCompress",
     "contextAutoCompressThreshold",

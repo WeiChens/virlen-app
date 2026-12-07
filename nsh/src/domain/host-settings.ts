@@ -6,6 +6,8 @@
 // 数字字段在草稿里是**字符串**：输入框里打了一半（`"32"`、`""`）也是合法状态，只有提交时才判。
 // 非法值不猜、不夹取：报给界面让它说清哪一项不对（夹取是 Rust 的事，界面再夹一次就是第三份区间）。
 
+import { copy, type CopyTable } from './copy'
+import { normalizeHex } from './hex-color'
 import type { HostPermissionDecision, HostSettings, HostSettingsPatch } from '../state/host'
 
 /** 面板上的草稿（只有真正可写的字段）。 */
@@ -26,6 +28,10 @@ export interface HostSettingsDraft {
   memoryNormalTopK: string
   memoryRedistillEnabled: boolean
   theme: HostSettings['theme']
+  language: HostSettings['language']
+  /** 主题色：输入框里的原文（`#RGB` / 无 `#` / 空串 = 默认），提交时才规范化 */
+  accentColor: string
+  fontSize: HostSettings['fontSize']
   hideToolCallThink: boolean
   contextAutoCompress: boolean
   contextAutoCompressThreshold: string
@@ -57,42 +63,32 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
 }
 
-/** 权限名的中文标签（名字是跨端契约，标签只属于本端）。 */
-const PERMISSION_LABELS: Record<string, { label: string; hint: string }> = {
-  'terminal.normal.execute': {
-    label: '终端正常命令',
-    hint: '安全命令（git status / ls 等）',
-  },
-  'terminal.install.execute': {
-    label: '终端安装命令',
-    hint: '安装类命令（npm / pip / cargo 等）',
-  },
-  'terminal.dangerous.execute': {
-    label: '终端危险命令',
-    hint: '删除 / 修改系统这类高危命令',
-  },
-  'script.execute': { label: '脚本执行', hint: '创建并执行脚本文件' },
-  'terminal.background.execute': {
-    label: '后台服务启动',
-    hint: '常驻进程（npm run dev / vite / 文件监听）',
-  },
+/** 权限名 → 文案键（名字是跨端契约，标签在 `copy` 里，中英各一份）。 */
+const PERMISSION_COPY: Record<string, { label: keyof CopyTable; hint: keyof CopyTable }> = {
+  'terminal.normal.execute': { label: 'hostPermNormal', hint: 'hostPermNormalHint' },
+  'terminal.install.execute': { label: 'hostPermInstall', hint: 'hostPermInstallHint' },
+  'terminal.dangerous.execute': { label: 'hostPermDangerous', hint: 'hostPermDangerousHint' },
+  'script.execute': { label: 'hostPermScript', hint: 'hostPermScriptHint' },
+  'terminal.background.execute': { label: 'hostPermBackground', hint: 'hostPermBackgroundHint' },
   'sandbox.command.execute': {
-    label: '沙盒脱壳·命令',
-    hint: 'AI 申请「不使用沙盒」执行命令；与命令风险权限取更严格者',
+    label: 'hostPermSandboxCommand',
+    hint: 'hostPermSandboxCommandHint',
   },
   'sandbox.script.execute': {
-    label: '沙盒脱壳·脚本',
-    hint: 'AI 申请「不使用沙盒」执行脚本；与脚本权限取更严格者',
+    label: 'hostPermSandboxScript',
+    hint: 'hostPermSandboxScriptHint',
   },
 }
 
-/** 权限中文名（认不出来的名字原样显示 —— 至少能看出是哪条，而不是一片空白）。 */
+/** 权限名（认不出来的原样显示 —— 至少能看出是哪条，而不是一片空白）。 */
 export function permissionLabel(name: string): string {
-  return PERMISSION_LABELS[name]?.label ?? name
+  const hit = PERMISSION_COPY[name]
+  return hit ? (copy[hit.label] as string) : name
 }
 
 export function permissionHint(name: string): string {
-  return PERMISSION_LABELS[name]?.hint ?? ''
+  const hit = PERMISSION_COPY[name]
+  return hit ? (copy[hit.hint] as string) : ''
 }
 
 /** 快照 → 草稿（数字转成输入框里的文本）。 */
@@ -116,6 +112,10 @@ export function draftOf(settings: HostSettings): HostSettingsDraft {
     memoryNormalTopK: String(settings.memoryNormalTopK),
     memoryRedistillEnabled: settings.memoryRedistillEnabled,
     theme: settings.theme,
+    // 三项用 `??` 兑底：旧库 / 替身引擎可能不返回它们（类型上是必填，运行时不是）
+    language: settings.language ?? 'zh-CN',
+    accentColor: settings.accentColor ?? '',
+    fontSize: settings.fontSize ?? 'medium',
     hideToolCallThink: settings.hideToolCallThink,
     contextAutoCompress: settings.contextAutoCompress,
     contextAutoCompressThreshold: String(settings.contextAutoCompressThreshold),
@@ -180,6 +180,14 @@ export function commitOf(draft: HostSettingsDraft, base: HostSettings): HostSett
   decide('memoryEnabled', draft.memoryEnabled, base.memoryEnabled)
   decide('memoryRedistillEnabled', draft.memoryRedistillEnabled, base.memoryRedistillEnabled)
   decide('theme', draft.theme, base.theme)
+  decide('language', draft.language, base.language)
+  decide('fontSize', draft.fontSize, base.fontSize)
+  // 主题色：规范化后再比（`"#4F46E5 "` 与 `"#4f46e5"` 是同一个色）；
+  // 不是合法色就报错 —— 静默回默认色会让人以为“改成功了”。
+  const accentRaw = (draft.accentColor ?? '').trim()
+  const accent = accentRaw === '' ? '' : normalizeHex(accentRaw)
+  if (accent === null) invalid.push('主题色')
+  else decide('accentColor', accent, base.accentColor)
   decide('hideToolCallThink', draft.hideToolCallThink, base.hideToolCallThink)
   decide('contextAutoCompress', draft.contextAutoCompress, base.contextAutoCompress)
   decide('notifyOnComplete', draft.notifyOnComplete, base.notifyOnComplete)

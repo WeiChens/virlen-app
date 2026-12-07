@@ -14,6 +14,7 @@ export { markdownStyles, type MarkdownStyleOptions } from './markdown'
 export { Logo } from './logo'
 export { ContextMenu, type ContextMenuProps, type MenuAction } from './menu'
 export { NavTabs, type NavTabItem, type NavTabsProps } from './nav-tabs'
+export { Popover, type PopoverProps } from './popover'
 export { Segmented, type SegmentedItem, type SegmentedProps } from './segmented'
 export { SETTINGS_PADDING, SettingRow, SettingSection } from './settings-form'
 export { TextField } from './text-field'
@@ -22,4 +23,27 @@ export { Toggle } from './toggle'
 export { TitleBar, TITLE_BAR_HEIGHT } from './title-bar'
 export { LAYER } from './layers'
 export { ToastHost, showToast } from './toast'
-export { FONT, LINE, MONO_FONT, RADIUS, RADIUS_BUBBLE, RADIUS_BUBBLE_CORNER, RADIUS_INNER, RADIUS_MD, RADIUS_SM, RADIUS_XS, UI_FONT, color, font, lineHeightOf, rgbaOf, shadowDrawer, shadowMd } from './tokens'
+export {
+  FONT,
+  FONT_LEVELS,
+  LINE,
+  MONO_FONT,
+  RADIUS,
+  RADIUS_BUBBLE,
+  RADIUS_BUBBLE_CORNER,
+  RADIUS_INNER,
+  RADIUS_MD,
+  RADIUS_SM,
+  RADIUS_XS,
+  UI_FONT,
+  color,
+  font,
+  fontLevel,
+  lineHeightOf,
+  rgbaOf,
+  setFontLevel,
+  shadowDrawer,
+  shadowMd,
+  type FontLevel,
+  type FontTier,
+} from './tokens'

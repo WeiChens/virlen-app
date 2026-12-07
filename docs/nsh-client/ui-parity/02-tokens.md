@@ -40,9 +40,9 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 
 | 桌面端 | NSH 端 | 结论 |
 |---|---|---|
-| `--primary` 跟随用户选的 brand | `theme.json` 里写死 `#4f46e5` | ⚠️ **当前 NSH 端不支持自定义主题色**，见 §5 |
-| `--primary-fg` 按对比度自动选黑/白 | 写死 `#ffffff` | ⚠️ 换浅色 brand 时白字会糊（见 §5 第 1 条） |
-| 9 档预设色板（`[data-accent]`） | 无 | ❌ 不在本期（C 类，见 [19](19-unreachable.md)） |
+| `--primary` 跟随用户选的 brand | `theme.json` 里 `#4f46e5`；运行期由 `setTheme()` 整份替换（B16） | ✅ 设置里有「主题色」，见 §5.1 |
+| `--primary-fg` 按对比度自动选黑/白 | 运行期派生（`onColor()`，与桌面端同一条对比度判定） | ✅ B16 |
+| 9 档预设色板（`[data-accent]`） | 9 个预设 + hex 输入（`theme/accent.ts`） | ✅ B16（无原生取色器） |
 | `color-mix()` 在样式里现算 | `theme.json` 的 dark 块里**可以**写 `color-mix(...)`（已用了一处） | ✅ 可用，但只能写在 `theme.json` 里 |
 
 > ⚠️ **`theme.json` 的 dark 块里已经有一个 `color-mix`**：
@@ -387,9 +387,10 @@ nsh 端已经用 `success` / `success-soft` / `warning` / `warning-soft` / `warn
 
 ### 第 2 条 · 9 档预设色板（`[data-accent]`）
 
-C 类。桌面端在 `theme.scss` 里用 SCSS 的 `@each` 构建期算死 9 档，运行期只切一个属性。
-nsh 的 `theme.json` 没有这层能力。**主题色可选**是一个设置项，不在 UI 还原的范围里。
-→ [19](19-unreachable.md)。
+**B16 已做**（不再是 C 类）：机制与桌面端不同 —— 桌面端用 SCSS 的 `@each` 构建期算死 9 档、
+运行期只切一个属性；nsh 用 `setTheme()` 交一份**全量**主题（`BASE_THEME` 由
+`scripts/gen-theme.mjs` 从 theme.json 生成）+ 运行期派生的 8 个品牌 token（`theme/accent.ts`）。
+→ 设置页那一侧见 [17 §5 第 4 条](17-settings.md)。
 
 ### 第 3 条 · `--selected-bg`（文本选区）
 
@@ -415,26 +416,27 @@ C 类，见 §2.7。
 
 ## 5. 已知的结构性限制（会给未来的改造挖坑）
 
-### 5.1 自定义主题色不支持
+### 5.1 自定义主题色（B16 已解）
 
 用户选了别的 brand 色，桌面端整套派生令牌都会变（`accentPalette.ts` 运行期注入）。
-nsh 端 `theme.json` 是静态的 → **主题色一变，所有派生色都不对**。
+nsh 端 `theme.json` 是静态的 —— 当时的结论是「主题色一变，所有派生色都不对」。
 
-**当前影响**：nsh 的设置抽屉没有「主题色」这一项（`nsh/DESIGN.md` §7 偏差 21 提到过），
-所以这个限制**暂时不暴露**。但如果以后要加：
+**B16 落地的是当时的方案 B**：nsh 8.1 有 `setTheme(theme | null)`（整份替换，文档原话
+「in place of `nsh.json`'s `theme`」），所以 `theme/accent.ts` 先拿 `BASE_THEME` 全量、再叠
+8 个派生 token（`primary` / `primary-foreground` / `primary-hover` / `primary-soft` / `primary-fill` /
+`primary-bar` / `focus-ring` / `focus-shadow`）。
 
-- 方案 A：`theme.json` + 运行期 `setColorScheme` 之外另设一套「注入 CSS 变量」的通道 —— 但 nsh 不支持 `var()`；
-- 方案 B：nsh 端维护一份 TS 侧的 `accentTokens()` 计算 + 在设置变更时重建整个主题 —— 需要框架支持运行期换 theme。
+⚠️ **必须全量**：只传 `{ light: { primary } }` 时，theme.json 里其余自定义 token（`card` / `sidebar` /
+`tool` / `assistant-bubble` …）会一起掉回 shadcn 默认值（探针实测：`card` 从 `#fafafa` 变 `#ffffff`）。
+所以 `BASE_THEME` 是生成文件（`node scripts/gen-theme.mjs`，门禁跑 `--check` 防漂移）。
 
-→ 两条都超出本期。记进 [19](19-unreachable.md)。
-
-### 5.2 `--primary-fg` 恒白
+### 5.2 `--primary-fg` 恒白（B16 已解）
 
 桌面端 `--primary-fg = -on-color(fill)`：品牌色浅（黄、青）时自动转黑字，恒 ≥ 4.58:1。
-nsh 写死 `primary-foreground = #ffffff`。
+B16 之前 nsh 写死 `primary-foreground = #ffffff`。
 
-**当前 brand 是靛蓝，白字 7.0:1，没问题。** 但只要 brand 变浅（见 5.1），白字就会糊。
-→ 与 5.1 同一个根因，同一条记录。
+现在 `theme/accent.ts::onColor()` 镜了同一条对比度判定（白 / `#1a1a1a` 里取高者），
+且**默认色算出来必须等于 theme.json 里那 16 个值**（单测对拍，含两档）。
 
 ### 5.3 没有「三级文字」导致的信息密度问题
 
@@ -474,7 +476,7 @@ nsh 只有 3 档。**所有「元信息」挤在同一档**是「看久了累」
 | 1 | 助手气泡底 `#f1f1f3e5`（88% 不透明） | `muted = #f1f1f3`（不透明） | 见 §3 第 6 条。**B1 已加 `assistant-bubble` 角色**（两档值已入 `theme.json`），调用点随 [11](11-message-bubble.md) 换过去 |
 | 2 | 三级文字 `#767676` / `#858b9e` | 与二级共用 `muted-foreground` | **B1 已加 `muted-foreground-weak`**；调用点（时间戳 / `tool-call-timing` / `result-meta`）随 B3／B4 逐处换 |
 | 3 | `--selected-bg` 文本选区色 | 框架默认 | 见 §4 第 3 条 |
-| 4 | 主题色 9 档 + 任意取色器 | 单一品牌色 | 见 §5.1，C 类 |
+| 4 | 主题色 9 档 + 任意取色器 | 9 档 + hex 输入（B16；无原生取色器） | 取色器没有等价控件；见 [17 §5 第 4 条](17-settings.md) |
 | 5 | `--primary-fg` 自动选黑/白 | 恒白 | 见 §5.2，当前 brand 下无影响 |
 | 6 | 遮罩亮 50% / 暗 70% 两档 | 两处硬编码（30% / 60%），不分亮暗 | **B1 已加 `overlay`（`#00000080` / `#000000b3`）**，`Drawer` 已改用它；图片预览那处随 [18](18-overlays.md) |
 | 7 | 桌面端 `--code-*` 十件套 | 未定义 | 见 §4 第 4 条，等 [13](13-markdown-and-code.md) 定 |

@@ -23,13 +23,14 @@ import {
 } from '../../ui'
 import { font } from '../../ui/tokens'
 
-const KINDS: { value: HostSandboxRule['kind']; label: string }[] = [
+// 选项表写成函数：名字跟着界面语言变（模块顶层只求值一次的话，切语言后它们不跟）。
+const kinds = (): { value: HostSandboxRule['kind']; label: string }[] => [
   { value: 'text', label: copy.hostRuleKindText },
   { value: 'regex', label: copy.hostRuleKindRegex },
   { value: 'js', label: copy.hostRuleKindJs },
 ]
 
-const TEXT_MODES: { value: HostSandboxRule['textMode']; label: string }[] = [
+const textModes = (): { value: HostSandboxRule['textMode']; label: string }[] => [
   { value: 'exact', label: copy.hostRuleTextExact },
   { value: 'prefix', label: copy.hostRuleTextPrefix },
   { value: 'suffix', label: copy.hostRuleTextSuffix },
@@ -124,7 +125,7 @@ export function HostSandboxRulesGroup(props: {
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <Badge
-                  label={KINDS.find((kind) => kind.value === rule.kind)?.label ?? rule.kind}
+                  label={kinds().find((kind) => kind.value === rule.kind)?.label ?? rule.kind}
                   variant={rule.enabled ? 'success' : 'danger'}
                 />
                 <Button
@@ -176,7 +177,7 @@ export function HostSandboxRulesGroup(props: {
             <Segmented
               testID="host-rule-kind"
               accessibilityLabel={copy.hostRuleKind}
-              items={KINDS}
+              items={kinds()}
               value={() => draft().kind}
               onChange={(value) => patch({ kind: value as HostSandboxRule['kind'] })}
             />
@@ -188,7 +189,7 @@ export function HostSandboxRulesGroup(props: {
               <Segmented
                 testID="host-rule-mode"
                 accessibilityLabel={copy.hostRuleTextMode}
-                items={TEXT_MODES}
+                items={textModes()}
                 value={() => draft().textMode}
                 onChange={(value) => patch({ textMode: value as HostSandboxRule['textMode'] })}
               />

@@ -309,3 +309,58 @@ test('截图：输入区占用环 · 85%（危险档）', async () => {
   await app.wait(SETTLED)
   await shot(app, 'token-ring-critical')
 }, 60_000)
+
+// 模型气泡（15 篇 §1 小差异第 3 条的落地）：向上弹的位置、300 宽、检索框、两家分组、
+// 当前项的勾与底色、没密钥那家的小标与禁用项。引擎用 `host-models-harness`（真引擎在
+// 无头/无配置时目录是空表，图里只会是一句「暂无可用模型服务」）。
+test('截图：模型气泡（向上弹 / 检索框 / 分组 / 当前项 / 没密钥）', async () => {
+  const app = await open('./host-models-harness.tsx', { width: 1200, height: 800 })
+  await app.waitFor('id:host-models', { timeout: 30_000 })
+  await app.press('id:host-models')
+  await app.waitFor('id:host-model-popover', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'model-popover')
+}, 60_000)
+
+// 通用组（语言 / 主题 / 主题色 / 字号）：色板的选中环、hex 输入框、三档分段 —— 无头只能验值变了，
+// 排得吓不吓人只有真窗口能看。
+test('截图：设置 · 通用（语言 / 主题 / 主题色 / 字号）', async () => {
+  const app = await openDesktop()
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-appearance')
+  await app.waitFor('id:host-settings-accent', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'settings-general')
+}, 60_000)
+
+// 英文档：看的不是翻译质量（那是文本文档的事），而是「换语言后左列 / 行 / 控件是不是一起换」
+// —— 模块级常量表没改成函数时，这里会露出中文（实测过）。
+test('截图：设置 · 通用（英文）', async () => {
+  const app = await openDesktop()
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-appearance')
+  await app.waitFor('id:host-settings-accent', { timeout: 10_000 })
+  await app.press('id:host-settings-language-en-US')
+  await app.wait(SETTLED)
+  await shot(app, 'settings-general-en')
+  // 语言是**模块级** signal：不切回去的话，同文件后面的用例会在英文界面上跑
+  await app.press('id:host-settings-language-zh-CN')
+  await app.wait(150)
+}, 60_000)
+
+// 深色档：色点本身是固定色，要看的是它们（9 个 + 选中环）在深底上还分不分得开、hex 输入框的对比度
+test('截图：设置 · 通用 · 深色（色板 / 选中环 / hex 输入）', async () => {
+  const app = await openDesktop({ scheme: 'dark' })
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-appearance')
+  await app.waitFor('id:host-settings-accent', { timeout: 10_000 })
+  await app.press('id:host-accent-orange')
+  await app.wait(SETTLED)
+  await shot(app, 'settings-general-dark')
+  // 主题色也是模块级：切回默认，免得后面的用例带着橙色跑
+  await app.press('id:host-accent-reset')
+  await app.wait(150)
+}, 60_000)
