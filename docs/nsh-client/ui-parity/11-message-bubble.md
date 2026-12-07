@@ -198,7 +198,7 @@
       >
         <If when={images().length > 0}><…图片条… /></If>
         <If when={hasText()}>
-          <TextView markdown={text()} options={{ streaming: streaming() }} … />
+          <TextView markdown={keepSoftBreaks(text())} options={{ streaming: streaming() }} … />
         </If>
       </View>
     </If>

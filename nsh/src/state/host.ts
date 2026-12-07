@@ -781,6 +781,9 @@ export class HostStore {
     this.context.set(null)
     this.compressReport.set(null)
     await this.refreshSessions()
+    // 占用环（输入区）的数据源：切会话与「一轮结束后重拉会话」都要有一次。
+    // 不 await：读全量消息在大历史上要几十毫秒，切会话不该等它（环晚一步亮不要紧）
+    void this.loadContext()
   }
 
   /**
@@ -1067,7 +1070,7 @@ export class HostStore {
   }
 
   /**
-   * 拉当前会话的上下文占用（压缩面板打开时调）。
+   * 拉当前会话的上下文占用（输入区的占用环 + 压缩面板 + 自动压缩判据共用一份）。
    *
    * 没有会话 / 读失败都留 `null`：面板显示「读不到」并**照常允许**压缩 ——
    * 闸在引擎侧，本端读不到占用不该把功能一起关掉。
@@ -1078,7 +1081,15 @@ export class HostStore {
       this.context.set(null)
       return
     }
-    const reply = parse(await this.engine.context(session.id))
+    let reply: HostReply
+    try {
+      reply = parse(await this.engine.context(session.id))
+    } catch {
+      // 环是**常驻**的（不再只由面板手动触发）：一次读失败不能把异常抛进
+      // 切会话 / 一轮结束的收尾链，否则那一轮剩下的收尾（排队放行等）会被打断
+      this.context.set(null)
+      return
+    }
     // 期间切了会话：这份占用属于上一个会话
     if (this.current()?.id !== session.id) return
     if (!reply.ok) {

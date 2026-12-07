@@ -82,3 +82,22 @@ test('style 表达式会跟着 signal 重算', async () => {
   await app.wait(100)
   expect(app.layout('id:style-live')?.height).toBe(40)
 })
+
+/**
+ * 软换行：Markdown 里的**单个换行**画成什么。
+ *
+ * 桌面端 `.md-p { white-space: pre-wrap }` 把他当成真换行（不并成空格）；本端框架若也这样，
+ * `domain/soft-break.ts` 就不需要存在 —— 而它若把单换行并成空格，就必须自己插硬换行。
+ * 两个写法都试（行尾两空格 / 行尾反斜杠），因为「哪个真生效」只有框架说了算。
+ */
+test('软换行：单换行并成空格；行尾两空格与行尾反斜杠都能换行', async () => {
+  const app = await open('./ui-probe.tsx')
+  await app.waitUntil(() => app.layout('id:md-soft') !== null, { timeout: 10_000 })
+  const soft = app.layout('id:md-soft')!.height
+  const spaces = app.layout('id:md-hard-space')!.height
+  const slash = app.layout('id:md-hard-slash')!.height
+  // 一行 22（`fontSize 14` / `lineHeight 22`）；三段文字真换行就是 66
+  expect(soft).toBeLessThan(40)
+  expect(spaces).toBeGreaterThan(soft + 20)
+  expect(slash).toBeGreaterThan(soft + 20)
+})

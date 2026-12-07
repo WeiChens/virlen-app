@@ -9,6 +9,7 @@
 // 表现是「选中了但底色不变」，而没有任何报错。
 
 import { Image, mount, signal, Text, View } from 'nsh'
+import { TextView } from 'nsh/base'
 import { Window } from 'nsh/desktop'
 
 /** 16×16 纯红 PNG：`<Image>` 的「不给宽高」行为要一张真字节的图才测得出来。 */
@@ -66,6 +67,25 @@ function Probe() {
           全押在它上面（值随「展开态」与窗高变）。坏掉的表现是「点了显示更多但高度不变」，
           不报错、也不影响 `class`（那是另一条通道，上面已钉）。 */}
       <View testID="style-live" style={{ height: flip() ? 40 : 10 }} />
+      {/* 软换行（13 篇 §9 第 12 条）：桌面端 `.md-p { white-space: pre-wrap }` 把正文里的
+          单个换行保留成换行，本端框架按 CommonMark 并成空格 —— `domain/soft-break.ts` 就是
+          为补这一条而生的预处理，所以「哪种写法才算换行」必须钉死，否则它改的是空气。
+          三个都只给宽不给高：高度就是行数 × 22。 */}
+      <View testID="md-soft" style={{ width: 300 }}>
+        <TextView markdown={'第一行\n第二行\n第三行'} styles={{ root: { fontSize: 14, lineHeight: 22 } }} />
+      </View>
+      <View testID="md-hard-space" style={{ width: 300 }}>
+        <TextView
+          markdown={'第一行  \n第二行  \n第三行'}
+          styles={{ root: { fontSize: 14, lineHeight: 22 } }}
+        />
+      </View>
+      <View testID="md-hard-slash" style={{ width: 300 }}>
+        <TextView
+          markdown={'第一行\\\n第二行\\\n第三行'}
+          styles={{ root: { fontSize: 14, lineHeight: 22 } }}
+        />
+      </View>
     </View>
   )
 }

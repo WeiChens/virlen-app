@@ -412,6 +412,8 @@ export interface IconProps {
 2. **`tintColor` 有没有漏掉某条 path？** 混合了 `stroke` 与 `fill` 的图标，如果其中一条 path 既没 `fill` 也没 `stroke`，
    会按默认 `fill: black` 渲染 —— 于是那条 path **不跟随主题色**。表现：深色主题下某个局部一直是黑块。
 3. **深浅两档都对吗？** 白色图标在浅色底上等于看不见。逐个在深色档截图确认。
+   → ✅ 2026-10：`dark-messages` / `dark-settings` 两张图里侧栏、工具栏、设置导航、工具卡、文件树的图标
+   全部跟着主题变浅（`--icon-color` 生效，没有黑块残留）。
 
 ---
 

@@ -10,8 +10,16 @@ import { Button as BaseButton } from 'nsh/base'
 import type { InputRef, PasteEvent } from 'nsh'
 import { fileNameOf, fileUriToPath, isImagePath } from '../../domain/attach'
 import { copy } from '../../domain/copy'
-import { WELCOME_DRAFT_KEY, type HostQueuedMessage, type HostQuickInput, type HostStore } from '../../state/host'
-import { Button, Icon, IconButton, TextField, tooltipBubble } from '../../ui'
+import {
+  WELCOME_DRAFT_KEY,
+  type HostCompressMode,
+  type HostContext,
+  type HostQueuedMessage,
+  type HostQuickInput,
+  type HostStore,
+} from '../../state/host'
+import { Button, ContextMenu, Icon, IconButton, TextField, TokenRing, tooltipBubble } from '../../ui'
+import type { MenuAction } from '../../ui'
 import { DURATION, WAVE_KEYFRAMES, waveTiming } from '../../ui/motion'
 import { BORDER_WIDTH_THICK, RADIUS_MD, RADIUS_SM, RADIUS_XL, color, font, rgbaOf } from '../../ui/tokens'
 
@@ -235,6 +243,52 @@ export function HostComposer(props: HostComposerProps) {
     props.store.current()?.model || props.store.info()?.model || copy.hostModels
   const providerName = (): string => props.store.current()?.providerName ?? ''
 
+  /**
+   * 当前会话的上下文占用（引擎算好的 percent / tokens）。
+   *
+   * 归厉校验不能省：`context` 是全局一个 signal，切会话时上一个会话的值还会留一瞬（`openSession` 才清），
+   * 不匹配就会把别的会话的占用画到这个会话上。
+   */
+  const contextInfo = (): HostContext | null => {
+    const value = props.store.context()
+    const session = props.store.current()
+    return value && session && value.sessionId === session.id ? value : null
+  }
+
+  /**
+   * 点环：压缩 / 压缩中取消（桌面端同一个按钮的两个语义）。
+   *
+   * 三道闸（正在回复 / 占用充裕 / 没有用量）都在引擎侧；本端只把「正在回复」先说一句 ——
+   * 它回的是错误条，而那件事不是失败。
+   */
+  const runRing = (): void => {
+    if (!props.store.current()) return
+    if (props.store.compressing()) {
+      props.store.cancelCompress()
+      return
+    }
+    if (props.store.working()) {
+      props.store.notice.set(copy.hostRingBusy)
+      return
+    }
+    // 占用充裕 / 还没有用量：引擎回 `skipped` + 一句 reason，`compress()` 把它落成 notice
+    void props.store.compress(contextInfo()?.mode ?? 'ai')
+  }
+
+  /** 环的右键菜单：临时指定这一种方式（桌面端口径，不改设置里的默认）。 */
+  const ringActions = (): readonly MenuAction[] => {
+    const settingMode = contextInfo()?.mode ?? 'ai'
+    const modes: readonly HostCompressMode[] = ['ai', 'raw']
+    return modes.map((mode) => ({
+      label: `${mode === 'ai' ? copy.hostCompressModeAi : copy.hostCompressModeRaw}${
+        mode === settingMode ? `（${copy.hostCompressDefault}）` : ''
+      }`,
+      // 压缩中不给切方式（会并发两次压缩；桌面端同样关掉右键）
+      disabled: props.store.compressing(),
+      onSelect: () => void props.store.compress(mode),
+    }))
+  }
+
   return (
     // `position: relative`：波浪字是绝对定位的浮层，不占布局（否则出现 / 消失会推一下消息区）
     <View
@@ -442,6 +496,29 @@ export function HostComposer(props: HostComposerProps) {
             />
             <View style={{ flex: 1 }} />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              {/*
+               * token 占用环（桌面端 `.input-right` 里、发送键之前）。
+               * 没有用量数据（刚建的会话）或百分比未知时不画：一个空环比没有更让人困惑。
+               */}
+              {contextInfo()?.percent != null ? (
+                <ContextMenu
+                  testID="host-token-ring-menu"
+                  actions={ringActions}
+                  trigger={
+                    <TokenRing
+                      testID="host-token-ring"
+                      ratioOf={() => (contextInfo()?.percent ?? 0) / 100}
+                      compacting={props.store.compressing()}
+                      usage={copy.hostRingUsage(
+                        contextInfo()?.tokensText ?? '-',
+                        contextInfo()?.windowText ?? '-',
+                        contextInfo()?.percent ?? 0,
+                      )}
+                      onPress={runRing}
+                    />
+                  }
+                />
+              ) : null}
               {/*
                * 发送键：**48×36 纯图标**（桌面端 `.send-btn`）。底是品牌色**本身**
                * （`.send-btn { background: var(--accent-color) }` = `--primary`），不是 `primary-fill`

@@ -190,7 +190,7 @@ const JUMP_BAR_HEIGHT = 32    // 「回到最新」那条的恒定高度
 | 2 | 行内距 | ✅ `paddingVertical: 16` + `paddingHorizontal: 20`（`ROW_PADDING_H` / 行的 `16` 两个常量就在 `messages.tsx` 顶部） |
 | 3 | 内容左缘 **28** | ✅ 气泡列 `marginLeft: BUBBLE_INSET`(8) → 20+8；工具卡 / 工具组 / 思考块同列（它们本来就在气泡列里）；用户消息 `marginRight: 18` |
 | 4 | 滚动条 6px | ⚠️ 已设主题但本平台不出条（`List` 右缘空白），见 §6 |
-| 5 | 「回到最新」 | ✅ 右下浮层：36×36 / 圆角 18 / 1px 描边 / `0 2px 8px foreground 12%` / 悬停描边转主色 / 图标 `chevron-down` 18；没做 `backdropFilter`（见 §5 第 1 条） |
+| 5 | 「回到最新」 | ✅ 右下浮层：36×36 / 圆角 18 / 1px 描边 / `0 2px 8px foreground 12%` / 悬停描边转主色 / 图标 `chevron-down` 18 / 底 `primary-fg-opacity`（亮 `#ffffff80` / 暗 `#00000080`）+ `backdropFilter: blur(4px)`（2026-10 补，见 §5 第 1 条） |
 | 6 | 「加载更早」 | ✅ 哨兵 + 一颗显式按钮（`host-load-older`），两条路都留 |
 | 7 | 「正在工作」 | ✅ 仍在列表 `footer`（一行 12pt 主色字），不搬输入区（那是 [15](15-composer.md) 的事） |
 | 8 | 消息锚点列表 | ✅ 已落地（B7：`measureScrollPosition` + 等距抽样 12 点，见 §5 第 2 条） |
@@ -284,6 +284,11 @@ nsh 端：一条 **32px 高的常驻横条**，中间放一颗 `sm` 文字按钮
 - **没写 `backdropFilter`**：桌面端那个圆钮的底是 70% 半透明 + `blur(4px)`（为了透出底下正文）；
   本端用**不透明的 `background`** + 1px 描边 + 投影 —— 在深色下能保证图标可读，也不会让下面的
   正文从钮里透出来（真窗口里如果把「透出正文」当成设计要的，再把底换成半透明 + `blur`）。
+  → **2026-10 换了（B13 深色档真机图上发现的）**：不透明底在深色下是**页面同色**，碟面根本不存在，
+  只剩一个描边飘着。改用桌面端同一个 token `primary-fg-opacity`（亮 `#ffffff80` / 暗 `#00000080`，
+  深色那档是**更暗**，所以碟面看得见）+ `backdropFilter: 'blur(4px)'`；亮色两档看不出差别（白上的白），
+  深色图 `dark-messages` 与亮色图 `reasoning-collapsed` 各自能指出那颗圆。`blur` 在 Windows 上画出来了，
+  但**没有与 WebView2 的 `blur(4px)` 并排对比过**（这里没有桌面端窗口）—— 碟面与描边才是主视觉，模糊只是锦上添花。
 - 悬停：`hoverStyle` 把描边转主色（桌面端是 `scale(1.05)` + 图标转主色：本端无 `filter` 但有 `transform`，
   想完全对齐就要给一层 `Animated`）——**本轮只做描边**，记小差异。
 

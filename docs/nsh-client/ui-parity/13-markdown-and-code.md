@@ -6,6 +6,10 @@
 > 整套读数排版抽到了 `nsh/src/ui/markdown.ts`（消息正文 / 思考正文 / 工具输出 / 摘要共用一份）。
 > 剩下的差距都是「框架不暴露」或「本端不做」，见 §9。
 >
+> **2026-10 补记**：§9 第 12 条（单个换行被并成空格）已做掉 —— `domain/soft-break.ts` 把**纯段落里**的
+> 软换行预处理成硬换行（先用 `ui-probe` 钉死「框架并成空格 / 行尾两空格真的换行」，再动手），
+> 三处 Markdown 调用点（正文 / 思考 / 摘要）都接上了；引用块内的段落与松散列表项里的段落仍不覆盖。
+>
 > 桌面端自己写了一套 Markdown 渲染器（`markdown-renderer.tsx` 9.7 KB + `markdown-renderer.scss` 5 KB），
 > 加一个 Monaco 代码块组件（`code-block.tsx` 26 KB + `code-block.scss` 5.4 KB）。
 >
@@ -33,7 +37,7 @@
 
 | 元素 | 样式 | 出处行 |
 |---|---|---|
-| 段落 `p` | `margin: 0 0 2px`，`white-space: pre-wrap`，最后一个 `margin-bottom: 0` | 8-19 |
+| 段落 `p` | `margin: 0 0 2px`，`white-space: pre-wrap`，最后一个 `margin-bottom: 0`（**单个换行因此保留成换行**，见 §9 第 12 条） | 8-19 |
 | 标题 `h1`–`h4` | `margin: 16px 0 8px`，`font-weight: 600`，`line-height: 1.35`；首个 `margin-top: 0` | 22-35 |
 | `h1` | **`font-size: 1.35em`** + 底边 1px + `padding-bottom: 6` | 38-43 |
 | `h2` | `1.2em` | 46 |
@@ -133,7 +137,7 @@
 
 ```tsx
 <TextView
-  markdown={text()}
+  markdown={keepSoftBreaks(text())}   // 单个换行画成换行（§9 第 12 条）
   selectable={true}
   options={{ streaming: streaming() }}
   contextMenu={contextItems()}
@@ -158,6 +162,8 @@
 | 语法高亮 | Monaco | **未知** |
 
 **所以本篇第一件事：把 `TextView` 能给什么查清（B4 已做完，见 §3.2 / §3.3）。**
+
+⚠️ 上面这张表是 B4 **动手前**的现状（右列一堆「框架默认？」）；现在的逐项结论在 §3.3。
 
 ---
 
@@ -236,6 +242,7 @@ fn main() {
 | 标题行高 | `1.35` | 继承 `root` 的点数（表达不了 em 行高） | ⚠️ 小差异 |
 | 列表缩进 | 20 | `list { paddingLeft: 20 }` + `listItem` 上下 3 | ✅ |
 | 分隔线 | `16 0` + 1px | `rule { marginVertical: 16, borderTopWidth: 1 }` | ✅ |
+| 段落内换行 | 单个 `\n` 画成换行（`p { white-space: pre-wrap }`） | 同（`domain/soft-break.ts` 预处理成硬换行） | ✅ 2026-10 |
 
 ---
 
@@ -341,11 +348,15 @@ nsh 端只有静态高亮。
 | 2 | **字号** | 正文 14 / 行高 22（1.6）；`h1..h4` `1.35/1.2/1.1/1.05em` + 600；代码 13 / 行高 20 / 等宽；语言标由框架 |
 | 3 | **间距** | 段落下距 2；标题 `16 0 8`；列表 `paddingLeft: 20` + `listItem` 上下 3；代码块 `marginVertical: 10` + 内距 `14 16`；引用块 `marginVertical: 10` + 内距 `8 14` |
 | 4 | **对齐** | 列表符号由框架摆在缩进上（`listMarker` 右对齐到正文）；代码块等宽对齐；表格 `tableScroll` 横向滑 |
-| 5 | **颜色** | ★ 代码块 `code-body-bg` `#282c34` / `code-body-color` `#abb2bf`；行内代码 `code` / `code-foreground`；引用块左线 `primary` + `blockquote-bg`；表头 `table-header-bg` / 正文 `table-item-bg` |
+| 5 | **颜色** | ★ 代码块 `code-body-bg` `#282c34` / `code-body-color` `#abb2bf`；行内代码 `code` / `code-foreground`；引用块左线 `primary` + `blockquote-bg`；表头 `table-header-bg` / 正文 `table-item-bg`。深色档已看过（`dark-markdown` 图，2026-10）：代码块与助手气泡**几乎同色**是桌面端自己的取值（代码底不分明暗），靠 1px 描边分层 |
 | 6 | **状态** | ① 链接悬停下划线：❌ 无通道；② 表格行悬停：❌ 无通道；③ 代码块复制按钮：✅ 悬停现形（框架）；④ 流式中半截 Markdown：`options.streaming` 处理（`08 §8.33`）；⑤ 减动效：无自主动效 |
 | 7 | **动效** | ① 链接 150ms：无；② 复制按钮：框架自己给；③ 图片淡入：未设（见 [11 §7](11-message-bubble.md) 第 9 条）；④ `<details>`：框架行为，未验 |
 
 **额外检查**（本轮实际能做的）：
+- ✅ **段落里的单个换行**：桌面端靠 `white-space: pre-wrap`，本端靠 `domain/soft-break.ts` 换硬换行 ——
+  `host-shell-harness` 的「正文：单个换行」用例钉着（无障碍文本里必须带 `\n`），真机图 `messages` 里
+  「完事。/ 顺手把 clippy 也跑一遍。」是两行；思考正文那两行在 `reasoning-expanded` 里也看得见；
+- ✅ 围栏代码块里不动：单测钉了「``` / ~~~ / 未闭合」三种；
 - ⚠️ 流式半截 Markdown（未闭合 `**` / ``` ``` `` / 表格）：靠 `options.streaming`，本轮没造新用例（旧用例的流式断言仍在跑）；
 - ⚠️ 超长代码行：框架的 `codeBlockScroll` 是横向滚动（桌面端同）；
 - ⚠️ 表格 10 列：靠 `tableScroll`，不挤破气泡；
@@ -368,4 +379,4 @@ nsh 端只有静态高亮。
 | 9 | 标题行高 1.35（相对字号） | 继承 `root` 的点数 | `lineHeight` 只收数字，没有 em |
 | 10 | 行内代码悬停底色 `--inline-code-hover-bg` | 无 | 同上；且只在「可点的行内代码」上用（本端没有） |
 | 11 | 引用块 / 表格在思考块里也有底色 | 思考块里**关掉**（`surfaces: false`） | 一长段旁注里冒出两块色斑比什么都显眼（本端取舍） |
-| 12 | 段落 `white-space: pre-wrap`：正文里**单个换行**保留成换行 | Markdown 当软换行 → 合并成一个空格 | `TextView` 没有 soft-break 选项（`MarkdownOptions` 只有 math / html / alerts / links / images / frontmatter / mdx / streaming）。要补只能在 `domain/` 里预处理成硬换行（`␠␠\n`）并跳过围栏代码块；**未做**，因为它影响全部消息正文，值得单独一轮 |
+| 12 | 段落 `white-space: pre-wrap`：正文里**单个换行**保留成换行 | 同（`domain/soft-break.ts` 预处理成硬换行） | ✅ 2026-10 已对齐。`MarkdownOptions` 没有 soft-break 开关（只有 math / html / alerts / links / images / frontmatter / mdx / streaming），所以只能预处理：**只给「相邻两行都是纯段落续行」**加行尾两空格，围栏代码 / 列表 / 表格 / 标题 / 引用 / 分隔线 / 带缩进的行一律不动（都有单测）。剩两处不覆盖：**引用块内的段落、松散列表项里的段落**（行首带 `>` 或缩进，与围栏里的代码长得一样，靠行首分不开） |

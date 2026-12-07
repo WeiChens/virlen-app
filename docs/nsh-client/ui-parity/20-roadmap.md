@@ -55,7 +55,7 @@
 | 5 | **多语言（`nsh/i18n`）** | [19 H4](19-unreachable.md) | 2–3 天（主要是翻译量） |
 | 6 | **`todo_write` / `web_search` / `mcp_tool` 三种工具卡** | [14 §6](14-tool-cards.md) | ⚠️ 部分落地（B7）：**只做了 `todo_write`**（清单三档状态 + 回执不套代码块）。另两个不做：折叠行已有查询词 / 服务器名，展开就是输出全文 |
 | 7 | ~~**输入区拖拽文件**~~ | [15 §5 第 3 条](15-composer.md) | ✅ **B7 已落地**（拖入 2px 虚线遮罩；`onFileDrop` 只给 `uris` → 字节由原生 `attach_image_path` 按路径读；粘贴走同一条路。⚠️ **读文件不能走 JS 的 `fs`**：`nsh test` 宿主一律拒 `capabilities.fs.read`） |
-| 8 | **token 环形进度** | [15 §3.5](15-composer.md) | 1 天（含 tooltip） |
+| 8 | ~~**token 环形进度**~~ | [15 §3.5](15-composer.md) | ✅ **B14 已落地**：当初把「画环」估成最难的一项，实际一个 `arc` 就够（不需要 Shader，也不需要 `Progress` 的环形变体）；真正的工作量在「数据从哪来」，而它早就在（压缩面板用的那个 `context` 回包） |
 | 9 | ~~**「转移到新对话」**（摘要消息右键）~~ | [11 §5 第 4 条](11-message-bubble.md) | ✅ **B8 已落地**。答案：**引擎原本没这个能力** —— `HostEngine` 里没有任何写消息的方法（能碰消息的只有 `send` = 真跑一轮与 `compress` = 产摘要），所以先加了原生 `transfer_summary`（模板字段 / 新 id / 落库全在 Rust），再是摘要卡右键菜单 |
 | 10 | ~~**ANSI 剥色渲染**（命令输出带颜色）~~ | [19 B1](19-unreachable.md) | ✅ **B9 已落地（简化版）**：`domain/ansi.ts` 剥 SGR / 其它 CSI / OSC + 16 个前端色语义名（256 色与真彩按通道近似）+ `\r` 回行首重画；`ui/ansi-text.tsx` 复用代码块外壳（`codeBlockSurface`）。**不做**：光标 / 交互 / 背景色 / 反显 |
 | 11 | **轨迹的表格版**（若引擎暴露数据） | [19 F1](19-unreachable.md) | 2 天 |
@@ -65,6 +65,7 @@
 | 15 | ~~**滚动条主题**（先封 `ui/scroll`，再套 `ScrollbarTheme`）~~ | [10 §6](10-message-list.md) | ⚠️ **B7 试过：本平台不出条**（全局 `setTheme` / `always` / 逐视图三段全试）→ 配置留在 `ui/scrollbar.ts`，记 [19 H5](19-unreachable.md) |
 | 16 | ~~**待应答卡进消息流 footer**~~ | [16 §3.1](16-interactions.md) | ✅ **B8 已落地**：对话面板进 `List.footer`，其余四面板仍常驻工具栏之下（`panel()` 互斥，两处都渲染）。两个坑写进 16 篇：footer 传**元素**（不是函数）+ 里面用 `<If>`（不是 `{cond() ? …}`），否则新卡到达会把已选中的选项抹掉 |
 | 17 | ~~**7 段动画类动效的真窗口校验**~~ | [15 §4](15-composer.md) | ✅ **B8 已收口（部分）**：`src/dev/motion-shots.test.tsx` 用「隔几十毫秒拍两帧、比 PNG 字节」验了 **2 段**（波浪字 / 流式思考竖线）+ 一条**静止对照**（不动时两帧必须逐字节相同，否则「不同」没意义）。**5 段验不了**，理由写在文件尾：一次性入场（Toast / logo / 展开淡入）在 `waitFor` 返回时已落定（实测 false）；转圈 / 状态点脉冲 / 侧栏忙点在替身引擎里没有可复现的触发 |
+| 18 | ~~**正文里的单个换行**~~ | [13 §9 第 12 条](13-markdown-and-code.md) | ✅ **B12 已落地**：`domain/soft-break.ts` 把纯段落里的软换行预处理成硬换行（先探针钉死框架行为，再逐类单测）。不覆盖：引用块内段落 / 松散列表项段落 |
 
 ### 2.2 需要先做别的（依赖 Rust / 协议侧）
 
@@ -96,6 +97,9 @@
 | **B9 输出可读性** | 19 B1（xterm 简化版）· 14 工具卡 | 一条用例钉住「转义不露头」，一张真机图钉住「颜色真的是颜色」 | ✅ 2026-12（`domain/ansi.ts` 10 条单测 + `ui/ansi-text.tsx`；本机 / 客端两屏同一套渲染。**关键事实**：span 是 `<Text>` 的子元素、**不是可查询视图**（探针实测子 span `testID` 命中 0），所以颜色只能真机截图看 —— 新增 `shots.test.tsx` 的 `ansi-output` 一条，图里能同时看到黄警告 / 蓝箭头 / 绿 Compiling / 红 error。门禁：`nsh check` / `build` / `test` **365 条全过**、真机 harness 37/37、真机 shots 9/9） |
 | **B10 文件树** | 19 D1（只读版） | Rust 单测钉「出不了工作目录 / 排序 / 三条错误文案」；一条界面用例钉「点会话才出现、展开才拉、空与错各说一句」；一张真机图钉住观感 | ✅ 2026-12（原生 `HostEngine::list_files` + `domain/file-tree.ts`（拍平 / 排序 / 三档图标）+ `screens/host/file-tree.tsx`（`List` 懒加载）；顺手修了两个真机才显形的问题：`List` 在固定高度盒里必须 `flex-1`、组件里提前 `return null` 之后不会再被重跑。门禁：Rust 单测 1 条、`nsh test` **374 全过**、真机 harness 37/37 · 文件树 1/1 · shots 10/10。**不做**：拖拽 / 重命名 / 预览 / `@` 补全） |
 | **B11 输入区对齐** | 15（样式）· 06（图标） | 逐条对 `input/style.scss`，每条都能在真机截图里指出来 | ✅ 2026-12（描边常驻 / hover 同 focus / 图片缩略条搬进容器 / 图片按钮换 `.image-btn` 外观 + 数量角标（新增 `image` 图标）/ 文本域内距 0 + 行高 1.5 / 静止高 67 / 工具条右侧 gap 12 / 发送键改 `bg-primary` / 去掉 900 封顶 / **模型切换入口从主区工具栏搬进工具条左侧**（`ModelButton`，照 `.model-switcher-trigger`）。门禁：`nsh test` **375 全过**、真机 shots 11/11（新增 `composer-image`）、`host-attach` 1/1（新增角标断言）。**不改**：发送 / 停止仍两颗（忙时排队是真动作）、快捷输入仍是容器外芯片、点模型按钮开的是主区面板而不是弹层） |
+| **B12 正文换行** | 13 §9 第 12 条 · 12 §8 第 9 条 | 探针钉死框架行为（`ui-probe`）；单测钉五类不能动的地方；真机图里能指出「两行」 | ✅ 2026-10（`domain/soft-break.ts`：只给纯段落续行加行尾两空格；三处调用点。`nsh test` **282 全过**、真机 shots 13/13。剩两处不覆盖：引用块内段落 / 松散列表项段落） |
+| **B13 深色档** | 00 §4.2 · 10 · 11–17 各篇 DoD | 深浅两档都能拍；深色图里能指出「次要信息仍可读」；发现的真差当场修 | ✅ 2026-10（通道 `open({ colorScheme: 'dark' })`；六张深色图 + 1 条无头断言；**修了一处**：「回到最新」圆钮换成 `primary-fg-opacity` + `blur(4px)`。`nsh test` **288 全过**、真机 shots **18/18**） |
+| **B14 占用环** | 15 §3.5 · 20 §1 第 8 条 | 三条纯函数单测（三档阈值 / 端帽补偿 / 小到画不出就不画）+ 一条界面用例（环 / tooltip / 右键两种方式 / 点击压一次）+ 两档真机图 | ✅ 2026-10（`ui/token-ring.tsx` 用 `Canvas` 画环；口径抽到 `domain/token-ring.ts` 好单测；`openSession` 后顺手拉一次 `context`（环的数据源，与压缩面板同一份）。**顺带发现**：`context` 是全局一个 signal，切会话时必须校验 `sessionId`，否则旧值会画到新会话上。门禁：`nsh test` **全过**、真机 shots **20/20**（新增 `token-ring` / `token-ring-critical`，`dark-composer` 里也能看到环随主题重算）） |
 
 **每批之间都要跑一遍**：
 ```powershell

@@ -16,7 +16,8 @@ Virlen（未霖）的第二个前端：与 Tauri 桌面端**同形**的桌面客
   模型服务 / 聊天 / 快捷输入 / 存储 / 关于）。也可以从桌面端配置**只读导入**（`import_settings`）。
 - **模型与会话**：模型与推理强度是**会话级**的；Provider 可增删改、拉模型清单、验证连接（清单只给尾号掩码）。
 - **对话能力**：流式（正文 + 思考按帧长出）、工具卡（展开 / `edit_file` 行级 diff / ANSI 输出 / todo 清单）、
-  图片附件（字节落附件目录，库里只存引用）、手动压缩、系统通知（窗口不在前台时）、忙时排队、
+  图片附件（字节落附件目录，库里只存引用）、手动压缩（输入区占用环：点它压一次 / 右键选方式 / 压缩中再点 = 取消）、
+  系统通知（窗口不在前台时）、忙时排队、
   历史分页（贴顶自动回补）、跨会话检索（翻页 / 角色过滤 / 片段高亮）、草稿与光标按会话保存。
 - **快捷键**：`mod+n` 新会话 · `mod+p` 检索 · `mod+b` 收起侧栏 · `mod+k` 侧栏搜索 · `escape` 逐级退
   （键位表在 [`DESIGN.md`](DESIGN.md) §8，唯一源）。
@@ -67,7 +68,7 @@ nsh/
 ```sh
 nsh check        # cargo check + tsc（唯一的类型检查）
 nsh build        # 打包器的错误（check 看不到 View 里的文本）
-nsh test         # 先 cargo test，再 *.test.tsx（无头）；当前 273 例
+nsh test         # 先 cargo test，再 *.test.tsx（无头）；当前 294 例
 nsh run          # 真窗口；--target ios / android / web / macos / linux / windows
 nsh package --target windows   # 产物在 .nsh/out（含 Virlen-setup.exe；Inno Setup 6 需在默认位置）
 ```

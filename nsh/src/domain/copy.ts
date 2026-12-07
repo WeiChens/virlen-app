@@ -528,6 +528,16 @@ export const copy = {
   },
   hostCompressFailed: '压缩失败',
 
+  // ── 输入区的占用环（桌面端 `.token-ring`，15 篇 §3.5）──
+  /** 环的第一行说明：占用 / 窗口 + 百分比（两个数都是 Rust 算好的，本端不再除一遍）。 */
+  hostRingUsage: (used: string, window: string, percent: number) =>
+    `${used} / ${window} tokens（${percent}%）`,
+  /** 第二行：常态点它是压缩，压缩中点是取消（同一个按钮的两个语义，桌面端口径）。 */
+  hostRingCompress: '点击压缩',
+  hostRingCompacting: '正在压缩上下文…（点击取消）',
+  /** 正在回复时压缩会被引擎拒（错误条），先说一句人话（桌面端同一条提示）。 */
+  hostRingBusy: '正在回复，先停止再压缩',
+
   // ── 摘要卡（`role:'summary'`，压缩产物）──
   hostSummaryTag: '上下文已压缩',
   hostSummaryTokens: (n: string) => `压缩后约 ${n}`,

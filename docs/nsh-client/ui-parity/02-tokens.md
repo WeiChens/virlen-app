@@ -88,6 +88,7 @@ nsh 的 `theme.json` **不支持派生函数**（只有 `cssVars` 的静态值�
 | `--tool-bubble-bg` | `#fef9c3` | `#2a2a2a` | `tool` | ✅ 一致 |
 | `--btn-bg-primary` / `--primary-fill` | `#4f46e5` | `#454091` | `primary-fill`（B1 已补） | ✅ **B3 已换到调用点**（用户气泡 `bg-primary-fill`；之前用的是 `primary`，暗色偏亮）；暗色档按 `mix(primary,#000,62%)` 落值，见 §3 第 7 条 |
 | `--primary-fg` | `#fff`（默认 brand 下） | `#fff` | `primary-foreground` | ✅ 当前值一致（换色会分叉，见 §5） |
+| `--primary-fg-opacity` | `#ffffff80`（白 50%） | `#00000080`（**黑 50%**） | `primary-fg-opacity`（B13 已补，值同桌面端） | ✅ 「回到最新」圆钮的底 —— 桌面端还配 `backdrop-filter: blur(4px)`。⚠️ 深色那档是**黑**不是页面色：用不透明 `background` 时碟面与页面同色，根本看不见（见 [10 §5 第 1 条](10-message-list.md)） |
 
 ### 2.3 状态色（成功 / 错误 / 警告 / 信息）
 

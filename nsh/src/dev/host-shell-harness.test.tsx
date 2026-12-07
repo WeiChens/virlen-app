@@ -14,7 +14,12 @@ import { expect, open, test } from 'nsh/test'
  * `height` 只在「短窗下会不会溢出」那类用例里给（设置左列要滚、消息区一屏装不下）。
  */
 async function openDesktop(
-  options: { storage?: Record<string, string>; platform?: 'windows'; height?: number } = {},
+  options: {
+    storage?: Record<string, string>
+    platform?: 'windows'
+    height?: number
+    scheme?: 'dark'
+  } = {},
 ) {
   const app = await open('./host-shell-harness.tsx', {
     width: 1200,
@@ -22,6 +27,8 @@ async function openDesktop(
     storage: options.storage ?? null,
     // 无头默认是 iOS：要模拟**右键**（桌面才有鼠标）的用例必须报成桌面平台
     platform: options.platform ?? null,
+    // 系统外观（默认跟随系统）：深色档只靠这一条，不需要去点设置
+    colorScheme: options.scheme ?? null,
   })
   return app
 }
@@ -469,6 +476,12 @@ test('思考过程：正文到了收成一行标题（不占预览行），点�
   await app.waitUntil(() => texts().includes('先看一下时间。'), { timeout: 10_000 })
   expect(app.viewStyle(arrow)?.opacity ?? 1).toBe(1)
 
+  // 思考正文是**两行**（`先看一下时间。\n再决定要不要改文件。`）：桌面端 `white-space: pre-wrap`
+  // 把单个换行原样画出来，本端靠 `domain/soft-break.ts` 补（12 × 1.5 = 18/行）。
+  // 展开后块高 - 收起时块高 = 4（列 gap）+ 36（两行）+ 2（段落下距）；只一行时是 4 + 18 + 2。
+  const expanded = app.layout('id:host-msg-reasoning-a2')!
+  expectPt(expanded.height - block.height, 42)
+
   // 动作条的上外边距 4（桌面端 `.message-actions { margin-top: 4px }`）：同一列里的第二处间距
   const actions = app.layout('id:host-msg-actions-a2')!
   expectPt(actions.y - (bubble.y + bubble.height), 4)
@@ -480,6 +493,36 @@ test('思考过程：正文到了收成一行标题（不占预览行），点�
   await app.waitUntil(() => app.viewStyle(arrow)?.opacity === 0, { timeout: 10_000 })
   await app.hover('id:host-msg-reasoning-header-a2')
   await app.waitUntil(() => app.viewStyle(arrow)?.opacity === 1, { timeout: 10_000 })
+}, 60_000)
+
+test('正文：单个换行画成真的换行（框架会并成空格，`domain/soft-break.ts` 补硬换行）', async () => {
+  const app = await openDesktop()
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 样例里那两句在源码里只隔一个换行（`完事。\n顺手把 clippy 也跑一遍。`）。
+  // 无障碍文本里带 `\n` 就说明真的换行了；并成空格就是这层预处理没接上。
+  const texts = (): string => app.texts().join('\n')
+  await app.waitUntil(() => texts().includes('完事。\n顺手把 clippy 也跑一遍。'), { timeout: 10_000 })
+}, 60_000)
+
+test('深色档：系统外观变深时 token 真的重算（不用点设置）', async () => {
+  // 主题默认跟随系统（`theme: 'system'`）—— `open({ colorScheme })` 换的就是**系统外观**，
+  // 所以深色档一直是可验的（之前多篇写的「本端没有用例层切深色的通道」是错的，见 08 §8.40）
+  const bubble = async (scheme?: 'dark'): Promise<string> => {
+    const app = await openDesktop({ scheme })
+    await app.waitFor('id:host-session-list', { timeout: 30_000 })
+    await app.press('text:会话二')
+    await app.waitFor('id:host-msg-bubble-a2', { timeout: 10_000 })
+    return String(app.viewStyle('id:host-msg-bubble-a2')?.backgroundColor ?? '')
+  }
+  const light = await bubble()
+  const dark = await bubble('dark')
+  // 只断言「变了」：色值是 theme.json 的事（亮 #f1f1f3e5 / 暗 #31324495）
+  expect(light.length).toBeGreaterThan(0)
+  expect(dark.length).toBeGreaterThan(0)
+  expect(light === dark).toBe(false)
 }, 60_000)
 
 test('流式：思考先摊开上屏，正文逐帧接在后面（不等一轮结束）', async () => {
@@ -580,6 +623,40 @@ test('压缩：面板给占用与两种方式 → 压完摘要卡进列表且折
   // 点开才给全文（复用工具卡那套展开态：展开态按行 key 存在页面里）
   await app.press('text:上下文已压缩')
   await app.waitUntil(() => texts().includes('第二行'), { timeout: 10_000 })
+}, 60_000)
+
+test('输入区占用环：占用与「能不能压」都是引擎给的；点它直接压一次，右键给两种方式', async () => {
+  const app = await openDesktop({ platform: 'windows' })
+  await app.waitFor('id:host-session-list', { timeout: 30_000 })
+  const texts = (): string => app.texts().join('\n')
+
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+
+  // 环只在**有占用数据**时出现（切会话时 `openSession` 会顺手拉一份，与压缩面板同一份）
+  await app.waitFor('id:host-token-ring', { timeout: 10_000 })
+  const label = app.accessibility('id:host-token-ring')?.label ?? ''
+  expect(label).toContain('90k / 200k tokens（45%）')
+  expect(label).toContain('点击压缩')
+
+  // tooltip：指针停在环上 500ms 就出来 —— 环本身不带数字，这是唯一能读到具体占用的地方
+  await app.hover('id:host-token-ring')
+  await app.wait(600)
+  expect(texts()).toContain('90k / 200k tokens（45%）')
+  expect(texts()).toContain('点击压缩')
+
+  // 右键：两种方式，默认那项带「默认」（与压缩面板同一枚词）。
+  // 菜单是**自己画的浮层**（`ui/menu.tsx`），不是系统菜单 —— 所以断言看屏幕文本而不是 `app.menu()`
+  await app.rightClick('id:host-token-ring')
+  await app.waitFor('text:正文压缩', { timeout: 10_000 })
+  expect(texts()).toContain('AI 摘要（默认）')
+  await app.keyboard.press('escape')
+  await app.waitUntil(() => !texts().includes('正文压缩'), { timeout: 10_000 })
+
+  // 左键 = 用设置里的方式压一次（不经过面板）：摘要卡直接进列表
+  await app.press('id:host-token-ring')
+  await app.waitFor('text:上下文已压缩', { timeout: 10_000 })
+  expect(texts()).toContain('压缩后约 12.5k')
 }, 60_000)
 
 test('摘要卡：右键「转移到新对话」→ 新会话只有这条摘要，源会话不动', async () => {

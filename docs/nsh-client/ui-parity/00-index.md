@@ -115,6 +115,9 @@ Git 面板、轨迹视图、token 统计图表、知识库/MCP/技能/Agent/Hook
 | **B9** | 输出可读性（xterm 简化版） | [19](19-unreachable.md) B1 · [14](14-tool-cards.md) 工具卡输出 | 19 篇里剩下的一条「将来」；纯前端、自包容，能当场用门禁钉住 | 一条用例钉「转义不露头 + `\r` 重画」，一张真机图钉「颜色真的是颜色」 | ✅ 2026-12（`domain/ansi.ts` 剥 SGR / 其它 CSI / OSC，前色归 16 个语义名 `ansi-*`（256 色与真彩按通道近似），`\r` 回行首重画；`ui/ansi-text.tsx` 与代码块共用 `codeBlockSurface()`。本机 / 客端两屏都接了。**颜色无头验不了**：span 是 `<Text>` 子元素、`testID` 命中 0，只能靠 `shots.test.tsx` 的 `ansi-output` 真机图） |
 | **B10** | 文件树（只读） | [19](19-unreachable.md) D1 | 19 篇里最值钱的一条「将来」：协议早就有 `host.file.list`，缺的只是本端那层（工作量） | Rust 单测钉闸与排序，一条界面用例钉「展开才拉 + 空与错各说一句」，一张真机图钉住观感 | ✅ 2026-12（新增原生 `HostEngine::list_files`：`..` 弹到根就停 + `resolve_safe_path` + `root_contains_path` 三重过闸才 `read_dir`；`domain/file-tree.ts` 拍平 / 排序 / 三档图标；`screens/host/file-tree.tsx` 用 `List` 懒加载（收起不清缓存）。**两个坑**：`List` 在固定高度盒里必须 `flex-1`；组件里提前 `return null` 之后不会再被重跑（父层条件渲染）。门禁：`nsh test` **374 全过**、真机 harness 37/37 · 文件树 1/1 · shots 10/10） |
 | **B11** | 输入区样式对齐 | [15](15-composer.md) · [06](06-icons.md) | B5 换成了桌面端的**结构**，但颜色与细节仍是另一样：放一起一眼看出不是同一个应用 | 逐条对 `input/style.scss`（描边 / 悬停 / 内距 / 行高 / 工具条间距 / 按钮外观与角标），每条都能在真机图里指出来 | ✅ 2026-12（描边常驻（原只在聚焦时出现）/ `hover` 与 `focus-within` 同形 / 图片缩略条搬进容器（桌面 `.image-preview-strip` 是 `.input-wrapper` 的第一个孩子）/ 图片按钮换 `.image-btn` 外观 + 数量角标（新增 `image` 图标，替掉借用的 `add`）/ 文本域内距 0（文字左距 18 → 12）+ 行高 1.5 / 静止高 67 / 发送键改 `bg-primary`（桌面 `.send-btn` 吃 `--accent-color`）/ 去掉 `maxWidth: 900` 封顶 / **模型切换入口从主区工具栏搬进工具条左侧**。门禁：`nsh test` **375 全过**、真机 harness 37/37 · shots 11/11 · attach 1/1） |
+| **B12** | 正文换行（软换行） | [13](13-markdown-and-code.md) · [12](12-reasoning-and-stream.md) | 13 篇 §9 第 12 条：桌面端 `.md-p { white-space: pre-wrap }` 把正文里的**单个换行**画成换行，本端框架按 CommonMark 并成空格 —— 影响**全部消息正文与思考正文**（最常看见的一处排版差） | 先探针钉死「框架并成空格 / 行尾两空格真的换行」；单测逐类钉「围栏 / 列表 / 表格 / 标题 / 引用 / 缩进行都不动」；真机图里能指出「两行」 | ✅ 2026-10（`domain/soft-break.ts` + 三处调用点（正文 / 思考 / 摘要卡）；`ui-probe` 一条框架级探针 / `soft-break.test.ts` 七条单测 / `host-shell-harness` 一条正文用例 + 一条思考块高度断言（+42pt = 4 gap + 36 两行 + 2 段落距）。门禁：`nsh test` **282 全过**、真机 shots 13/13。不覆盖：引用块内段落 / 松散列表项段落） |
+| **B13** | 深色档真机对拍 | [00 §4.2](#42-截图对拍唯一能验看起来一样的手段) · [10](10-message-list.md) · 11–17 各篇的 DoD | 几乎每篇 DoD 都挂着「深色档未看」，而那条「没有用例层切深色的通道」是**假阻塞** —— 花半天把通道打开，十几条待验项一次性收口 | 深浅两档都能拍；深色图里能指出「次要信息仍可读」；发现的真差当场修 | ✅ 2026-10（通道：`open({ colorScheme: 'dark' })` / `app.setColorScheme()`。六张深色图 + 一条无头断言。**修了一处真差**：「回到最新」圆钮的碟面原本是与页面同色的不透明底，换成桌面端的 `primary-fg-opacity`（亮 `#ffffff80` / **暗 `#00000080`**）+ `backdropFilter: blur(4px)`，深色下才看得见那个圆。门禁：`nsh test` **288 全过**、真机 shots **18/18**（19 张图）） |
+| **B14** | 输入区占用环（token ring） | [15 §3.5](15-composer.md) · [20 §1 第 8 条](20-roadmap.md) | 15 篇里唯一还挂着「建议不做」的一条；理由是「收益只是看见占用、成本是一个自己画的环」—— 而画环的通道（`Canvas` 的 `arc`）与数据（压缩面板那个 `context` 回包）其实都在 | 三条纯函数单测（三档阈值 / 端帽补偿 / 小到画不出就不画）+ 一条界面用例（环 / tooltip / 右键两种方式 / 点击压一次）+ 两档真机图 | ✅ 2026-10（`ui/token-ring.tsx`：`Canvas` 画环、三档色、`opacity .7`、压缩中旋转、向上 tooltip；口径抽到 `domain/token-ring.ts`。数据由 `openSession` 后顺手拉的 `context` 提供（与压缩面板同一份），**必须校验 `sessionId`**（全局一个 signal）。门禁：`nsh test` **全过**、真机 shots **20/20**（新增 `token-ring` / `token-ring-critical`）） |
 
 ---
 
@@ -143,8 +146,11 @@ nsh test      # 无头用例（*.test.tsx）
 4. **逐条核对**下面七组（就是本手册每篇的「DoD 七问」）：
    圆角 / 字号 / 间距 / 对齐 / 颜色 / 状态（hover、pressed、disabled、focus）/ 动效。
 
-> 深浅两套都要拍。nsh 里切深色走 app 自己的路径：设置 → 外观 → 深色 → 保存
-> （`setColorScheme()` 在用例上下文里到不了被测量的一侧，`08 §8.33` 的偏差记录）。
+> 深浅两套都要拍。nsh 里切深色**一条参数就够**：`open(…, { colorScheme: 'dark' })`（运行期是
+> `app.setColorScheme('dark')`）—— 它换的是**系统外观**，而本端主题默认跟随系统，不要再去点设置。
+> ⚠️ 之前这里写的是「用例上下文里切不了深色，只能人工点」—— **那条结论是错的**（`08 §8.40`），
+> 深色档从此是自动门禁的一部分：`shots.test.tsx` 的 `dark-messages` / `dark-diff` / `dark-markdown` /
+> `dark-composer` / `dark-settings` / `dark-choice-card` 六张图，`host-shell-harness` 还有一条「暗档 token 真的重算」的断言。
 
 ### 4.3 每篇的 DoD 七问
 

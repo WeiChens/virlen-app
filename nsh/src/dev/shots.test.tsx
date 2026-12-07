@@ -32,8 +32,14 @@ async function shot(app: App, name: string): Promise<void> {
   }
 }
 
-async function openDesktop() {
-  const app = await open('./host-shell-harness.tsx', { width: 1200, height: 800 })
+async function openDesktop(options: { scheme?: 'dark' } = {}) {
+  const app = await open('./host-shell-harness.tsx', {
+    width: 1200,
+    height: 800,
+    // 深色档（2026-10 补）：`colorScheme` 是**系统外观**的模拟，而本端主题默认跟随系统
+    // （`setColorScheme('system')`）—— 所以这一个参数就能切深色，不需要点设置（见 `08 §8.40`）。
+    colorScheme: options.scheme ?? null,
+  })
   await app.waitFor('id:host-session-list', { timeout: 30_000 })
   return app
 }
@@ -164,8 +170,8 @@ test('截图：思考块（收起态 / 展开态）', async () => {
   await shot(app, 'reasoning-expanded')
 }, 60_000)
 
-// 流式思考：竖线在呼吸、末尾一颗 7×20 的光标。"光标是不是跟在最后一行后面" 以及"减一级不透明的灰字
-// 在深背景下还读得出来吗" 都只能真窗口看（本端没有运行期切深色的通道，见 DESIGN.md 偏差）。
+// 流式思考：竖线在呼吸、末尾一颗 7×20 的光标。「光标是不是跟在最后一行后面」以及「40% 的灰字
+// 在深底下还读得出来吗」都只能真窗口看（深色档已有通道：`open({ colorScheme: 'dark' })`，见 `08 §8.40`）。
 test('截图：流式思考中（末尾光标）', async () => {
   const app = await openDesktop()
   await app.press('text:会话二')
@@ -212,4 +218,94 @@ test('截图：输入区有图（角标 + 缩略条在容器内）', async () =>
   expect(app.count('id:host-image-count')).toBe(1)
   await app.wait(SETTLED)
   await shot(app, 'composer-image')
+}, 60_000)
+
+// 深色档（2026-10）：之前每一篇的 DoD 都挂着「深色档未看 —— 本端没有用例层切深色的通道」，
+// 那条结论是**错的**：`app.setColorScheme` / `open({ colorScheme })` 换的是**系统外观**，
+// 而本端主题默认跟随系统，所以一条参数就能切。深色档要回答的只有一件事：
+// 深底上「次要信息」还读不读得出（助手气泡 / 思考正文 40% / 引用块 / 代码块 / 描边）。
+test('截图：消息流 · 深色（气泡 / 思考 / diff / 代码 / 引用 / 表格）', async () => {
+  const app = await openDesktop({ scheme: 'dark' })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  // 展开思考：深底上 40% 不透明的正文最容易糊成一片
+  await app.press('text:思考过程')
+  await app.wait(SETTLED)
+  await shot(app, 'dark-messages')
+  // 展开「改文件」的工具卡：diff 的增 / 删两档底色与字色（`bg-diff-add` / `text-success`）
+  // 是深色档最容易糊的一处 —— 浅色下它们只要「淡」，深色下还得「不发光」。
+  await app.press('text:edit_file')
+  await app.waitUntil(() => app.texts().join('\n').includes('+    retry();'), { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'dark-diff')
+}, 60_000)
+
+// Markdown 排版样例单独开一次（不能接着上一屏睃：展开思考 + 展开 diff 之后列表已经贴底，
+// 再`scroll(+600)` 会报「已经到底了」—— 无头下就是这样红的）。深色要看的就三样：
+// 代码块（永远 #282c34）/ 引用块底 / 表头与表体 的深浅关系。
+test('截图：Markdown · 深色（代码块 / 引用 / 表格 / 列表）', async () => {
+  const app = await openDesktop({ scheme: 'dark' })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  // 列表开屏停在最新一条：往回滚一段就是那张 Markdown 样例卡（代码块 / 引用 / 表格 要同屏）
+  await app.scroll('id:host-messages', -560)
+  await app.wait(SETTLED)
+  await shot(app, 'dark-markdown')
+}, 60_000)
+
+// 输入区深色：容器底 `input`（#313244）与页面底（#1e1e2e）的层次、描边、发送键品牌色
+// —— B11 刚把发送键从 `primary-fill` 改成品牌色，深色两档差一截，正是这张图要看的东西。
+test('截图：输入区 · 深色（容器层次 / 描边 / 发送键）', async () => {
+  const app = await openDesktop({ scheme: 'dark' })
+  await app.press('text:会话二')
+  await app.waitFor('id:host-input', { timeout: 10_000 })
+  await app.type('id:host-input', '深色档看一下输入区的层次')
+  await app.wait(SETTLED)
+  await shot(app, 'dark-composer')
+}, 60_000)
+
+// 设置抽屉深色：左列选中块（`accent-strong`）与 `sidebar` 底的层次、分组标题吸顶、开关轨道
+// —— 17 篇 DoD 里「深色档的关键就是这一处」。
+test('截图：设置 · 深色（左列选中块 / 吸顶标题 / 开关）', async () => {
+  const app = await openDesktop({ scheme: 'dark' })
+  await app.press('id:host-settings')
+  await app.waitFor('id:host-settings-drawer', { timeout: 10_000 })
+  await app.press('id:host-settings-nav-chat')
+  await app.waitFor('id:host-settings-hide-thinking', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'dark-settings')
+}, 60_000)
+
+// 待应答卡深色（16 篇）：卡底 `secondary` 在深色下（`#181825`）比页面底（`#1e1e2e`）**更暗** ——
+// 要看的是它「沉下去」而不是浮起来，以及真圆点选项 / 卡头在深底上还分不分得开。
+test('截图：待应答卡 · 深色（选项卡）', async () => {
+  const app = await openDesktop({ scheme: 'dark' })
+  await app.press('text:会话二')
+  await app.waitFor('text:这是会话二的消息', { timeout: 10_000 })
+  // 替身引擎：正文带「提问」就推一张 `user_choice`（同 harness 里那条审批卡用例）
+  await app.type('id:host-input', '帮我提问一下方案')
+  await app.press('id:host-send')
+  await app.waitFor('text:选哪个方案？', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'dark-choice-card')
+}, 60_000)
+
+// 输入区占用环 · 45% 常态档（15 篇 §3.5）：位置（发送键左侧、与工具条同一条线）、
+// 30×30 的直径、轨道与进度弧的粗细关系 —— Canvas 画得对不对无头看不出来。
+test('截图：输入区占用环（45% 常态档）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('id:host-token-ring', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'token-ring')
+}, 60_000)
+
+// 输入区占用环 · 85% 危险档：环换红、端帽收细 —— 「一眼看出急不急」是它的全部意义。
+// 中间那档（62% 黄）不单拍：色档分界是 `domain/token-ring.test.ts` 钉住的纯函数。
+test('截图：输入区占用环 · 85%（危险档）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话一')
+  await app.waitFor('id:host-token-ring', { timeout: 10_000 })
+  await app.wait(SETTLED)
+  await shot(app, 'token-ring-critical')
 }, 60_000)

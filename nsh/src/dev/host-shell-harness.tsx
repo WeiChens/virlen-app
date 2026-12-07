@@ -180,6 +180,9 @@ function messagesOf(sessionId: string): unknown[] {
         '---',
         '',
         '完事。',
+        // 单个换行的段落（桌面端 `white-space: pre-wrap` 会真的换行；框架会并成空格）：
+        // 真机图里要能看出这是两行，无头里看 `texts()` 是不是带 `\n`（见 13 篇 §9 第 12 条）
+        '顺手把 clippy 也跑一遍。',
       ].join('\n'),
       timestamp: NOW + 600,
     },
@@ -624,20 +627,24 @@ const engine = {
       nextCursor: hasMore ? { timestamp: items[items.length - 1].timestamp, rowid: 2 } : null,
     })
   },
-  // 压缩：占用固定给 45%（值得压）；结果恒为 `done`（真引擎的三种 outcome 由 host.rs 单测钉）
-  context: async (sessionId: string) =>
-    JSON.stringify({
+  // 压缩：三个会话给**三档**占用（s2 45% / s3 62% / s1 85%）—— 占用环的三档颜色都要能在真机上看到；
+  // 面板用例继续用会话二，所以那一档仍是 45%。结果恒为 `done`（真引擎的三种 outcome 由 host.rs 单测钉）
+  context: async (sessionId: string) => {
+    const percent = sessionId === 's1' ? 85 : sessionId === 's3' ? 62 : 45
+    const used = (200_000 * percent) / 100
+    return JSON.stringify({
       ok: true,
       sessionId,
-      tokens: 90_000,
-      tokensText: '90k',
+      tokens: used,
+      tokensText: `${used / 1000}k`,
       windowTokens: 200_000,
       windowText: '200k',
-      percent: 45,
+      percent,
       canCompress: true,
       reason: null,
       mode: 'ai',
-    }),
+    })
+  },
   compress: async () => JSON.stringify(compressReply()),
   /**
    * 转移到新对话：替身搬的是**最近一次压缩产物的形状**；真引擎按 id 从库里取

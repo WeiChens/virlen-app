@@ -34,6 +34,7 @@ import { formatDuration, timeFormat } from '../../copied/time'
 import { copy } from '../../domain/copy'
 import { hasAnsi } from '../../domain/ansi'
 import { fenced } from '../../domain/markdown'
+import { keepSoftBreaks } from '../../domain/soft-break'
 import {
   buildRows,
   systemLabel,
@@ -503,7 +504,7 @@ export function HostMessages(props: HostMessagesProps) {
           role="button"
           accessibilityLabel={copy.hostJumpLatest}
           onPress={() => list?.scrollToEnd({ animated: true })}
-          class="bg-background"
+          class="bg-primary-fg-opacity"
           hoverStyle={{ borderColor: color('primary') }}
           activeStyle={{ opacity: 0.85 }}
           style={{
@@ -518,6 +519,9 @@ export function HostMessages(props: HostMessagesProps) {
             borderWidth: 1,
             borderColor: color('border'),
             boxShadow: `0 2px 8px ${rgbaOf('foreground', 0.12)}`,
+            // 桌面端 `.scroll-to-bottom-btn` 是**半透明 + 背景模糊**（`--primary-fg-opacity` 50%
+            // + `backdrop-filter: blur(4px)`）：用底底色时深色档的圆盘与页面同色，只剩一个描边飘在那里
+            backdropFilter: 'blur(4px)',
           }}
         >
           <Icon name="chevron-down" size={18} color={color('muted-foreground')} />
@@ -820,7 +824,8 @@ function Bubble(props: {
             */}
             <If when={hasText()}>
               <TextView
-                markdown={text()}
+                // 单个换行要画成换行（桌面端 `.md-p { white-space: pre-wrap }`）：框架会把它并成空格
+                markdown={keepSoftBreaks(text())}
                 selectable={true}
                 options={{ streaming: streaming() }}
                 contextMenu={contextItems()}
@@ -1098,7 +1103,7 @@ function ReasoningBlock(props: {
              * 记在 12 篇小差异第 1 条。
              */}
             <TextView
-              markdown={props.text()}
+              markdown={keepSoftBreaks(props.text())}
               selectable={true}
               // 思考也是逐字到的：不开流式就会看到半截的 `**` / 未闭合的代码块
               options={{ streaming: props.thinking() }}
@@ -1370,7 +1375,7 @@ function SystemRow(props: {
         </Text>
       ) : (
         <TextView
-          markdown={props.message().text}
+          markdown={keepSoftBreaks(props.message().text)}
           selectable={true}
           codeBlockActions={CODE_ACTIONS}
           styles={markdownStyles({

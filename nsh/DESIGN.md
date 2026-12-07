@@ -46,7 +46,7 @@
 | 骨架底色 | `sidebar`（`#f9fafb` / `#242432`）、`assistant-bubble`（`#f1f1f3e5` / `#31324495`，带 alpha）、`window-bg`（`#f0efef` / `#11111b`，窗口层） |
 | 品牌四用 | `primary-fill`（实心按钮 / 用户气泡，暗色 `#454091`）、`primary-bar`（标题栏，暗色 `#322e69`）、`primary-hover`（悬停态，亮 `#453dc7` / 暗 `#8b85ee`） |
 | 状态四色 | `info` / `info-soft`（「正在重试」那种蓝调）、`danger` / `danger-soft` / `danger-fill`（文字 / 底 / 实心钮）、`error` / `error-border` / `error-text`（错误条专用）、`success` / `warning` 不变 |
-| 浮层与细节 | `overlay`（`#00000080` / `#000000b3`）、`tooltip-bg` / `tooltip-foreground`、`scrollbar-thumb`、`border-light`、`focus-ring` / `focus-shadow` |
+| 浮层与细节 | `overlay`（`#00000080` / `#000000b3`）、`tooltip-bg` / `tooltip-foreground`、`scrollbar-thumb`、`border-light`、`focus-ring` / `focus-shadow`、`primary-fg-opacity`（`#ffffff80` / `#00000080`，「回到最新」圆钮的半透明底，见偏差 35） |
 
 **B4（内容批）补充的角色**（出处 `docs/nsh-client/ui-parity/02-tokens.md` §2.4）：
 
@@ -116,7 +116,9 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
 | `Banner` | `variant: error\|info`，`action` | 错误条（重试）、运行态提示 |
 | `EmptyState` | `title` / `hint` | 无会话、无消息、右栏未选中 |
 | `TextField` | `variant: default\|plain\|compact`，`multiline` / `submitBehavior` / 高度 / `stretch` / `inputRef` / `leading` / `focusWithinStyle` / `onSelectionChange` | 输入区（`default`）、提问卡的自定义回复（`plain`）、改名条、侧栏搜索（`compact`：高 26 / 圆角 7 / 前置图标，聚焦底变白 + 描边主色） |
+| `TokenRing` | `ratioOf: () => number`（**必须传函数**，`Canvas` 靠它重画）/ `compacting` / `usage` / `onPress` | 输入区工具条里的上下文占用环（B14，见偏差 36）：30×30 `Canvas` 环、三档色（`>60%` 黄 / `>80%` 红）、`opacity .7`、压缩中转起来；数字全来自引擎的 `context` 回包 |
 | `markdownStyles`（`ui/markdown.ts`，**不是组件**） | `{ size, lineRatio, foreground, opacity?, surfaces? }` | Markdown 的读数排版唯一源（B4）：段落 / 标题 / 行内代码 / 代码块（深色 `code-body-bg`）/ 引用块 / 列表 / 表格 / 分隔线 / 图片圆角。**页面里不要再自己拼 `styles={{ root: … }}`** |
+| `keepSoftBreaks`（`domain/soft-break.ts`，**不是组件**） | `keepSoftBreaks(markdown): string` | 把**纯段落里**的单个换行换成硬换行（桌面端 `.md-p { white-space: pre-wrap }` 会保留它，框架会并成空格）。四类 Markdown 调用点都得套：消息正文 / 思考正文 / 摘要卡；**不要**套在 `fenced()` 的产物上（见偏差 34） |
 | `ToastHost` + `showToast`（`ui/toast.tsx`） | `showToast(text, duration = 1600)`；宿主挂在**本机模式根**（`HostScreen`） | 一次性确认（已复制 / 已放回输入框）：屏幕正中、`pointerEvents: 'none'`、1.6s 自散；**错误仍走 `Banner`**（不自动消失） |
 | `LAYER`（`ui/layers.ts`，**不是组件**） | 桌面端那张 z-index 表的常量 | 约定，不是能力：`zIndex` 只在同一父容器内比较。现在只有 `toast` 真用它 |
 | `InteractionFrame` / `InteractionHead` / `InteractionBody`（`screens/interactions/frame.tsx`） | 待应答卡的外框 / 头 / 体（圆角 6 / 头 `padding 8` / 体 `0 10 8`） | 消息流 footer 与面板下的待应答卡（唯一一份实现） |
@@ -517,7 +519,7 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     真机只看得见颜色与位置 —— 新增 `shots.test.tsx` 的 `composer-image`（缩略条在容器内 / 角标 / 描边），
     `host-attach.test.tsx` 补 `id:host-image-count` 一条断言（角标真的挂上了）。
 
-33. **B12（思考块复在 + 真机验证）**：对照 `message-bubble.tsx` 又找出三处，其中一处是**记反了**：
+33. **B4 补记（思考块复在 + 真机验证）**：对照 `message-bubble.tsx` 又找出三处，其中一处是**记反了**：
     ① **箭头显隐反了** —— 桌面端 `.collapsed-icon.collapsed` 是「文本**展开**」时加的类，所以**展开态常显 ▾**、
     文本收起时 `opacity: 0`（悬停标题行才出现 ▸）。B4 时按类名反推成「收起态常显」，已在真机对照后发现改回；
     顺手把 `transition` 收窄成只有 `transform`（桌面端的 `opacity` 是瞬时的）。
@@ -527,8 +529,52 @@ diff 块这类要列对齐的地方用它，**页面里不写裸字体名**。
     验证：`shots.test.tsx` 新增 `reasoning-collapsed` / `reasoning-expanded` / `reasoning-streaming` 三张真机图
     （收起时确实什么都不画 / 展开时 ▾ 在 / 思考时「正在思考…」+ 光标跟在末尾）；`host-shell-harness`
     把箭头三态（无悬停 0 / 展开 1 / 收起后悬停标题行 1）与两条间距（4 / 4）逐个钉住。
-    仍差的两条记在 `ui-parity/12` §8：**思考中保留标题行**（桌面端那时整行不渲染）、
-    **单个换行被合并成空格**（桌面 `white-space: pre-wrap` 保留它；归 13 篇第 12 条，未做）。
+    仍差的一条记在 `ui-parity/12` §8：**思考中保留标题行**（桌面端那时整行不渲染）。
+    当时列的「单个换行被合并成空格」已在偏差 34 做掉。
+
+34. **B12（正文软换行）**：桌面端 `.md-p { white-space: pre-wrap }` 把正文里的单个换行直接画成换行，
+    而本端框架按 CommonMark 并成一个空格（真机图里两行思考黏成一行）—— 这影响**全部消息正文与思考正文**。
+    `TextView` 的 `MarkdownOptions` 没有 soft-break 开关（只有 math / html / alerts / links / images /
+    frontmatter / mdx / streaming），硬换行是唯一通道，所以预处理在 `domain/soft-break.ts`。
+    ① **先探针后写码**：`ui-probe` 先钉住两件事 —— 单换行只量到一行（框架确实并成空格）、
+    行尾两空格与行尾反斜杠都能换行（两种写法都成全）；选两空格是因为失败模式是「变回空格」而不是「露出一个反斜杠」。
+    ② **只给相邻两行都是纯段落续行的位置加**：围栏代码（含未闭合）/ 列表 / 表格 / 标题 / 引用 /
+    分隔线 / 任何带缩进的行一律不动 —— 那些地方的换行另有语义，动了就是改坏原文（模型给的多行代码最常见）。
+    ③ **两条断言口径**：无头看无障碍文本里带不带 `\n`（框架的硬换行就是这样上报的），
+    另用「展开后思考块高 - 收起时高 = 42pt（4 gap + 36 两行 + 2 段落距）」把「真的画成两行」量出来；
+    真机图 `messages` 与 `reasoning-expanded` 里各能指出一处两行。
+    不覆盖：**引用块内的段落**与**松散列表项里的段落**（行首带 `>` 或缩进，与围栏里的代码长得一样，靠行首分不开）。
+
+35. **B13（深色档真机对拍）**：之前十来个 DoD 都挂着「深色档未看 —— 本端没有用例层切深色的通道」，
+    **这条结论是错的**。`nsh/test` 的 `open(…, { colorScheme: 'dark' })`（或运行期 `app.setColorScheme('dark')`）
+    换的是**系统外观**，而本端主题默认跟随系统（`setColorScheme('system')`），所以一条参数就到深色 ——
+    不需要点设置，也不需要桌面端。
+    ① **发现的真差**：「回到最新」圆钮的底用的是**不透明 `background`**（B3 当时的取舍：深色下保证图标可读），
+    而桌面端是 `--primary-fg-opacity`（亮 `#ffffff80` / **暗 `#00000080`**）+ `backdrop-filter: blur(4px)`。
+    亮色两档看着一样（白上的白），深色下就露馅了：碟面与页面同色，只剩一个描边飘在那里。
+    修法：新增 token `primary-fg-opacity` + `backdropFilter: 'blur(4px)'` —— 深色碟面比页面**更暗**，一圈看得见。
+    ② **看完的七处**（`shots.test.tsx` 六张深色图）：思考正文 40% 仍读得出且竖线在（`dark-messages`）；
+    diff 的增 / 删底色与字色不发光也不糊（`dark-diff`）；代码块 / 引用 / 表格的深浅关系对（`dark-markdown`）；
+    输入区层次与描边在（`dark-composer`）；设置左列选中块与开关都在（`dark-settings`）；
+    待应答卡的卡底 `secondary`（`#181825`）确实比页面底（`#1e1e2e`）暗、卡「沉下去」（`dark-choice-card`）；
+    图标全跟随主题色。
+    ③ **两处特意记下来的「不是偏差」**：助手气泡（`#31324495`）与代码块底（`#282c34`）在深色下几乎同色、
+    工具输出块反而比卡片亮 —— 这是桌面端自己的取值（代码底**不分明暗**），靠 1px 描边分层，不要顺手「修」。
+
+36. **B14（输入区占用环）**：15 篇 §3.5 挂了很久的「建议不做」，实际**通道与数据都在** —— 用 `Canvas` 的
+    `arc` 画环（桌面端是 SVG + `strokeDashoffset`），数据是压缩面板早就在用的 `context` 回包。
+    ① **先探针后写码**（同 B12）：四条假设一次钉死 —— 无头里有 layout、外层按钮能接住点击、
+    `draw` 里读的 signal 变了会**重画**（这条最要紧：占用变了环不动，界面上不报任何错）、
+    `transform` 会作用到画布（压缩中的旋转 / 悬停缩放靠它）。
+    ② **`ratio` 必须传函数**（`ratioOf`）：`draw` 只在自己读过的 signal 变化时重跑，父组件传一个数字进去时
+    重渲染**不会**重画 —— 环会停在旧占用上，而这件事从界面上看不出来。
+    ③ **端帽补偿与桌面端同一口径**：圆头端帽各外扩半个线宽，所以可见弧长先减一个线宽（`domain/token-ring.ts`）；
+    占用 < 5% 时补偿吃光，什么都不画（不是画一个点）。
+    ④ **`context` 是全局一个 signal**：切会话时它到 `openSession` 结尾才清，环必须校验 `sessionId`，
+    否则会把这个会话的占用画成上一个的。数据由 `openSession` 结尾顺手拉一次（**不 await**）——
+    「切会话」与「一轮结束重拉会话」（`finishRun` → `openSession`）两条路就都有值，不必再加第二个调用点。
+    ⑤ 深色档：`dark-composer` 里环随主题重算（`color()` 在 `draw` 里读，是 reactive 的）—— 但轨道 `border`
+    （`#2c2c30`）在容器底（`#313244`）上几乎看不见，桌面端同样如此（同吃 `--border-color`），**不是偏差**。
 
 ## 8. 键盘快捷键（唯一源）
 

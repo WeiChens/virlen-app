@@ -181,3 +181,31 @@ export const SPIN_KEYFRAMES = [
   { offset: 0, value: '0deg' },
   { offset: 1, value: '360deg' },
 ]
+
+/**
+ * 压缩中的 token 环（桌面端 `.token-ring.compacting` 的 `compacting-anim`）：
+ * 3s 一轮 —— 转到 1800 度（正好 5 圈，循环回起点看不出来），中途放大到 1.1。
+ *
+ * 角度用**数值**而不是 `'1800deg'`：`createAnimatedValue` 只收 number 初值，
+ * 角度到点数的换算留在组件里（`transform: [{ rotate: `${v}deg` }]`）。
+ */
+export const RING_SPIN_MS = 3000
+
+export const RING_SPIN_KEYFRAMES = [
+  { offset: 0, value: 0 },
+  { offset: 0.5, value: 520 },
+  { offset: 1, value: 1800 },
+]
+
+export const RING_BREATH_KEYFRAMES = [
+  { offset: 0, value: 1 },
+  { offset: 0.5, value: 1.1 },
+  { offset: 1, value: 1 },
+]
+
+/** 与上面两条配对的 timing（桌面端 `3s infinite`，曲线按两段 ease-in-out 近似）。 */
+export const RING_SPIN_TIMING = {
+  duration: RING_SPIN_MS,
+  iterations: 'infinite' as const,
+  easing: EASING.inOut,
+}
