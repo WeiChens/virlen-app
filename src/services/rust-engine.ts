@@ -137,10 +137,13 @@ function ensureBridgeStarted(): Promise<void> {
         toolCallId: string
         stream: 'stdout' | 'stderr'
         chunk: string
+        /** true = 此前的实时输出作废，`chunk` 是新的起点（后端窗口上限） */
+        reset?: boolean
       }
       if (!payload?.toolCallId) return
-      const chunk =
-        payload.stream === 'stderr' ? `[stderr] ${payload.chunk}` : payload.chunk
+      // ⚠️ `[stderr] ` 前缀由 Rust 加（`LiveOutput`）：窗口化的 reset 帧必须是界面原样显示的文本，
+      // 前缀留在这一侧的话，两边拼出来的串对不上。
+      const chunk = payload.chunk ?? ''
 
       // Rust 引擎下前端没走 JS executor，首次收到输出时注册带 kill 回调的 entry
       if (!toolOutputStore.get(payload.toolCallId)) {
@@ -150,7 +153,11 @@ function ensureBridgeStarted(): Promise<void> {
           payload.sessionId,
         )
       }
-      toolOutputStore.append(payload.toolCallId, chunk)
+      if (payload.reset) {
+        toolOutputStore.reset(payload.toolCallId, chunk)
+      } else {
+        toolOutputStore.append(payload.toolCallId, chunk)
+      }
     })
     // 命令开始执行时下发本条命令的实际沙盒模式（运行中即可显示徽标）
     await listen('agent:tool-env', (e) => {

@@ -306,3 +306,37 @@ it('头部那颗 ✕ 走宿主给的 onClose（关终端由宿主负责杀进程
   })
   expect(onClose).toHaveBeenCalledTimes(1)
 })
+
+it('标签切走：推送不落地（游标也不动），切回来按偏移一次补齐', async () => {
+  vi.mocked(readUserTerminal).mockResolvedValue(chunk({ text: 'BACK\n', next: 5 }))
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  const render = (active: boolean) =>
+    act(() =>
+      root!.render(
+        <UserTerminal
+          sessionId="s1"
+          termId="term_3"
+          shell="powershell"
+          active={active}
+          onClose={vi.fn()}
+        />,
+      ),
+    )
+
+  render(false)
+  await flush()
+  // 切走：一个请求都不发
+  expect(readUserTerminal).not.toHaveBeenCalled()
+  // 推送来了也不落地 —— 继续 setState / 写 xterm 只是白烧（§11.117）
+  push({ from: 0, next: 2, text: 'AB' })
+  expect(written()).toBe('')
+
+  // 切回：按保存的游标补一帧，内容一字不少
+  render(true)
+  await flush()
+  expect(readUserTerminal).toHaveBeenCalledTimes(1)
+  expect(written()).toContain('BACK')
+})

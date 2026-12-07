@@ -30,6 +30,9 @@ export interface TerminalSegment {
   text: string
 }
 
+/** 空片段表的唯一实例：稳定引用，避免每帧新数组让下游无谓重渲染 */
+const NO_SEGMENTS: TerminalSegment[] = []
+
 /** 运行中：整条流作为单个 live 片段；整体做 ANSI / 回车处理，保证 \r 进度条跨 chunk 覆盖正确 */
 export function buildLiveSegments(
   raw: string,
@@ -332,6 +335,14 @@ export function TerminalView({
   const sandbox = running
     ? entry?.sandbox
     : (message?.uiData?.sandbox ?? entry?.sandbox)
+  /**
+   * PTY 路径走 xterm：输出是带光标控制的原始 VT 流，<pre> 无法表达，也没法键击输入。
+   * 运行中用 entry.pty 预判；完成态以 uiData.pty 为准 —— 伪控制台不可用时后端降级回管道并下发 pty:false。
+   *
+   * ⚠️ 必须在 `segments` 之前算：PTY 用不到片段，而构建片段会把整段输出再解析一份
+   * （`TerminalOutputParser` 每次 `text()` 都 `join` 全量），几 MB 输出就是白烧一份内存 + 每帧一次全量复制。
+   */
+  const isPty = running ? !!entry?.pty : !!(message?.uiData?.pty ?? entry?.pty)
   const [killing, setKilling] = useState(false)
   /** 运行中输出的增量解析器（每条命令一份，换 toolCallId 重建） */
   const liveParserRef = useRef<{ id: string; parser: TerminalOutputParser } | null>(
@@ -348,6 +359,8 @@ export function TerminalView({
   const cwd = workspace ? workspace.replace(/\\/g, '/').replace(/\/+$/, '') : ''
 
   const segments = useMemo(() => {
+    // PTY 不建片段：一个都不渲染，而解析器会持有**整段处理后的正文**（见上）
+    if (isPty) return NO_SEGMENTS
     if (!running) {
       return buildFinishedSegments(
         message?.uiData,
@@ -366,7 +379,14 @@ export function TerminalView({
       liveParserRef.current = live
     }
     return buildLiveSegments(output, live.parser)
-  }, [running, output, message, toolCallId])
+  }, [isPty, running, output, message, toolCallId])
+
+  // 命令结束就丢掉解析器：它手里的「整段处理后的正文」是一条与输出串**等长**的副本，
+  // 留着只是让这条消息永久多占一份（组件卸载才释放）。
+  useEffect(() => {
+    if (running) return
+    liveParserRef.current = null
+  }, [running])
 
   // 只在低频节点（展开 / 命令结束）请外层确认一次贴底；外层虚拟列表已配 anchorTo:'end'
   useEffect(() => {
@@ -410,12 +430,6 @@ export function TerminalView({
   if (running && entry?.awaitingAuth) return null
 
   /**
-   * PTY 路径走 xterm：输出是带光标控制的原始 VT 流，<pre> 无法表达，也没法键击输入。
-   * 运行中用 entry.pty 预判；完成态以 uiData.pty 为准 —— 伪控制台不可用时后端降级回管道并下发 pty:false。
-   */
-  const isPty = running ? !!entry?.pty : !!(message?.uiData?.pty ?? entry?.pty)
-
-  /**
    * 失败横幅：结果本体是终端，原文细节留在输出区（`segments` / `stream`），这里只补一句
    * 按界面语言说的原因（`sandbox_readonly` / `permission_denied` / `run_failed` / `cancelled` …）。
    *
@@ -451,7 +465,13 @@ export function TerminalView({
           cmd={cmd}
           cwd={cwd}
           fileLabel={fileLabel}
-          note={running ? undefined : displayNote(message?.uiData)}
+          note={
+            running
+              ? entry?.outputClipped
+                ? t('更早的输出已被截断')
+                : undefined
+              : displayNote(message?.uiData)
+          }
           stream={stream}
           running={running}
           toolCallId={toolCallId}

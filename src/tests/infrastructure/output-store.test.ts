@@ -4,6 +4,7 @@ import {
   NOTIFY_INTERVAL_MS,
   toolOutputStore,
 } from '@/infrastructure/tools/output-store'
+import { COMMAND_STREAM_WINDOW } from '@/utils/stream-window'
 
 /**
  * `toolOutputStore` 输出节流回归。
@@ -239,5 +240,44 @@ describe('toolOutputStore 等授权标记（awaitingAuth）', () => {
     toolOutputStore.setAwaitingAuth(ID)
     toolOutputStore.register(ID, { toolName: 'execute_command', output: '' })
     expect(toolOutputStore.get(ID)?.awaitingAuth).toBe(undefined)
+  })
+})
+
+/**
+ * 实时输出留界（§11.117）：一条命令的总输出可以是几百 MB，而界面只看得见最后 2000 行。
+ *
+ * 两条不变量：超过高水位只留尾部（并标记 `outputClipped`，卡片据此说一句）；
+ * 后端的 `reset` 帧整段替换同一份输出。
+ */
+describe('toolOutputStore 实时输出窗口', () => {
+  const ID = 'tc-window'
+  beforeEach(() => toolOutputStore.remove(ID))
+  afterEach(() => toolOutputStore.remove(ID))
+
+  it('超过高水位时只留尾部并标记 outputClipped', () => {
+    toolOutputStore.register(ID, { toolName: 'execute_command', output: '' })
+    toolOutputStore.append(ID, 'a'.repeat(COMMAND_STREAM_WINDOW.high + 1000))
+
+    const entry = toolOutputStore.get(ID)!
+    expect(entry.output.length).toBeLessThanOrEqual(COMMAND_STREAM_WINDOW.high)
+    expect(entry.output.length).toBe(COMMAND_STREAM_WINDOW.low + '\x1b[0m'.length)
+    expect(entry.output.startsWith('\x1b[0m')).toBe(true)
+    expect(entry.outputClipped).toBe(true)
+  })
+
+  it('没超水位时不做任何改写（同一对象、不标记）', () => {
+    toolOutputStore.register(ID, { toolName: 'execute_command', output: '' })
+    toolOutputStore.append(ID, 'hello')
+    const entry = toolOutputStore.get(ID)!
+    expect(entry.output).toBe('hello')
+    expect(entry.outputClipped).toBe(undefined)
+  })
+
+  it('reset 整段替换并标记裁剪（后端因窗口上限重发了窗口）', () => {
+    toolOutputStore.register(ID, { toolName: 'execute_command', output: '' })
+    toolOutputStore.append(ID, 'old')
+    toolOutputStore.reset(ID, '\x1b[0mnew-window')
+    expect(toolOutputStore.get(ID)?.output).toBe('\x1b[0mnew-window')
+    expect(toolOutputStore.get(ID)?.outputClipped).toBe(true)
   })
 })

@@ -23,7 +23,8 @@ use std::time::Duration;
 
 use crate::agent::native_tools::execute::common::{
     kill_process_tree, prepare_sandbox_session, register_running_command, sandbox_mode,
-    unregister_running_command, SandboxBypass, SandboxMode, TerminalDecoder, Terminator,
+    unregister_running_command, LiveOutput, SandboxBypass, SandboxMode, TerminalDecoder,
+    Terminator,
 };
 
 use super::super::{NativeToolCtx, NativeToolOutcome};
@@ -551,6 +552,8 @@ pub(super) async fn wait_window(
     *state.live.lock().unwrap() = Some(tx);
 
     let deadline = Instant::now() + Duration::from_millis(wait_ms.max(0) as u64);
+    // 实时输出统一出口（stderr 前缀 + 窗口化）：启动窗口可能刷出大量日志，不能原样全推给界面
+    let mut live = LiveOutput::new();
     let outcome = loop {
         // 先看「终止」标志：用户点终止时进程会随之而死，若先判 `is_running`，
         // 可能把「被终止」误报成「自己退出」（两者对模型的含义完全不同）。
@@ -566,12 +569,11 @@ pub(super) async fn wait_window(
         tokio::select! {
             chunk = rx.recv() => {
                 if let Some((is_stderr, text)) = chunk {
-                    ctx.sink.emit_raw("agent:tool-output", serde_json::json!({
-                        "sessionId": ctx.session_id,
-                        "toolCallId": ctx.tool_call_id,
-                        "stream": if is_stderr { "stderr" } else { "stdout" },
-                        "chunk": text,
-                    }));
+                    live.emit(
+                        ctx,
+                        if is_stderr { "stderr" } else { "stdout" },
+                        &text,
+                    );
                 }
             }
             // 状态变化：立刻醒（`notify` 负责延迟，`STATUS_TICK` 负责兜住竞态）

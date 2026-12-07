@@ -220,10 +220,21 @@ pub(super) fn build_command_result(
         result.push_str(TIMEOUT_IDLE_HINT);
     }
 
-    const MAX: usize = 32000;
-    let truncated = result.len() > MAX;
+    // 按**字符**计量与切割（不是字节）：`&result[..32000]` 在多字节字符跨过第 32000 字节时
+    // 会切在半个字符上直接 panic（中文输出很容易命中），且文案说的是「characters」。
+    const MAX_CHARS: usize = 32000;
+    let total_chars = result.chars().count();
+    let truncated = total_chars > MAX_CHARS;
     let out = if truncated {
-        format!("{}...(truncated, {} characters total)", &result[..MAX], result.len())
+        let cut = result
+            .char_indices()
+            .nth(MAX_CHARS)
+            .map(|(idx, _)| idx)
+            .unwrap_or(result.len());
+        format!(
+            "{}...(truncated, {total_chars} characters total)",
+            &result[..cut]
+        )
     } else {
         result
     };
@@ -315,6 +326,103 @@ pub(crate) fn emit_sandbox_env(ctx: &NativeToolCtx<'_>, sandbox: &str) {
             "sandbox": sandbox,
         }),
     );
+}
+
+// ==================== 实时输出（`agent:tool-output`）====================
+
+/// 实时输出的窗口上限（字符）与裁剪后保留的尾部长度。
+///
+/// 与结果侧的上限（`decode::STREAM_CAP` = 1 MB 尾窗）同量级：界面只看得见最后 2000 行，
+/// 更早的内容留着没有意义；而**不设上限**时 `cat 大文件` 会把整条流原样推进 webview（§11.117）。
+pub(crate) const LIVE_OUTPUT_CAP_CHARS: usize = 1_000_000;
+pub(crate) const LIVE_OUTPUT_KEEP_CHARS: usize = 500_000;
+
+/// 裁剪时找行首的最大扫描距离（长行 / base64 时不白扫整个窗口）
+const LIVE_OUTPUT_LINE_SCAN: usize = 8192;
+
+/// `agent:tool-output` 的唯一出口 —— **stderr 前缀在这里加**，超过窗口上限时发一帧 `reset`。
+///
+/// ⚠️ 前缀为什么在 Rust：窗口化要发「整段替换」的帧，那一帧必须是界面**原样显示**的文本；
+/// 前缀留在 JS 侧的话，Rust 手里的窗口与界面拼出来的串对不上（§11.117）。
+///
+/// 消费方约定：`reset: true` = 丢弃此前该 `toolCallId` 的全部实时输出，本帧 `chunk` 是新的起点。
+/// 只保留尾部的消费方（CLI TUI 的 `tool_tail`，上限 4000 字符）不处理该字段也安全
+/// （窗口的尾部与它已显示的内容相同，截尾后幂等）。
+pub(crate) struct LiveOutput {
+    /// 已发出的全文（含前缀，窗口化后只留尾部）
+    text: String,
+    /// 字符数（增量维护：不要每帧 `chars().count()` 一遍 1 MB）
+    chars: usize,
+}
+
+impl LiveOutput {
+    pub(crate) fn new() -> Self {
+        Self {
+            text: String::new(),
+            chars: 0,
+        }
+    }
+
+    /// 发一段输出。`stream` 只用于装饰（stderr）与排查，`chunk` 必须先解码好。
+    pub(crate) fn emit(&mut self, ctx: &NativeToolCtx<'_>, stream: &str, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        let decorated = if stream == "stderr" {
+            format!("[stderr] {chunk}")
+        } else {
+            chunk.to_string()
+        };
+        self.text.push_str(&decorated);
+        self.chars += decorated.chars().count();
+        if self.chars <= LIVE_OUTPUT_CAP_CHARS {
+            emit_live(ctx, stream, &decorated, false);
+            return;
+        }
+        // 超窗口：裁到尾部，并把**整个窗口**作为一帧 reset 发出去（界面整段替换）
+        trim_live_window(&mut self.text, LIVE_OUTPUT_KEEP_CHARS);
+        self.chars = self.text.chars().count();
+        emit_live(ctx, stream, &self.text, true);
+    }
+}
+
+fn emit_live(ctx: &NativeToolCtx<'_>, stream: &str, chunk: &str, reset: bool) {
+    let mut payload = json!({
+        "sessionId": ctx.session_id,
+        "toolCallId": ctx.tool_call_id,
+        "stream": stream,
+        "chunk": chunk,
+    });
+    if reset {
+        payload["reset"] = json!(true);
+    }
+    ctx.sink.emit_raw("agent:tool-output", payload);
+}
+
+/// 把窗口裁到 `keep` 个字符的尾部，并对齐到行首 + 补 SGR 复位。
+///
+/// 与前端 `utils/stream-window` 同口径：被丢掉的头部可能停在半行 / 半条转义序列 / 某个颜色里，
+/// 从半行开始重放会让第一行错位、颜色串到后面。
+fn trim_live_window(text: &mut String, keep: usize) {
+    let total = text.chars().count();
+    if total <= keep {
+        return;
+    }
+    let cut = text
+        .char_indices()
+        .nth(total - keep)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    // 往前找最近的行首（找不到 / 太远就按字符位切）
+    let start = text[cut..]
+        .find('\n')
+        .filter(|off| *off <= LIVE_OUTPUT_LINE_SCAN)
+        .map(|off| cut + off + 1)
+        .unwrap_or(cut);
+    let tail = text[start..].to_string();
+    text.clear();
+    text.push_str("\x1b[0m");
+    text.push_str(&tail);
 }
 
 /// 终端沙盒运行模式。

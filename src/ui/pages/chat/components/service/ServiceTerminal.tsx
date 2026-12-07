@@ -55,7 +55,7 @@ export default function ServiceTerminal({
   // 列表只为头部那几个字段（名称 / 命令 / 进程 / 沙箱 / 退出码 / 运行时长）：状态与控制台各管一段
   const { services, refresh } = useServiceList(sessionId, active, active)
   const service = services.find((s) => s.id === serviceId)
-  const { stream, info, gone } = useServiceConsole(sessionId, serviceId, active)
+  const { stream, info, gone, clipped } = useServiceConsole(sessionId, serviceId, active)
   const { killing, kill } = useServiceKill(refresh)
 
   /**
@@ -104,7 +104,7 @@ export default function ServiceTerminal({
   } else if (!info.running) {
     hints.push(t('服务已结束，只能查看输出'))
   }
-  if (info?.headDropped) {
+  if (info?.headDropped || clipped) {
     hints.push(t('更早的输出已被截断'))
   }
 

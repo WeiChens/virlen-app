@@ -48,7 +48,7 @@ export default function UserTerminal({
   active,
   onClose,
 }: Props) {
-  const { stream, info, gone } = useUserConsole(sessionId, termId, active)
+  const { stream, info, gone, clipped } = useUserConsole(sessionId, termId, active)
 
   /**
    * 尺寸上报的开关：只有**明确知道**不能输入（已结束）时才拦下。
@@ -107,7 +107,7 @@ export default function UserTerminal({
         : t('终端已结束，只能查看输出'),
     )
   }
-  if (info?.headDropped) {
+  if (info?.headDropped || clipped) {
     hints.push(t('更早的输出已被截断'))
   }
 

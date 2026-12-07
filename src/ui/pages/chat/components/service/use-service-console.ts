@@ -19,6 +19,7 @@ import {
   readServiceConsole,
   type ServiceConsoleChunk,
 } from '@/infrastructure/backgroundService'
+import { clipStream, TERMINAL_STREAM_WINDOW } from '@/utils/stream-window'
 
 /** 运行中的轮询间隔（ms） */
 const LIVE_MS = 350
@@ -32,6 +33,11 @@ export interface ServiceConsoleState {
   info: ServiceConsoleChunk | null
   /** 已不在本会话的注册表里（AI 杀了它并清出表）—— 提示 + 停止轮询 */
   gone: boolean
+  /**
+   * 本窗口的开头被**前端**裁掉了（超过 [`TERMINAL_STREAM_WINDOW`]）。
+   * 与 `info.headDropped`（Rust 环形窗口丢的）分开：这是「客户端也不留了」，两边都得说一句。
+   */
+  clipped: boolean
 }
 
 export function useServiceConsole(
@@ -43,6 +49,7 @@ export function useServiceConsole(
     stream: '',
     info: null,
     gone: false,
+    clipped: false,
   })
   const key = `${sessionId}\u0000${serviceId}`
   /** 偏移与累积串活在这里（暂停 / 恢复、重渲染都不该丢）：它们是「这一路终端」的私有状态 */
@@ -51,7 +58,7 @@ export function useServiceConsole(
   useEffect(() => {
     if (cursorRef.current.key === key) return
     cursorRef.current = { key, offset: 0, stream: '' }
-    setState({ stream: '', info: null, gone: false })
+    setState({ stream: '', info: null, gone: false, clipped: false })
   }, [key])
 
   useEffect(() => {
@@ -86,8 +93,18 @@ export function useServiceConsole(
       }
       const cursor = cursorRef.current
       cursor.offset = chunk.next
-      cursor.stream = chunk.reset ? chunk.text : cursor.stream + chunk.text
-      setState({ stream: cursor.stream, info: chunk, gone: false })
+      // 累积串必须留界（§11.117）：跟得上的客户端永远收不到 Rust 的 reset，
+      // 不裁就会随服务运行时长无限增长（utf-16，两位字节/字符）。
+      const next = chunk.reset ? chunk.text : cursor.stream + chunk.text
+      const trimmed = clipStream(next, TERMINAL_STREAM_WINDOW)
+      const clipped = trimmed !== next
+      cursor.stream = trimmed
+      setState((s) => ({
+        stream: cursor.stream,
+        info: chunk,
+        gone: false,
+        clipped: s.clipped || clipped,
+      }))
       timer = setTimeout(tick, chunk.running ? LIVE_MS : IDLE_MS)
     }
 

@@ -167,6 +167,7 @@ export function XtermTerminal({
   running,
   toolCallId,
   syncResize = true,
+  live = true,
   transport,
   autoFocus = false,
   onResize,
@@ -182,6 +183,11 @@ export function XtermTerminal({
    * 故同一时刻只让一份独占（见「尺寸同步权交接」effect）。
    */
   syncResize?: boolean
+  /**
+   * 是否把新内容写进终端。全屏时**原位那一份**传 false：它被遮住了，写进去只是白解析一遍
+   * （同一条流解析两份）。恢复 `true` 时按 `writtenRef` 一次补齐，内容一字不少。
+   */
+  live?: boolean
   /** 自定义传输层（默认：`pty_write` / `pty_resize`）；后台服务弹窗用它接自己的命令 */
   transport?: PtyTransport
   /** 挂载后是否立即把键盘焦点给终端（弹窗场景：打开就能敲） */
@@ -427,6 +433,8 @@ export function XtermTerminal({
   useEffect(() => {
     const term = termRef.current
     if (!term) return
+    // 暂停写入（全屏时原位那份）：`writtenRef` 不动，恢复时一次性补上这段增量
+    if (!live) return
     const written = writtenRef.current
     if (stream === written) return
     if (written && stream.startsWith(written)) {
@@ -438,7 +446,7 @@ export function XtermTerminal({
       writeDelta(stream)
     }
     writtenRef.current = stream
-  }, [stream, writeDelta])
+  }, [stream, writeDelta, live])
 
   /** 菜单动作：复制选区（复制完清选区，对齐 Windows Terminal 习惯）。 */
   async function copySelection() {
@@ -692,6 +700,7 @@ export function XtermTerminalBlock({
           running={running}
           toolCallId={toolCallId}
           syncResize={running && (isFull || !fullscreen)}
+          live={isFull || !fullscreen}
           onResize={setSize}
         />
         {/* 输出末尾的附加说明（与 <pre> 版 TerminalBlock 行为对齐） */}

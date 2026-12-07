@@ -34,6 +34,8 @@ pub(crate) use registry::{
     kill_process_tree, register_running_command, unregister_running_command, Terminator,
 };
 pub(crate) use runner::{emit_sandbox_env, prepare_sandbox_session};
+// 实时输出（`agent:tool-output`）的唯一出口：后台服务的启动窗口也走它
+pub(crate) use runner::LiveOutput;
 pub(crate) use terminal::process_terminal_output;
 
 // 「忽略沙盒命令」规则（随 security 快照下发，Rust 本地判定；原「问 JS」路径已删除）。

@@ -37,6 +37,7 @@ import {
   type UserTerminalChunk,
   type UserTerminalOutput,
 } from '@/infrastructure/terminal'
+import { clipStream, TERMINAL_STREAM_WINDOW } from '@/utils/stream-window'
 
 /** 运行中的**慢**轮询间隔（ms）：实时性由推送负责，它只管状态与兜底 */
 const SAFETY_MS = 1000
@@ -50,6 +51,11 @@ export interface UserConsoleState {
   info: UserTerminalChunk | null
   /** 已不在本会话的注册表里（被关掉了）—— 提示 + 停止请求 */
   gone: boolean
+  /**
+   * 本窗口的开头被**前端**裁掉了（超过 [`TERMINAL_STREAM_WINDOW`]）。
+   * 与 `info.headDropped`（Rust 环形窗口丢的）分开：这是「客户端也不留了」。
+   */
+  clipped: boolean
 }
 
 /** 供慢轮询调用的补帧入口（由订阅那个 effect 装配，两个 effect 因此不必互相依赖） */
@@ -79,17 +85,27 @@ export function useUserConsole(
     stream: '',
     info: null,
     gone: false,
+    clipped: false,
   })
   const key = `${sessionId}\u0000${termId}`
   /** 偏移与累积串活在这里（暂停 / 恢复、重渲染都不该丢）：它们是「这一路终端」的私有状态 */
   const cursorRef = useRef({ key: '', offset: 0, stream: '' })
   const helpersRef = useRef<Helpers | null>(null)
+  /**
+   * 标签是否在前台（供推送回调读最新值，不进 effect 依赖）。
+   *
+   * 切走的标签**不落地推送**：它仍在挂载（保住屏幕内容），但没人看着，
+   * 继续 `setState` + 写 xterm 只是白烧 CPU / 内存（长串还会一直长，见 §11.117）。
+   * 便宜的是**游标不动**：切回来时 `catchUp()` 按那个偏移一次补齐，内容一字不少。
+   */
+  const activeRef = useRef(active)
+  activeRef.current = active
 
   // ── 推送订阅 + 补帧（换终端才重建；切走标签不重注册，避免在重注册的空档丢帧）──
   useEffect(() => {
     if (cursorRef.current.key !== key) {
       cursorRef.current = { key, offset: 0, stream: '' }
-      setState({ stream: '', info: null, gone: false })
+      setState({ stream: '', info: null, gone: false, clipped: false })
     }
     let alive = true
     let unlisten: (() => void) | undefined
@@ -114,7 +130,16 @@ export function useUserConsole(
         return chunk
       }
       cursor.stream = chunk.reset ? chunk.text : cursor.stream + chunk.text
-      setState({ stream: cursor.stream, info: chunk, gone: false })
+      // 累积串留界（§11.117）：跟得上的客户端永远收不到 Rust 的 reset，不裁就会无限增长
+      const trimmed = clipStream(cursor.stream, TERMINAL_STREAM_WINDOW)
+      const clipped = trimmed !== cursor.stream
+      cursor.stream = trimmed
+      setState((s) => ({
+        stream: cursor.stream,
+        info: chunk,
+        gone: false,
+        clipped: s.clipped || clipped,
+      }))
       return chunk
     }
 
@@ -156,14 +181,18 @@ export function useUserConsole(
     /** 推送帧：只有 `from` 与本地位移严丝合缝时才直接落地（一次 setState，不等定时器） */
     const onFrame = (frame: UserTerminalOutput) => {
       if (!alive || frame.sessionId !== sessionId || frame.id !== termId) return
+      // 切走的标签不落地（游标也不动）：切回来时 catchUp() 一次补齐
+      if (!activeRef.current) return
       const cursor = cursorRef.current
       if (frame.from === cursor.offset) {
         cursor.offset = frame.next
-        cursor.stream = frame.reset ? frame.text : cursor.stream + frame.text
+        const next = frame.reset ? frame.text : cursor.stream + frame.text
+        cursor.stream = clipStream(next, TERMINAL_STREAM_WINDOW)
         // 终态（`running=false`）也走这条：退出那一帧不必等下一次轮询才禁掉输入
         setState((s) => ({
           stream: cursor.stream,
           gone: s.gone,
+          clipped: s.clipped || cursor.stream !== next,
           info: s.info
             ? {
               ...s.info,
@@ -196,6 +225,8 @@ export function useUserConsole(
   }, [sessionId, termId, key])
 
   // ── 慢轮询：状态与兜底。切走（`active=false`）时一个请求都不发 ──
+  //    ⚠️ 切回来时也靠它补帧：effect 因 `active` 变化重跑，`tick` 第一拍（setTimeout 0）
+  //    按保存的游标一次补齐停推送期间的内容 —— 不再另写一个「恢复」effect（那就是两次读）。
   useEffect(() => {
     if (!active) return
     let stopped = false

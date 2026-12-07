@@ -5,7 +5,7 @@
 
 use crate::agent::native_tools::NativeToolOutcome;
 
-use super::{attach_sandbox, build_command_result};
+use super::{attach_sandbox, build_command_result, trim_live_window};
 
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
@@ -293,4 +293,71 @@ fn test_attach_sandbox_sets_ui_field() {
         }
         other => panic!("expected Error, got {other:?}"),
     }
+}
+
+/// 中文输出超上限时按**字符**截断：以前 `&result[..32000]` 按字节切，
+/// 第 32000 字节落在半个汉字上直接 panic（工具整条失败）。
+#[test]
+fn truncation_is_char_safe_and_counts_chars() {
+    let stdout = "中文输出测试\n".repeat(6000); // 36000 字符 / 108000 字节
+    let outcome = build_command_result(
+        stdout,
+        String::new(),
+        Some(0),
+        false,
+        false,
+        30,
+        "",
+        true,
+        None,
+        false,
+    );
+    let NativeToolOutcome::Value { content, .. } = outcome else {
+        panic!("退出码 0 应当是 Value");
+    };
+    assert!(
+        content.ends_with("characters total)"),
+        "截断提示必须带总数才看得出来被截了"
+    );
+    assert!(!content.contains('\u{FFFD}'), "不能切在半个字符上");
+    // 头部 = 恰好 32000 个字符（含命令结论行），切点按字符计而不是字节
+    let head = content.split("...(truncated,").next().expect("有头部");
+    assert_eq!(head.chars().count(), 32000);
+    assert!(
+        head.starts_with("Exit code: 0\n中文输出测试"),
+        "头部保留了命令结论与正文"
+    );
+}
+
+/// 实时输出窗口：按行对齐裁尾部 + 补 SGR 复位（中文按字符，不按字节）。
+#[test]
+fn live_window_keeps_the_tail_at_a_line_start() {
+    let mut text = String::new();
+    for i in 0..2000 {
+        text.push_str(&format!("第{i}行日志\n"));
+    }
+    assert!(text.chars().count() > 10_000);
+    trim_live_window(&mut text, 1000);
+    assert!(text.starts_with("\x1b[0m"), "开头要补 SGR 复位");
+    let body = text.trim_start_matches("\x1b[0m");
+    assert!(
+        body.chars().count() <= 1000 + 40,
+        "至少要裁到 1000 字符附近，实际 {}",
+        body.chars().count()
+    );
+    assert!(
+        body.starts_with("第") && body.contains("行日志\n"),
+        "必须从行首开始"
+    );
+    assert!(body.ends_with("行日志\n"), "尾部不能丢");
+}
+
+/// 没有换行可依时按字符位切（长行 / base64；按字节切会 panic）。
+#[test]
+fn live_window_falls_back_to_char_cut() {
+    let mut text = "汉".repeat(5000); // 3 字节/字符
+    trim_live_window(&mut text, 1000);
+    let body = text.trim_start_matches("\x1b[0m");
+    assert_eq!(body.chars().count(), 1000);
+    assert!(body.chars().all(|c| c == '汉'));
 }

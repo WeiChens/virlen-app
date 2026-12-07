@@ -260,6 +260,8 @@ pub(super) async fn run_command_native_pty(
     let mut killed_by_timeout = false;
     let mut killed_by_user = false;
     let mut hold_timed_out = false;
+    // 实时输出统一出口：stderr 前缀 + 窗口化（超上限发一帧 reset，见 `LiveOutput`）
+    let mut live = super::LiveOutput::new();
     // ② 超时改为「预算 + 心跳」：Step 1 的单次 `sleep` 无法暂停，而接管时必须冻结预算。
     //    预算剩多少是**显式状态**（好断言、好排查）；每 250ms 醒一次，对 CPU 无实质影响。
     let mut remaining = Duration::from_secs(timeout_secs.max(1) as u64);
@@ -272,12 +274,7 @@ pub(super) async fn run_command_native_pty(
                 match maybe {
                     Some((stream, chunk)) => {
                         push_bounded(&mut stdout, &chunk);
-                        ctx.sink.emit_raw("agent:tool-output", json!({
-                            "sessionId": ctx.session_id,
-                            "toolCallId": ctx.tool_call_id,
-                            "stream": stream,
-                            "chunk": chunk,
-                        }));
+                        live.emit(ctx, &stream, &chunk);
                     }
                     None => out_closed = true,
                 }

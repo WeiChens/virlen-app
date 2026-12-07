@@ -3,6 +3,8 @@
  * 供 execute_command 等长耗时工具向 UI 推实时输出。
  */
 
+import { clipStream, COMMAND_STREAM_WINDOW } from '@/utils/stream-window'
+
 /**
  * 「终端内确认」的待确认命令。命令此时尚未执行：UI 渲染成一行可编辑命令，用户按 Enter 才执行。
  */
@@ -42,6 +44,11 @@ export interface ToolOutput {
    * 后端权威标记是完成态 uiData.pty，这里用于运行中提前定渲染方式。
    */
   pty?: boolean
+  /**
+   * 更早的实时输出已被裁剪（前端窗口上限或后端 `reset` 帧）。
+   * 终端在「运行中」也要说一句，否则用户以为往前翻还能看到全部（§11.117）。
+   */
+  outputClipped?: boolean
   /** 待确认命令（存在时 UI 渲染确认块）；提交 / 取消后由 clearPendingConfirm 清空 */
   pendingConfirm?: PendingConfirmInfo
   /**
@@ -92,7 +99,15 @@ class ToolOutputStore {
   append(toolCallId: string, chunk: string) {
     const existing = this.map.get(toolCallId)
     if (existing) {
-      existing.output += chunk
+      // 留界（§11.117）：一条命令的总输出可以是几百 MB，而界面只看得见最后 2000 行
+      const next = existing.output + chunk
+      const trimmed = clipStream(next, COMMAND_STREAM_WINDOW)
+      if (trimmed !== next) {
+        existing.output = trimmed
+        existing.outputClipped = true
+      } else {
+        existing.output = next
+      }
       const now = Date.now()
       const last = this.lastNotify.get(toolCallId) ?? 0
       if (now - last >= NOTIFY_INTERVAL_MS) {
@@ -111,6 +126,30 @@ class ToolOutputStore {
       })
       this.notify(toolCallId)
     }
+  }
+
+  /**
+   * 整段替换实时输出（后端因窗口上限重发了 `reset` 帧）。
+   *
+   * 与 `append` 分开而不是「先 remove 再 append」：`remove` 会取消尾沿并清节流时间，
+   * 那样每一帧 reset 都会丢掉一次通知窗口。
+   */
+  reset(toolCallId: string, output: string) {
+    const existing = this.map.get(toolCallId)
+    if (!existing) {
+      this.map.set(toolCallId, {
+        toolName: '',
+        output,
+        outputClipped: true,
+      })
+      this.notify(toolCallId)
+      return
+    }
+    existing.output = output
+    existing.outputClipped = true
+    this.cancelTrailing(toolCallId)
+    this.lastNotify.set(toolCallId, Date.now())
+    this.notify(toolCallId)
   }
 
   /** 强制通知（tool 结束时确保刷新 UI）；取消未触发的尾沿 */

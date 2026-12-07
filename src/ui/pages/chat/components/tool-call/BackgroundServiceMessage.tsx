@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { t, tpl } from '@/ui/i18n'
 import commentEvent from '@/events/commentEvent'
 import { copyText } from '@/utils/clipboard'
@@ -135,7 +136,8 @@ function ServiceActions({ ui, stream }: { ui: ServiceUi; stream: string }) {
 /** 服务详情（start / get / kill 共用）：终端窗口 = 状态 + 名称 + 命令 + 元信息 + 输出 */
 function ServiceCard({ ui, toolCallId }: { ui: ServiceUi; toolCallId: string }) {
   const status = serviceStatusLabel(ui.status, ui.killed)
-  const stream = replayStream(ui)
+  // stdout / stderr 各 20 万字符，每次渲染重新拼一次是白烧（`ui` 是消息里的稳定对象）
+  const stream = useMemo(() => replayStream(ui), [ui])
   return (
     <XtermTerminalBlock
       title={String(ui.name ?? '')}

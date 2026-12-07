@@ -1,7 +1,6 @@
 //! 匿名管道运行器 —— 非 Windows 平台主路径，也是 Windows 上伪控制台不可用时的降级兜底。
 
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
-use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -205,6 +204,8 @@ pub(super) async fn run_command_native_pipes(
     let mut got_exit = false;
     let mut killed_by_timeout = false;
     let mut killed_by_user = false;
+    // 实时输出统一出口：stderr 前缀 + 窗口化（超上限发一帧 reset，见 `LiveOutput`）
+    let mut live = super::LiveOutput::new();
     let mut timeout_fut = Box::pin(sleep(Duration::from_secs((timeout_secs.max(1)) as u64)));
 
     loop {
@@ -217,13 +218,8 @@ pub(super) async fn run_command_native_pipes(
                         } else {
                             push_bounded(&mut stderr, &chunk);
                         }
-                        // 实时推送（与 JS `ctx.write(chunk)` 对齐）
-                        ctx.sink.emit_raw("agent:tool-output", json!({
-                            "sessionId": ctx.session_id,
-                            "toolCallId": ctx.tool_call_id,
-                            "stream": stream,
-                            "chunk": chunk,
-                        }));
+                        // 实时推送（与 JS `ctx.write(chunk)` 对齐；窗口化在 LiveOutput 里）
+                        live.emit(ctx, &stream, &chunk);
                     }
                     None => out_closed = true,
                 }

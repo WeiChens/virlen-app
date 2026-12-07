@@ -290,6 +290,8 @@ pub(super) async fn run_command_sandboxed(
     // 超时计时器必须在循环外创建并固定，否则 select! 每轮都会新建 sleep，
     // 输出一刷屏就把计时归零，导致超时永远不触发。
     let mut timeout_fut = Box::pin(sleep(Duration::from_secs((timeout_secs.max(1)) as u64)));
+    // 实时输出统一出口：stderr 前缀 + 窗口化（超上限发一帧 reset，见 `LiveOutput`）
+    let mut live = super::LiveOutput::new();
 
     loop {
         tokio::select! {
@@ -301,12 +303,7 @@ pub(super) async fn run_command_sandboxed(
                         } else {
                             push_bounded(&mut stderr, &chunk);
                         }
-                        ctx.sink.emit_raw("agent:tool-output", json!({
-                            "sessionId": ctx.session_id,
-                            "toolCallId": ctx.tool_call_id,
-                            "stream": stream,
-                            "chunk": chunk,
-                        }));
+                        live.emit(ctx, &stream, &chunk);
                     }
                     None => out_closed = true,
                 }

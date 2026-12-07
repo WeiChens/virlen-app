@@ -237,3 +237,25 @@
 **11.88 系统代理把本机地址也接走：本地 MCP server / 插件 `fetch` 一律 502（审查发现 → 已修，2026-12-04）** —— 现象：开了系统代理（如 `ProxyEnable=1, ProxyServer=127.0.0.1:9674`）的机器上，`cargo test` 里所有打 `127.0.0.1:<port>` 的用例回 `Http { status: 502 }`；生产里连 `http://localhost:3000/sse` 的 MCP server、插件 `fetch('http://127.0.0.1:8080/...')` 同样连不上，而浏览器是好的（它默认绕过 localhost）。根因：`reqwest` 的 `Client::builder()` **默认 `auto_sys_proxy`**，Windows 上直接读注册表代理配置，代理对 loopback 也照单转。两条口径：**(a) 本机地址直连**：判定唯一实现是 `virlen-core/src/http_url.rs::is_loopback_url`（`127.0.0.0/8` / `::1` / `localhost`，与浏览器同口径；**不**把 `192.168.*` / `10.*` 算进来 —— 企业网里那些可能确实要走代理），命中就 `builder.no_proxy()`。两处调用点：`hooks::native::fetch` 与 `mcp::transport::http::HttpTransport::new`；新增出网路径先想一遍这一条。**(b) 别只改测试**：把用例改成 `no_proxy` 只是让红灯变绿，用户那边的本地服务照样连不上。守卫：`cargo test -p virlen-core http_url::` 钉判定口径，`hooks::native::tests::fetch_reads_a_real_response` 与 `mcp::transport::http::tests::*` 在**开着系统代理**的机器上必须绿（它们真起本地 HTTP server）。
 
 **11.114 会话列表的「有新回复」红点不亮：读取写在非 observer 的 `renderSession` 里（用户报回 → 已修，2026-12-05）** —— 现象：AI 在**别的会话**跑完、窗口最小化或不在前台，回来时列表里该出现的红点（`.new-reply-dot`）没有，动一下界面（凑巧触发一次 React 重绘）才冒出来；同源的「有待处理的提问」角标（`rt.paused`）一样晚。根因不在写的一端：`hasNewReply` / `paused` 由 `updateSessionRuntime` 正常写入，问题在**读**——它们在 `sidebar/index.tsx::renderSession` 里被读，而 `renderSession` 是在**分组组件**（`SessionGroupView`，非 observer）的渲染中调用的：`ChatSidebar` 的 MobX 追踪在它自己 render 返回时就结束了，这些读**谁都不订阅**，于是「流式期间因为 `sessionStore` 频繁变化凑巧重绘过」之后就再也没有人重绘。口径：**(a) 运行时状态一律由小 observer 组件自己读**（`sidebar/session-runtime-marks.tsx`：`SessionNewReplyDot` / `GroupNewReplyDot` / `SessionPausedMark`，与 `SessionStatusFlag` 同一套路），**不要**在 `renderSession` 里裸读 `rt.*` 再由父组件传下去；**(b) 折叠分组头同样要 observer**：原来的 `useMemo(() => sessions.some(...hasNewReply), [group.sessions])` 只在会话数组换引用时重算，运行时变了不算；**(c) 别指望 `useTime(1000 * 60)` 兜底**：它是 60s 一次的盲目重绘，窗口最小化时 `setInterval` 还被节流 —— 用户看到的就是「不亮」，而不是「晚一分钟亮」。守卫：`tests/ui/session-runtime-marks.test.tsx`（只改运行时状态 → 点自行出现 / 清除；当前会话不亮、切走即亮；分组头任一会话有新回复即亮；`paused` 角标同理；源码断言侧栏挂的是这几个组件、不许退回 `rt.hasNewReply` / `rt.paused` 裸读）。
+
+**11.117 开一个终端 / 起一个后台服务，webview 内存一路涨（用户报「webview 内存消耗庞大」→ 已修，2026-12-06）** —— 现象：跑着 `npm run dev` 这类常驻输出、或用 `execute_command` 打一大段日志时，`msedgewebview2.exe` 的内存随时间线性涨，越跑越卡（真机一夜能到几百 MB）。根因**不是泄漏，是「只增不减」**：全链路所有真正的上限都写在 Rust 侧，而**客户端一条都没留**。四条机制：
+
+**(a) 后端的上限到不了客户端**：服务 / 用户终端的环形窗口是 20 万字符（`service/common.rs::STREAM_CAP_CHARS`），但 `read_from(from)` **只有 `from < window_start` 才返回 `reset`**；客户端每 350ms 跟一次、`from` 永远落在窗口内 → 永远走增量 → 前端 `cursor.stream` 把**整段历史**都留着（跟运行时长成正比）。
+
+**(b) 命令的实时输出前后两端都没上限**：Rust 每读到 8KB 就 `emit_raw("agent:tool-output")`（不截断），只有**收尾结果**才做 1MB 尾部保留；JS 侧 `toolOutputStore` 又是 `output += chunk`。`cat` 一个大文件 = 几百 MB 的字符串 + 同样体量的 IPC。
+
+**(c) 每帧对整串做全量比较 + 切片**：`XtermTerminal` 的增量判定是 `stream.startsWith(written)` + `stream.slice(written.length)`，而 `cursor.stream + chunk` 是 ConsString —— 这两步会触发 V8 flatten（整串复制）。Node 24 同引擎实测：1MB→0.65ms/帧、5MB→2.4ms、10MB→4.6ms、20MB→9.5ms（每帧还配一次 20MB 分配）。用户终端是 16ms 一帧（`PUSH_GAP_MS`），20MB 时等于半核 + 1GB/s 垃圾。
+
+**(d) 白焼的副本**：`TerminalBlock` 的 `segments` 在 `isPty` 判定**之前**就算（PTY 根本不渲染片段，但 `TerminalOutputParser.text()` 每次 `join` 全量，且 `liveParserRef` 在命令结束后不复位）；全屏是双实例，两份都在解析同一条流；**切走的标签仍然挂载**（`side-panel` 的 `hidden`，§11.54 ⑫ 的既定取舍），而 `use-user-console` 的推送订阅**不随 `active` 停**，所以看不见的终端还在 `setState` + 写 xterm + 长串。
+
+五条口径（改之前先读完，前后两道网都要留）：
+
+1. **客户端自己留界**：`utils/stream-window.ts::clipStream`（滞回：超 `high` 才裁、一次裁到 `low`；行边界对齐 + 开头补 `\x1b[0m`，因为被丢掉的头部可能停在半行 / 半条转义序列 / 某个颜色里）。两档：`TERMINAL_STREAM_WINDOW = 400k/200k`（≈ xterm 的 2000 行滚动缓冲）、`COMMAND_STREAM_WINDOW = 1.6M/1M`。不超水位时返回**同一个对象**（零拷贝）。
+2. **后端也留界，且只有一个出口**：`execute/common/runner/mod.rs::LiveOutput` 是 `agent:tool-output` 的唯一发射点（pty / pipes / sandbox / 服务的启动窗口四条路径都走它），超 `LIVE_OUTPUT_CAP_CHARS`（1M）就裁到 500k 并补发一帧 `reset: true`（`chunk` = 整个窗口），消费方收到 reset 必须**整段替换**（`toolOutputStore.reset`）。⚠️ **`[stderr] ` 前缀因此从 JS 搬到 Rust**：reset 帧的正文必须是界面原样显示的那份，前缀留在 JS 侧两边就对不上。只保尾部的消费方（CLI 的 `tool_tail`，4000 字符上限）不处理 reset 也安全（窗口尾部与它已显示的内容相同，截尾后幂等）。
+3. **PTY 不建片段**：`isPty` 提到 `segments` 之前算，PTY 直接返回 `NO_SEGMENTS`，并在 `running → false` 时把 `liveParserRef` 置空（否则那份「处理后的全量副本」跟着消息挂到卸载）。
+4. **看不见的终端不落地**：`use-user-console` 的推送回调先看 `activeRef`，切走时**连游标都不动**，切回由慢轮询 effect 的第一拍 `catchUp()` 一次补齐（不要另写「恢复」effect —— 那就是两次读）。服务的轮询本来就按 `active` 停，不需要改。
+5. **全屏只让一份写入**：`XtermTerminal` 新增 `live` 属性，原位那份在全屏期间传 `false`（`writtenRef` 不动），退出时按那段增量一次补上 —— 同一条流不再解析两遍。
+
+另外顺手修的同源 bug：`build_command_result` 的 32000 上限原来按**字节**截（`&result[..MAX]`），多字节字符跨过切点会直接 panic（中文输出命中率不低），且文案说的是 characters —— 现已按字符计量与切割。
+
+守卫：`src/tests/utils/stream-window.test.ts`（零拷贝 / 行对齐 + SGR / 长行兑底 / 不拆代理对 / 反复裁剪收敛）、`tests/infrastructure/output-store.test.ts`（超水位只留尾部 + `outputClipped` / 未超不改写 / `reset` 整段替换）、`tests/ui/user-terminal.test.tsx`（切走不落地推送且游标不动 / 切回一次补齐）、`cargo test -p virlen-core execute::common::runner`（字符截断不 panic + `trim_live_window` 行对齐 / 中文兑底不按字节切）。
