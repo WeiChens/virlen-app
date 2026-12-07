@@ -15,7 +15,7 @@
 import { View } from 'nsh'
 import type { JSX, InputRef, PasteEvent } from 'nsh'
 import { Input } from 'nsh/base'
-import { RADIUS, color, font } from './tokens'
+import { RADIUS, color, font, lineHeightOf, LINE } from './tokens'
 
 /** 紧凑搜索框的圆角（桌面端 `.sidebar-search` 的 7）。 */
 const COMPACT_RADIUS = 7
@@ -134,10 +134,14 @@ export function TextField(props: TextFieldProps) {
         height: props.height,
         minHeight: props.minHeight ?? 36,
         maxHeight: props.maxHeight,
-        paddingHorizontal: plain() ? 6 : 10,
+        // 桌面端 `textarea { padding: 6px 0; }`：**左右不吃内距** —— 缩进由外层容器给
+        // （`.input-wrapper` 的左 12）。这里若给 6，文字左边距会变成 18，与桌面端差 6pt。
+        paddingHorizontal: plain() ? 0 : 10,
         paddingVertical: plain() ? 6 : 8,
         borderRadius: RADIUS,
         fontSize: font('base'),
+        // 桌面端 `textarea { line-height: 1.5 }`（14 × 1.5 = 21）：多行输入行间不拥不散
+        lineHeight: plain() ? lineHeightOf(font('base'), LINE.reasoning) : undefined,
         placeholderColor: color('muted-foreground'),
         caretColor: color('primary'),
       }}

@@ -272,9 +272,6 @@ export function HostScreen(props: HostScreenProps) {
     return current.title || copy.untitledSession
   }
 
-  /** 模型按钮的字：有会话就显示**这个会话**的模型（端级默认在面板里看）。 */
-  const modelLabel = (): string => store.current()?.model || store.info()?.model || copy.hostModels
-
   /**
    * 快捷键：在 `HostScreen` 的组件体里一次绑完 —— 它比侧栏与各面板活得久，
    * 不会随面板切换反复解绑重绑。键位表在 `DESIGN.md` §8（唯一源）。
@@ -430,13 +427,6 @@ export function HostScreen(props: HostScreenProps) {
                 active={panel() === 'search'}
                 onPress={() => showPanel('search')}
               />
-              <Button
-                testID="host-models"
-                label={modelLabel()}
-                size="sm"
-                variant={panel() === 'models' ? 'secondary' : 'outline'}
-                onPress={() => showPanel('models')}
-              />
               <IconButton
                 testID="host-settings"
                 name="settings"
@@ -568,7 +558,12 @@ export function HostScreen(props: HostScreenProps) {
 
             {/* 输入区一直在（与桌面端同）：面板开着的时候它也在下面，切会话时别把键盘从面板里抢走 */}
             {store.status() === 'ready' ? (
-              <HostComposer store={store} focusOnSwitch={panel() === 'chat'} />
+              <HostComposer
+                store={store}
+                focusOnSwitch={panel() === 'chat'}
+                modelsOpen={panel() === 'models'}
+                onOpenModels={() => showPanel('models')}
+              />
             ) : null}
           </View>
         </ResizablePanel>

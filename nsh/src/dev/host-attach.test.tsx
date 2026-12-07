@@ -28,6 +28,9 @@ test('输入区：粘贴带字节的图片 → 待发缩略图；拖拽按路径
   await app.paste('id:host-input', { files: ['src/dev/fixtures/dot.png'] })
   await app.waitFor('id:host-pending-images', { timeout: 10_000 })
   expect(app.count('id:host-image-remove')).toBe(1)
+  // 「+ 按钮」右上角的数量角标（桌面端 `.image-badge`）：有图时按钮换主色描边 + 浅底，
+  // 角标告诉用户「已经挂了几张」（本端鼠标常悬停不到那颗按钮）
+  expect(app.count('id:host-image-count')).toBe(1)
 
   // ② 拖拽：`onFileDrop` 在原生平台只给 `uris`（文档：别处 `files` 是空的）→ 按路径读
   await app.dropFiles('id:host-input', ['file:///C:/__nsh_attach_probe__/missing.png'])

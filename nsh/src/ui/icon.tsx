@@ -37,6 +37,7 @@ import file from './icons/file.svg'
 import folder from './icons/folder.svg'
 import globe from './icons/globe.svg'
 import history from './icons/history.svg'
+import image from './icons/image.svg'
 import info from './icons/info.svg'
 import lock from './icons/lock.svg'
 import mcp from './icons/mcp.svg'
@@ -88,6 +89,7 @@ const GLYPHS = {
   folder,
   globe,
   history,
+  image,
   info,
   lock,
   mcp,

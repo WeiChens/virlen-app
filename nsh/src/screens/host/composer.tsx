@@ -6,13 +6,14 @@
 // 发送失败要把原文放回输入框 —— 用户敲的字不能因为一次失败就没了。
 
 import { Image, Picker, Text, View, createAnimatedValue, effect, keymap, reduceMotion, signal, untracked } from 'nsh'
+import { Button as BaseButton } from 'nsh/base'
 import type { InputRef, PasteEvent } from 'nsh'
 import { fileNameOf, fileUriToPath, isImagePath } from '../../domain/attach'
 import { copy } from '../../domain/copy'
 import { WELCOME_DRAFT_KEY, type HostQueuedMessage, type HostQuickInput, type HostStore } from '../../state/host'
-import { Button, Icon, IconButton, TextField } from '../../ui'
+import { Button, Icon, IconButton, TextField, tooltipBubble } from '../../ui'
 import { DURATION, WAVE_KEYFRAMES, waveTiming } from '../../ui/motion'
-import { BORDER_WIDTH_THICK, RADIUS_MD, RADIUS_XL, color, font, rgbaOf } from '../../ui/tokens'
+import { BORDER_WIDTH_THICK, RADIUS_MD, RADIUS_SM, RADIUS_XL, color, font, rgbaOf } from '../../ui/tokens'
 
 /**
  * 文本域的静止高与上限（桌面端 `textarea { min-height: 67; max-height: 400 }`）。
@@ -20,7 +21,7 @@ import { BORDER_WIDTH_THICK, RADIUS_MD, RADIUS_XL, color, font, rgbaOf } from '.
  * 上限收成 200：桌面端窗口高 800 时 400 是半屏，而本端消息区与输入区在**同一列**里，
  * 400 会把消息区挤没（15 篇 §3.2 的取舍）。
  */
-const MIN_HEIGHT = 68
+const MIN_HEIGHT = 67
 const MAX_HEIGHT = 200
 
 /** 输入容器：圆角 12 + 内距 `6 6 6 12`（左宽右窄，桌面端 `.input-wrapper`）。 */
@@ -32,8 +33,9 @@ const SEND_HEIGHT = 36
 const SEND_RADIUS = RADIUS_MD
 const SEND_ICON = 18
 
-/** 工具条里的图标按钮（桌面端 `.image-btn { 28×28 }`，图标 15）。 */
+/** 工具条里的「添加图片」按钮（桌面端 `.image-btn { 28×28 }`，图标 15）。 */
 const TOOL_BUTTON = 28
+const TOOL_ICON = 15
 
 /** 待发图缩略：**64×64**、圆角 8、1px 描边；移除键 18 圆形、悬停才出现。 */
 const THUMB = 64
@@ -47,6 +49,13 @@ export interface HostComposerProps {
    * 检索 / Provider 面板自己要用键盘，别抢。
    */
   focusOnSwitch?: boolean
+  /**
+   * 点输入区左下的模型按钮（桌面端 `ModelSwitcher` 就在这个位置 —— `.input-toolbar` 里图片按钮之后）。
+   * 本端没有弹层，仍然开主区那块模型面板（`showPanel('models')`）。
+   */
+  onOpenModels?: () => void
+  /** 模型面板是否开着（按钮的选中态；桌面对应 `.model-switcher-trigger.open`）。 */
+  modelsOpen?: boolean
 }
 
 export function HostComposer(props: HostComposerProps) {
@@ -221,6 +230,11 @@ export function HostComposer(props: HostComposerProps) {
   /** 空输入（也没图）时发送键看起来就是不能点的（桌面端 `opacity: .5`）。 */
   const canSend = (): boolean => draft().trim().length > 0 || props.store.pendingImages().length > 0
 
+  /** 模型按钮上那行字（桌面端是「Provider 小字 + 模型名」，与 `.model-switcher-trigger` 同构）。 */
+  const modelName = (): string =>
+    props.store.current()?.model || props.store.info()?.model || copy.hostModels
+  const providerName = (): string => props.store.current()?.providerName ?? ''
+
   return (
     // `position: relative`：波浪字是绝对定位的浮层，不占布局（否则出现 / 消失会推一下消息区）
     <View
@@ -241,7 +255,7 @@ export function HostComposer(props: HostComposerProps) {
        * 用户上翻看历史时「还在跑」的信号就滚出视野了（15 篇 §4.1）。
        */}
       {working() ? <WorkingIndicator /> : null}
-      <View style={{ width: '100%', maxWidth: 900, alignSelf: 'center', gap: 4, marginTop: 10 }}>
+      <View style={{ width: '100%', gap: 4, marginTop: 10 }}>
         {/* 排队：引擎对同一会话的第二次 send 恒失败，所以忙时按 Enter 是「排队」而不是报错 */}
         {queue().length > 0 ? (
           <View testID="host-queue" style={{ gap: 2 }}>
@@ -260,60 +274,6 @@ export function HostComposer(props: HostComposerProps) {
                   size={22}
                   onPress={() => props.store.removeQueued(props.store.current()?.id ?? '', index)}
                 />
-              </View>
-            ))}
-          </View>
-        ) : null}
-        {props.store.pendingImages().length > 0 ? (
-          <View
-            style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
-            testID="host-pending-images"
-          >
-            {props.store.pendingImages().map((item) => (
-              // `group` + `group-hover:opacity-100`：移除键悬停才出现（行里不建 signal）；
-              // 键盘可达：按 Tab 进到那颗键时它必须看得见 → 它自己带 `focusVisibleStyle`
-              <View class="group" style={{ width: THUMB, height: THUMB }}>
-                {previews()[item.url] ? (
-                  <Image
-                    src={previews()[item.url]}
-                    style={{
-                      width: THUMB,
-                      height: THUMB,
-                      borderRadius: THUMB_RADIUS,
-                      borderWidth: 1,
-                      borderColor: color('border'),
-                      objectFit: 'cover',
-                    }}
-                  />
-                ) : (
-                  <View
-                    class="bg-muted"
-                    style={{ width: THUMB, height: THUMB, borderRadius: THUMB_RADIUS }}
-                  />
-                )}
-                {/* 多张时 testID 重复：用例只选一张，`host-image-remove` 取第一张 */}
-                <View
-                  testID="host-image-remove"
-                  role="button"
-                  accessibilityLabel={copy.hostImageRemove}
-                  onPress={() => removePending(item.url)}
-                  class="bg-overlay opacity-0 group-hover:opacity-100"
-                  style={{
-                    position: 'absolute',
-                    top: 2,
-                    right: 2,
-                    width: THUMB_REMOVE,
-                    height: THUMB_REMOVE,
-                    // 18 圆：半径取一半
-                    borderRadius: THUMB_REMOVE / 2,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transitionProperty: 'opacity',
-                    transitionDuration: DURATION.fast,
-                  }}
-                >
-                  <Icon name="close" size={11} color={color('background')} />
-                </View>
               </View>
             ))}
           </View>
@@ -346,16 +306,18 @@ export function HostComposer(props: HostComposerProps) {
             paddingBottom: 6,
             paddingLeft: 12,
             borderWidth: 1,
-            // 描边常驻但透明：聚焦时只换颜色，不换厚度（否则内容会跳 1pt）
-            borderColor: 'transparent',
+            // 描边**常驻可见**（桌面端 `.input-wrapper { border: 1px solid var(--border-color) }`）：
+            // 只换颜色不换厚度，所以聚焦 / 悬停时内容不会跳 1pt
+            borderColor: color('border'),
             borderRadius: INPUT_RADIUS,
             // 拖拽虚线与它同级绝对定位
             position: 'relative',
           }}
-          // 桌面端 `.input-wrapper:focus-within`：底变白 + 描边主色。
+          // 桌面端 `.input-wrapper:focus-within, &:hover`：底变白 + 描边主色（两个状态同一个样子）。
           // 用原生状态样式（不跑 JS）：写进 signal 的话每敲一个字都要重算，
           // 而聚焦态属于外层 —— 重算会让原生 `Input` 重插（§8.9 / §8.18）
           focusWithinStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}
+          hoverStyle={{ backgroundColor: color('background'), borderColor: color('primary') }}
         >
           {/*
            * 拖拽悬停：一圈 **2px 虚线**（桌面端 `.input-wrapper::after`）。
@@ -382,6 +344,65 @@ export function HostComposer(props: HostComposerProps) {
               }}
             />
           ) : null}
+          {/*
+           * 待发图片缩略条：桌面端 `.image-preview-strip` 是 `.input-wrapper` 的**第一个孩子**
+           * （在文本域之前、左内距 12 里），不是容器外独立一排 —— 放在外面时缩略图和输入框
+           * 像两块不相干的东西。`padding: 4px 0` 与桌面端一致。
+           */}
+          {props.store.pendingImages().length > 0 ? (
+            <View
+              style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 4 }}
+              testID="host-pending-images"
+            >
+              {props.store.pendingImages().map((item) => (
+                // `group` + `group-hover:opacity-100`：移除键悬停才出现（行里不建 signal）；
+                // 键盘可达：按 Tab 进到那颗键时它必须看得见 → 它自己带 `focusVisibleStyle`
+                <View class="group" style={{ width: THUMB, height: THUMB }}>
+                  {previews()[item.url] ? (
+                    <Image
+                      src={previews()[item.url]}
+                      style={{
+                        width: THUMB,
+                        height: THUMB,
+                        borderRadius: THUMB_RADIUS,
+                        borderWidth: 1,
+                        borderColor: color('border'),
+                        objectFit: 'cover',
+                      }}
+                    />
+                  ) : (
+                    <View
+                      class="bg-muted"
+                      style={{ width: THUMB, height: THUMB, borderRadius: THUMB_RADIUS }}
+                    />
+                  )}
+                  {/* 多张时 testID 重复：用例只选一张，`host-image-remove` 取第一张 */}
+                  <View
+                    testID="host-image-remove"
+                    role="button"
+                    accessibilityLabel={copy.hostImageRemove}
+                    onPress={() => removePending(item.url)}
+                    class="bg-overlay opacity-0 group-hover:opacity-100"
+                    style={{
+                      position: 'absolute',
+                      top: 2,
+                      right: 2,
+                      width: THUMB_REMOVE,
+                      height: THUMB_REMOVE,
+                      // 18 圆：半径取一半
+                      borderRadius: THUMB_REMOVE / 2,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      transitionProperty: 'opacity',
+                      transitionDuration: DURATION.fast,
+                    }}
+                  >
+                    <Icon name="close" size={11} color={color('background')} />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
           <TextField
             testID="host-input"
             variant="plain"
@@ -403,66 +424,191 @@ export function HostComposer(props: HostComposerProps) {
             onComposition={(active) => composing.set(active)}
             onContentHeight={(next) => height.set(Math.min(Math.max(next, MIN_HEIGHT), MAX_HEIGHT))}
           />
-          {/* 工具条（桌面端 `.input-toolbar`）：左边是「添图」，右边是发送 / 停止 */}
+          {/*
+           * 工具条：桌面端是两块 —— 左 `.input-toolbar`（gap 8、`padding: 6 0 1`）、
+           * 右 `.input-right`（gap 12、`margin-left: auto`）。间距差不是风格问题：
+           * 左侧是「加东西」一类，右侧是「发出去」，两者贴得跟左侧自己一样近会读成一组。
+           */}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 6 }}>
-            <IconButton
-              testID="host-image-add"
-              name="add"
-              label={copy.hostImageAdd}
-              tooltip={copy.hostImageAdd}
-              size={TOOL_BUTTON}
+            <AttachButton
+              count={props.store.pendingImages().length}
               onPress={() => void pickImages()}
             />
+            <ModelButton
+              model={modelName()}
+              provider={providerName()}
+              open={props.modelsOpen === true}
+              onPress={props.onOpenModels}
+            />
             <View style={{ flex: 1 }} />
-            {/*
-             * 发送键：**48×36 纯图标**（桌面端 `.send-btn`）。
-             * 空输入时不可点且半透明 —— 否则「点了没反应」会让人以为卡住了。
-             */}
-            <View
-              testID="host-send"
-              role="button"
-              accessibilityLabel={working() ? copy.hostQueueSend : copy.send}
-              onPress={canSend() ? send : undefined}
-              activeStyle={canSend() ? { opacity: 0.82 } : undefined}
-              style={{
-                width: SEND_WIDTH,
-                height: SEND_HEIGHT,
-                borderRadius: SEND_RADIUS,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: canSend() ? 1 : 0.5,
-              }}
-              class="bg-primary-fill"
-            >
-              <Icon name="send" size={SEND_ICON} color={color('primary-foreground')} />
-            </View>
-            {/* 忙时发送**不能**把停止键顶掉：两颗都是用户此刻可能真要做的动作 */}
-            {working() ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              {/*
+               * 发送键：**48×36 纯图标**（桌面端 `.send-btn`）。底是品牌色**本身**
+               * （`.send-btn { background: var(--accent-color) }` = `--primary`），不是 `primary-fill`
+               * —— 后者是气泡 / 标题栏那一档（桌面 `--btn-bg-primary`），深色下两者差一截。
+               * 空输入时不可点且半透明 —— 否则「点了没反应」会让人以为卡住了。
+               */}
               <View
-                testID="host-stop"
+                testID="host-send"
                 role="button"
-                accessibilityLabel={copy.stop}
-                onPress={() => props.store.cancel()}
-                activeStyle={{ opacity: 0.82 }}
-                class="bg-destructive"
+                accessibilityLabel={working() ? copy.hostQueueSend : copy.send}
+                onPress={canSend() ? send : undefined}
+                activeStyle={canSend() ? { opacity: 0.82 } : undefined}
                 style={{
                   width: SEND_WIDTH,
                   height: SEND_HEIGHT,
                   borderRadius: SEND_RADIUS,
                   alignItems: 'center',
                   justifyContent: 'center',
+                  opacity: canSend() ? 1 : 0.5,
                 }}
+                class="bg-primary"
               >
-                <Icon name="stop" size={SEND_ICON} color={color('destructive-foreground')} />
+                <Icon name="send" size={SEND_ICON} color={color('primary-foreground')} />
               </View>
-            ) : null}
+              {/* 忙时发送**不能**把停止键顶掉：两颗都是用户此刻可能真要做的动作 */}
+              {working() ? (
+                <View
+                  testID="host-stop"
+                  role="button"
+                  accessibilityLabel={copy.stop}
+                  onPress={() => props.store.cancel()}
+                  activeStyle={{ opacity: 0.82 }}
+                  class="bg-destructive"
+                  style={{
+                    width: SEND_WIDTH,
+                    height: SEND_HEIGHT,
+                    borderRadius: SEND_RADIUS,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Icon name="stop" size={SEND_ICON} color={color('destructive-foreground')} />
+                </View>
+              ) : null}
+            </View>
           </View>
         </View>
+        {/* 底部提示：桌面端 `.input-hint { margin-top: 4 }`，本层是外层 `gap: 4`（不再叠加） */}
         <Text class="text-muted-foreground" style={{ fontSize: 11, textAlign: 'center' }}>
           {copy.hostComposerHint(keymap.label('mod+p'), keymap.label('mod+n'))}
         </Text>
       </View>
     </View>
+  )
+}
+
+/**
+ * 模型切换入口（桌面端 `ModelSwitcher` 的触发器，位置就在输入区工具条左侧、图片按钮之后）。
+ *
+ * 外观照 `.model-switcher-trigger`：内距 `5 8 5 6`、圆角 6、1px 描边、白底，
+ * 内容 = 「Provider 小字（xs 弱色）+ 模型名（sm/500）+ 箭头 10」，封顶 220。
+ * 本端没有弹层 —— 点它开的是主区那块模型面板（功能与桌面端一致，形式不同）。
+ */
+function ModelButton(props: {
+  model: string
+  provider: string
+  open: boolean
+  onPress?: () => void
+}) {
+  return (
+    <BaseButton
+      testID="host-models"
+      accessibilityLabel={copy.hostModels}
+      onPress={props.onPress}
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingVertical: 5,
+        paddingLeft: 6,
+        paddingRight: 8,
+        maxWidth: 220,
+        borderRadius: RADIUS_SM,
+        borderWidth: 1,
+        // 选中 = 面板开着（桌面端 `.open`：主色描边 + `active-bg`）
+        borderColor: color(props.open ? 'primary' : 'border'),
+        backgroundColor: color(props.open ? 'accent-strong' : 'background'),
+      }}
+      hoverStyle={{ backgroundColor: color('accent'), borderColor: color('primary') }}
+      activeStyle={{ opacity: 0.82 }}
+    >
+      {props.provider ? (
+        <Text
+          class="text-muted-foreground"
+          style={{ fontSize: font('xs'), numberOfLines: 1, maxWidth: 80 }}
+        >
+          {props.provider}
+        </Text>
+      ) : null}
+      <Text
+        class="text-foreground"
+        style={{ fontSize: font('sm'), fontWeight: 500, numberOfLines: 1 }}
+      >
+        {props.model}
+      </Text>
+      <Icon name="chevron-down" size={10} color={color('muted-foreground')} />
+    </BaseButton>
+  )
+}
+
+/**
+ * 「添加图片」按钮（桌面端 `.image-btn`）。
+ *
+ * 为什么不用 `IconButton`：桌面端这颗与工具栏动作**不是同一档** —— 它有常驻描边 + 白底，
+ * 有图时换成主色描边 + 浅色底，右上角还挂一个数量角标。把这几档塞进 `IconButton` 会让
+ * 全站工具栏按钮跟着换外观，而这颗只属于输入区。
+ *
+ * 桌面端 hover 时图标也变主色；这里图标跟着 `count` 走 —— 悬停变色只能靠 JS 状态，
+ * 而输入区一重算就可能重插原生 `Input`（§8.9）。少这一点颜色比多一次重插划算。
+ */
+function AttachButton(props: { count: number; onPress: () => void }) {
+  const has = (): boolean => props.count > 0
+  return (
+    <BaseButton
+      testID="host-image-add"
+      accessibilityLabel={copy.hostImageAdd}
+      tooltip={tooltipBubble(copy.hostImageAdd)}
+      onPress={props.onPress}
+      style={{
+        width: TOOL_BUTTON,
+        height: TOOL_BUTTON,
+        borderRadius: RADIUS_SM,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1,
+        borderColor: color(has() ? 'primary' : 'border'),
+        backgroundColor: color(has() ? 'primary-soft' : 'background'),
+        // 角标靠它定位（top / right 取负值，因此角标落在框外）
+        position: 'relative',
+      }}
+      hoverStyle={{ backgroundColor: color('accent'), borderColor: color('primary') }}
+      activeStyle={{ opacity: 0.82 }}
+    >
+      {/* 图标用桌面端 `.image-btn` 那张「图片」而不是「+」：`+` 在工具栏里已经代表「新建」 */}
+      <Icon name="image" size={TOOL_ICON} color={color(has() ? 'primary' : 'muted-foreground')} />
+      {has() ? (
+        <View
+          testID="host-image-count"
+          class="bg-primary"
+          style={{
+            position: 'absolute',
+            top: -5,
+            right: -5,
+            minWidth: 16,
+            height: 16,
+            paddingHorizontal: 3,
+            borderRadius: 8,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text class="text-primary-foreground" style={{ fontSize: font('2xs'), fontWeight: 600 }}>
+            {String(props.count)}
+          </Text>
+        </View>
+      ) : null}
+    </BaseButton>
   )
 }
 

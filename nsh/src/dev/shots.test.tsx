@@ -162,3 +162,17 @@ test('截图：侧栏文件树（展开两层 + 空目录 + 读失败）', async
   await app.wait(SETTLED)
   await shot(app, 'file-tree')
 }, 60_000)
+
+// 输入区（B11 对齐）：容器描边常驻 / 图片缩略条在容器**内** / 「+」按钮有描边 + 右上角数量角标。
+// 这三件全是颜色与位置，无头里 query 得到节点但看不到差别，只能真机看图。
+test('截图：输入区有图（角标 + 缩略条在容器内）', async () => {
+  const app = await openDesktop()
+  await app.press('text:会话二')
+  await app.waitFor('id:host-input', { timeout: 10_000 })
+  // 真机上 `paste` 把夹具图读成带字节的 `File`（同 host-attach 用例的第一条）
+  await app.paste('id:host-input', { files: ['src/dev/fixtures/dot.png'] })
+  await app.waitFor('id:host-pending-images', { timeout: 10_000 })
+  expect(app.count('id:host-image-count')).toBe(1)
+  await app.wait(SETTLED)
+  await shot(app, 'composer-image')
+}, 60_000)
