@@ -63,6 +63,16 @@ export function branches(dir: string): Promise<GitBranchInfo[]> {
   return invoke<GitBranchInfo[]>('git_branches', { dir })
 }
 
+/**
+ * 当前 HEAD 上「远程还没有」的提交数（头部「发布分支」按钮上的数字）。
+ *
+ * 只在没有上游、且面板打开时取（那时那颗按钮才存在）；旁路读取：失败由 `git-service`
+ * 兜成「不显示数字」，不打断面板。
+ */
+export function unpublishedCount(dir: string): Promise<number> {
+  return invoke<number>('git_unpublished_count', { dir })
+}
+
 /** 逐文件行数统计（面板里的「+12 −3」与顶部合计；只在面板打开时取） */
 export function numstat(dir: string, taskId: string): Promise<GitStatReport> {
   return invoke<GitStatReport>('git_numstat', { dir, taskId })

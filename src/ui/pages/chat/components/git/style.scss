@@ -208,6 +208,55 @@
     }
   }
 
+  /* 发布分支（本地有提交、但还没有上游）：分支名边上的**按钮**，里面是图标 + 待发布的提交数。
+     它与右端那排只读图标（记录 / 图 / 更多）不是一类东西：这是一次写操作，
+     所以给边框 + 品牌色（但底色留给 hover，免得与分支名那颗抢视线）。
+     ⚠️ 不给 `.git-icon-btn`：那个类的 24×24 方框装不下数字。 */
+  .git-publish-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+    padding: 2px 7px;
+    border: 1px solid var(--primary-color, #3b6ef6);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--primary-color, #3b6ef6);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    /* 等宽数字：提交数从 9 变 10 时按钮不让宽度跳一下 */
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      /* 品牌底上的前景走 --primary-fg（主题里深色档的品牌色是亮色，写死 #fff 会看不清） */
+      background: var(--primary-color, #3b6ef6);
+      color: var(--primary-fg, #fff);
+    }
+
+    &:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: 1px;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    svg {
+      width: 12px;
+      height: 12px;
+      flex: none;
+      fill: currentColor;
+    }
+
+    .git-publish-count {
+      font-weight: 600;
+    }
+  }
+
   /* 落差状态按钮：↑超前 ↓落后，**点它就是一次同步**（先拉取快进、再推送）。
      它是 button（不是 span）—— 摆在头部的数字若不能点，就只是「有事」而不给下一步。 */
   .git-track {

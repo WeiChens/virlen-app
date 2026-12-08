@@ -17,8 +17,10 @@ import { gitStore } from '@/ui/store/gitStore'
 vi.mock('@/services/git-service', () => ({
   syncWorkspace: vi.fn(),
   refreshStatus: vi.fn(),
+  refreshRemotes: vi.fn(),
   refreshOnFocus: vi.fn(),
   setPanelOpen: vi.fn(),
+  publishBranch: vi.fn(),
 }))
 
 vi.mock('@/ui/store/chatState', () => ({

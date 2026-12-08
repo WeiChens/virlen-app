@@ -48,6 +48,7 @@ import {
   testRemote as invokeTestRemote,
   undoLastCommit as invokeUndoLastCommit,
   unstage as invokeUnstage,
+  unpublishedCount as invokeUnpublished,
 } from '@/infrastructure/git'
 import {
   stashSummary,
@@ -150,6 +151,7 @@ export async function syncWorkspace(dir: string | null): Promise<void> {
     gitStore.unavailable = null
     gitStore.snapshot = null
     gitStore.branches = []
+    gitStore.unpublished = null
     gitStore.remotes = []
     gitStore.stashes = []
     gitStore.lastDropped = null
@@ -242,6 +244,8 @@ export async function refreshStatus(): Promise<void> {
     })
     // 行数统计只在面板打开时才有用（徽标只数文件）：它比 status 贵，关着不跑
     if (gitStore.open) void refreshStats()
+    // 「未发布提交数」同理：只给头部那颗发布按钮上的数字用，且只在没有上游时才取
+    if (gitStore.open) void refreshUnpublished()
     // 挑选 / 还原的进行中状态跟着快照一起刷：任意一次刷新之后，面板顶部的
     // 「继续 / 中止」都不会拄着上一次动作的旧结论（代价是两条 rev-parse）
     if (gitStore.open) void loadPickState()
@@ -293,6 +297,43 @@ export async function refreshStats(): Promise<void> {
   }
 }
 
+/**
+ * 取一次「未发布提交数」（头部「发布」按钮上的那个数字）。
+ *
+ * 四条口径：
+ * 1. **只在面板打开 + 当前分支没有上游时取**：那颗按钮只在那种状态下存在，别的时候
+ *    这个数字没有任何展示位置，白花一次 `rev-list`；
+ * 2. **失败不弹窗 / 不写 error**：它只是按钮上的装饰，不该因此打断面板；
+ * 3. **回来时对账**：期间切了会话 / 分支 / 多了新提交就丢掉这次结果（与 `refreshStatus`
+ *    的 taskId 对账同一意图，这里直接比 dir + 分支名 + HEAD oid）；
+ * 4. **离开条件时置 `null`**：发布成功后上游就建起来了，按钮连同数字一起消失，
+ *    不能让旧数字留在 store 里等下一次误显。
+ */
+export async function refreshUnpublished(): Promise<void> {
+  const dir = gitStore.dir
+  const head = gitStore.snapshot?.head
+  if (!dir || !gitStore.repo || !gitStore.open || !head?.branch || !head.oid || head.upstream) {
+    runInAction(() => {
+      gitStore.unpublished = null
+    })
+    return
+  }
+  const branch = head.branch
+  const oid = head.oid
+  try {
+    const count = await invokeUnpublished(dir)
+    const now = gitStore.snapshot?.head
+    if (gitStore.dir !== dir || now?.branch !== branch || now?.oid !== oid) return
+    runInAction(() => {
+      gitStore.unpublished = count
+    })
+  } catch {
+    runInAction(() => {
+      gitStore.unpublished = null
+    })
+  }
+}
+
 /** 刷新分支列表（打开分支浮层时调） */
 export async function refreshBranches(): Promise<void> {
   const dir = gitStore.dir
@@ -327,6 +368,9 @@ export async function refreshRemotes(): Promise<void> {
 export function setPanelOpen(open: boolean): void {
   runInAction(() => {
     gitStore.open = open
+    // 「未发布提交数」只给面板头部那颗按钮看：收起来就没有展示位置，
+    // 留着旧数字只会在下次打开时先闪一下（开面板会重新取）
+    if (!open) gitStore.unpublished = null
   })
   // ⚠️ 收起气泡**不中断**任何进行中的 git 调用：用户点完提交 / 推送后随手点空白处是常态，
   //    那次操作必须跑完（结果落在 store 与 toast 上，不需要面板在场）。中断只走显式
@@ -882,6 +926,29 @@ export function pullRemote(remote: string | null = null): Promise<boolean> {
 /** push（无上游时 Rust 侧自动 -u）；不做强推也不二次确认 */
 export function pushRemote(remote: string | null = null): Promise<boolean> {
   return syncAction('push', invokePush, remote, pushDone)
+}
+
+/**
+ * 发布当前分支：把本地分支推到远程并**建立跟踪关系**（Rust 的 `push` 在没有上游时自动带 `-u`）。
+ *
+ * 面板头部那颗「发布」按钮的落点。出现条件在 `GitPanel`：本地分支**有提交**、**还没有上游**
+ * （新建的 dev 没有 origin/dev，或远程分支在却没设跟踪 —— 两种情况在这里是同一件事）、
+ * 且仓库**配了远程地址**。
+ *
+ * ⚠️ 不传远程名：没有上游就无从反推（`remoteOf` 要的是 `origin/main` 这种字符串），
+ * 交给 Rust `pick`（origin → 唯一一个 → 多个就报错，界面不猜）。
+ * 成功后 `syncAction` 会回读状态 —— 上游建立起来，那颗按钮自己就消失了。
+ */
+export async function publishBranch(): Promise<boolean> {
+  const head = gitStore.snapshot?.head
+  if (!head?.branch || !head.oid || head.upstream) return false
+  const branch = head.branch
+  return syncAction('publish', invokePush, null, (r) =>
+    tpl('已发布分支 $__branch__ 到 $__remote__', {
+      branch: r.branch ?? branch,
+      remote: r.remote,
+    }),
+  )
 }
 
 /**

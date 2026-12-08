@@ -91,6 +91,19 @@ pub async fn git_branches(dir: String) -> Result<Vec<BranchInfo>, String> {
     blocking("branches", move || virlen_core::git::branch::list(&dir)).await
 }
 
+/// 当前 HEAD 上「远程还没有」的提交数 —— 头部「发布分支」按钮上的那个数字。
+///
+/// 只在**没有上游**且面板打开时取（那时这颗按钮才存在）：一行 `rev-list --count`，
+/// 不动任何 ref，与 `status` / `log` 同级（读、不进写锁）。
+/// 失败不阻断界面 —— 数字只是装饰，调用方 `git-service` 会落成「不显示数字」。
+#[tauri::command]
+pub async fn git_unpublished_count(dir: String) -> Result<u32, String> {
+    blocking("unpublished_count", move || {
+        virlen_core::git::unpublished::unpublished_count(&dir)
+    })
+    .await
+}
+
 /// 提交记录；`skip` 由「加载更多」推进，Rust 侧不缓存。
 /// `scope` = `head`（提交记录弹窗）/ `all`（全部 + 标签，提交图弹窗）；两个 op 名只为埋点里分得开用量。
 #[tauri::command]

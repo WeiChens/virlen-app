@@ -33,6 +33,7 @@ pub mod show;
 pub mod stage;
 pub mod stash;
 pub mod status;
+pub mod unpublished;
 
 #[cfg(test)]
 mod tests;

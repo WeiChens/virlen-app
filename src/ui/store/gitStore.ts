@@ -38,6 +38,13 @@ class GitStore {
    */
   stats: GitStatReport | null = null
   branches: GitBranchInfo[] = []
+  /**
+   * 当前分支上「远程还没有」的提交数 —— 头部「发布分支」按钮上的数字。
+   *
+   * `null` = 还没取到 / 取不到 / 用不上（有上游、面板关着）：按钮那时只显示图标。
+   * `0` = 远程已经有了（例如 `origin/dev` 存在，只是没设跟踪）—— 同样不显示数字。
+   */
+  unpublished: number | null = null
   /** 远程仓库（`git remote -v`）—— 一键同步据此从 upstream（`origin/main`）反推远程名 */
   remotes: GitRemoteInfo[] = []
   /**
@@ -104,6 +111,7 @@ class GitStore {
       snapshot: observable,
       stats: observable,
       branches: observable,
+      unpublished: observable,
       remotes: observable,
       stashes: observable,
       lastDropped: observable,

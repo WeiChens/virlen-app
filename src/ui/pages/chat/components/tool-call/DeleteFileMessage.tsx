@@ -81,6 +81,9 @@ class DeleteFileMessage implements IToolCallMessage {
     }
   }
   getExpandView(props: ToolMessageProps): React.ReactNode {
+    if (!props.expand) {
+      return<></>
+    }
     if (props.message?.isError) {
       return (
         <FailureBody
@@ -89,7 +92,6 @@ class DeleteFileMessage implements IToolCallMessage {
         />
       )
     }
-
     const paths = this.getPaths(props.useContent.input as any)
 
     const ui = props.message?.uiData as any

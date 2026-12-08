@@ -536,6 +536,7 @@ pub fn run() {
             commands::git::git_repo_info,
             commands::git::git_status,
             commands::git::git_branches,
+            commands::git::git_unpublished_count,
             commands::git::git_log,
             commands::git::git_diff_sides,
             commands::git::git_commit_detail,

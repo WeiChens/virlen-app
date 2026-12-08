@@ -39,6 +39,7 @@ vi.mock('@/services/git-service', () => ({
   fetchRemote: vi.fn(),
   pullRemote: vi.fn(),
   pushRemote: vi.fn(),
+  publishBranch: vi.fn(),
   syncNow: vi.fn(),
   testRemote: vi.fn(),
   cancelSync: vi.fn(),

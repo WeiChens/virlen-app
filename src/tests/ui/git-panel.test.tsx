@@ -39,6 +39,7 @@ import {
   fetchRemote,
   loadCommitDetail,
   loadDiffSides,
+  publishBranch,
   pullRemote,
   pushRemote,
   refreshStatus,
@@ -53,7 +54,12 @@ import {
   unstage,
   undoLastCommit,
 } from '@/services/git-service'
-import type { GitBranchInfo, GitChangeEntry, GitStatusSnapshot } from '@/domain/git'
+import type {
+  GitBranchInfo,
+  GitChangeEntry,
+  GitRemoteInfo,
+  GitStatusSnapshot,
+} from '@/domain/git'
 
 vi.mock('@/services/git-service', () => ({
   syncWorkspace: vi.fn(),
@@ -77,6 +83,7 @@ vi.mock('@/services/git-service', () => ({
   fetchRemote: vi.fn(),
   pullRemote: vi.fn(),
   pushRemote: vi.fn(),
+  publishBranch: vi.fn(),
   syncNow: vi.fn(),
   // 贮藏（stash）：入口在「更多」菜单，浮层打开时才取列表
   refreshStashes: vi.fn(() => Promise.resolve()),
@@ -123,11 +130,21 @@ function snapshot(entries: GitChangeEntry[]): GitStatusSnapshot {
 
 /** 一条已暂存（X 侧有改动）的变更 */
 const stagedEntry = (path: string): GitChangeEntry => entry({ path, x: 'M' })
+
 /** 一条工作区有改动（Y 侧有改动）的变更 */
 const unstagedEntry = (path: string): GitChangeEntry => entry({ path, y: 'M' })
+
 /** 一条未跟踪的变更（porcelain 的 `?` 记录：两侧都是 `?`） */
 const untrackedEntry = (path: string): GitChangeEntry =>
   entry({ path, x: '?', y: '?', kind: 'untracked' })
+
+/** 一个远程仓库（发布按钮的显隐条件之一是「配了地址」） */
+const remote = (name = 'origin'): GitRemoteInfo => ({
+  name,
+  url: `git@github.com:a/${name}.git`,
+  push_url: `git@github.com:a/${name}.git`,
+  kind: 'ssh',
+})
 
 let root: ReturnType<typeof createRoot> | null = null
 
@@ -155,6 +172,7 @@ function setStore(entries: GitChangeEntry[]) {
     gitStore.commitDraft = ''
     gitStore.hookOutput = null
     gitStore.branches = []
+    gitStore.unpublished = null
     gitStore.remotes = []
     gitStore.stashes = []
     gitStore.lastDropped = null
@@ -227,6 +245,7 @@ beforeEach(() => {
     loadCommitDetail,
     resumePick,
     abortPick,
+    publishBranch,
   ]) {
     vi.mocked(fn).mockReset()
   }
@@ -1057,6 +1076,121 @@ it('没有落差时不显示同步按钮', () => {
   setStore([unstagedEntry('a.txt')])
   mount()
   expect(document.querySelector('.git-track')).toBeNull()
+})
+
+// ==================== 发布分支（本地有提交、还没有上游） ====================
+
+/**
+ * 新建的 dev 分支（本地有提交、没有 `origin/dev`、也没设跟踪）走哪里推？
+ * 分支名右边那颗图标按钮就是它：点一次 = `git push -u`，首次推送顺手建立跟踪关系。
+ */
+it('没有上游 + 配了远程：分支名右边出现发布按钮（图标 + 待发布提交数），点它走 publishBranch', async () => {
+  setStore([unstagedEntry('a.txt')])
+  runInAction(() => {
+    gitStore.remotes = [remote()]
+    gitStore.unpublished = 3
+  })
+  mount()
+
+  const btn = document.querySelector(
+    '.git-repo-bar .git-publish-btn',
+  ) as HTMLButtonElement | null
+  expect(btn).toBeTruthy()
+  expect(btn!.tagName).toBe('BUTTON')
+  expect(btn!.disabled).toBe(false)
+  // 悬停要说清「推到哪、几条、顺手做什么」
+  expect(btn!.getAttribute('title')).toContain('main')
+  expect(btn!.getAttribute('title')).toContain('3')
+  expect(btn!.getAttribute('aria-label')).toBe('发布分支')
+  // 按钮里 = 图标 + 「远程还没有的提交数」
+  expect(btn!.querySelector('svg')).not.toBeNull()
+  expect(btn!.querySelector('.git-publish-count')?.textContent).toBe('3')
+  // 没有上游时 ahead/behind 恒为 0（porcelain 的 branch.ab 只在有 upstream 时出现）
+  // —— 所以发布按钮与落差按钮不会同时出现
+  expect(document.querySelector('.git-track')).toBeNull()
+
+  await act(async () => {
+    btn!.click()
+  })
+  // 不传远程名：没有上游就无从反推，交给 Rust pick（界面不猜）
+  expect(publishBranch).toHaveBeenCalledTimes(1)
+  expect(publishBranch).toHaveBeenCalledWith()
+})
+
+/**
+ * 数字只在「真的有东西要送」时出现：`null`（还没取到 / 取不到）与 `0`（远程已经有了，
+ * 只差跟踪关系）都只画图标 —— 写个 `0` 上去看着像「发布不了任何东西」。
+ */
+it('待发布提交数为 0 / 取不到时只画图标，不显示数字', () => {
+  setStore([unstagedEntry('a.txt')])
+  runInAction(() => {
+    gitStore.remotes = [remote()]
+    gitStore.unpublished = 0
+  })
+  mount()
+  expect(document.querySelector('.git-publish-btn')).not.toBeNull()
+  expect(document.querySelector('.git-publish-count')).toBeNull()
+
+  act(() => root?.unmount())
+  root = null
+  document.body.innerHTML = ''
+
+  runInAction(() => {
+    gitStore.unpublished = null
+  })
+  mount()
+  expect(document.querySelector('.git-publish-btn')).not.toBeNull()
+  expect(document.querySelector('.git-publish-count')).toBeNull()
+})
+
+/** 已经有上游时不管它：该由落差按钮（拉取 + 推送）接手 */
+it('已经有上游时不显示发布按钮', () => {
+  setStore([unstagedEntry('a.txt')])
+  runInAction(() => {
+    gitStore.remotes = [remote()]
+    if (!gitStore.snapshot) return
+    gitStore.snapshot.head.upstream = 'origin/main'
+    gitStore.snapshot.head.ahead = 1
+  })
+  mount()
+
+  expect(document.querySelector('.git-publish-btn')).toBeNull()
+  expect(document.querySelector('.git-track')).not.toBeNull()
+})
+
+/** 没配远程地址：点它只会换来一句报错，不该先亮一个按不动的入口 */
+it('没配远程地址时不显示发布按钮', () => {
+  setStore([unstagedEntry('a.txt')])
+  mount()
+  // setStore 把 remotes 清空了
+  expect(gitStore.remotes).toEqual([])
+  expect(document.querySelector('.git-publish-btn')).toBeNull()
+})
+
+/** 空仓库 / unborn：HEAD 还没有提交，没有东西可推 */
+it('还没有提交时不显示发布按钮', () => {
+  setStore([unstagedEntry('a.txt')])
+  runInAction(() => {
+    gitStore.remotes = [remote()]
+    if (!gitStore.snapshot) return
+    gitStore.snapshot.head.oid = null
+  })
+  mount()
+
+  expect(document.querySelector('.git-publish-btn')).toBeNull()
+})
+
+/** 推送是写操作：只读沙盒 / 忙时禁用（Rust 侧还会再拒一次，这里是双保险） */
+it('发布按钮在忙时禁用', () => {
+  setStore([unstagedEntry('a.txt')])
+  runInAction(() => {
+    gitStore.remotes = [remote()]
+    gitStore.busy = 'push'
+  })
+  mount()
+
+  const btn = document.querySelector('.git-publish-btn') as HTMLButtonElement
+  expect(btn.disabled).toBe(true)
 })
 
 /** 网络操作的输出进自己的块：它与「提交输出（hooks）」不是一回事，共用一块会互相覆盖 */

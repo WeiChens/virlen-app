@@ -61,6 +61,8 @@ vi.mock('@/infrastructure/git', () => ({
   testRemote: vi.fn(),
   undoLastCommit: vi.fn(),
   unstage: vi.fn(),
+  // 「未发布提交数」：只在面板打开 + 没有上游时取（本用例会开面板）
+  unpublishedCount: vi.fn(() => Promise.resolve(0)),
 }))
 
 vi.mock('@/ui/components/shared/Toast', () => ({ showToast: vi.fn() }))

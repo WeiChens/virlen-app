@@ -1407,6 +1407,61 @@ fn remote_refuses_detached_head_and_readonly_gate() {
     assert!(super::remote::fetch(&repo.path(), &readonly, None, None).is_err());
 }
 
+/// 「未发布提交数」—— 头部发布按钮上的那个数字（= 远程还没有的提交数）。
+///
+/// 四个状态各自一个数字，错任何一个都会让按钮上的数字撒谎：
+/// ① 还没有提交 → 0（unborn 不是错误）；
+/// ② 从没 fetch 过（没有 `refs/remotes/*`）→ HEAD 上的提交都算；
+/// ③ 远程跟踪引用追平之后 → 0；
+/// ④ 本地再提交一条 → 只剩新的那条（`--not --remotes` 把共同祖先排掉了）。
+///
+/// ⚠️ 「远程已有」用 `update-ref` 直接写一个 `refs/remotes/origin/main`，**不真推送**：
+/// 本机路径远程在受限令牌的沙盒里会让 git 去 spawn msys2 的 `sh`（`couldn't create signal
+/// pipe`），那是环境限制，不该让这条只看「怎么数」的用例变成偶发红。
+#[test]
+fn unpublished_count_counts_commits_missing_on_remotes() {
+    let Some(repo) = TempRepo::new() else { return };
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    // ① unborn HEAD：`rev-list` 会以 128 退出，这里必须是 0，不能是错误
+    assert_eq!(
+        super::unpublished::unpublished_count(&repo.path()).unwrap(),
+        0,
+        "还没有提交时应为 0"
+    );
+
+    // ② 从没 fetch 过：仓库里没有 `refs/remotes/*`，`--remotes` 展开成空集
+    repo.write("a.txt", "one\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "c1"]);
+    repo.write("b.txt", "two\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "c2"]);
+    assert_eq!(
+        super::unpublished::unpublished_count(&repo.path()).unwrap(),
+        2,
+        "远程还没这些提交：HEAD 上的提交都算未发布"
+    );
+
+    // ③ 远程跟踪引用追平：这些提交远程都有了 → 0（此时按钮只差一个跟踪关系）
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    assert_eq!(
+        super::unpublished::unpublished_count(&repo.path()).unwrap(),
+        0,
+        "远程已有这些提交时不该再报数字"
+    );
+
+    // ④ 本地再提交：只数远程还没有的那一条
+    repo.write("c.txt", "three\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "c3"]);
+    assert_eq!(
+        super::unpublished::unpublished_count(&repo.path()).unwrap(),
+        1,
+        "只数远程还没有的那条提交"
+    );
+}
+
 // ==================== 三、行数统计（numstat） ====================
 
 /// `--numstat -z` 的两种记录：普通改动 + rename（三列后紧跟旧 / 新路径）

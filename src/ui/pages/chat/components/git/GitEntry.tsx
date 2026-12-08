@@ -27,6 +27,7 @@ import { badgeText, changedFileCount } from '@/domain/git'
 import { usePopoverViewportFit } from '@/ui/components/shared/popoverFit'
 import {
   refreshOnFocus,
+  refreshRemotes,
   refreshStatus,
   setPanelOpen,
   syncWorkspace,
@@ -66,7 +67,12 @@ export const GitEntry = observer(function GitEntry({
 
   useEffect(() => {
     setPanelOpen(open)
-    if (open) void refreshStatus()
+    if (!open) return
+    void refreshStatus()
+    // 远程列表也刷一次：头部那颗「发布」按钮按「配没配远程」显隐，而用户很可能刚在终端里
+    // `git remote add origin <地址>` —— 探测时那份是旧的，不刷就会少一颗按钮
+    // （代价一次 `git remote -v`，只在开面板这一下）。
+    void refreshRemotes()
   }, [open])
 
   useEffect(() => {

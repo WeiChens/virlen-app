@@ -90,7 +90,10 @@ fn log_at(
 }
 
 /// HEAD 是否指向一条真实提交（`rev-parse --verify --quiet HEAD` 的退出码）
-fn has_head(root: &str) -> Result<bool, GitError> {
+///
+/// `pub(super)`：`log` 与 `unpublished` 都要区分「还没有提交（unborn）」与「真的出错了」，
+/// 两处各写一份就会分叉（一个吞错、一个不吞）。
+pub(super) fn has_head(root: &str) -> Result<bool, GitError> {
     let out = GitCmd::read(root)
         .arg("rev-parse")
         .arg("--verify")

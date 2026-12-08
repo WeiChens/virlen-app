@@ -1,5 +1,9 @@
 /**
- * GitPanel — 仓库头（分支 / ahead-behind / 提交记录 / 提交图 / 刷新）+ 变更列表 + 提交区。
+ * GitPanel — 仓库头（分支 / 发布 / ahead-behind / 提交记录 / 提交图 / 刷新）+ 变更列表 + 提交区。
+ *
+ * 头部的「发布」是**条件入口**：本地分支有提交、但还没有上游（新建的 dev 没有 origin/dev，
+ * 或远程分支在却没设跟踪）且仓库配了远程地址时，才在分支名右边冒出一颗图标按钮 ——
+ * 点它 = `git push -u`（首次推送顺手建立跟踪关系，之后这颗按钮自己就消失，换成落差按钮）。
  *
  * 变更列表**一次只看一段**：顶部 tab 切换「更改（含未跟踪）→ 暂存区 → 冲突」。
  * 两段并排时每列只剩一半宽度（面板宽只有 496px），长路径与行内操作只能互相挤；
@@ -30,6 +34,7 @@ import {
   discard,
   fetchRemote,
   loadCommitDetail,
+  publishBranch,
   pullRemote,
   pushRemote,
   refreshBranches,
@@ -47,6 +52,7 @@ import RefreshSvg from '@/ui/components/icons/RefreshSvg'
 import HistorySvg from '@/ui/components/icons/HistorySvg'
 import GraphSvg from '@/ui/components/icons/GraphSvg'
 import MoreSvg from '@/ui/components/icons/MoreSvg'
+import PublishSvg from '@/ui/components/icons/PublishSvg'
 import GitChangeRow, { type GitRowTarget } from './GitChangeRow'
 import GitBranchMenu from './GitBranchMenu'
 import GitMergeMenu from './GitMergeMenu'
@@ -154,6 +160,28 @@ export const GitPanel = observer(function GitPanel({
   const busy = gitStore.busy !== null
   const disabled = readonly || busy
   const head = snapshot?.head
+
+  /**
+   * 「发布」入口的目标分支。只有同时成立时才出现：
+   * 1. 有本地分支（游离 HEAD 没有分支名可推）；
+   * 2. 分支上**有提交**（空仓库 / unborn 没有东西可推）；
+   * 3. **还没有上游** —— 新建的 dev 没有 `origin/dev`，与「远程分支在但没设跟踪」是同一件事：
+   *    两者都要一次 `git push -u`；
+   * 4. 仓库**配了远程地址**（没配时点它只会换来一句报错，不该先亮一个按不动的入口）。
+   *
+   * 没有上游时 `ahead` / `behind` 恒为 0（porcelain 的 `branch.ab` 只在有 upstream 时出现），
+   * 所以它与右侧的落差按钮不会同时出现。
+   */
+  const publishTarget =
+    head?.branch && head.oid && !head.upstream && gitStore.remotes.length > 0
+      ? head.branch
+      : null
+
+  /**
+   * 按钮上那个数字：**远程还没有的提交数**（发布这一下会送出去几条）。
+   * `null`（还没取到 / 取不到）与 `0`（远程已有了，只差跟踪关系）都不显示。
+   */
+  const unpublished = gitStore.unpublished ?? 0
 
   const sections = changeSections(groups, { stage, unstage })
 
@@ -446,6 +474,34 @@ export const GitPanel = observer(function GitPanel({
                 onClick={toggleBranchMenu}
                 title={t('切换分支')}>
                 {head ? t('游离 HEAD') : t('读取中…')}
+              </button>
+            )}
+            {/* 发布分支：本地有提交但还没有上游 —— 点它就是一次 `git push -u`，
+                首次推送顺手把跟踪关系建起来（上游一旦存在，这颗按钮自己就没了）。
+                按钮里显示「远程还没有的提交数」（发布这一下会送出去几条）：
+                取不到 / 为 0 时只画图标，不占位（`0` 看上去像「没东西推」，但实际是
+                「远程已经有了、只差跟踪关系」）。 */}
+            {publishTarget && (
+              <button
+                type="button"
+                className="git-publish-btn"
+                disabled={disabled}
+                title={
+                  unpublished > 0
+                    ? tpl(
+                      '发布分支 $__branch__ 到远程：推送 $__count__ 个提交并建立跟踪关系',
+                      { branch: publishTarget, count: unpublished },
+                    )
+                    : tpl('发布分支 $__branch__ 到远程并建立跟踪关系', {
+                      branch: publishTarget,
+                    })
+                }
+                aria-label={t('发布分支')}
+                onClick={() => void publishBranch()}>
+                <PublishSvg />
+                {unpublished > 0 && (
+                  <span className="git-publish-count">{unpublished}</span>
+                )}
               </button>
             )}
             {/* 落差状态按钮：显示 ↑超前 ↓落后，**点它就是一次同步**（先拉取快进、再推送）。
