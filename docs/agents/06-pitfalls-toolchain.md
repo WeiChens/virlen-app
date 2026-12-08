@@ -7,9 +7,16 @@
 > **速查级**：每条只留「现象 → 根因 → 结论 / 改哪里」。专项细节在各自文档里（PTY `docs/pty-research.md`、TUI `docs/cli-tui-plan.md`、托盘 `src-tauri/src/tray/`、Rust 引擎 `docs/rust-engine.md`）；本节被压掉的长篇叙述与实验记录见 git 历史（`git log -p docs/AGENTS.md`）。
 
 **11.1 PowerShell 5.1 按本地代码页（GBK）读文件** —— 看含中文的源码会乱码：读加 `-Encoding UTF8`；写统一用 `write_file` / `edit_file`（UTF-8）。
+另：`*>` / `>` 重定向出来的日志文件是 **UTF-16LE（带 BOM）** —— 用 `Get-Content -Encoding UTF8` 看「看着还行」（ASCII 能穿过去、中文全乱），但把它交给 `node` / 正则按 UTF-8 读会满屏 `\0`，一条也匹配不上（实测：`cargo test` 日志 317 KB，按 utf8 解码后 `FAILED` / `panicked` 全部搜不到）。要解析就用 `readFileSync(p, 'utf16le')`。
 
 **11.2 本机沙盒的已知限制（环境行为，不是代码 bug）** —— `vitest` / `vite build` / `jest` / `node-gyp` / `child_process.exec*` 因 `esbuild` 子进程 `spawn EPERM` 跑不了。根因：libuv 给 spawn 的 stdio 建的是**命名管道**（NPFS 内置 SD 无 restricting SID 写 ACE → 受限令牌第二遍检查 `ACCESS_DENIED`）；**匿名管道不受影响**（python `subprocess(capture_output=True)`、`cargo`→`rustc` 均正常）。
 退路：`execute_command` / `execute_script` 传 `sandbox:"off"`（按「沙盒脱壳」权限授权，`readonly` 拒绝）；不想每次授权就配「设置 → 安全 → 忽略沙盒命令」（命中即自动无沙盒，见 §5.4）。临时关闭：`VIRLEN_SANDBOX=off|readonly|on`（由 **Virlen 进程**读取，命令里 `set` 无效）。另：`node_modules` 可能不完整，先 `pnpm install` 再判错。
+
+**叠加在这条上的三处具体表现（2026-12-08 实测）**：
+
+1. **`cargo test --workspace` 在沙箱里必挂 12 条**：`sandbox::windows::tests::*` 十条（`SetNamedSecurityInfoW … : 5 (you must own this file or have WRITE_DAC permission)` / `CreateRestrictedToken failed: 87` —— 受限令牌既改不了 ACL，也不能再套一层限制令牌）与 `git::tests::remote_push_fetch_pull_against_local_remote`、`git::tests::remote_refuses_detached_head_and_readonly_gate` 两条（git 拉起的 msys2 `sh.exe: *** fatal error - couldn't create signal pipe, Win32 error 5`）。`sandbox:"off"` 重跑全绿：**1937 passed / 0 failed / 8 ignored**。⚠️ 报错文本看着像真 bug（ACL、受限令牌、推送失败），其实是环境 —— 别去改代码。
+2. **`git add` / `git commit` 报 `Unable to create '.git/index.lock': Permission denied`**（退出码 128）：`.git` 与 `.git/index` 上有**针对沙箱令牌 SID 的显式 Deny ACE**（`DeleteSubdirectoriesAndFiles, Write, Delete, ReadPermissions, Synchronize`，Deny 优先于 Allow，而当前用户 SID 不在其中）；只读的 `git status` / `git log` 不受影响。写操作同样走 `sandbox:"off"`。
+3. **判断「红的是环境还是代码」的最快办法**：同一条命令加 `sandbox:"off"` 再跑一次 —— 变绿即环境。另：含中文的提交信息**不要**用 `git commit -m`（PowerShell 按当前代码页把参数交给原生进程，会变形），写 UTF-8 文件走 `git commit -F`。
 
 **11.3 版本号分散在 7 个文件 / 10 处，靠手动同步** —— `package.json`、`src-tauri/Cargo.toml`、`virlen-core|virlen-cli/Cargo.toml`、`src-tauri/tauri.conf.json`（**打包与 MSIX 实际读它**）、`Cargo.lock` 的三个本包条目、README ×2。用 `pnpm update`（`scripts/update-version.mjs` 已覆盖全部，`--dry-run` 可预览）。
 
