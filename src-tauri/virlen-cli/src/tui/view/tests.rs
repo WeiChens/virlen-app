@@ -1515,7 +1515,11 @@ fn one_frame_of_3000_lines_is_under_300ms() {
 //
 // 改排版后重写快照：`VIRLEN_CLI_TUI_GOLDEN=update cargo test -p virlen-cli --lib golden`。
 // 帧稳的前提：① `st.frame` 固定 0（spinner 取第 0 帧）；② 用时 / 路径 / workspace 都用字面值；
-// ③ 不锁「上滑回补」场景（`pinned` 的行数随会话历史变化，见 contract-v5）。
+// ③ 不锁「上滑回补」场景（`pinned` 的行数随会话历史变化，见 contract-v5）；
+// ④ 版本号（首页右下角）不进快照口径，比对时换成 `VERSION_PLACEHOLDER`（见 `golden_frames_match_snapshots`）。
+
+/// 快照里代表「当前 crate 版本」的占位符（发版改版本号不用重写快照）
+const VERSION_PLACEHOLDER: &str = "<VERSION>";
 
 /// 快照目录（与本文件同名的子目录，里面只有 `.txt`）
 fn golden_dir() -> std::path::PathBuf {
@@ -1623,6 +1627,10 @@ fn golden_scenes() -> Vec<(&'static str, UiState)> {
 }
 
 /// 四帧逐行相等；`VIRLEN_CLI_TUI_GOLDEN=update` 时改为重写快照（评审能看到文件 diff）
+///
+/// 版本号（首页右下角 `env!("CARGO_PKG_VERSION")`）**不进快照口径**：它不是布局，每次发版都要重写一遍
+/// 是纯噪声（`1.1.69 → 1.1.72` 就红过一次 CI）。比对前把实际帧里的当前版本串换成 `VERSION_PLACEHOLDER`，
+/// 快照里也写占位符。
 #[test]
 fn golden_frames_match_snapshots() {
     let update = std::env::var("VIRLEN_CLI_TUI_GOLDEN").is_ok_and(|v| v.trim() == "update");
@@ -1632,6 +1640,8 @@ fn golden_frames_match_snapshots() {
     for (name, mut st) in golden_scenes() {
         let mut got = draw::frame_text(&mut st, 100, 26).join("\n");
         got.push('\n');
+        // 两侧都归一：快照里存的是占位符，实际帧里是当前 crate 版本
+        let got = got.replace(env!("CARGO_PKG_VERSION"), VERSION_PLACEHOLDER);
         let path = dir.join(format!("{name}.txt"));
         if update {
             std::fs::write(&path, &got).expect("写不了 golden 快照");

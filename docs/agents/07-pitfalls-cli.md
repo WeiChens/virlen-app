@@ -362,6 +362,12 @@
 - **跨机换行**：快照按 LF 写；别的机器 `core.autocrlf=true` 会 checkout 成 CRLF，所以只在**比对时**做 `replace("\r\n", "\n")`，不动落盘格式。
 - **perf gate**：`one_frame_of_3000_lines_is_under_300ms`（`#[ignore]`，与 T0 的 `scrolling_a_long_transcript_is_cheap` 同一口径：只抓「退化一个数量级」，不做微基准）。
 
+- **补记（2026-12-08，CI 红过一次）：快照里别钉版本号** —— `home.txt` 第 26 行右下角是
+  `env!("CARGO_PKG_VERSION")`，每次发版改版本号这条快照就必红（`1.1.69 → 1.1.72`）。版本号不是布局，
+  没有评审价值，所以**比对前把实际帧里的当前版本串换成 `VERSION_PLACEHOLDER`（`<VERSION>`）**，快照里也写占位符；
+  `VIRLEN_CLI_TUI_GOLDEN=update` 写出来的也是占位符。这样发版不需要再重写快照。反过来验证过：把快照改回
+  `1.1.69` 而实际是 `1.1.72` 仍然会红（占位符替换不是空转）。
+
 **11.112 技术侧 T9 收尾：profiling 数字（release 实测）+ 依赖决策复核** —— 验收：`cargo test --manifest-path src-tauri/Cargo.toml -p virlen-cli --lib` **529 passed / 2 ignored**（数字不变：本步只在两条 perf 用例里加打印与一条断言，不新增用例）；`clippy -p virlen-cli -p virlen-core --all-targets -- -D warnings` 零告警；依赖结论复核见 `docs/cli-tui-tech-plan.md` §8（无变化）。
 
 - **复现命令**（仓库根 `E:/code/virlen/virlen-app` 下没有 `Cargo.toml`，必须带 `--manifest-path`）：
