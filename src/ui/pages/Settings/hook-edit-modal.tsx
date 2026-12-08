@@ -249,6 +249,9 @@ export default function HookEditModal({
         const checked = await hooksRepo.checkScript(script)
         if (!checked.ok) {
           setCompileDiagnostics(checked.diagnostics ?? [])
+          // 诊断列表挂在脚本页里：与下面写盘失败的分支一样把人送过去，
+          // 否则用户只看得到一句 toast，不知道错在哪一行（脚本页也可能是**还没建过**的）。
+          selectTab('script')
           showToast(t('脚本编译失败，未保存'))
           return
         }

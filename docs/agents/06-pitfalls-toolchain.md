@@ -339,3 +339,29 @@
 守卫：`src/tests/ui/markdown-chunks.test.ts`（19 条：空串 / 段落与尾块标记 / offset 自洽 / 紧邻列表不切 / 松散列表不切 / 同一引用块内多段不切 / 空行分隔的两个引用块可切 / 未闭合 `<details>` 不切且闭合后可切 / 围栏内部不切 / GFM 表格内部不切 / 引用定义与脚注降级 / 围栏里的「像引用定义」不算 / key 稳定性 / 逐字追写的解析量是 O(块数 + 帧数)）；`src/tests/ui/markdown-incremental.test.tsx`（5 条：稳态只解析尾块、换 `docId` 整表作废、分块 DOM 与整篇逐节点一致、引用定义降级后链接仍成立、不包 wrapper）；`src/tests/ui/markdown-renderer-stream.test.tsx`（2 条：**流式分支的端到端接线** —— rAF 节流 → 按块增量 → `CodeBlock`，逐帧追加后段落/表格/代码块都在、不定稿后 DOM 不跑偏、无 React 报错）。回归：`src/tests/ui/code-block-hooks.test.tsx`（块状/行内切换不抛 React #300，触发条件改用新的切块结果断言）、`src/tests/ui/markdown-{html,local-link,link-browser}.test.tsx`。
 
 ⚠️ **`unified` / `remark-parse` / `remark-rehype` 现在是显式依赖**（此前只是 `react-markdown` 的传递依赖，pnpm 的严格布局下顶层 import 不到）。版本必须与它内部一致（`unified@11` / `remark-parse@11` / `remark-rehype@11`），否则「校验用的管线」与「渲染用的管线」是两套语法，等价性校验会给出错误结论。
+
+**11.122 「诊断存了但看不见」：状态挂在一个还没创建的懒建面板里（hook-edit-modal，2026-12-08）** —— 现象：
+`src/tests/ui/hook-edit-modal.test.tsx` 的「编译校验不通过时连清单都不落」失败（`.hook-script-diags` 是 `null`）。原因
+不是顺序不变量错了（`upsert` / `writeScript` 都没被调，那两条断言一直是绿的），而是**保存链路有两条编译失败出口，只有
+一条把用户送到诊断所在的那一页**：
+
+- `checkScript`（保存前先验）失败 → `setCompileDiagnostics(...)` + toast，**没有切 Tab**；
+- `writeScript`（真写盘，后端再编译一遍）失败 → `setCompileDiagnostics(...)` + `selectTab('script')` + toast。
+
+而脚本页是**懒建**的（`{scriptReady && …}`，见该文件头 ③「首次进入才建编辑器」）：用户停在「基本信息」页点保存，校验
+失败 → 不切 Tab → 面板压根没渲染 → 行列诊断一条也显示不出来，只剩一句「脚本编译失败，未保存」。功能没坏（清单没落、
+磁盘上仍是上一版），但**用户拿不到「错在哪一行」**，而这正是这次改造加诊断的唯一目的。
+
+改法：`checkScript` 的失败分支补 `selectTab('script')`，与写盘失败分支同口径 —— **「把诊断写进 state」和「让承载诊断的视
+图出现」是两件事**，懒建面板必须显式切过去（`selectTab('script')` 里那句 `setScriptReady(true)` 才是真正把它建出来的地方）。
+
+口径（以后再加懒建面板 / 懒挂编辑器时照这个来）：
+
+1. **错误 / 空态如果落在懒建面板里，设置数据时就把面板 `setReady` 并切过去**，不要只 `setState` 数据；
+2. **多条失败出口必须同一种收场**（切页 + 诊断列表 + toast）。少一处就是一条静默退化：同样的失败，用户有时看得到行号、
+有时候只看到一句「未保存」；
+3. **用例要断言可见性**（拿 `.hook-script-diags` 的文本），只断言 state / 只断言「没落清单」挡不住这类退化 —— 这次就是因
+为用例断言了 DOM 才暴露出来。
+
+守卫：`src/tests/ui/hook-edit-modal.test.tsx`（20 条全绿；「编译校验不通过时连清单都不落」同时守顺序不变量与「诊断真的显示
+在脚本页」）；回归 `npx vitest run` 3696 通过、`npx tsc --noEmit` 通过。
