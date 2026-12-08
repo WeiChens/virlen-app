@@ -6,565 +6,569 @@
  */
 
 .git-entry {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-
-  .git-entry-btn {
     position: relative;
+    display: inline-flex;
+    align-items: center;
 
-    &.active {
-      color: var(--primary-color, #3b6ef6);
-      background: var(--hover-bg, #f0f0f0);
-    }
+    .git-entry-btn {
+        position: relative;
 
-    /* 有操作在跑：图标缓慢呼吸（颜色是静态信号，动效只是加强）。开 / 关气泡都亮，
+        &.active {
+            color: var(--primary-color, #3b6ef6);
+            background: var(--hover-bg, #f0f0f0);
+        }
+
+        /* 有操作在跑：图标缓慢呼吸（颜色是静态信号，动效只是加强）。开 / 关气泡都亮，
        推送这类长操作用户会收起来等，一致才不会有「一关就没动静」的空档。
        ⚠️ 动画只给 svg：整颗按钮一起透明度呼吸会把徽标上的变更数也闪掉一半时间。 */
-    &.is-busy {
-      color: var(--primary-color, #3b6ef6);
+        &.is-busy {
+            color: var(--primary-color, #3b6ef6);
 
-      svg {
-        animation: git-entry-breathing 1.4s ease-in-out infinite;
-      }
+            svg {
+                animation: git-entry-breathing 1.4s ease-in-out infinite;
+            }
+        }
     }
-  }
 }
 
 /* 呼吸：透明度走合成层，不触发重绘。`prefers-reduced-motion` 由 App.css 的全局
    降级饭口接管（时长归 0 = 只剩 `.is-busy` 的品牌色），不动它。 */
 @keyframes git-entry-breathing {
-  0%,
-  100% {
-    opacity: 1;
-  }
+    0%,
+    100% {
+        opacity: 1;
+    }
 
-  50% {
-    opacity: 0.3;
-  }
+    50% {
+        opacity: 0.3;
+    }
 }
 
 /* 未提交的变更文件数（按路径去重）；0 时不显示 */
 .git-badge {
-  position: absolute;
-  top: -2px;
-  right: -3px;
-  min-width: 1.5em;
-  height: 1.5em;
-  padding: 0 0.4em;
-  border-radius: 999px;
-  background: var(--primary-color, #3b6ef6);
-  /* ⚠️ 品牌底上的前景必须走 --primary-fg：主题色可能是浅色，那时要自动转黑字（契约测试守着这条） */
-  color: var(--primary-fg, #fff);
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  /* 无单位行高 = 盒子高度 1.5em：字号一档就同步长，不需要再改这里 */
-  line-height: 1.5;
-  text-align: center;
-  border: 1.5px solid var(--bg-primary, #fff);
-  pointer-events: none;
+    position: absolute;
+    top: -2px;
+    right: -3px;
+    min-width: 1.5em;
+    height: 1.5em;
+    padding: 0 0.4em;
+    border-radius: 999px;
+    background: var(--primary-color, #3b6ef6);
+    /* ⚠️ 品牌底上的前景必须走 --primary-fg：主题色可能是浅色，那时要自动转黑字（契约测试守着这条） */
+    color: var(--primary-fg, #fff);
+    font-size: var(--font-size-2xs);
+    font-weight: 700;
+    /* 无单位行高 = 盒子高度 1.5em：字号一档就同步长，不需要再改这里 */
+    line-height: 1.5;
+    text-align: center;
+    border: 1.5px solid var(--bg-primary, #fff);
+    pointer-events: none;
 }
 
 .git-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 60;
-  /* 宽度只给单列用：变更列表已改成 tab 切换（不再两列并排），840px 那档是当初为了
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 60;
+    /* 宽度只给单列用：变更列表已改成 tab 切换（不再两列并排），840px 那档是当初为了
      容纳两列才撑的；长路径挤了就看行尾省略号 / 悬停 title（那里有完整路径） */
-  width: 420px;
-  max-width: calc(100vw - 32px);
-  border: 1px solid var(--border-color, #e5e5e5);
-  border-radius: 10px;
-  background: var(--bg-primary, #fff);
-  box-shadow: 0 12px 32px rgba(16, 24, 40, 0.14);
-  text-align: left;
-  /* ⚠️ 气泡本体**不许滚**（`overflow` 保持 visible）：分支 / 合并浮层是它的绝对定位子元素
+    width: 420px;
+    max-width: calc(100vw - 32px);
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 10px;
+    background: var(--bg-primary, #fff);
+    box-shadow: 0 12px 32px rgba(16, 24, 40, 0.14);
+    text-align: left;
+    /* ⚠️ 气泡本体**不许滚**（`overflow` 保持 visible）：分支 / 合并浮层是它的绝对定位子元素
      （`top: 74px`），气泡一旦按 `overflow-y: auto` 裁起来，这两块比面板高时就会把气泡**撑出滚动条**、
      并跟着面板一起滚（用户报回，§11.66）。高度上限与自滚全部交给下面那个滚动体。 */
-  overflow: visible;
+    overflow: visible;
 }
 
 /* 面板正文的滚动体（max-height 由入口按窗口可视区内联传进来，见 `popoverFit.ts`）。
    内边距从 `.git-popover` 搬到这儿：气泡的 padding box 边就是边框内沿，内边距搬走不影响
    浮层的锚点（`top: 74px` / `right: 12px` 仍是同一个位置），滚动条也仍在内容外侧 12px。 */
 .git-panel-scroll {
-  padding: 10px 12px 12px;
-  /* 自滚时吃气泡的圆角：否则方角滚动条会压在圆角外面 */
-  border-radius: inherit;
+    padding: 10px 12px 12px;
+    /* 自滚时吃气泡的圆角：否则方角滚动条会压在圆角外面 */
+    border-radius: inherit;
 }
 
 .git-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
 
-  .git-head-title {
-    font-size: var(--font-size-md);
-    font-weight: 600;
-    color: var(--text-primary, #1a1a1a);
-  }
+    .git-head-title {
+        font-size: var(--font-size-md);
+        font-weight: 600;
+        color: var(--text-primary, #1a1a1a);
+    }
 }
 
 /* 面板头 / 差异弹窗头 / 提交记录弹窗头共用的关闭按钮 —— **唯一样式源**，挂顶层。
    同 §11.53 ⑬：共用的小按钮写进某一个语境（如 `.git-head`）里，其它语境那份就掉回浏览器默认样式。 */
 .git-close {
-  flex: none;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary, #666);
-  cursor: pointer;
-  font-size: var(--font-size-md);
-  line-height: 1;
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
+    flex: none;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary, #666);
+    cursor: pointer;
+    font-size: var(--font-size-md);
+    line-height: 1;
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
 
-  &:hover {
-    background: var(--hover-bg, #f0f0f0);
-    color: var(--text-primary, #1a1a1a);
-  }
+    &:hover {
+        background: var(--hover-bg, #f0f0f0);
+        color: var(--text-primary, #1a1a1a);
+    }
 }
 
 .git-spacer {
-  flex: 1;
-  min-width: 0;
+    flex: 1;
+    min-width: 0;
 }
 
 /* 图标按钮：面板头（提交记录 / 提交图 / 更多）与弹窗头（全屏 / 退出全屏）共用 —— **唯一样式源**，挂顶层。
    同 `.git-close`：写进某一个语境（如 `.git-repo-bar`）里，其它语境那份就掉回浏览器默认样式（§11.53 ⑬）。 */
 .git-icon-btn {
-  /* 固定 24×24：头部路径 / 提示都带省略号，不让它们把图标挤小（与 .git-close 同口径） */
-  flex: none;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary, #666);
-  cursor: pointer;
+    /* 固定 24×24：头部路径 / 提示都带省略号，不让它们把图标挤小（与 .git-close 同口径） */
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary, #666);
+    cursor: pointer;
 
-  &:hover:not(:disabled) {
-    background: var(--hover-bg, #f0f0f0);
-    color: var(--text-primary, #1a1a1a);
-  }
+    &:hover:not(:disabled) {
+        background: var(--hover-bg, #f0f0f0);
+        color: var(--text-primary, #1a1a1a);
+    }
 
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
+    &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
 
-  /* 菜单展开中的那个按钮（「更多」）：按下感比 hover 强一档，否则吃不住「它现在是开的」 */
-  &.is-active {
-    background: var(--hover-bg, #f0f0f0);
-    color: var(--text-primary, #1a1a1a);
-  }
+    /* 菜单展开中的那个按钮（「更多」）：按下感比 hover 强一档，否则吃不住「它现在是开的」 */
+    &.is-active {
+        background: var(--hover-bg, #f0f0f0);
+        color: var(--text-primary, #1a1a1a);
+    }
 
-  svg {
-    width: 14px;
-    height: 14px;
-    fill: currentColor;
-  }
+    svg {
+        width: 14px;
+        height: 14px;
+        fill: currentColor;
+    }
 }
 
 /* 头部：分支按钮 + ahead/behind + 刷新 */
 .git-repo-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 0 8px;
-
-  .git-branch-btn {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 4px;
-    max-width: 260px;
-    padding: 3px 8px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 6px;
-    background: var(--bg-secondary, #f7f7f8);
-    color: var(--text-primary, #1a1a1a);
-    font: inherit;
-    font-size: var(--font-size-sm);
-    cursor: pointer;
+    gap: 6px;
+    padding: 6px 0 8px;
 
-    &:hover:not(:disabled) {
-      border-color: var(--primary-color, #3b6ef6);
+    .git-branch-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 260px;
+        padding: 3px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        cursor: pointer;
+
+        &:hover:not(:disabled) {
+            border-color: var(--primary-color, #3b6ef6);
+        }
+
+        &:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .git-branch-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
     }
 
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-
-    .git-branch-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  }
-
-  /* 发布分支（本地有提交、但还没有上游）：分支名边上的**按钮**，里面是图标 + 待发布的提交数。
+    /* 发布分支（本地有提交、但还没有上游）：分支名边上的**按钮**，里面是图标 + 待发布的提交数。
      它与右端那排只读图标（记录 / 图 / 更多）不是一类东西：这是一次写操作，
      所以给边框 + 品牌色（但底色留给 hover，免得与分支名那颗抢视线）。
      ⚠️ 不给 `.git-icon-btn`：那个类的 24×24 方框装不下数字。 */
-  .git-publish-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    flex: none;
-    padding: 2px 7px;
-    border: 1px solid var(--primary-color, #3b6ef6);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--primary-color, #3b6ef6);
-    font: inherit;
-    font-size: var(--font-size-xs);
-    /* 等宽数字：提交数从 9 变 10 时按钮不让宽度跳一下 */
-    font-variant-numeric: tabular-nums;
-    line-height: 1.5;
-    cursor: pointer;
+    .git-publish-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex: none;
+        padding: 4px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        font-variant-numeric: tabular-nums;
+        line-height: 1.5;
+        cursor: pointer;
+        transition: 0.2s;
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        cursor: pointer;
+        &:hover:not(:disabled) {
+            color: var(--primary-color, #3b6ef6);
+            border: 1px solid var(--primary-color, #3b6ef6);
+        }
 
-    &:hover:not(:disabled) {
-      /* 品牌底上的前景走 --primary-fg（主题里深色档的品牌色是亮色，写死 #fff 会看不清） */
-      background: var(--primary-color, #3b6ef6);
-      color: var(--primary-fg, #fff);
+        &:focus-visible {
+            outline: var(--focus-ring);
+            outline-offset: 1px;
+            border: 1px solid var(--primary-color, #3b6ef6);
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        svg {
+            width: 12px;
+            height: 12px;
+            flex: none;
+            fill: currentColor;
+        }
+
+        .git-publish-count {
+            font-weight: 600;
+        }
     }
 
-    &:focus-visible {
-      outline: var(--focus-ring);
-      outline-offset: 1px;
-    }
-
-    &:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    svg {
-      width: 12px;
-      height: 12px;
-      flex: none;
-      fill: currentColor;
-    }
-
-    .git-publish-count {
-      font-weight: 600;
-    }
-  }
-
-  /* 落差状态按钮：↑超前 ↓落后，**点它就是一次同步**（先拉取快进、再推送）。
+    /* 落差状态按钮：↑超前 ↓落后，**点它就是一次同步**（先拉取快进、再推送）。
      它是 button（不是 span）—— 摆在头部的数字若不能点，就只是「有事」而不给下一步。 */
-  .git-track {
-    flex: none;
-    padding: 1px 7px;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--text-secondary, #666);
-    font: inherit;
-    font-size: var(--font-size-xs);
-    font-variant-numeric: tabular-nums;
-    cursor: pointer;
+    .git-track {
+        flex: none;
+        padding: 1px 7px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--text-secondary, #666);
+        font: inherit;
+        font-size: var(--font-size-xs);
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
 
-    &:hover:not(:disabled) {
-      border-color: var(--primary-color, #3b6ef6);
-      color: var(--primary-color, #3b6ef6);
+        &:hover:not(:disabled) {
+            border-color: var(--primary-color, #3b6ef6);
+            color: var(--primary-color, #3b6ef6);
+        }
+
+        &:focus-visible {
+            outline: var(--focus-ring);
+            outline-offset: 1px;
+        }
+
+        &:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
     }
 
-    &:focus-visible {
-      outline: var(--focus-ring);
-      outline-offset: 1px;
-    }
-
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-  }
-
-  /* 游离 HEAD：不显示分支名，改用一个明确的提示徽标。
+    /* 游离 HEAD：不显示分支名，改用一个明确的提示徽标。
      ⚠️ 它是 `button`（不是 `span`）—— 回到分支的**唯一**入口：切远程分支会 detach，
      那时分支名就没了，只剩这个徽标能打开分支浮层。 */
-  .git-detached {
-    padding: 1px 8px;
-    border-radius: 999px;
-    border: 1px dashed var(--color-warning-text, #b45309);
-    background: transparent;
-    color: var(--color-warning-text, #b45309);
-    font: inherit;
-    font-size: var(--font-size-xs);
-    cursor: pointer;
+    .git-detached {
+        padding: 1px 8px;
+        border-radius: 999px;
+        border: 1px dashed var(--color-warning-text, #b45309);
+        background: transparent;
+        color: var(--color-warning-text, #b45309);
+        font: inherit;
+        font-size: var(--font-size-xs);
+        cursor: pointer;
 
-    &:hover:not(:disabled) {
-      border-style: solid;
-    }
+        &:hover:not(:disabled) {
+            border-style: solid;
+        }
 
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
+        &:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
     }
-  }
 }
 
 /* 提交框（挂在「暂存区」tab 下：提交只跟暂存区有关） */
 .git-commit {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  // border-top: 1px solid var(--border-color, #e5e5e5);
-
-  textarea {
-    width: 100%;
-    min-height: 46px;
-    max-height: 140px;
-    resize: vertical;
-    padding: 6px 8px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 3px;
-    background: var(--bg-primary, #fff);
-    color: var(--text-primary, #1a1a1a);
-    font: inherit;
-    font-size: var(--font-size-sm);
-    line-height: 1.5;
-    box-sizing: border-box;
-
-    &:focus {
-      outline: none;
-      border-color: var(--primary-color, #3b6ef6);
-    }
-
-    &:disabled {
-      background: var(--bg-secondary, #f7f7f8);
-      color: var(--text-secondary, #666);
-    }
-  }
-
-  .git-commit-row {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    // border-top: 1px solid var(--border-color, #e5e5e5);
 
-    /* 提示在左、主按钮在右（由 JSX 里的 .git-spacer 推开）：提示可以很长，但永远不许把按钮挤走 */
-    .git-hint {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
+    textarea {
+        width: 100%;
+        min-height: 46px;
+        max-height: 140px;
+        resize: vertical;
+        padding: 6px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 3px;
+        background: var(--bg-primary, #fff);
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        line-height: 1.5;
+        box-sizing: border-box;
+
+        &:focus {
+            outline: none;
+            border-color: var(--primary-color, #3b6ef6);
+        }
+
+        &:disabled {
+            background: var(--bg-secondary, #f7f7f8);
+            color: var(--text-secondary, #666);
+        }
     }
-  }
+
+    .git-commit-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+
+        /* 提示在左、主按钮在右（由 JSX 里的 .git-spacer 推开）：提示可以很长，但永远不许把按钮挤走 */
+        .git-hint {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+        }
+    }
 }
 
 /* 主按钮（提交）—— **顶层规则**：与 `.git-row-btn` 同一口径。
    ⚠️ 这类小按钮一旦写进某个父选择器（曾经在 `.git-commit` 里），换个语境渲染就掉回浏览器
    默认按钮（方角、系统色）—— 已踩过两次（段标题的「全部暂存」、空态的「初始化仓库」）。 */
 .git-primary-btn {
-  flex: none;
-  padding: 4px 14px;
-  border: none;
-  border-radius: 6px;
-  background: var(--primary-color, #3b6ef6);
-  /* 品牌底上的前景走 --primary-fg（主题里深色档是黑字，写死 #fff 会看不清） */
-  color: var(--primary-fg, #fff);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  cursor: pointer;
+    flex: none;
+    padding: 4px 14px;
+    border: none;
+    border-radius: 6px;
+    background: var(--primary-color, #3b6ef6);
+    /* 品牌底上的前景走 --primary-fg（主题里深色档是黑字，写死 #fff 会看不清） */
+    color: var(--primary-fg, #fff);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    cursor: pointer;
 
-  &:hover:not(:disabled) {
-    filter: brightness(1.08);
-  }
+    &:hover:not(:disabled) {
+        filter: brightness(1.08);
+    }
 
-  /* 落在品牌底上，默认焦点光晕看不清 —— 用统一的主题焦点环（与列表里的小按钮一致） */
-  &:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 2px;
-  }
+    /* 落在品牌底上，默认焦点光晕看不清 —— 用统一的主题焦点环（与列表里的小按钮一致） */
+    &:focus-visible {
+        outline: var(--focus-ring);
+        outline-offset: 2px;
+    }
 
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
+    &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
 }
 
 /* 变更列表的 tab 栏：一次只展开一段（并排两列时每列只剩一半宽度）。
    行尾是**当前段**的批量入口（「全部暂存」只在「更改」这一段有意义）。 */
 .git-tabs {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 6px 4px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 4px;
 
-  /* 上面直接是仓库条时（没有统计 / 输出块隔开）自己顶上一条分隔线 */
-  .git-repo-bar + & {
-    border-top: 1px solid var(--border-color, #e5e5e5);
-  }
+    /* 上面直接是仓库条时（没有统计 / 输出块隔开）自己顶上一条分隔线 */
+    .git-repo-bar + & {
+        border-top: 1px solid var(--border-color, #e5e5e5);
+    }
 }
 
 /* 一个 tab = 标题 + 计数 */
 .git-tab {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary, #666);
-  font: inherit;
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  cursor: pointer;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary, #666);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
 
-  &:hover:not(.is-active) {
-    background: var(--hover-bg, #f0f0f0);
-    color: var(--text-primary, #1a1a1a);
-  }
+    &:hover:not(.is-active) {
+        background: var(--hover-bg, #f0f0f0);
+        color: var(--text-primary, #1a1a1a);
+    }
 
-  &:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 1px;
-  }
+    &:focus-visible {
+        outline: var(--focus-ring);
+        outline-offset: 1px;
+    }
 
-  /* 激活态：品牌色淡底 + 主色文字（与选中行同一套配色语义） */
-  &.is-active {
-    background: color-mix(in srgb, var(--primary-color, #3b6ef6) 12%, transparent);
-    color: var(--primary-color, #3b6ef6);
-  }
+    /* 激活态：品牌色淡底 + 主色文字（与选中行同一套配色语义） */
+    &.is-active {
+        background: color-mix(
+            in srgb,
+            var(--primary-color, #3b6ef6) 12%,
+            transparent
+        );
+        color: var(--primary-color, #3b6ef6);
+    }
 
-  /* 冲突是三段里唯一「必须处理」的：计数用危险色，扫一眼就知道有事 */
-  &.is-danger .git-tab-count {
-    color: var(--color-error-text, #991b1b);
-  }
+    /* 冲突是三段里唯一「必须处理」的：计数用危险色，扫一眼就知道有事 */
+    &.is-danger .git-tab-count {
+        color: var(--color-error-text, #991b1b);
+    }
 }
 
 .git-tab-count {
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.85;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
 }
 
 /* 当前段的批量入口（「全部暂存 / 全部取消暂存」）：与 `.git-row-btn` 同一口径——**顶层规则**。
    ⚠️ 这类小按钮写进某个父选择器里，换个语境渲染就掉回浏览器默认按钮（方角、系统色）——
    已踩过两次（段标题的「全部暂存」、空态的「初始化仓库」）。 */
 .git-bulk-btn {
-  flex: none;
-  height: 22px;
-  padding: 0 7px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-secondary, #666);
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
+    flex: none;
+    height: 22px;
+    padding: 0 7px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary, #666);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    cursor: pointer;
 
-  &:hover:not(:disabled) {
-    background: var(--hover-bg, #f0f0f0);
-    color: var(--primary-color, #3b6ef6);
-  }
+    &:hover:not(:disabled) {
+        background: var(--hover-bg, #f0f0f0);
+        color: var(--primary-color, #3b6ef6);
+    }
 
-  &:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 1px;
-  }
+    &:focus-visible {
+        outline: var(--focus-ring);
+        outline-offset: 1px;
+    }
 
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
+    &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
 }
 
 /* 变更列表区：高度上限只由它给（46vh），多出来的内容在列表里自己滚 */
 .git-list-box {
-  display: flex;
-  flex-direction: column;
-  max-height: 46vh;
-  overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: 46vh;
+    overflow: hidden;
 }
 
 /* 一段 = 一个滚动列表（tab 已经在上面说清是哪一段，这里不再重复一行标题）。
    `min-width: 0`：长路径不许把面板撑宽；高度由 `.git-list-box` 的 46vh 拉伸决定 */
 .git-section {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
 }
 
 /* 一段自己的滚动列表（行高必须固定，虚拟列表的前缀和靠它） */
 .git-list {
-  /* `flex: 1 1 auto`：占满本段除标题外的剩余高度（高度由外层 46vh 给），超出就自己滚 */
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+    /* `flex: 1 1 auto`：占满本段除标题外的剩余高度（高度由外层 46vh 给），超出就自己滚 */
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
 
-  /* ⚠️ 行高固定 24px，与 `GitPanel` 的 `ROW_H` 一致：24 是行内那颗 22px 按钮的下限
+    /* ⚠️ 行高固定 24px，与 `GitPanel` 的 `ROW_H` 一致：24 是行内那颗 22px 按钮的下限
      —— 20px 时按钮被裁掉半截，看着像没对齐 */
-  .git-row {
-    box-sizing: border-box;
-    height: 24px;
-  }
+    .git-row {
+        box-sizing: border-box;
+        height: 24px;
+    }
 }
 
 /* 列表里的小按钮（行内「暂存 / 取消暂存 / 丢弃」共用的**唯一样式源**；tab 栏那颗批量入口见 `.git-bulk-btn`）
    ⚠️ 必须挂在顶层：写进 `.git-row` 作用域，别处渲染的同款按钮就掉回浏览器默认按钮样式
    （方角、被系统主题撑大、hover 没反馈），实测反馈「按钮没有样式」正是这一处。 */
 .git-row-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-secondary, #666);
-  font: inherit;
-  font-size: var(--font-size-md);
-  line-height: 1;
-  cursor: pointer;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary, #666);
+    font: inherit;
+    font-size: var(--font-size-md);
+    line-height: 1;
+    cursor: pointer;
 
-  &:hover:not(:disabled) {
-    background: var(--bg-primary, #fff);
-    color: var(--primary-color, #3b6ef6);
-    box-shadow: 0 1px 3px rgba(16, 24, 40, 0.14);
-  }
+    &:hover:not(:disabled) {
+        background: var(--bg-primary, #fff);
+        color: var(--primary-color, #3b6ef6);
+        box-shadow: 0 1px 3px rgba(16, 24, 40, 0.14);
+    }
 
-  &:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 1px;
-  }
+    &:focus-visible {
+        outline: var(--focus-ring);
+        outline-offset: 1px;
+    }
 
-  &.danger:hover:not(:disabled) {
-    color: var(--color-danger, #dc2626);
-  }
+    &.danger:hover:not(:disabled) {
+        color: var(--color-danger, #dc2626);
+    }
 
-  &:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
+    &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
 
-  svg {
-    width: 13px;
-    height: 13px;
-    fill: currentColor;
-  }
+    svg {
+        width: 13px;
+        height: 13px;
+        fill: currentColor;
+    }
 }
 
 /* 文件类型图标（变更行与差异弹窗左侧清单**共用**）—— 与 `.git-row-letter` 同理挂顶层：写进 `.git-row`
@@ -572,11 +576,11 @@
    尺寸与颜色只在这一处定。 */
 .git-row-icon,
 .git-diff-side-icon {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  fill: var(--text-secondary, #666);
-  color: var(--text-secondary, #666);
+    flex: none;
+    width: 15px;
+    height: 15px;
+    fill: var(--text-secondary, #666);
+    color: var(--text-secondary, #666);
 }
 
 /* 状态字母（变更行与差异弹窗左侧清单**共用**）—— 与 `.git-row-btn` 同理：两个语境就得挂顶层，
@@ -590,203 +594,233 @@
    ⚠️ 未跟踪的状态字母就是 `?`，它进选择器必须转义成 `\?` —— 写 `&.s-?` 会让 Sass 直接
    报 `expected selector`（整份样式编译失败）。 */
 .git-row-letter {
-  flex: none;
-  width: 14px;
-  text-align: center;
-  font-size: var(--font-size-sm);
-  font-weight: 700;
-  &.s-M { color: var(--color-warning-text, #b45309); }
-  &.s-A { color: var(--color-success-text, #2e7d32); }
-  &.s-\? { color: var(--color-success-text, #2e7d32); }
-  &.s-C { color: var(--color-success-text, #2e7d32); }
-  &.s-D { color: var(--color-error-text, #991b1b); }
-  &.s-R { color: var(--color-warning-text, #b45309); }
-  &.s-T { color: var(--color-warning-text, #b45309); }
-  &.s-U { color: var(--color-error-text, #991b1b); }
+    flex: none;
+    width: 14px;
+    text-align: center;
+    font-size: var(--font-size-sm);
+    font-weight: 700;
+    &.s-M {
+        color: var(--color-warning-text, #b45309);
+    }
+    &.s-A {
+        color: var(--color-success-text, #2e7d32);
+    }
+    &.s-\? {
+        color: var(--color-success-text, #2e7d32);
+    }
+    &.s-C {
+        color: var(--color-success-text, #2e7d32);
+    }
+    &.s-D {
+        color: var(--color-error-text, #991b1b);
+    }
+    &.s-R {
+        color: var(--color-warning-text, #b45309);
+    }
+    &.s-T {
+        color: var(--color-warning-text, #b45309);
+    }
+    &.s-U {
+        color: var(--color-error-text, #991b1b);
+    }
 }
 
 .git-row-stat {
-  flex: none;
-  display: inline-flex;
-  gap: 4px;
-  font-size: var(--font-size-xs);
-  font-variant-numeric: tabular-nums;
+    flex: none;
+    display: inline-flex;
+    gap: 4px;
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
 
-  /* 与状态字母同一套语义色（增=绿、删=红），暗色主题下也跟着变 */
-  .add { color: var(--color-success-text, #2e7d32); }
-  .del { color: var(--color-error-text, #991b1b); }
+    /* 与状态字母同一套语义色（增=绿、删=红），暗色主题下也跟着变 */
+    .add {
+        color: var(--color-success-text, #2e7d32);
+    }
+    .del {
+        color: var(--color-error-text, #991b1b);
+    }
 }
 
 /* 增删行数的语义色（顶部汇总与提交区提示共用的**唯一样式源**，挂顶层）：
    增=绿、删=红，暗色主题跟着变；「还有没算出来的」用中性色，别看着像又一个删行数。
    ⚠️ 写进某一个父选择器（如 `.git-stats-summary`）里，另一处渲染时就没色了 —— 与 `.git-row-btn` 同一个坑 */
-.git-stat-add { color: var(--color-success-text, #2e7d32); }
-.git-stat-del { color: var(--color-error-text, #991b1b); }
-.git-stat-more { color: var(--text-secondary, #666); }
+.git-stat-add {
+    color: var(--color-success-text, #2e7d32);
+}
+.git-stat-del {
+    color: var(--color-error-text, #991b1b);
+}
+.git-stat-more {
+    color: var(--text-secondary, #666);
+}
 
 /* 当前段的行数汇总（挂在 tab **下方**；暂存那一段不用它 —— 数字落在 `.git-hint` 上） */
 .git-stats-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 4px 0px;
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary, #666);
-  border-top: 1px solid var(--border-color, #e5e5e5);
-  font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px 0px;
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary, #666);
+    border-top: 1px solid var(--border-color, #e5e5e5);
+    font-variant-numeric: tabular-nums;
 }
 
 .git-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 1px 4px;
-  border-radius: 3px;
-  cursor: pointer;
-  user-select: none;
-
-  &:hover {
-    background: var(--hover-bg, #f0f0f0);
-
-    .git-row-actions {
-      opacity: 1;
-    }
-  }
-
-  /* 键盘用户：Tab 走到行内按钮时动作排也得出来，否则能聚焦的东西反而「看不见」 */
-  &:focus-within .git-row-actions {
-    opacity: 1;
-  }
-
-  /* 选中态（Ctrl / Shift 多选）：淡品牌底 + 左侧一道主色竖条 ——
-     只靠底色在暗色主题里不够显眼，选中 / 未选中要一眼分得开 */
-  &.selected {
-    background: color-mix(in srgb, var(--primary-color, #3b6ef6) 14%, transparent);
-  }
-
-  .git-row-name {
-    flex: none;
-    max-width: 46%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-sm);
-    color: var(--text-primary, #1a1a1a);
-  }
-
-  .git-row-dir {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    direction: rtl;
-    text-align: left;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-  }
-
-  /* 行内操作默认隐形（与资源管理器一致：不把列表画成按钮墙），hover （或键盘聚焦）才出现 */
-  .git-row-actions {
-    flex: none;
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 2px;
-    opacity: 0;
-    transition: opacity 0.12s ease;
-  }
+    gap: 8px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    cursor: pointer;
+    user-select: none;
+
+    &:hover {
+        background: var(--hover-bg, #f0f0f0);
+
+        .git-row-actions {
+            opacity: 1;
+        }
+    }
+
+    /* 键盘用户：Tab 走到行内按钮时动作排也得出来，否则能聚焦的东西反而「看不见」 */
+    &:focus-within .git-row-actions {
+        opacity: 1;
+    }
+
+    /* 选中态（Ctrl / Shift 多选）：淡品牌底 + 左侧一道主色竖条 ——
+     只靠底色在暗色主题里不够显眼，选中 / 未选中要一眼分得开 */
+    &.selected {
+        background: color-mix(
+            in srgb,
+            var(--primary-color, #3b6ef6) 14%,
+            transparent
+        );
+    }
+
+    .git-row-name {
+        flex: none;
+        max-width: 46%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: var(--font-size-sm);
+        color: var(--text-primary, #1a1a1a);
+    }
+
+    .git-row-dir {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        direction: rtl;
+        text-align: left;
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
+    }
+
+    /* 行内操作默认隐形（与资源管理器一致：不把列表画成按钮墙），hover （或键盘聚焦）才出现 */
+    .git-row-actions {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        opacity: 0;
+        transition: opacity 0.12s ease;
+    }
 }
 
 /* 失败弹窗（`GitErrorModal`）：等宽 + 可滚动 —— 报错是给人**照着做**的，不是一段说明文字。
    `hint:` 行与前缀的对齐只有在等宽字体下才看得清，所以不走主题的正文栈。 */
 .git-error-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
 
-  .git-error-op {
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-  }
+    .git-error-op {
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
+    }
 
-  pre {
-    margin: 0;
-    max-height: 320px;
-    overflow: auto;
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: var(--bg-secondary, #f7f7f8);
-    color: var(--text-primary, #1a1a1a);
-    font-family: Consolas, 'Courier New', monospace;
-    font-size: var(--font-size-xs);
-    line-height: 1.5;
-    white-space: pre-wrap;
-    /* 长路径 / URL 必须能断开，否则会把弹窗宽度撑破 */
-    overflow-wrap: anywhere;
-  }
+    pre {
+        margin: 0;
+        max-height: 320px;
+        overflow: auto;
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        color: var(--text-primary, #1a1a1a);
+        font-family: Consolas, "Courier New", monospace;
+        font-size: var(--font-size-xs);
+        line-height: 1.5;
+        white-space: pre-wrap;
+        /* 长路径 / URL 必须能断开，否则会把弹窗宽度撑破 */
+        overflow-wrap: anywhere;
+    }
 }
 
 /* 空态 / 提示 / 错误 */
 .git-empty {
-  padding: 18px 4px;
-  text-align: center;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary, #666);
+    padding: 18px 4px;
+    text-align: center;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary, #666);
 
-  &.error {
-    color: var(--color-error, #dc2626);
-    text-align: left;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
+    &.error {
+        color: var(--color-error, #dc2626);
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
 }
 
 .git-notice {
-  margin-top: 6px;
-  padding: 4px 8px;
-  border-radius: 5px;
-  background: var(--bg-secondary, #f7f7f8);
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary, #666);
+    margin-top: 6px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: var(--bg-secondary, #f7f7f8);
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary, #666);
 }
 
 /* 提交输出（git 的 stderr：hooks / 警告）。它是个横向满宽的块，夹在提交框与变更列表之间；
    正文用 `pre` + 等宽字体（hook 输出有对齐与缩进，换成普通文本就看不出结构）+ 限高滚动，
    不许把列表顶出面板。 */
 .git-hook-output {
-  margin-top: 6px;
-  padding: 4px 8px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--border-color, #e5e5e5);
-  background: var(--bg-secondary, #f7f7f8);
+    margin-top: 6px;
+    padding: 4px 8px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    background: var(--bg-secondary, #f7f7f8);
 
-  .git-hook-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--font-size-xs);
-    font-weight: 600;
-    color: var(--text-secondary, #666);
+    .git-hook-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: var(--font-size-xs);
+        font-weight: 600;
+        color: var(--text-secondary, #666);
 
-    .git-close {
-      width: 18px;
-      height: 18px;
-      font-size: var(--font-size-xs);
+        .git-close {
+            width: 18px;
+            height: 18px;
+            font-size: var(--font-size-xs);
+        }
     }
-  }
 
-  pre {
-    margin: 2px 0 0;
-    max-height: 120px;
-    overflow: auto;
-    overscroll-behavior: contain;
-    font-family: Consolas, 'Courier New', monospace;
-    font-size: var(--font-size-xs);
-    line-height: 1.45;
-    color: var(--text-primary, #1a1a1a);
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
+    pre {
+        margin: 2px 0 0;
+        max-height: 120px;
+        overflow: auto;
+        overscroll-behavior: contain;
+        font-family: Consolas, "Courier New", monospace;
+        font-size: var(--font-size-xs);
+        line-height: 1.45;
+        color: var(--text-primary, #1a1a1a);
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
 }
 
 /* 分支浮层 / 合并浮层：都挂在头部下方，内部结构相同（搜索框 + 行列表 + 提示行），
@@ -794,718 +828,726 @@
    写两份必然漂移（改了一边忘了另一边）。 */
 .git-branch-menu,
 .git-merge-menu {
-  position: absolute;
-  top: 74px;
-  z-index: 70;
-  max-width: calc(100vw - 40px);
-  max-height: 320px;
-  display: flex;
-  flex-direction: column;
-  padding: 8px;
-  border: 1px solid var(--border-color, #e5e5e5);
-  border-radius: 10px;
-  background: var(--bg-primary, #fff);
-  box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
-
-  input {
-    width: 100%;
-    padding: 5px 8px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 6px;
-    background: var(--bg-primary, #fff);
-    color: var(--text-primary, #1a1a1a);
-    font: inherit;
-    font-size: var(--font-size-sm);
-    box-sizing: border-box;
-
-    &:focus {
-      outline: none;
-      border-color: var(--primary-color, #3b6ef6);
-    }
-  }
-
-  .git-branch-list {
-    margin-top: 6px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  /* 改名模式的提示行（复用搜索框，不另开弹窗） */
-  .git-branch-hint {
-    padding: 4px 6px;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-  }
-
-  .git-branch-item {
+    position: absolute;
+    top: 74px;
+    z-index: 70;
+    max-width: calc(100vw - 40px);
+    max-height: 320px;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 4px 6px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-primary, #1a1a1a);
-    font: inherit;
-    font-size: var(--font-size-sm);
-    text-align: left;
-    cursor: pointer;
+    flex-direction: column;
+    padding: 8px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 10px;
+    background: var(--bg-primary, #fff);
+    box-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
 
-    &:hover:not(:disabled) {
-      background: var(--hover-bg, #f0f0f0);
+    input {
+        width: 100%;
+        padding: 5px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-primary, #fff);
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        box-sizing: border-box;
+
+        &:focus {
+            outline: none;
+            border-color: var(--primary-color, #3b6ef6);
+        }
     }
 
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
+    .git-branch-list {
+        margin-top: 6px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
     }
 
-    &.current {
-      font-weight: 600;
-      color: var(--primary-color, #3b6ef6);
+    /* 改名模式的提示行（复用搜索框，不另开弹窗） */
+    .git-branch-hint {
+        padding: 4px 6px;
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
     }
 
-    &.create {
-      color: var(--primary-color, #3b6ef6);
-      border: 1px dashed var(--border-color, #e5e5e5);
-    }
+    .git-branch-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        padding: 4px 6px;
+        border: none;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        text-align: left;
+        cursor: pointer;
 
-    .git-branch-label {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+        &:hover:not(:disabled) {
+            background: var(--hover-bg, #f0f0f0);
+        }
 
-    .git-branch-tag {
-      flex: none;
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
+        &:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
 
-      &.gone {
-        color: var(--color-error, #dc2626);
-      }
+        &.current {
+            font-weight: 600;
+            color: var(--primary-color, #3b6ef6);
+        }
+
+        &.create {
+            color: var(--primary-color, #3b6ef6);
+            border: 1px dashed var(--border-color, #e5e5e5);
+        }
+
+        .git-branch-label {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .git-branch-tag {
+            flex: none;
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+
+            &.gone {
+                color: var(--color-error, #dc2626);
+            }
+        }
     }
-  }
 }
 
 /* 分支浮层贴左上（从「分支」按钮展开） */
 .git-branch-menu {
-  left: 12px;
-  width: 320px;
+    left: 12px;
+    width: 320px;
 }
 
 /* 合并浮层贴右上（从「更多」展开 —— 那颗按钮就在最右） */
 .git-merge-menu {
-  right: 12px;
-  width: 300px;
+    right: 12px;
+    width: 300px;
 
-  .git-merge-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 2px 6px;
-    font-size: var(--font-size-xs);
-    font-weight: 600;
-    color: var(--text-secondary, #666);
+    .git-merge-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 2px 6px;
+        font-size: var(--font-size-xs);
+        font-weight: 600;
+        color: var(--text-secondary, #666);
 
-    .git-merge-title {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+        .git-merge-title {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .git-close {
+            width: 18px;
+            height: 18px;
+            font-size: var(--font-size-xs);
+        }
     }
 
-    .git-close {
-      width: 18px;
-      height: 18px;
-      font-size: var(--font-size-xs);
+    /* 「合并中」提示条：冲突态下唯一要看的提示，右侧跟的就是那唯一出路 */
+    .git-merge-warn {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 6px;
+        padding: 4px 6px;
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        font-size: var(--font-size-xs);
+        color: var(--color-warning-text, #b45309);
+
+        .git-merge-warn-text {
+            flex: 1;
+            min-width: 0;
+        }
     }
-  }
 
-  /* 「合并中」提示条：冲突态下唯一要看的提示，右侧跟的就是那唯一出路 */
-  .git-merge-warn {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 6px;
-    padding: 4px 6px;
-    border-radius: 6px;
-    background: var(--bg-secondary, #f7f7f8);
-    font-size: var(--font-size-xs);
-    color: var(--color-warning-text, #b45309);
-
-    .git-merge-warn-text {
-      flex: 1;
-      min-width: 0;
+    .git-merge-foot {
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px solid var(--border-color, #e5e5e5);
     }
-  }
 
-  .git-merge-foot {
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px solid var(--border-color, #e5e5e5);
-  }
+    .git-merge-opt {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
+        cursor: pointer;
 
-  .git-merge-opt {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-    cursor: pointer;
-
-    /* 外层那条 `input` 规则是给搜索框的（宽度 100% + 边框）：勾选框得退回去，
+        /* 外层那条 `input` 规则是给搜索框的（宽度 100% + 边框）：勾选框得退回去，
        否则它会被撑成一条通栏的竖线 */
-    input[type='checkbox'] {
-      width: auto;
-      padding: 0;
-      margin: 0;
-      border: none;
+        input[type="checkbox"] {
+            width: auto;
+            padding: 0;
+            margin: 0;
+            border: none;
+        }
     }
-  }
 }
 
 /* 「挑选中 / 还原中」提示条（面板顶部，不在浮层里）：冲突态下唯一要看的提示，
    右边跟的是两条出路（继续 / 中止）。与 `.git-merge-warn` 同一观感，但**不共用选择器** ——
    那一条嵌在 `.git-merge-menu` 下，搬出来会牵连浮层的排版。 */
 .git-pick-warn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 6px 12px 0;
-  padding: 4px 6px;
-  border-radius: 6px;
-  background: var(--bg-secondary, #f7f7f8);
-  font-size: var(--font-size-xs);
-  color: var(--color-warning-text, #b45309);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 12px 0;
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: var(--bg-secondary, #f7f7f8);
+    font-size: var(--font-size-xs);
+    color: var(--color-warning-text, #b45309);
 
-  .git-pick-warn-text {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  button {
-    flex: none;
-    padding: 1px 6px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 4px;
-    background: var(--bg-primary, #fff);
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-      background: var(--hover-bg, #f0f0f0);
+    .git-pick-warn-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
+    button {
+        flex: none;
+        padding: 1px 6px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 4px;
+        background: var(--bg-primary, #fff);
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+
+        &:hover:not(:disabled) {
+            background: var(--hover-bg, #f0f0f0);
+        }
+
+        &:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
     }
-  }
 }
 
 /* 「在此提交上新建分支」输入框（写在全局 Modal 里，不依赖 git 浮层） */
 .git-new-branch {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
 
-  .git-new-branch-hint {
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-    word-break: break-word;
-  }
-
-  .git-new-branch-input {
-    width: 100%;
-    padding: 5px 8px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 6px;
-    background: var(--bg-primary, #fff);
-    color: var(--text-primary, #1a1a1a);
-    font: inherit;
-    font-size: var(--font-size-sm);
-    box-sizing: border-box;
-
-    &:focus {
-      outline: none;
-      border-color: var(--primary-color, #3b6ef6);
+    .git-new-branch-hint {
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
+        word-break: break-word;
     }
-  }
 
-  /* 错误提示常驻一行高度：校验中与合法时为空字符串，弹窗高度不跳 */
-  .git-new-branch-error {
-    min-height: 14px;
-    font-size: var(--font-size-xs);
-    color: var(--color-error, #dc2626);
-  }
+    .git-new-branch-input {
+        width: 100%;
+        padding: 5px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-primary, #fff);
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        box-sizing: border-box;
+
+        &:focus {
+            outline: none;
+            border-color: var(--primary-color, #3b6ef6);
+        }
+    }
+
+    /* 错误提示常驻一行高度：校验中与合法时为空字符串，弹窗高度不跳 */
+    .git-new-branch-error {
+        min-height: 14px;
+        font-size: var(--font-size-xs);
+        color: var(--color-error, #dc2626);
+    }
 }
 
 /* 差异弹窗（portal 到 body，故不挂在 .git-entry 下）
    遮罩从自绘标题栏（--window-top-bar-height）**下方**开始：压住窗口状态栏会让「拖窗口 / 点窗口按钮」
    在弹窗开着时失效（与全局 Modal / 搜索弹窗同一口径）。 */
 .git-diff-backdrop {
-  position: fixed;
-  top: var(--window-top-bar-height, 30px);
-  left: 0;
-  right: 0;
-  bottom: 0;
-  /* 层级：**高于**用量抽屉（1200），**低于**全局 Modal（1300）。
+    position: fixed;
+    top: var(--window-top-bar-height, 30px);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* 层级：**高于**用量抽屉（1200），**低于**全局 Modal（1300）。
      贮藏 / 差异里会弹「删除这条贮藏？」这类确认框，而确认框是全局 Modal —— 它必须压在
      git 弹窗上面（原先 1400 把确认框盖住了）。同一层的多个 git 弹窗（日志 → 提交详情）
      靠 DOM 顺序决定先后。 */
-  z-index: 1250;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 40px 32px;
-  background: var(--modal-overlay, rgba(16, 24, 40, 0.42));
+    z-index: 1250;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 32px;
+    background: var(--modal-overlay, rgba(16, 24, 40, 0.42));
 
-  /* 全屏：去掉那圈留白，弹窗自己铺满（遮罩仍从自绘标题栏下方开始，那一条不因全屏而变） */
-  &.is-fullscreen {
-    padding: 0;
-  }
+    /* 全屏：去掉那圈留白，弹窗自己铺满（遮罩仍从自绘标题栏下方开始，那一条不因全屏而变） */
+    &.is-fullscreen {
+        padding: 0;
+    }
 }
 
 .git-diff-modal {
-  display: flex;
-  flex-direction: column;
-  /* 比原先宽一档：左侧清单（240px）从差异里让出位置，不然两栏代码区会明显变窄 */
-  width: min(1360px, 100%);
-  height: min(780px, 100%);
-  border-radius: 12px;
-  background: var(--bg-primary, #fff);
-  overflow: hidden;
-  box-shadow: 0 24px 64px rgba(16, 24, 40, 0.3);
-
-  /* 打开时会被 .focus()（↑↓ 立刻可用），容器自己不要那一圈焦点环 */
-  &:focus {
-    outline: none;
-  }
-
-  .git-diff-head {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-color, #e5e5e5);
+    flex-direction: column;
+    /* 比原先宽一档：左侧清单（240px）从差异里让出位置，不然两栏代码区会明显变窄 */
+    width: min(1360px, 100%);
+    height: min(780px, 100%);
+    border-radius: 12px;
+    background: var(--bg-primary, #fff);
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(16, 24, 40, 0.3);
 
-    .git-diff-path {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: var(--font-size-sm);
-      color: var(--text-primary, #1a1a1a);
+    /* 打开时会被 .focus()（↑↓ 立刻可用），容器自己不要那一圈焦点环 */
+    &:focus {
+        outline: none;
     }
 
-    /* 头部提示（今天只有「文件过大，仅显示前 N 个字符」那一条；原来这里那颗「基准」胶囊已取消 ——
+    .git-diff-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--border-color, #e5e5e5);
+
+        .git-diff-path {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: var(--font-size-sm);
+            color: var(--text-primary, #1a1a1a);
+        }
+
+        /* 头部提示（今天只有「文件过大，仅显示前 N 个字符」那一条；原来这里那颗「基准」胶囊已取消 ——
        见 GitDiffModal 口径 6）。
        `flex: 0 1 auto` + `min-width: 0`：窄窗口下先让路径（`flex: 1` + 省略号）让位；
        真挤到这条时也是省略号，而不是把整行顶出容器 */
-    .git-diff-note {
-      flex: 0 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      padding: 1px 8px;
-      border-radius: 999px;
-      background: var(--bg-secondary, #f7f7f8);
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
-    }
+        .git-diff-note {
+            flex: 0 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            padding: 1px 8px;
+            border-radius: 999px;
+            background: var(--bg-secondary, #f7f7f8);
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+        }
 
-    /* 「暂存更改 / 取消暂存」：看完差异顺手处理是最常见的下一步，弹窗里就地给入口
+        /* 「暂存更改 / 取消暂存」：看完差异顺手处理是最常见的下一步，弹窗里就地给入口
        （全屏用 `.git-icon-btn` 的图标按钮，与头部其它图标同一种手感） */
-    .git-diff-action {
-      flex: none;
-      padding: 3px 10px;
-      border: 1px solid var(--border-color, #e5e5e5);
-      border-radius: 6px;
-      background: var(--bg-secondary, #f7f7f8);
-      color: var(--text-primary, #1a1a1a);
-      font: inherit;
-      font-size: var(--font-size-xs);
-      cursor: pointer;
+        .git-diff-action {
+            flex: none;
+            padding: 3px 10px;
+            border: 1px solid var(--border-color, #e5e5e5);
+            border-radius: 6px;
+            background: var(--bg-secondary, #f7f7f8);
+            color: var(--text-primary, #1a1a1a);
+            font: inherit;
+            font-size: var(--font-size-xs);
+            cursor: pointer;
 
-      &:hover:not(:disabled) {
-        border-color: var(--primary-color, #3b6ef6);
-        color: var(--primary-color, #3b6ef6);
-      }
+            &:hover:not(:disabled) {
+                border-color: var(--primary-color, #3b6ef6);
+                color: var(--primary-color, #3b6ef6);
+            }
 
-      &:focus-visible {
-        outline: var(--focus-ring);
-        outline-offset: 1px;
-      }
+            &:focus-visible {
+                outline: var(--focus-ring);
+                outline-offset: 1px;
+            }
 
-      &:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-    }
-  }
-
-  /* 主体：左清单固定宽 + 右差异吃剩余（两边各自滚，互不带着跑） */
-  .git-diff-main {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .git-diff-side {
-    flex: none;
-    /* 260 是**默认宽度**；拖分隔条后的宽度由行内布局覆盖（`useSideWidth`） */
-    width: 260px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 6px;
-    border-right: 1px solid var(--border-color, #e5e5e5);
-    background: var(--bg-secondary, #f7f7f8);
-
-    /* ⚠️ 标题与行的**高度固定 24px**：虚拟列表的前缀和按它算（`SIDE_ROW_H`），
-       内容撑高一点就会越滚越偏。行里都是 nowrap，不会因此被裁。 */
-    .git-diff-side-title {
-      box-sizing: border-box;
-      height: 24px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 0 6px;
-      font-size: var(--font-size-xs);
-      font-weight: 600;
-      color: var(--text-secondary, #666);
-
-      .git-diff-side-count {
-        font-weight: 400;
-      }
+            &:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+        }
     }
 
-    .git-diff-side-row {
-      box-sizing: border-box;
-      height: 24px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      width: 100%;
-      padding: 0 6px;
-      border: none;
-      border-radius: 5px;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      font-size: var(--font-size-sm);
-      text-align: left;
-      cursor: pointer;
-
-      &:hover {
-        background: var(--hover-bg, #f0f0f0);
-      }
-
-      &:focus-visible {
-        outline: var(--focus-ring);
-        outline-offset: -1px;
-      }
-
-      /* 正在看的那个（与列表选中态同一口径：淡品牌底 + 主色文字） */
-      &.active {
-        background: color-mix(in srgb, var(--primary-color, #3b6ef6) 16%, transparent);
-        color: var(--primary-color, #3b6ef6);
-      }
-
-      .git-diff-side-name {
-        flex: none;
-        /* 同一行还有图标、动作按钮与状态字母，文件名占比相应收一点（长名靠 title 看全） */
-        max-width: 46%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .git-diff-side-dir {
+    /* 主体：左清单固定宽 + 右差异吃剩余（两边各自滚，互不带着跑） */
+    .git-diff-main {
         flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: var(--font-size-xs);
-        color: var(--text-secondary, #666);
-      }
+        min-height: 0;
+        display: flex;
+    }
 
-      /* 行内「暂存 / 取消暂存」：平时不显形（与面板行内操作同一口径），hover / 聚焦才出来 */
-      .git-diff-side-act {
+    .git-diff-side {
         flex: none;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: none;
-        border-radius: 4px;
-        background: transparent;
-        color: var(--text-secondary, #666);
-        font: inherit;
-        font-size: var(--font-size-md);
-        line-height: 1;
-        cursor: pointer;
-        opacity: 0;
-        transition: opacity 0.12s ease;
+        /* 260 是**默认宽度**；拖分隔条后的宽度由行内布局覆盖（`useSideWidth`） */
+        width: 260px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 6px;
+        border-right: 1px solid var(--border-color, #e5e5e5);
+        background: var(--bg-secondary, #f7f7f8);
 
-        &:hover:not(:disabled) {
-          background: var(--bg-primary, #fff);
-          color: var(--primary-color, #3b6ef6);
+        /* ⚠️ 标题与行的**高度固定 24px**：虚拟列表的前缀和按它算（`SIDE_ROW_H`），
+       内容撑高一点就会越滚越偏。行里都是 nowrap，不会因此被裁。 */
+        .git-diff-side-title {
+            box-sizing: border-box;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 0 6px;
+            font-size: var(--font-size-xs);
+            font-weight: 600;
+            color: var(--text-secondary, #666);
+
+            .git-diff-side-count {
+                font-weight: 400;
+            }
+        }
+
+        .git-diff-side-row {
+            box-sizing: border-box;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            width: 100%;
+            padding: 0 6px;
+            border: none;
+            border-radius: 5px;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-size: var(--font-size-sm);
+            text-align: left;
+            cursor: pointer;
+
+            &:hover {
+                background: var(--hover-bg, #f0f0f0);
+            }
+
+            &:focus-visible {
+                outline: var(--focus-ring);
+                outline-offset: -1px;
+            }
+
+            /* 正在看的那个（与列表选中态同一口径：淡品牌底 + 主色文字） */
+            &.active {
+                background: color-mix(
+                    in srgb,
+                    var(--primary-color, #3b6ef6) 16%,
+                    transparent
+                );
+                color: var(--primary-color, #3b6ef6);
+            }
+
+            .git-diff-side-name {
+                flex: none;
+                /* 同一行还有图标、动作按钮与状态字母，文件名占比相应收一点（长名靠 title 看全） */
+                max-width: 46%;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            .git-diff-side-dir {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-size: var(--font-size-xs);
+                color: var(--text-secondary, #666);
+            }
+
+            /* 行内「暂存 / 取消暂存」：平时不显形（与面板行内操作同一口径），hover / 聚焦才出来 */
+            .git-diff-side-act {
+                flex: none;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 18px;
+                height: 18px;
+                padding: 0;
+                border: none;
+                border-radius: 4px;
+                background: transparent;
+                color: var(--text-secondary, #666);
+                font: inherit;
+                font-size: var(--font-size-md);
+                line-height: 1;
+                cursor: pointer;
+                opacity: 0;
+                transition: opacity 0.12s ease;
+
+                &:hover:not(:disabled) {
+                    background: var(--bg-primary, #fff);
+                    color: var(--primary-color, #3b6ef6);
+                }
+
+                &:focus-visible {
+                    outline: var(--focus-ring);
+                    outline-offset: 1px;
+                }
+
+                &:disabled {
+                    opacity: 0.4;
+                    cursor: not-allowed;
+                }
+            }
+
+            &:hover .git-diff-side-act:not(:disabled),
+            &:focus-within .git-diff-side-act:not(:disabled) {
+                opacity: 1;
+            }
+        }
+    }
+
+    /* 清单右侧的分隔条：拖它调宽度（键盘聚焦后 ← → 同样可以） */
+    .git-diff-resizer {
+        flex: none;
+        width: 5px;
+        cursor: col-resize;
+        background: transparent;
+        transition: background 0.12s ease;
+
+        &:hover,
+        &:focus-visible {
+            background: color-mix(
+                in srgb,
+                var(--primary-color, #3b6ef6) 28%,
+                transparent
+            );
         }
 
         &:focus-visible {
-          outline: var(--focus-ring);
-          outline-offset: 1px;
+            outline: var(--focus-ring);
+            outline-offset: -1px;
         }
-
-        &:disabled {
-          opacity: 0.4;
-          cursor: not-allowed;
-        }
-      }
-
-      &:hover .git-diff-side-act:not(:disabled),
-      &:focus-within .git-diff-side-act:not(:disabled) {
-        opacity: 1;
-      }
-    }
-  }
-
-  /* 清单右侧的分隔条：拖它调宽度（键盘聚焦后 ← → 同样可以） */
-  .git-diff-resizer {
-    flex: none;
-    width: 5px;
-    cursor: col-resize;
-    background: transparent;
-    transition: background 0.12s ease;
-
-    &:hover,
-    &:focus-visible {
-      background: color-mix(in srgb, var(--primary-color, #3b6ef6) 28%, transparent);
     }
 
-    &:focus-visible {
-      outline: var(--focus-ring);
-      outline-offset: -1px;
+    /* 拖动中：整个弹窗禁选中 + 光标不变（否则扫过文字会变成选区） */
+    &.is-resizing {
+        user-select: none;
+        cursor: col-resize;
     }
-  }
 
-  /* 拖动中：整个弹窗禁选中 + 光标不变（否则扫过文字会变成选区） */
-  &.is-resizing {
-    user-select: none;
-    cursor: col-resize;
-  }
+    /* 正文容器：正文自己管滚动（SideBySideDiff / MonacoDiffView），这里只负责占满剩余高度 */
+    .git-diff-body {
+        flex: 1;
+        min-width: 0;
+        min-height: 0;
+        overflow: auto;
+        position: relative;
 
-  /* 正文容器：正文自己管滚动（SideBySideDiff / MonacoDiffView），这里只负责占满剩余高度 */
-  .git-diff-body {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    overflow: auto;
-    position: relative;
-
-    /* 弹窗里不画文件头（路径已在弹窗头、全屏按钮也没意义，见 GitDiffModal），差异本体直接铺满 ——
+        /* 弹窗里不画文件头（路径已在弹窗头、全屏按钮也没意义，见 GitDiffModal），差异本体直接铺满 ——
        高度由弹窗决定，所以栏不再受 450px 限制（否则 780px 高的弹窗里只有 450px 在显示内容），
        由 .diff-pane 的 height: 100% 填满，纵向滚动落在栏里 */
-    > .diff-side-by-side {
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-      border: none;
-      border-radius: 0;
-      --diff-max-h: none;
+        > .diff-side-by-side {
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            border: none;
+            border-radius: 0;
+            --diff-max-h: none;
 
-      > .diff-body {
-        flex: 1;
-        min-height: 0;
+            > .diff-body {
+                flex: 1;
+                min-height: 0;
 
-        > .diff-pane {
-          height: 100%;
+                > .diff-pane {
+                    height: 100%;
+                }
+            }
         }
-      }
-    }
 
-    /* Monaco 正文（两侧都有内容 = 两栏；只有一侧有内容 = 单栏）。
+        /* Monaco 正文（两侧都有内容 = 两栏；只有一侧有内容 = 单栏）。
        ⚠️ 结构规则（grid / 列头跨列 / 那条「外层滚动条疯狂闪动」回路的解药）**只定义在一处**：
        `message/MonacoDiffView.scss` —— 聊天里的 `edit_file` 消息也用同一份组件。
        这里只负责「高度从哪来」：高度由弹窗给（铺满剩余高度），组件那边不传 `autoHeight`。 */
-    > .git-mono-diff {
-      height: 100%;
+        > .git-mono-diff {
+            height: 100%;
+        }
     }
-  }
 
-  .git-diff-message {
-    padding: 28px 16px;
-    text-align: center;
-    font-size: var(--font-size-sm);
-    color: var(--text-secondary, #666);
+    .git-diff-message {
+        padding: 28px 16px;
+        text-align: center;
+        font-size: var(--font-size-sm);
+        color: var(--text-secondary, #666);
 
-    &.error {
-      color: var(--color-error, #dc2626);
-      white-space: pre-wrap;
-      word-break: break-word;
+        &.error {
+            color: var(--color-error, #dc2626);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
     }
-  }
 
-  /* 全屏：铺满遮罩（`width / height` 的上限收掉、圆角不再需要） */
-  &.is-fullscreen {
-    width: 100%;
-    height: 100%;
-    border-radius: 0;
-    box-shadow: none;
-  }
+    /* 全屏：铺满遮罩（`width / height` 的上限收掉、圆角不再需要） */
+    &.is-fullscreen {
+        width: 100%;
+        height: 100%;
+        border-radius: 0;
+        box-shadow: none;
+    }
 }
 
 /* 提交详情弹窗（GitCommitModal）：骨架直接用 `.git-diff-modal`（遮罩 / 头 / 右正文
    都是同一套），这里只补它独有的零件 —— 短 hash、元信息行、左栏的提交信息块。 */
 .git-commit-modal {
-  .git-commit-hash {
-    flex: none;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: var(--bg-secondary, #f7f7f8);
-    font-family: Consolas, 'Courier New', monospace;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-  }
-
-  /* 作者 / 时间 / 文件数：左栏顶部一行（不再单占弹窗头下方一整行，见 GitCommitModal 口径 3b）。
-     名字可截断（悬停给「名字 <邮箱>」），时间与文件数不让位 */
-  .git-commit-meta {
-    flex: none;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 2px 8px;
-    padding: 8px 12px 2px;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-
-    .git-commit-author {
-      flex: 0 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    /* 定宽数字：`刚刚` 与 `2026-10-09 00:53` 混排时不抖 */
-    .git-commit-time {
-      flex: none;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .git-commit-count {
-      flex: none;
-    }
-  }
-
-  /* 左栏 = 提交信息（可折叠）+ 文件清单：信息块钉在顶部，滚动只发生在清单里。
-     `.git-diff-side` 那套自带滚动与内边距（它平时自己就是那个滚动容器），这里给两个子块各自接管。 */
-  .git-commit-side {
-    display: flex;
-    flex-direction: column;
-    padding: 0;
-    overflow: hidden;
-  }
-
-  /* 完整提交信息：保留换行与缩进（`pre`），限高自己滚 —— 它可能很长，不许把文件清单挤没。
-     字体不走等宽：提交信息是散文，等宽只会更难读（与上方 hash 的取舍相反）。 */
-  .git-commit-message {
-    flex: 0 1 auto;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    /* 左栏高度的一半封顶：正文再长也要留得下清单 */
-    max-height: 45%;
-    margin: 6px 6px 0;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 6px;
-    background: var(--bg-primary, #fff);
-    overflow: hidden;
-
-    /* 折叠开关：整块只剩这一行（多行正文不该一直占着清单的地盘） */
-    .git-commit-message-head {
-      flex: none;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 8px;
-      border: none;
-      background: transparent;
-      font: inherit;
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
-      text-align: left;
-      cursor: pointer;
-
-      &:hover {
-        color: var(--text-primary, #1a1a1a);
-      }
-
-      &:focus-visible {
-        outline: var(--focus-ring);
-        outline-offset: -1px;
-      }
-
-      .git-commit-message-title {
-        flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-weight: 600;
-      }
-
-      .git-commit-message-toggle {
+    .git-commit-hash {
         flex: none;
-      }
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: var(--bg-secondary, #f7f7f8);
+        font-family: Consolas, "Courier New", monospace;
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
     }
 
-    .git-commit-message-body {
-      flex: 1;
-      min-height: 0;
-      overflow: auto;
-      overscroll-behavior: contain;
-      margin: 0;
-      padding: 4px 8px 6px;
-      border-top: 1px solid var(--border-color, #e5e5e5);
-      font-family: inherit;
-      font-size: var(--font-size-sm);
-      line-height: 1.5;
-      color: var(--text-primary, #1a1a1a);
-      white-space: pre-wrap;
-      word-break: break-word;
+    /* 作者 / 时间 / 文件数：左栏顶部一行（不再单占弹窗头下方一整行，见 GitCommitModal 口径 3b）。
+     名字可截断（悬停给「名字 <邮箱>」），时间与文件数不让位 */
+    .git-commit-meta {
+        flex: none;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 2px 8px;
+        padding: 8px 12px 2px;
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
+
+        .git-commit-author {
+            flex: 0 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* 定宽数字：`刚刚` 与 `2026-10-09 00:53` 混排时不抖 */
+        .git-commit-time {
+            flex: none;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .git-commit-count {
+            flex: none;
+        }
     }
-  }
 
-  /* 文件清单（虚拟列表的滚动容器）：信息块之下的剩余高度全给它 */
-  .git-commit-files {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 6px;
-  }
+    /* 左栏 = 提交信息（可折叠）+ 文件清单：信息块钉在顶部，滚动只发生在清单里。
+     `.git-diff-side` 那套自带滚动与内边距（它平时自己就是那个滚动容器），这里给两个子块各自接管。 */
+    .git-commit-side {
+        display: flex;
+        flex-direction: column;
+        padding: 0;
+        overflow: hidden;
+    }
 
-  /* 加载中 / 出错 / 空清单：与清单同一个容器角色（占满剩余高度，内部可滚） */
-  .git-commit-side-empty {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-  }
+    /* 完整提交信息：保留换行与缩进（`pre`），限高自己滚 —— 它可能很长，不许把文件清单挤没。
+     字体不走等宽：提交信息是散文，等宽只会更难读（与上方 hash 的取舍相反）。 */
+    .git-commit-message {
+        flex: 0 1 auto;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        /* 左栏高度的一半封顶：正文再长也要留得下清单 */
+        max-height: 45%;
+        margin: 6px 6px 0;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-primary, #fff);
+        overflow: hidden;
+
+        /* 折叠开关：整块只剩这一行（多行正文不该一直占着清单的地盘） */
+        .git-commit-message-head {
+            flex: none;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 8px;
+            border: none;
+            background: transparent;
+            font: inherit;
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+            text-align: left;
+            cursor: pointer;
+
+            &:hover {
+                color: var(--text-primary, #1a1a1a);
+            }
+
+            &:focus-visible {
+                outline: var(--focus-ring);
+                outline-offset: -1px;
+            }
+
+            .git-commit-message-title {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-weight: 600;
+            }
+
+            .git-commit-message-toggle {
+                flex: none;
+            }
+        }
+
+        .git-commit-message-body {
+            flex: 1;
+            min-height: 0;
+            overflow: auto;
+            overscroll-behavior: contain;
+            margin: 0;
+            padding: 4px 8px 6px;
+            border-top: 1px solid var(--border-color, #e5e5e5);
+            font-family: inherit;
+            font-size: var(--font-size-sm);
+            line-height: 1.5;
+            color: var(--text-primary, #1a1a1a);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+    }
+
+    /* 文件清单（虚拟列表的滚动容器）：信息块之下的剩余高度全给它 */
+    .git-commit-files {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 6px;
+    }
+
+    /* 加载中 / 出错 / 空清单：与清单同一个容器角色（占满剩余高度，内部可滚） */
+    .git-commit-side-empty {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+    }
 }
 
 /* 提交记录弹窗（portal 到 body，与差异弹窗**共用那层遮罩** `.git-diff-backdrop`：
@@ -1513,156 +1555,156 @@
    一行 = 一条提交：标题在左（可伸可缩），**时间 / 作者 / 短 hash** 在右（固定不缩）——
    列表要能上下扫，右侧那三列就必须对齐。 */
 .git-log-modal {
-  display: flex;
-  flex-direction: column;
-  width: min(760px, 100%);
-  height: min(560px, 100%);
-  border-radius: 12px;
-  background: var(--bg-primary, #fff);
-  overflow: hidden;
-  box-shadow: 0 24px 64px rgba(16, 24, 40, 0.3);
-
-  /* 打开时会被 .focus()（Tab / 读屏有个起点），容器自己不要那一圈焦点环 */
-  &:focus {
-    outline: none;
-  }
-
-  .git-log-head {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-color, #e5e5e5);
+    flex-direction: column;
+    width: min(760px, 100%);
+    height: min(560px, 100%);
+    border-radius: 12px;
+    background: var(--bg-primary, #fff);
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(16, 24, 40, 0.3);
 
-    .git-log-title {
-      font-size: var(--font-size-sm);
-      font-weight: 600;
-      color: var(--text-primary, #1a1a1a);
-    }
-  }
-
-  .git-log-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 4px 6px 8px;
-  }
-
-  .git-log-row {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    padding: 5px 6px;
-    border-radius: 5px;
-
-    &:hover {
-      background: var(--hover-bg, #f0f0f0);
+    /* 打开时会被 .focus()（Tab / 读屏有个起点），容器自己不要那一圈焦点环 */
+    &:focus {
+        outline: none;
     }
 
-    /* 可点（打开提交详情）：鼠标与键盘都要能进 —— 只给鼠标做 hover 等于把信息藏起来一半 */
-    &.is-clickable {
-      cursor: pointer;
+    .git-log-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--border-color, #e5e5e5);
 
-      &:focus-visible {
-        outline: var(--focus-ring);
-        outline-offset: -2px;
-      }
+        .git-log-title {
+            font-size: var(--font-size-sm);
+            font-weight: 600;
+            color: var(--text-primary, #1a1a1a);
+        }
     }
 
-    .git-log-subject {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: var(--font-size-sm);
-      color: var(--text-primary, #1a1a1a);
+    .git-log-list {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 4px 6px 8px;
     }
 
-    .git-log-meta {
-      flex: none;
-      display: inline-flex;
-      align-items: baseline;
-      gap: 10px;
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
+    .git-log-row {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        padding: 5px 6px;
+        border-radius: 5px;
 
-      .git-log-author {
-        /* 名字仍在用户自定宽区里：**右边界**被定宽的时间列挂住 → 名字整体右对齐到时间列，不逐行浮动。
+        &:hover {
+            background: var(--hover-bg, #f0f0f0);
+        }
+
+        /* 可点（打开提交详情）：鼠标与键盘都要能进 —— 只给鼠标做 hover 等于把信息藏起来一半 */
+        &.is-clickable {
+            cursor: pointer;
+
+            &:focus-visible {
+                outline: var(--focus-ring);
+                outline-offset: -2px;
+            }
+        }
+
+        .git-log-subject {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: var(--font-size-sm);
+            color: var(--text-primary, #1a1a1a);
+        }
+
+        .git-log-meta {
+            flex: none;
+            display: inline-flex;
+            align-items: baseline;
+            gap: 10px;
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+
+            .git-log-author {
+                /* 名字仍在用户自定宽区里：**右边界**被定宽的时间列挂住 → 名字整体右对齐到时间列，不逐行浮动。
            过长的名字截断（悬停给「名字 <邮箱>」），不把提交信息挤没 */
-        max-width: 120px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
+                max-width: 120px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
 
-      /* 定宽 + 右对齐 + 等宽数字：`刚刚` 与 `2026-10-09 00:53` 右端对齐，成为一列真列。
+            /* 定宽 + 右对齐 + 等宽数字：`刚刚` 与 `2026-10-09 00:53` 右端对齐，成为一列真列。
          100px 要容下最长的那种文案（16 字符，11px 下约 85–95px；字号设置最大档 12px 也在内）。
          ⚠️ 它不只是好看不好看：不定宽时相对 / 绝对两种文案的宽度差会让**行内右侧三列的左边界逐行浮动**
          （用户名看上去参差不齐），定宽后用户名的右边界被时间列挂住、与 hash 列一起上下对齐。
          ⚠️ 不引自定义属性（`--git-log-time-w`）：`git-panel-style-contract` 要求面板里引用的每个主题令牌
          都在 `theme.scss` 里定义，而它是**按源码文本**扫的（连注释里举例写的令牌名也算一处引用）——
          本宽度只用这一处，直接写字面量。 */
-      .git-log-time {
-        flex: none;
-        width: 100px;
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-      }
+            .git-log-time {
+                flex: none;
+                width: 100px;
+                text-align: right;
+                font-variant-numeric: tabular-nums;
+                white-space: nowrap;
+            }
 
-      /* hash 用等宽字体（字母数字容易被读错），颜色仍走次要文字色 —— 它是佐证，不是主角。
+            /* hash 用等宽字体（字母数字容易被读错），颜色仍走次要文字色 —— 它是佐证，不是主角。
          让 fallback 永远生效（§11.53 ⑭）。 */
-      .git-log-hash {
-        flex: none;
-        font-family: Consolas, 'Courier New', monospace;
+            .git-log-hash {
+                flex: none;
+                font-family: Consolas, "Courier New", monospace;
+                font-size: var(--font-size-xs);
+            }
+        }
+    }
+
+    /* 「加载更多」贴列表底部居中（它是这一页的边界，不是某一行的一部分） */
+    .git-log-more {
+        display: block;
+        margin: 6px auto 2px;
+        padding: 4px 14px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        color: var(--text-primary, #1a1a1a);
+        font: inherit;
         font-size: var(--font-size-xs);
-      }
-    }
-  }
+        cursor: pointer;
 
-  /* 「加载更多」贴列表底部居中（它是这一页的边界，不是某一行的一部分） */
-  .git-log-more {
-    display: block;
-    margin: 6px auto 2px;
-    padding: 4px 14px;
-    border: 1px solid var(--border-color, #e5e5e5);
-    border-radius: 6px;
-    background: var(--bg-secondary, #f7f7f8);
-    color: var(--text-primary, #1a1a1a);
-    font: inherit;
-    font-size: var(--font-size-xs);
-    cursor: pointer;
+        &:hover:not(:disabled) {
+            border-color: var(--primary-color, #3b6ef6);
+            color: var(--primary-color, #3b6ef6);
+        }
 
-    &:hover:not(:disabled) {
-      border-color: var(--primary-color, #3b6ef6);
-      color: var(--primary-color, #3b6ef6);
+        &:focus-visible {
+            outline: var(--focus-ring);
+            outline-offset: 1px;
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
     }
 
-    &:focus-visible {
-      outline: var(--focus-ring);
-      outline-offset: 1px;
-    }
+    .git-log-message {
+        padding: 28px 16px;
+        text-align: center;
+        font-size: var(--font-size-sm);
+        color: var(--text-secondary, #666);
 
-    &:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
+        &.error {
+            color: var(--color-error, #dc2626);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
     }
-  }
-
-  .git-log-message {
-    padding: 28px 16px;
-    text-align: center;
-    font-size: var(--font-size-sm);
-    color: var(--text-secondary, #666);
-
-    &.error {
-      color: var(--color-error, #dc2626);
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-  }
 }
 
 /* ============================================================================
@@ -1680,446 +1722,446 @@
  *    改写时别把本块挪到 `.git-log-modal` 前面，否则列表的上内边距/行高会静默回退（图逐行错位）。
  * ========================================================================= */
 .git-graph-modal {
-  /* ⚠️ canvas **不占列表的宽度**：它绝对定位垫在列表上层（`pointer-events: none`，悬停 / 点选穿过去），
+    /* ⚠️ canvas **不占列表的宽度**：它绝对定位垫在列表上层（`pointer-events: none`，悬停 / 点选穿过去），
      列表占满整宽；每行只按**本行**画到的列留一段左空位（`.git-graph-gutter` 的内联宽度，逐行不同）。
      早先把 canvas 当兄弟节点占一整列时，行里只能按「整窗口最宽那一行」留位 ——
      只用一列的行也会白白空出几百像素（用户看到的「图与文字之间一大片留白」）。 */
-  .git-graph-body {
-    position: relative;
-    display: flex;
-    flex: 1;
-    min-height: 0;
-  }
+    .git-graph-body {
+        position: relative;
+        display: flex;
+        flex: 1;
+        min-height: 0;
+    }
 
-  .git-graph-canvas {
-    position: absolute;
-    left: 0;
-    top: 0;
-    display: block;
-    height: 100%;
-    pointer-events: none;
-    /* 画在行之上：行的悬停底色不许把图盖掉（文字永远在让位宽度之外，所以不会压到线上） */
-    z-index: 1;
-  }
+    .git-graph-canvas {
+        position: absolute;
+        left: 0;
+        top: 0;
+        display: block;
+        height: 100%;
+        pointer-events: none;
+        /* 画在行之上：行的悬停底色不许把图盖掉（文字永远在让位宽度之外，所以不会压到线上） */
+        z-index: 1;
+    }
 
-  /* ⚠️ 上内边距必须是 0：canvas 的第 0 行从内容盒顶边开始算（与列表内容盒同顶），多出的 padding 会让整张图下移 */
-  .git-graph-list {
-    flex: 1;
-    min-width: 0;
-    padding-top: 0;
-  }
+    /* ⚠️ 上内边距必须是 0：canvas 的第 0 行从内容盒顶边开始算（与列表内容盒同顶），多出的 padding 会让整张图下移 */
+    .git-graph-list {
+        flex: 1;
+        min-width: 0;
+        padding-top: 0;
+    }
 
-  .git-log-row {
-    height: var(--git-graph-row-h, 30px);
-    align-items: center;
-  }
+    .git-log-row {
+        height: var(--git-graph-row-h, 30px);
+        align-items: center;
+    }
 
-  .git-graph-count {
-    font-size: var(--font-size-2xs);
-    color: var(--text-tertiary, #767676);
-  }
+    .git-graph-count {
+        font-size: var(--font-size-2xs);
+        color: var(--text-tertiary, #767676);
+    }
 }
 
 /* 行里的图列空位：只有宽度有意义（宽度 = `graphWidth(rowExtent(本行))`，逐行不同 ——
    「本行只用到第一列」的行就不该空出整窗口最宽那一行的位置） */
 .git-graph-gutter {
-  flex: none;
-  align-self: stretch;
+    flex: none;
+    align-self: stretch;
 }
 
 /* 引用标签（分支 / 远程分支 / 标签 / 当前分支）—— `GitCommitRow` 渲染，两个弹窗共用，所以挂顶层
    （§11.53 ⑬：写进某个弹窗作用域里，另一处就没样式了）。
    颜色不能当身份标识（无交集的分支允许同色），所以名字是主体，颜色只做「哪一类」的弱提示。 */
 .git-log-ref {
-  flex: none;
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 6px;
-  border: 1px solid var(--border-color, #e5e5e5);
-  border-radius: 999px;
-  background: var(--bg-secondary, #f7f7f8);
-  color: var(--text-secondary, #666);
-  font-size: var(--font-size-2xs);
+    flex: none;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 6px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 999px;
+    background: var(--bg-secondary, #f7f7f8);
+    color: var(--text-secondary, #666);
+    font-size: var(--font-size-2xs);
 
-  /* 当前分支：品牌色作底 —— 前景必须是 `--primary-fg`（浅色主题色才能自动转黑字），
+    /* 当前分支：品牌色作底 —— 前景必须是 `--primary-fg`（浅色主题色才能自动转黑字），
      硬编码 #fff 会被 `tests/ui/accent-color-contract.test.ts` 拦下（§11.53 ⑩） */
-  &.is-head {
-    border-color: transparent;
-    background: var(--primary-color);
-    color: var(--primary-fg);
-  }
+    &.is-head {
+        border-color: transparent;
+        background: var(--primary-color);
+        color: var(--primary-fg);
+    }
 
-  /* 远程跟踪分支：虚线框（与同名本地分支的区别，光看名字分不出来） */
-  &.is-remote {
-    border-style: dashed;
-    color: var(--color-info);
-  }
+    /* 远程跟踪分支：虚线框（与同名本地分支的区别，光看名字分不出来） */
+    &.is-remote {
+        border-style: dashed;
+        color: var(--color-info);
+    }
 
-  /* 标签：不常跟着分支动，用弱一档的文字色区分 */
-  &.is-tag {
-    color: var(--color-warning-text, #b45309);
-  }
+    /* 标签：不常跟着分支动，用弱一档的文字色区分 */
+    &.is-tag {
+        color: var(--color-warning-text, #b45309);
+    }
 
-  /* `+N`：被省略的引用条数（悬停有完整数字） */
-  &.is-more {
-    color: var(--text-tertiary, #767676);
-  }
+    /* `+N`：被省略的引用条数（悬停有完整数字） */
+    &.is-more {
+        color: var(--text-tertiary, #767676);
+    }
 }
 
 /* 贮藏浮层（portal 到 body，与差异 / 日志弹窗**共用那层遮罩** `.git-diff-backdrop`）。
    双栏：左侧「要贮藏哪些文件」（默认全选），右侧新建区 + 已有贮藏列表（条目多时自己滚）。
    两侧都各自滚：文件可能上百，贮藏条目也可能很长。 */
 .git-stash-modal {
-  display: flex;
-  flex-direction: column;
-  width: min(880px, 100%);
-  height: min(620px, 100%);
-  border-radius: 12px;
-  background: var(--bg-primary, #fff);
-  overflow: hidden;
-  box-shadow: 0 24px 64px rgba(16, 24, 40, 0.3);
-
-  /* 打开时会被 .focus()，容器自己不要那一圈焦点环 */
-  &:focus {
-    outline: none;
-  }
-
-  .git-stash-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border-color, #e5e5e5);
-
-    .git-stash-title {
-      font-size: var(--font-size-sm);
-      font-weight: 600;
-      color: var(--text-primary, #1a1a1a);
-    }
-
-    .git-stash-note {
-      padding: 1px 8px;
-      border-radius: 999px;
-      background: var(--bg-secondary, #f7f7f8);
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
-    }
-  }
-
-  /* 新建区 + 已有贮藏（右栏） */
-  .git-stash-main {
-    flex: 1;
-    min-width: 0;
     display: flex;
     flex-direction: column;
-  }
+    width: min(880px, 100%);
+    height: min(620px, 100%);
+    border-radius: 12px;
+    background: var(--bg-primary, #fff);
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(16, 24, 40, 0.3);
 
-  /* 勾选式标签（「全选」与两个开关共用）—— 挂在弹窗级：写进 `.git-stash-create` 作用域，
-     左栏那个「全选」就掉回默认排版 */
-  .git-stash-opt {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-    cursor: pointer;
-
-    input {
-      margin: 0;
-    }
-  }
-
-  /* 双栏主体：左文件列表（定宽）/ 右侧主区（自适应） */
-  .git-stash-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  /* 左栏：要贮藏哪些文件 */
-  .git-stash-files {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    width: 260px;
-    min-height: 0;
-    border-right: 1px solid var(--border-color, #e5e5e5);
-
-    .git-stash-files-head {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 10px;
-      border-bottom: 1px solid var(--border-color, #e5e5e5);
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
-    }
-
-    .git-stash-files-count {
-      flex: none;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .git-stash-files-list {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      padding: 4px 6px 8px;
-    }
-  }
-
-  /* 一行 = 文件。整行可点（label）：勾选框只有十几像素，逼用户精确点它没道理 */
-  .git-stash-file {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 4px;
-    border-radius: 4px;
-    font-size: var(--font-size-xs);
-    color: var(--text-primary, #1a1a1a);
-    cursor: pointer;
-
-    &:hover {
-      background: var(--hover-bg, #f0f0f0);
-    }
-
-    input {
-      flex: none;
-      margin: 0;
-    }
-
-    /* 勾掉的 / 不可勾的（未跟踪且没开 -u）：整行减弱，但**不隐藏** ——
-       隐藏会让人以为「这个文件已经不在改动里了」 */
-    &.is-off,
-    &.is-untracked {
-      color: var(--text-tertiary, #767676);
-    }
-
-    .git-stash-file-name {
-      flex: none;
-      max-width: 55%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .git-stash-file-dir {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: var(--font-size-2xs);
-      color: var(--text-tertiary, #767676);
-    }
-  }
-
-  /* 新建区 */
-  .git-stash-create {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border-color, #e5e5e5);
-
-    .git-stash-form {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .git-stash-msg {
-      flex: 1;
-      min-width: 0;
-      padding: 6px 8px;
-      border: 1px solid var(--border-color, #e5e5e5);
-      border-radius: 6px;
-      background: var(--bg-primary, #fff);
-      color: var(--text-primary, #1a1a1a);
-      font: inherit;
-      font-size: var(--font-size-sm);
-
-      &:focus {
+    /* 打开时会被 .focus()，容器自己不要那一圈焦点环 */
+    &:focus {
         outline: none;
-        border-color: var(--primary-color, #3b6ef6);
-      }
+    }
 
-      &:disabled {
-        background: var(--bg-secondary, #f7f7f8);
+    .git-stash-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--border-color, #e5e5e5);
+
+        .git-stash-title {
+            font-size: var(--font-size-sm);
+            font-weight: 600;
+            color: var(--text-primary, #1a1a1a);
+        }
+
+        .git-stash-note {
+            padding: 1px 8px;
+            border-radius: 999px;
+            background: var(--bg-secondary, #f7f7f8);
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+        }
+    }
+
+    /* 新建区 + 已有贮藏（右栏） */
+    .git-stash-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+    }
+
+    /* 勾选式标签（「全选」与两个开关共用）—— 挂在弹窗级：写进 `.git-stash-create` 作用域，
+     左栏那个「全选」就掉回默认排版 */
+    .git-stash-opt {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: var(--font-size-xs);
         color: var(--text-secondary, #666);
-      }
+        cursor: pointer;
+
+        input {
+            margin: 0;
+        }
     }
 
-    .git-stash-opts {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      flex-wrap: wrap;
+    /* 双栏主体：左文件列表（定宽）/ 右侧主区（自适应） */
+    .git-stash-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
     }
 
-    /* 一句「将贮藏什么 / 为什么不能贮藏」：能力说明，不堆形容词 */
-    .git-stash-hint {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
+    /* 左栏：要贮藏哪些文件 */
+    .git-stash-files {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        width: 260px;
+        min-height: 0;
+        border-right: 1px solid var(--border-color, #e5e5e5);
 
-      &.is-blocked {
-        color: var(--color-warning-text, #b45309);
-      }
+        .git-stash-files-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 10px;
+            border-bottom: 1px solid var(--border-color, #e5e5e5);
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+        }
 
-      .git-stash-hint-extra {
-        color: var(--text-tertiary, #767676);
-      }
-    }
-  }
+        .git-stash-files-count {
+            flex: none;
+            font-variant-numeric: tabular-nums;
+        }
 
-  /* 列表 */
-  .git-stash-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 4px 6px 8px;
-  }
-
-  .git-stash-empty {
-    padding: 16px 8px;
-    text-align: center;
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
-  }
-
-  .git-stash-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px;
-    border-radius: 6px;
-
-    &:hover {
-      background: var(--hover-bg, #f0f0f0);
+        .git-stash-files-list {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 4px 6px 8px;
+        }
     }
 
-    /* 三个动作**常驻可见**：它们就是这层浮层存在的理由，藏到 hover 里等于让用户
+    /* 一行 = 文件。整行可点（label）：勾选框只有十几像素，逼用户精确点它没道理 */
+    .git-stash-file {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 4px;
+        border-radius: 4px;
+        font-size: var(--font-size-xs);
+        color: var(--text-primary, #1a1a1a);
+        cursor: pointer;
+
+        &:hover {
+            background: var(--hover-bg, #f0f0f0);
+        }
+
+        input {
+            flex: none;
+            margin: 0;
+        }
+
+        /* 勾掉的 / 不可勾的（未跟踪且没开 -u）：整行减弱，但**不隐藏** ——
+       隐藏会让人以为「这个文件已经不在改动里了」 */
+        &.is-off,
+        &.is-untracked {
+            color: var(--text-tertiary, #767676);
+        }
+
+        .git-stash-file-name {
+            flex: none;
+            max-width: 55%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .git-stash-file-dir {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: var(--font-size-2xs);
+            color: var(--text-tertiary, #767676);
+        }
+    }
+
+    /* 新建区 */
+    .git-stash-create {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border-color, #e5e5e5);
+
+        .git-stash-form {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .git-stash-msg {
+            flex: 1;
+            min-width: 0;
+            padding: 6px 8px;
+            border: 1px solid var(--border-color, #e5e5e5);
+            border-radius: 6px;
+            background: var(--bg-primary, #fff);
+            color: var(--text-primary, #1a1a1a);
+            font: inherit;
+            font-size: var(--font-size-sm);
+
+            &:focus {
+                outline: none;
+                border-color: var(--primary-color, #3b6ef6);
+            }
+
+            &:disabled {
+                background: var(--bg-secondary, #f7f7f8);
+                color: var(--text-secondary, #666);
+            }
+        }
+
+        .git-stash-opts {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        /* 一句「将贮藏什么 / 为什么不能贮藏」：能力说明，不堆形容词 */
+        .git-stash-hint {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+
+            &.is-blocked {
+                color: var(--color-warning-text, #b45309);
+            }
+
+            .git-stash-hint-extra {
+                color: var(--text-tertiary, #767676);
+            }
+        }
+    }
+
+    /* 列表 */
+    .git-stash-list {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 4px 6px 8px;
+    }
+
+    .git-stash-empty {
+        padding: 16px 8px;
+        text-align: center;
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
+    }
+
+    .git-stash-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px;
+        border-radius: 6px;
+
+        &:hover {
+            background: var(--hover-bg, #f0f0f0);
+        }
+
+        /* 三个动作**常驻可见**：它们就是这层浮层存在的理由，藏到 hover 里等于让用户
        对着一行只显示消息的列表猜「怎么用」。 */
-    .git-stash-row-actions {
-      flex: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-  }
-
-  .git-stash-row-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-
-    .git-stash-row-title {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: var(--font-size-sm);
-      color: var(--text-primary, #1a1a1a);
+        .git-stash-row-actions {
+            flex: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
     }
 
-    .git-stash-row-meta {
-      display: inline-flex;
-      align-items: baseline;
-      gap: 8px;
-      font-size: var(--font-size-xs);
-      color: var(--text-secondary, #666);
-    }
+    .git-stash-row-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
 
-    .git-stash-branch {
-      max-width: 180px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      padding: 0 6px;
-      border-radius: 999px;
-      background: var(--bg-secondary, #f7f7f8);
-      color: var(--text-secondary, #666);
-    }
+        .git-stash-row-title {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: var(--font-size-sm);
+            color: var(--text-primary, #1a1a1a);
+        }
 
-    /* 没写信息、由 git 自动生成的那一类（`WIP on …`） */
-    .git-stash-auto {
-      color: var(--text-tertiary, #767676);
-    }
+        .git-stash-row-meta {
+            display: inline-flex;
+            align-items: baseline;
+            gap: 8px;
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary, #666);
+        }
 
-    .git-stash-time {
-      flex: none;
-      font-variant-numeric: tabular-nums;
-    }
+        .git-stash-branch {
+            max-width: 180px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            padding: 0 6px;
+            border-radius: 999px;
+            background: var(--bg-secondary, #f7f7f8);
+            color: var(--text-secondary, #666);
+        }
 
-    /* 短 oid 用等宽字体（字母数字容易被读错）。
+        /* 没写信息、由 git 自动生成的那一类（`WIP on …`） */
+        .git-stash-auto {
+            color: var(--text-tertiary, #767676);
+        }
+
+        .git-stash-time {
+            flex: none;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* 短 oid 用等宽字体（字母数字容易被读错）。
        字体栈写字面量：主题里没有那个等宽令牌，引用不存在的令牌只会让 fallback 永远生效。 */
-    .git-stash-oid {
-      flex: none;
-      font-family: Consolas, 'Courier New', monospace;
-      font-size: var(--font-size-xs);
-      color: var(--text-tertiary, #767676);
+        .git-stash-oid {
+            flex: none;
+            font-family: Consolas, "Courier New", monospace;
+            font-size: var(--font-size-xs);
+            color: var(--text-tertiary, #767676);
+        }
     }
-  }
 
-  /* 底部撤销条（本次会话内有效） */
-  .git-stash-undo {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-top: 1px solid var(--border-color, #e5e5e5);
-    background: var(--bg-secondary, #f7f7f8);
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #666);
+    /* 底部撤销条（本次会话内有效） */
+    .git-stash-undo {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-top: 1px solid var(--border-color, #e5e5e5);
+        background: var(--bg-secondary, #f7f7f8);
+        font-size: var(--font-size-xs);
+        color: var(--text-secondary, #666);
 
-    .git-stash-undo-text {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+        .git-stash-undo-text {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
     }
-  }
 }
 
 /* 贮藏行 / 撤销条 / 合并「中止」里的文字小按钮 —— **顶层规则**：与 `.git-row-btn` 同一口径。
    ⚠️ 写进 `.git-stash-row` 作用域，换成撤销条里那颗就掉回浏览器默认按钮样式。 */
 .git-stash-act,
 .git-merge-act {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid var(--border-color, #e5e5e5);
-  border-radius: 6px;
-  background: var(--bg-primary, #fff);
-  color: var(--text-primary, #1a1a1a);
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 6px;
+    background: var(--bg-primary, #fff);
+    color: var(--text-primary, #1a1a1a);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    cursor: pointer;
 
-  &:hover:not(:disabled) {
-    border-color: var(--primary-color, #3b6ef6);
-    color: var(--primary-color, #3b6ef6);
-  }
+    &:hover:not(:disabled) {
+        border-color: var(--primary-color, #3b6ef6);
+        color: var(--primary-color, #3b6ef6);
+    }
 
-  &:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 1px;
-  }
+    &:focus-visible {
+        outline: var(--focus-ring);
+        outline-offset: 1px;
+    }
 
-  &.danger:hover:not(:disabled) {
-    border-color: var(--color-danger, #dc2626);
-    color: var(--color-danger, #dc2626);
-  }
+    &.danger:hover:not(:disabled) {
+        border-color: var(--color-danger, #dc2626);
+        color: var(--color-danger, #dc2626);
+    }
 
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
+    &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
 }
