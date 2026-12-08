@@ -56,6 +56,16 @@ impl SqliteSessionRepo {
         // WAL 文件封顶（见 `maintenance::WAL_SIZE_LIMIT`）：不设上限时 `-wal` 会一直保持
         // 历史高水位（实测 99 MB），而它只是「还没并进主库的页」，本不该长期占盘。
         let _ = conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT);
+        // ── 读放大三项（大库上的纯收益，失败一律忽略：老 SQLite / 特殊文件系统不支持时
+        //    只是没这层优化，不能因此打不开库）──
+        // 1. page cache 32MB：分页、检索、统计都吃它（默认 2MB，1.4GB 的库上几乎每次都回盘）
+        let _ = conn.pragma_update(None, "cache_size", -32_000);
+        // 2. 只读 mmap 256MB：顺序扫（题材式分页 / FTS）少一次内存→内核拷贝；
+        //    32 位平台不适用（地址空间不够），只在 64 位开
+        #[cfg(target_pointer_width = "64")]
+        let _ = conn.pragma_update(None, "mmap_size", 268_435_456i64);
+        // 3. 临时表 / 排序用内存（`ORDER BY` + FTS 的 transient 索引）；2 = MEMORY
+        let _ = conn.pragma_update(None, "temp_store", 2);
         let migration_done = init_schema(&conn)?;
         // 附件目录与库同级（`<data_dir>/attachments`）：库被搬走 / 备份时图片跟着走
         let attachments = AttachmentStore::new(db_path.parent().unwrap_or_else(|| std::path::Path::new(".")));

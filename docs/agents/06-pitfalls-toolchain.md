@@ -281,3 +281,15 @@
 5. **快照只存指纹，不存正文**：`store-bridge::snapshotFingerprint`（两路 32 位 FNV-1a + 长度，碰撞概率与 64 位哈希同量级）。变更检测仍按**与档位无关的完整投影**比较，只是把比较结果从整份 JSON 换成指纹 —— 等长改写也必须检出（守卫里就是这么测的）。
 
 守卫：`src/tests/services/session-release-windows.test.ts`（只回收非当前 / 不发 messagesChanged / working 跳过 / 租约跳过与释放 / 索引与分页保留 / 回收后重新加载）、`src/tests/bridge/phone-bridge.test.ts`（正文**等长**改写仍推 `message.updated` / 手机订阅中的会话不被回收且不推 `messages.reset`）。
+
+**11.119 启动链上的两处白烧：`get_env_info` 串行 spawn 13 个进程 / 轨迹视图每帧重建（性能体检 → 已改，2026-12-09）** —— 又一次「没有行为收益、只花 CPU」的体检，两条都在**启动 / 流式**的关键路径上：
+
+**① `get_env_info` 把首帧推迟 1.6 秒**：`main.ts` 阶段 1 的 `step('env', () => initEvnService())` 是 `await` 的，而它下面要**串行**跑 13 条 `cmd /c <tool> --version`（`load_env.rs`）。本机实测（PowerShell 逐条串行，扣掉 PS 自身开销后同量级）：合计 **1651ms**，其中 `python` 284ms + `python3` 260ms 两条就吃掉三分之一（Windows 上每条还多一层 `cmd.exe`）。而这份数据**只在拼系统提示词时用一次**。四条口径：**(a) 不占启动关键路径**：`initEvnService()` 改成同步返回的**预热**（`void loadEnvInfo().catch(() => {})`），由 `main()` 在**首帧之后的 rAF** 里调；`INIT_STEP_ESTIMATE` 19 → 18。**(b) 单飞**：`env-service` 用 `_envInfoLoading` 复用在飞请求 —— 预热与首次组装提示词同时调用只发一条 IPC（否则各探一遍）；失败清掉以便重试。**(c) 并发 + 单条超时**：`probe_tools` 每个工具一个线程、**join 顺序 = `CHECKS` 顺序**（数组顺序就是提示词里的行顺序，重排会改 prompt cache 命中，所以必须按下标回填）；等待自己轮询 `Child::try_wait`（std 没有带超时的 wait），超时 `kill` 并当作「没有这个工具」。**(d) 24h 落盘缓存**：`<data_dir>/env-info.json`（临时文件 + rename 原子写，与 `phone_device` 同口径），**只存 `os` / `os_version` / `tools`，`cwd` 每次现取**（它是进程运行态，缓存下来会把旧目录写进提示词）；探测全空时沿用旧缓存的工具表，比「突然说这台机器什么工具都没有」更接近事实。**(e) 命令自己是 `async` + `spawn_blocking`**：非 async 的 `#[tauri::command]` 会占住 IPC 线程，而这里要 spawn 十几个子进程。
+
+**② 轨迹视图每帧重建整份模型**：`messages` 在流式期间每帧换新引用（`chat-messages` 的 rAF 合批只压到帧率），而 `trajectory-view` 直接把它喂给 `buildTrajectory` + `buildTimeline` + `summarizeTrajectory` + `searchRecords` 四次 **O(全量消息)** 构建 —— 开着「轨迹」标签看回复时，每帧都在重建整份轨迹。改法 `useStreamThrottledMessages`：**只认尾部那条在流式**，非流式直通（零额外渲染，切会话 / 定稿那一帧即时，单测全是非流式消息所以行为不变），流式时 200ms 固定节拍（`setInterval` + `latestRef`）。⚠️ **定时器绝不能进 `messages` 依赖**：那就成了 debounce —— 帧比 200ms 密时永远不触发。
+
+**③ 顺手更正一条误判**：`CodePreview` 里的 `.code-preview-measure` 看着像死 DOM（全仓没有 JS 读它），其实是**撑宽层** —— 聊天气泡是 `width: fit-content`（`message-bubble.scss` 的 `.message-bubble` / `.message-content-wrapper`），宽代码块要靠它提供最长行的固有宽度，删掉会让气泡宽度塌成容器宽（已放弃该项改动）。
+
+**④ 顺手补的 SQLite 读放大三项**：`session_db/sqlite.rs::open` 增加 `cache_size=-32000`（32MB page cache）、`mmap_size=268435456`（只读 mmap，仅 64 位）、`temp_store=2`（排序 / FTS transient 索引走内存），一律 `let _ =` 失败忽略 —— 老 SQLite / 特殊文件系统不支持时只是没这层优化，不能因此打不开库。
+
+守卫：无新增用例（探测依赖真实 PATH 与时钟，不适合做断言）。等价验证口径：`cargo clippy -p virlen-app -p virlen-core --all-targets -- -D warnings`、`npx tsc --noEmit`、`npx vitest run src/tests/ui/trajectory-view.test.tsx src/tests/ui/chat-messages.test.tsx src/tests/services`（343 条全绿）；行为回归看 `perf.app.cold_start` 与 `app.init.step` 的 `env` 一项消失（`step_name: 'env'` 不再出现即说明它确实不在启动链上）。

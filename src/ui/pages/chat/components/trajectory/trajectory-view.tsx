@@ -55,6 +55,57 @@ const INSPECTOR_MAX_WIDTH = 720
 const INSPECTOR_DEFAULT_WIDTH = 400
 const INSPECTOR_STORAGE_KEY = 'virlen.trajectory.inspectorWidth'
 
+/**
+ * 流式期间轨迹模型的最小重建间隔。
+ *
+ * `messages` 在流式期间每帧换新引用（`chat-messages` 的 rAF 合批只把它压到帧率），
+ * 而 `buildTrajectory` + `buildTimeline` + `summarizeTrajectory` + `searchRecords` 是四次
+ * **O(全量消息)** 的构建 —— 直接接 `messages` 就是「每帧重建整份轨迹」。轨迹是只读的旁路视图，
+ * 200ms 一次的刷新肉眼没有差别。
+ */
+const TRAJECTORY_STREAM_THROTTLE_MS = 200
+
+/**
+ * 流式期间的「入参节流」：非流式直通（零额外渲染），流式时最多每 `intervalMs` 才换一次引用。
+ *
+ * 口径：只认**尾部那条在流式**（引擎总是往尾部追加）。非流式、或流刚定稿时都直接返回入参，
+ * 所以切会话 / 定稿那一帧是即时的，单测（全部为非流式消息）行为与改动前完全一致。
+ */
+function useStreamThrottledMessages(
+  messages: Message[],
+  intervalMs: number = TRAJECTORY_STREAM_THROTTLE_MS,
+): Message[] {
+  const streaming =
+    messages.length > 0 && messages[messages.length - 1]?.streaming === true
+  /** 最新一份入参：定时器回调里读它（闭包里的 messages 是排期那一刻的） */
+  const latestRef = useRef(messages)
+  latestRef.current = messages
+  /** 流式期间给下游看的快照 */
+  const [snapshot, setSnapshot] = useState(messages)
+
+  useEffect(() => {
+    if (!streaming) {
+      // 非流式：对齐一次快照（下次进入流式时不会先拿到旧内容）。不是高频路径。
+      setSnapshot(latestRef.current)
+      return
+    }
+    // 进入流式的第一帧先对齐（前沿），之后按**固定节拍**推进：
+    // ⚠️ 定时器绝不能跟着 `messages` 重建（那就是 debounce：帧比 200ms 密时永远不触发）。
+    setSnapshot(latestRef.current)
+    // 同一引用重复 set 会被 React 直接丢弃，所以固定节拍不带来额外渲染
+    const timer = setInterval(
+      () => setSnapshot(latestRef.current),
+      intervalMs,
+    )
+    return () => clearInterval(timer)
+    // messages 不进依赖：它每帧都变，进依赖就等于每帧重建定时器（见上）。
+    // 最新值一律经 latestRef 读取。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming, intervalMs])
+
+  return streaming ? snapshot : messages
+}
+
 function storedInspectorWidth(): number {
   try {
     const raw = localStorage.getItem(INSPECTOR_STORAGE_KEY)
@@ -159,9 +210,12 @@ export function TrajectoryView({
   }:${lastMessage?.streaming === true ? 1 : 0}`
   const usage = useSessionUsage(sessionId, usageRevision)
 
+  // 轨迹模型只在「消息结构变化」时需要重建；流式正文每帧都在长，按节拍喂给它（见 hook 注释）。
+  const buildMessages = useStreamThrottledMessages(messages)
+
   const turns = useMemo(
-    () => buildTrajectory({ messages, systemPrompt, usage: usage.facts }),
-    [messages, systemPrompt, usage.facts],
+    () => buildTrajectory({ messages: buildMessages, systemPrompt, usage: usage.facts }),
+    [buildMessages, systemPrompt, usage.facts],
   )
   const flat = useMemo(
     () => flattenTrajectory(turns, { collapsedTurns, hideToolRecords }),

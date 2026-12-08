@@ -85,7 +85,7 @@ track('app.start', { cold_start: true, boot_stage: 'entry' })
  * 初始化步骤数的**估算值**：只影响启动屏进度条走位，不影响任何逻辑。
  * 增删 `step()` 时顺手改它 —— 写小了会提前停在 92%（`bootSplash` 的封顶），写大了只是走不满。
  */
-const INIT_STEP_ESTIMATE = 19
+const INIT_STEP_ESTIMATE = 18
 /** 已完成的 step 数（进度条分子） */
 let completedSteps = 0
 
@@ -165,7 +165,11 @@ async function main() {
     })
   })
   // 窗口显示后检查更新（非阻塞）
+  //  系统环境信息也在这时候预热：Rust 侧要 spawn 十几个子进程探工具版本（实测串行 ~1.6s），
+  //  它早先是 `init()` 阶段 1 的一个 step —— 等于把首帧一起推迟。首次建会话组装提示词
+  //  时再取回来（`getEnvPrompt` 与这里共用同一个在飞请求，不会探两遍）。
   requestAnimationFrame(() => {
+    initEvnService()
     checkForUpdates()
   })
   // 应用就绪（§5.1 app.ready）
@@ -250,7 +254,8 @@ async function init() {
     step('sessionLoad', () => sessionStore.loadFromDB()),
     step('workspace', () => initDefaultWorkspace()),
     step('skills', () => initSkillStore()),
-    step('env', () => initEvnService()),
+    // ⚠️ 环境信息（`initEvnService`）不在这里：要 spawn 十几个子进程探工具版本，
+    //    只服务「建会话时组装提示词」。现在它在首帧之后预热（见 `main()` 里的 rAF）。
     step('i18n', () => initI18n()),
     step('permissions', async () => {
       try {
