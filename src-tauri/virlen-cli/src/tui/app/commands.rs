@@ -48,12 +48,14 @@ impl Chat {
                     Ok(()) => {
                         // transcript 整块清空：旧内容属于**上一个**会话，留着会和新建后的内容读串
                         // （与 `switch_session` 同一条口径；新建的会话没有历史，给空表）。
-                        // 随后那一句「已新建会话」就落在空消息区里，不会再看到上段的尾巴。
                         let _ = self.evt.send(UiEvent::SessionOpened {
                             history: Vec::new(),
                             has_more: false,
                         });
-                        self.announce("已新建会话");
+                        // **不再压**「已新建会话 · 会话 …」那一行：`landing()` 只认「transcript 全空」，
+                        // 多一行提示就永远回不到首页字标。身份信息不丢 —— 状态行由 `SessionChanged`
+                        // 更新，模型 / 工作目录首页的输入块元信息行与提示行本来就写着。
+                        self.push_session(self.rt.messages_total);
                         self.refresh_context().await;
                         self.push_effort();
                         self.refresh_sessions().await;
@@ -74,6 +76,17 @@ impl Chat {
                     let provider_id = self.rt.resources.provider.provider_id.clone();
                     self.switch_model_to(&provider_id, &id).await
                 }
+            },
+            // `/agent`：不带参数弹面板（候选由 `app` 读配置下发），带 id 直切（与面板同一条链）
+            Slash::Agent(arg) => match arg {
+                AgentArg::Pick => self.agent_choices(),
+                AgentArg::Set(id) => self.switch_agent_to(&id).await,
+            },
+            // 工作目录（`/cd`）：查看 / 改当前会话 / 只给下一条新建会话
+            Slash::Cd(arg) => match arg {
+                WorkspaceArg::Show => self.set_workspace("", false).await,
+                WorkspaceArg::Set(path) => self.set_workspace(&path, false).await,
+                WorkspaceArg::NextSession(path) => self.set_workspace(&path, true).await,
             },
             // `/effort <档位>`：与面板选中同一条 `set_effort`（不带参数的面板由状态机开）
             Slash::Effort(arg) => match arg {

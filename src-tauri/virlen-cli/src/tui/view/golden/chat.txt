@@ -6,7 +6,7 @@
                           |                                                                         
                           |   拆成 tool_block / message_block / plain_block 三块，编排层只分派。    
                           |   ✓ read_file  src/tui/view/rows.rs                                     
-                          |     ⎿ 1..160 · ok · 18 字符 … (Ctrl+O 展开)                             
+                          |     ⎿ 1..160 · ok · 18 字符 · 4.2s … (Ctrl+O 展开)                      
                           |   ✓ 完成 · 用时 4.2s                                                    
                           |                                                                         
                           |                                                                         

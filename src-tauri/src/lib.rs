@@ -463,6 +463,8 @@ pub fn run() {
             commands::session_db::cmd_get_user_message_refs,
             commands::session_db::cmd_search_messages,
             commands::session_db::cmd_upsert_session,
+            // 切换会话工作目录（工作目录按钮右键菜单）：逻辑在 core `agent::workspace`
+            commands::session_db::cmd_switch_session_workspace,
             commands::session_db::cmd_delete_session,
             commands::session_db::cmd_replace_session_messages,
             commands::session_db::cmd_replace_session_messages_from,

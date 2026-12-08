@@ -251,6 +251,8 @@ pub(crate) enum PickerPurpose {
     Sessions,
     /// 切换模型（`/model`）
     Model,
+    /// 切换 Agent（`/agent`）
+    Agent,
     /// 推理强度（输入块里点「强度」）
     Effort,
     /// 设置清单（`/settings`）
@@ -272,6 +274,7 @@ impl PickerPurpose {
             Self::CompressMode => "压缩上下文：选择方式".to_string(),
             Self::Sessions => "切换会话：最近使用".to_string(),
             Self::Model => "切换模型：全部 Provider".to_string(),
+            Self::Agent => "切换 Agent：角色 / 工具白名单 / 技能".to_string(),
             Self::Effort => "推理强度：模型思考档位".to_string(),
             Self::Settings => "设置：与桌面端共享 app_settings".to_string(),
             Self::Queued => "排队中：回车 = 取回输入框并取消队列".to_string(),
@@ -289,6 +292,7 @@ impl PickerPurpose {
             Self::CompressMode => "→ 已取消压缩",
             Self::Sessions => "→ 已取消切换会话",
             Self::Model => "→ 已取消切换模型",
+            Self::Agent => "→ 已取消切换 Agent",
             Self::Effort => "→ 已取消切换推理强度",
             Self::Settings => "→ 已关闭设置",
             Self::SettingValue(_) => "→ 已取消修改",
@@ -298,18 +302,16 @@ impl PickerPurpose {
     }
 
     /// 这个面板接受输入过滤（顶部搜索行）
+    ///
+    /// 会话面板也开：库里的会话动辄几十条，而一行标签已含「日期 | 标题 | 模型」——
+    /// 输入一个词就能收敛到想要的那条（命中口径与模型面板同一个：`PanelList::matches` 看 label）。
     pub(crate) fn filterable(self) -> bool {
-        matches!(self, Self::Model)
+        matches!(self, Self::Model | Self::Sessions | Self::Agent)
     }
 }
 
 impl Picker {
-    /// 上下移动（两端停在原地，不回绕）：误触不会直接跳到另一端
-    pub(crate) fn moved(&self, delta: isize) -> usize {
-        self.list.moved(delta)
-    }
-
-    /// 当前高亮项（不可见时 `None`，见 [`PanelList::selected`]）
+    /// 当前高亮项（光标在分组头上 / 不可见时 `None`，见 [`PanelList::selected`]）
     pub(crate) fn selected(&self) -> Option<&PanelItem> {
         self.list.selected()
     }
@@ -327,6 +329,16 @@ pub(crate) struct SessionChoice {
     /// 侧边栏用的短标题（只有标题：26 列放不下时间 / 模型）
     pub(crate) title: String,
     /// 是不是当前会话（面板初始高亮它，免得用户「切到自己」还以为什么都没发生）
+    pub(crate) current: bool,
+}
+
+/// `/agent` 面板的一条候选
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentChoice {
+    pub(crate) id: String,
+    /// 面板里的一行（`名字 · 描述`；当前那个带 `（当前）`）
+    pub(crate) label: String,
+    /// 是不是当前 Agent（面板初始高亮它）
     pub(crate) current: bool,
 }
 
@@ -503,14 +515,42 @@ impl UiState {
             .collect();
         self.overlays.picker = Some(Picker {
             purpose: PickerPurpose::Sessions,
-            list: PanelList::flat(items, index),
+            // 可搜索（项目 F）：标签已含「日期 | 标题 | 模型」，输入即筛
+            list: PanelList::flat(items, index).filterable(PickerPurpose::Sessions.filterable()),
+        });
+    }
+
+    /// 打开「切换 Agent」选择面板（`/agent` 不带参数）—— 唯一的构造入口
+    ///
+    /// 初始高亮当前 Agent。面板可搜索：Agent 一多（每个供应商一套）时输入名字比按 ↓ 快。
+    pub(crate) fn open_agent_picker(&mut self, choices: Vec<AgentChoice>) {
+        if choices.is_empty() {
+            // 空面板只能按 Esc，不如说清楚为什么（候选来自 app_settings.agents）
+            self.push(OutLine::new(
+                LineKind::Notice,
+                "没有可选的 Agent（app_settings.agents 为空）：用 `virlen-cli agent add` 创建"
+                    .to_string(),
+            ));
+            return;
+        }
+        let index = choices.iter().position(|c| c.current).unwrap_or(0);
+        let items = choices
+            .into_iter()
+            .map(|c| PanelItem {
+                label: c.label,
+                group: 0,
+                action: PickerAction::SwitchAgent(c.id),
+            })
+            .collect();
+        self.overlays.picker = Some(Picker {
+            purpose: PickerPurpose::Agent,
+            list: PanelList::flat(items, index).filterable(PickerPurpose::Agent.filterable()),
         });
     }
 
     /// 打开「切换模型」选择面板（`/model` 不带参数）—— 唯一的构造入口
     ///
-    /// 候选来自 `Resources::model_groups`（**全部 Provider**，`app` 下发），与 `--provider/--model`
-    /// 的校验同一份数据 ——「命令行能指定的」与「界面里能切到的」不会分叉。
+    /// 候选来自 `Resources::model_groups`（**全部 Provider**，`app` 下发），与 `--provider/--model` 的校验同一份数据 ——「命令行能指定的」与「界面里能切到的」不会分叉。
     ///
     /// 两处默认行为是刻意的：
     /// * **只展开当前 Provider 那一组**（Provider 一多，全展开就是几十行，得先滚一遍才能看到自己那档）；
@@ -792,26 +832,34 @@ impl UiState {
     }
 
     /// 移动选择（面板不在时什么也不做）
+    ///
+    /// 走的是**渲染行**：分组头也是停靠点。否则整组折叠后（模型面板默认只展开当前 Provider）
+    /// 键盘永远进不了其它分组，只有鼠标点得开。
     pub(crate) fn picker_move(&mut self, delta: isize) {
-        if let Some(p) = self.overlays.picker.as_ref() {
-            let next = p.moved(delta);
-            if let Some(p) = self.overlays.picker.as_mut() {
-                p.list.select(next);
-            }
+        if let Some(p) = self.overlays.picker.as_mut() {
+            p.list.move_cursor(delta);
         }
     }
 
-    /// 把高亮直接放到第 `index` 项（鼠标点行用；不可见 / 越界就不动）
+    /// 把光标直接放到第 `index` 条候选（鼠标点行用；不可见 / 越界就不动）
     pub(crate) fn picker_select(&mut self, index: usize) {
         if let Some(p) = self.overlays.picker.as_mut() {
-            p.list.select(index);
+            p.list.select_item(index);
         }
     }
 
-    /// 折叠 / 展开第 `group` 个分组（鼠标点分组头）
+    /// 光标跳到首 / 末行（Home / End；长清单里「回到最新」与「跳到最旧」）
+    pub(crate) fn picker_jump(&mut self, last: bool) {
+        if let Some(p) = self.overlays.picker.as_mut() {
+            p.list.select_edge(last);
+        }
+    }
+
+    /// 折叠 / 展开第 `group` 个分组（鼠标点分组头）：光标跟着停在头上，接着用键盘就能操作
     pub(crate) fn picker_toggle_group(&mut self, group: usize) {
         if let Some(p) = self.overlays.picker.as_mut() {
             p.list.toggle_group(group);
+            p.list.select_group(group);
         }
     }
 
@@ -846,7 +894,13 @@ impl UiState {
     }
 
     /// 确认当前高亮项 → 动作（面板随即关闭，回显选择结果）
+    ///
+    /// 光标停在**分组头**上时回车 = 折叠 / 展开（与鼠标点分组头同一语义），不产生动作。
     pub(crate) fn picker_confirm(&mut self) -> Option<Action> {
+        if let Some(g) = self.overlays.picker.as_ref()?.list.on_group_header() {
+            self.picker_toggle_group(g);
+            return None;
+        }
         let action = self.overlays.picker.as_ref()?.selected()?.action.clone();
         self.overlays.picker = None;
         Some(match action {
@@ -881,6 +935,8 @@ impl UiState {
             }
             // 切主题：真正换主题的是 `app`（进程级全局开关），这里只把意倦传出去
             PickerAction::SetTheme(name) => Action::SetTheme(name),
+            // 切 Agent：与 `/agent <id>` 同一条执行链（重建工具表 / 提示词 / 落库都在 `app`）
+            PickerAction::SwitchAgent(id) => Action::SwitchAgent(id),
         })
     }
 }

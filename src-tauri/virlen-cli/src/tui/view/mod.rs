@@ -261,10 +261,17 @@ fn render_header(f: &mut Frame, st: &UiState, area: Rect) {
         if !right.is_empty() {
             right.push(Span::styled(" | ", t.faint_style()));
         }
-        right.push(Span::styled(
-            format!("ctx {pct}%"),
-            Style::default().fg(t.faint),
-        ));
+        // 上下文快满时变色警示（>=90% 红 + 粗体，>=70% 黄）。
+        // 阈值**只影响颜色**，不参与任何闸门判断 —— 真正的压缩闸门是 core 的
+        // `COMPRESS_MIN_RATIO = 0.4`，两者别混（否则改颜色会以为是改了策略）。
+        let style = if pct >= 90 {
+            Style::default().fg(t.error).add_modifier(Modifier::BOLD)
+        } else if pct >= 70 {
+            Style::default().fg(t.warning)
+        } else {
+            Style::default().fg(t.faint)
+        };
+        right.push(Span::styled(format!("ctx {pct}%"), style));
     }
     let buf = f.buffer_mut();
     draw::fill_row(buf, area.x, area.y, area.width, Style::default());
@@ -377,57 +384,19 @@ fn render_find_row(f: &mut Frame, st: &UiState, area: Rect) {
     );
 }
 
-/// footer：左边状态（spinner + 已用时 / 队列 / 复制结果），右边键位提示
+/// footer：左边状态（spinner + 重试 / 参数累积 / 已用时 + 队列 / 复制结果），右边键位提示
 ///
-/// 「队列 N」是**可点**的（产品 PG）：点它 = 打开排队项面板 —— 一个只在屏幕上看得见的东西，
-/// 就应该能直接点（与「跳转到底部」同一条口径）。
+/// 左区文案按**宽度预算**逐级降级（见 [`UiState::retry_text`] / [`UiState::progress_text`]）：
+/// 这一行是撑满宽度的，截断会把全角括号砍成半个（约定 #3），而 `justify` 在放不下时会把
+/// 右边整块丢掉 —— 键位提示就白写了。只存在一个可点区域：「队列 N」（产品 PG）。
 fn render_footer(f: &mut Frame, st: &mut UiState, area: Rect) {
     let t = theme();
-    let mut left: Vec<Span<'static>> = Vec::new();
-    let mut queue_at: Option<(u16, u16)> = None;
-    if st.busy() {
-        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][(st.frame() as usize) % 8];
-        left.push(Span::styled(
-            format!(" {spinner} "),
-            Style::default().fg(t.accent),
-        ));
-        let what = if st.compressing() {
-            "正在压缩上下文".to_string()
-        } else {
-            match st.elapsed_ms() {
-                Some(ms) => format!("思考中 {:.1}s", ms as f64 / 1000.0),
-                None => "思考中".to_string(),
-            }
-        };
-        left.push(Span::styled(what, Style::default().fg(t.text)));
-    } else {
-        left.push(Span::styled(" 就绪", Style::default().fg(t.faint)));
-    }
-    let used: u16 = left.iter().map(|s| draw::disp_width(&s.content)).sum();
-    // 排队中的提问（回合进行中按的回车不会丢）—— 用警告色：用户需要知道“还有几句没发”，
-    // 而且这一块可以点开取消（产品 PG）
-    if st.queued_len() > 0 {
-        let text = format!(" | 队列 {}（点此取消）", st.queued_len());
-        let w = draw::disp_width(&text);
-        // 只记「真画得下」的情形（否则点不到它）
-        if used.saturating_add(w) <= area.width {
-            queue_at = Some((used, w));
-        }
-        left.push(Span::styled(text, Style::default().fg(t.warning)));
-    }
-    // 拖选复制的结果（OSC52 在有的终端上什么都不做，不报一句用户会以为没选中）
-    if let Some(note) = st.copy_notice() {
-        left.push(Span::styled(
-            format!(" | {note}"),
-            Style::default().fg(t.success),
-        ));
-    }
-
+    // 先把右边算出来：左区能占多少列取决于它
     let mut right: Vec<Span<'static>> = Vec::new();
     if st.interrupt_armed() {
         // 回合进行中按过一次 Esc：把「再按一次才真的取消」说在明处（warning 色）
         right.push(Span::styled(
-            "⏸ 再按一次 Esc 取消回合",
+            "再按一次 Esc 取消回合",
             Style::default().fg(t.warning),
         ));
     } else if !st.following() {
@@ -450,6 +419,65 @@ fn render_footer(f: &mut Frame, st: &mut UiState, area: Rect) {
             "/ 命令 | PgUp/PgDn/滚轮 翻页 | Ctrl+C 退出",
             t.faint_style(),
         ));
+    }
+    let right_w: u16 = right.iter().map(|s| draw::disp_width(&s.content)).sum();
+
+    let mut left: Vec<Span<'static>> = Vec::new();
+    let mut queue_at: Option<(u16, u16)> = None;
+    if st.busy() {
+        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"][(st.frame() as usize) % 8];
+        left.push(Span::styled(
+            format!(" {spinner} "),
+            Style::default().fg(t.accent),
+        ));
+        // 左区预算：整宽 - 右边键位 - spinner(3 列) - 1 列间隔
+        let budget = area.width.saturating_sub(right_w).saturating_sub(3 + 1);
+        if st.compressing() {
+            left.push(Span::styled(
+                "正在压缩上下文".to_string(),
+                Style::default().fg(t.text),
+            ));
+        } else if let Some(txt) = st.retry_text(budget) {
+            // 重试期间**替换**「思考中 Ns」：本回合已用时此刻不再是用户关心的信息
+            left.push(Span::styled(txt, Style::default().fg(t.warning)));
+        } else {
+            let thinking = match st.elapsed_ms() {
+                Some(ms) => format!("思考中 {:.1}s", ms as f64 / 1000.0),
+                None => "思考中".to_string(),
+            };
+            let used = draw::disp_width(&thinking);
+            left.push(Span::styled(thinking, Style::default().fg(t.text)));
+            // 参数累积**追加**在后面（重试期间不会出现：那时模型还没开始写参数）
+            if let Some(p) = st
+                .progress_text(budget.saturating_sub(used).saturating_sub(3))
+            {
+                left.push(Span::styled(format!(" | {p}"), Style::default().fg(t.muted)));
+            }
+        }
+    } else {
+        left.push(Span::styled(" 就绪", Style::default().fg(t.faint)));
+    }
+    let used: u16 = left.iter().map(|s| draw::disp_width(&s.content)).sum();
+    // 排队中的提问（回合进行中按的回车不会丢）—— 用警告色：用户需要知道“还有几句没发”，
+    // 而且这一块可以点开取消（产品 PG）
+    if st.queued_len() > 0 {
+        let text = format!(" | 队列 {}（点此取消）", st.queued_len());
+        let w = draw::disp_width(&text);
+        // 只记「真画得下」的情形（否则点不到它）
+        if used.saturating_add(w) <= area.width {
+            queue_at = Some((used, w));
+        }
+        left.push(Span::styled(text, Style::default().fg(t.warning)));
+    }
+    // 拖选复制的结果（由 `UiEvent::CopyResult` 回灌：成败已定，不再猜）
+    if let Some(note) = st.copy_notice() {
+        // 失败用 error 色：复制不成功就是没成功，不能用「看起来正常」的颜色
+        let style = if note.starts_with("复制失败") {
+            Style::default().fg(t.error)
+        } else {
+            Style::default().fg(t.success)
+        };
+        left.push(Span::styled(format!(" | {note}"), style));
     }
 
     let buf = f.buffer_mut();

@@ -13,6 +13,8 @@ pub mod compress;
 pub mod context;
 pub mod engine;
 pub mod event_sink;
+// `event_types`：引擎会 emit 的事件类型清单（消费方用它对账自己的分类表）
+pub mod event_types;
 pub mod host;
 pub mod iteration;
 pub mod llm_loop;
@@ -32,6 +34,8 @@ pub mod tool_executor;
 pub mod types;
 pub mod usage;
 pub mod verifier;
+// `workspace`：会话工作目录切换（校验 / 规范化 / 提示词同步 / 落库）—— GUI 与 CLI 共用
+pub mod workspace;
 
 /// 快照持久化回调 —— `iteration` / `llm_loop` 的 `persist_snapshot` 字段共用类型。
 ///

@@ -60,7 +60,10 @@ fn normalize(k: &KeyEvent) -> Option<Key> {
         // 消息级操作（产品 PH）：Ctrl+E = 把上一条用户消息取回输入框
         KeyCode::Char('e') if ctrl => Key::EditLast,
         KeyCode::Char('z') if ctrl => Key::Undo,
-        KeyCode::Char('y') if ctrl => Key::Redo,
+        // 重做改到 `Ctrl+Shift+Z`：`Ctrl+Y` 让给「粘回刚删掉的内容」（readline 的 yank）。
+        // ⚠️ 老 xterm / 部分终端不区分 Ctrl+Shift+Z 与 Ctrl+Z（都送 0x1A）—— 那里重做退回撤销。
+        KeyCode::Char('Z') if ctrl => Key::Redo,
+        KeyCode::Char('y') if ctrl => Key::Yank,
         KeyCode::Char('k') if ctrl => Key::KillToEnd,
         KeyCode::Char('u') if ctrl => Key::KillToStart,
         KeyCode::Char(c) if !ctrl => Key::Char(c),
@@ -300,7 +303,7 @@ mod tests {
             (KeyCode::Char('f'), Key::Find),
             (KeyCode::Char('e'), Key::EditLast),
             (KeyCode::Char('z'), Key::Undo),
-            (KeyCode::Char('y'), Key::Redo),
+            (KeyCode::Char('y'), Key::Yank),
             (KeyCode::Char('k'), Key::KillToEnd),
             (KeyCode::Char('u'), Key::KillToStart),
             (KeyCode::Backspace, Key::WordDeleteBackward),
@@ -314,6 +317,15 @@ mod tests {
         }
         // 不带 Ctrl 时这些键仍是原来的意思（不叠义）
         assert_eq!(map_key(&k(KeyCode::Home, KeyModifiers::NONE)), Some(Key::Home));
+        // 重做在 `Ctrl+Shift+Z`（跨平台取大写 `Z`：Windows 由 ToUnicodeEx 的大小写决定，
+        // Unix 终端在带 CSI-u 时也一样）
+        assert_eq!(
+            map_key(&k(
+                KeyCode::Char('Z'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some(Key::Redo)
+        );
         assert_eq!(
             map_key(&k(KeyCode::Char('o'), KeyModifiers::NONE)),
             Some(Key::Char('o'))

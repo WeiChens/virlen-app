@@ -76,6 +76,37 @@ impl Selection {
     }
 }
 
+/// 复制结果 —— IO 完成后由 `app` 回灌（状态机排队时**不知道**成败，所以回显不能猜）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CopyOutcome {
+    /// 系统剪贴板（Windows 原生 `CF_UNICODETEXT`）
+    Native,
+    /// 已写出 OSC52（终端不支持时静默无效 —— 这也是它必须与 `Native` 分开报的原因）
+    Osc52,
+    /// 两条都失败
+    Failed(String),
+}
+
+/// 一次复制请求（状态机只排队，真正写系统剪贴板在 TUI 线程）
+#[derive(Debug, Clone)]
+pub(crate) struct ClipRequest {
+    /// 要写的文本（已按 `CLIPBOARD_MAX_CHARS` 截断）
+    pub(crate) text: String,
+    /// 原文长度（截断时回显要说明差多少）
+    pub(crate) total: usize,
+    /// 回显去哪里
+    pub(crate) report: CopyReport,
+}
+
+/// 复制回显的去处：两种入口的观感不同 —— 拖选是一闪而过的提示，`/copy` 是命令输出
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopyReport {
+    /// 拖选 / `Ctrl+C`：footer 一行（下一次按键就清）
+    Footer,
+    /// `/copy`：消息区一行（带「复制了什么」的标签）
+    Notice(cmd::CopyArg),
+}
+
 /// 滚动 / 回补 / 侧边栏 / 点击 / 选区 / 屏幕快照
 #[derive(Debug)]
 pub(crate) struct ViewportState {
@@ -114,8 +145,8 @@ pub(crate) struct ViewportState {
     pub(crate) screen: Vec<String>,
     /// footer 上的「已复制 N 字符」（下一次按键就清掉）
     pub(crate) copy_notice: Option<String>,
-    /// 待写的剪贴板文本（OSC52）—— 状态机不碰 IO，由 TUI 线程取走后写出
-    pub(crate) pending_clip: Option<String>,
+    /// 待写的剪贴板请求 —— 状态机不碰 IO，由 TUI 线程取走后写出去
+    pub(crate) pending_clip: Option<ClipRequest>,
 }
 
 impl ViewportState {
@@ -354,8 +385,8 @@ impl UiState {
         self.viewport.copy_notice.as_deref()
     }
 
-    /// 取走待写的剪贴板文本（TUI 线程用 OSC52 写出；状态机本身不碰 IO）
-    pub(crate) fn take_clipboard(&mut self) -> Option<String> {
+    /// 取走待写的剪贴板请求（TUI 线程写完系统剪贴板 / OSC52 后回灌 [`UiEvent::CopyResult`]）
+    pub(crate) fn take_clipboard(&mut self) -> Option<ClipRequest> {
         self.viewport.pending_clip.take()
     }
 
@@ -394,7 +425,10 @@ impl UiState {
         self.dirty = true;
     }
 
-    /// 松开左键：有非空选区就复制（opencode 的 copy-on-release）；选区留着（下一次按键才清）
+    /// 松开左键：有非空选区就排队复制（opencode 的 copy-on-release）；选区留着（下一次按键才清）
+    ///
+    /// ⚠️ 这里**不写**「已复制」：状态机不知道系统剪贴板能不能写（conhost 就不支持 OSC52），
+    /// 回显由 [`UiEvent::CopyResult`] 在 IO 完成后落定。
     pub(crate) fn finish_selection(&mut self) {
         if self.viewport.sel.is_none_or(Selection::is_empty) {
             return;
@@ -402,8 +436,12 @@ impl UiState {
         let Some(text) = self.selected_text() else {
             return;
         };
-        self.viewport.copy_notice = Some(format!("已复制 {} 字符", text.chars().count()));
-        self.viewport.pending_clip = Some(text);
+        let chars = text.chars().count();
+        self.viewport.pending_clip = Some(ClipRequest {
+            text,
+            total: chars,
+            report: CopyReport::Footer,
+        });
         self.dirty = true;
     }
 
@@ -454,10 +492,10 @@ impl UiState {
         (!text.trim().is_empty()).then_some(text)
     }
 
-    /// `/copy`：把要复制的文本放进待写队列（OSC52 由 TUI 线程写出）
+    /// `/copy`：把要复制的文本放进待写队列（真正写剪贴板在 TUI 线程）
     ///
-    /// 为什么不在状态机里直接写终端：状态机要能在无终端下单测；而写 stdout 会与 TUI 线程
-    /// 抢同一个句柄（画帧与写入交错）。
+    /// 为什么不在状态机里直接写终端：状态机要能在无终端下单测；而写 stdout 会与 TUI 线程抢同一个句柄
+    /// （画帧与写入交错）。回显同理不能在这里写 —— 排队时还不知道成败（见 [`UiEvent::CopyResult`]）。
     pub(crate) fn copy_to_clipboard(&mut self, kind: cmd::CopyArg) {
         let text = match kind {
             cmd::CopyArg::Id => self.status.session_id.clone(),
@@ -478,14 +516,99 @@ impl UiState {
             ));
             return;
         }
-        let chars = text.chars().count();
-        self.viewport.pending_clip = Some(text);
-        self.push(OutLine::new(
-            LineKind::Notice,
-            format!("→ 已复制{}（{} 字符）", kind.label(), chars),
-        ));
+        // OSC52 是把整段文本塞进一条转义序列：长会话的 `/copy all` 可达几百 KB，个别终端会截断、
+        // 卡住甚至把剩下的字符吐到屏幕上。超限就**截断并说明**（宁少不多，且用户看得见）。
+        let total = text.chars().count();
+        let text = if total > CLIPBOARD_MAX_CHARS {
+            text.chars().take(CLIPBOARD_MAX_CHARS).collect::<String>()
+        } else {
+            text
+        };
+        self.viewport.pending_clip = Some(ClipRequest {
+            text,
+            total,
+            report: CopyReport::Notice(kind),
+        });
+        self.dirty = true;
+    }
+
+    /// 复制结果回灌：按排队时的去向落一条回显（成败由 IO 完成方告诉，不猜）
+    pub(crate) fn apply_copy_result(
+        &mut self,
+        chars: usize,
+        total: usize,
+        outcome: CopyOutcome,
+        report: CopyReport,
+    ) {
+        let text = copy_notice_text(
+            match report {
+                CopyReport::Notice(arg) => Some(arg.label()),
+                CopyReport::Footer => None,
+            },
+            chars,
+            total,
+            &outcome,
+        );
+        match report {
+            CopyReport::Footer => self.viewport.copy_notice = Some(text),
+            // `/copy` 是命令：回显进消息区（失败走错误行：失败就是失败）
+            CopyReport::Notice(_) => {
+                let kind = if matches!(outcome, CopyOutcome::Failed(_)) {
+                    LineKind::Error
+                } else {
+                    LineKind::Notice
+                };
+                self.push(OutLine::new(kind, format!("→ {text}")));
+            }
+        }
+        self.dirty = true;
     }
 }
+
+/// 复制结果的三档文案（纯函数，便于单测）
+///
+/// 为什么要分 `Native` / `Osc52`：`OSC52` 是「叫终端自己写」——terminal 不支持时**没有任何反馈**，
+/// 所以它只敢说「已发送」。conhost 恰好就不支持，旧实现却一律报「已复制」。
+pub(crate) fn copy_notice_text(
+    label: Option<&str>,
+    chars: usize,
+    total: usize,
+    outcome: &CopyOutcome,
+) -> String {
+    let count = if total > chars {
+        format!("{chars} 字符，原文 {total} 字符已截断")
+    } else {
+        format!("{chars} 字符")
+    };
+    match outcome {
+        CopyOutcome::Native => match label {
+            Some(l) => format!("已复制{l}（{count}）"),
+            None => format!("已复制 {count}"),
+        },
+        CopyOutcome::Osc52 => match label {
+            Some(l) => format!("已发送 OSC52：{l}（{count}，终端不支持时不生效）"),
+            None => format!("已发送 OSC52（{count}，终端不支持时不生效）"),
+        },
+        CopyOutcome::Failed(why) => format!("复制失败：{}", clip_chars(why, 30)),
+    }
+}
+
+/// 按**字符**截断并补 `...`（错误原文可能很长：footer / 提示行都只有一行）
+fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max).collect();
+    out.push_str("...");
+    out
+}
+
+/// `/copy` 一次最多写进剪贴板的**字符**数
+///
+/// OSC52 的载荷是 base64 后的一条转义序列：终端对它有长度上限（xterm 默认 128 KB 量级），
+/// 超了会被截断或直接卡住 —— 而「复制了半句话」比「说明白只复制了前半段」更坑。
+/// 100 KB 字符（中文 ≈ 300 KB base64）足够覆盖一屏会话的手抄需求。
+const CLIPBOARD_MAX_CHARS: usize = 100_000;
 
 /// `i32` 滚动量 → `u16` 的**饱和**夹取（滚动 / 侧边栏清单共用）
 ///

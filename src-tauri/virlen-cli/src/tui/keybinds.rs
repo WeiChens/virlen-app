@@ -38,6 +38,7 @@ pub(crate) const ACTIONS: &[(&str, Key, &str)] = &[
     ("deleteWordForward", Key::WordDeleteForward, "往后删一个词"),
     ("killToStart", Key::KillToStart, "删到行首"),
     ("killToEnd", Key::KillToEnd, "删到行尾"),
+    ("yank", Key::Yank, "粘回刚删掉的内容"),
     ("docStart", Key::DocStart, "跳到开头"),
     ("docEnd", Key::DocEnd, "跳到末尾"),
 ];
@@ -117,6 +118,15 @@ pub(crate) fn build(
                 table.labels.insert(action, pretty(name));
                 moved.push((action, key, name.as_str()));
             }
+        }
+    }
+    // ⚠️ 两个动作绑到**同一个新键** = 后写覆盖先写：其中一个会静默失效（而且 `conflicts` 会
+    // 跳过双方都在 `moved` 里的情况，一句警告都不会有）—— 与「认不出的一律整份报错」同口径：拒绝。
+    for (i, (action, key, name)) in moved.iter().enumerate() {
+        if let Some((other, _, _)) = moved.iter().skip(i + 1).find(|(_, k, _)| k == key) {
+            return Err(format!(
+                "键位覆盖：键位 {name:?} 被 {action} 与 {other} 同时占用（一个键只能对应一个动作）"
+            ));
         }
     }
     // 顺序有意义：旧键先失效、新键后生效 —— 当 A 的新键正好是 B 的默认键时，后者覆盖前者
@@ -289,7 +299,9 @@ fn key_label(key: Key) -> Option<&'static str> {
         Key::EditLast => "Ctrl+E",
         Key::Help => "F1",
         Key::Undo => "Ctrl+Z",
-        Key::Redo => "Ctrl+Y",
+        // 重做在 `Ctrl+Shift+Z`（`Ctrl+Y` 改给 yank，见 `state/key.rs`）
+        Key::Redo => "Ctrl+Shift+Z",
+        Key::Yank => "Ctrl+Y",
         Key::WordLeft => "Ctrl+Left",
         Key::WordRight => "Ctrl+Right",
         Key::WordDeleteBackward => "Ctrl+Backspace",
@@ -374,7 +386,8 @@ pub(crate) fn parse_key_name(name: &str) -> Result<Key, String> {
         "ctrl+f" => Key::Find,
         "ctrl+e" => Key::EditLast,
         "ctrl+z" => Key::Undo,
-        "ctrl+y" => Key::Redo,
+        "ctrl+shift+z" => Key::Redo,
+        "ctrl+y" => Key::Yank,
         "ctrl+k" => Key::KillToEnd,
         "ctrl+u" => Key::KillToStart,
         "ctrl+left" => Key::WordLeft,
@@ -433,6 +446,26 @@ mod tests {
         assert!(warnings[0].contains("Ctrl+U"), "{}", warnings[0]);
         assert!(warnings[0].contains("killToStart"), "{}", warnings[0]);
         assert!(warnings[0].contains("scrollUp"), "{}", warnings[0]);
+    }
+
+    /// 两个动作绑到**同一个新键**：后写会覆盖先写（其中一个静默失效）→ 整份拒绝，
+    /// 而不是“配了但没生效”（与“认不出的一律报错”同口径）。
+    #[test]
+    fn two_actions_on_the_same_new_key_are_rejected() {
+        let ov = vec![
+            ("scrollUp", Some("home".to_string())),
+            ("toggleThinking", Some("home".to_string())),
+        ];
+        let err = build(&ov).expect_err("重复新键要报错");
+        assert!(err.contains("scrollUp"), "{err}");
+        assert!(err.contains("toggleThinking"), "{err}");
+
+        // 写成不同大小写也算同一个键（先归一化再比）
+        let ov = vec![
+            ("scrollUp", Some("end".to_string())),
+            ("killToStart", Some("End".to_string())),
+        ];
+        assert!(build(&ov).is_err(), "同一键的不同写法也是冲突");
     }
 
     /// 互换两个键：两边都生效，且**不算冲突**（这正是用户想干的事）

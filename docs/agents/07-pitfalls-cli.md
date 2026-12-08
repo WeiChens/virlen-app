@@ -123,11 +123,11 @@
 - ⚠️ **未实测**：真机上 Windows 的点击坐标是否与 ratatui 的格坐标一致（conhost 的 `MOUSE_EVENT_RECORD.dwMousePosition` 是**屏幕缓冲区**坐标，alt-screen 下与视口原点重合才对得上 —— 滚轮不看坐标，所以 §11.95 验不出这一项）；macOS / Linux 未冒烟。
 
 **11.97 TUI 第三轮：侧边栏 / 跨供应商模型面板 / 推理强度，以及把「列表面板」抽成小框架** —— 动因：滚轮与点击落地后，界面还缺三件日常要用的东西（换会话要敲 `/sessions`、切模型只能切当前 Provider、强度只能去桌面端改）。这一轮顺手把前两轮各自抄一遍的「面板」收成一份数据模型 + 一份渲染，后续加面板只需填数据。
-- **小框架（`state/panel.rs` + `view/panel.rs`）**：`PanelList { groups, items, collapsed, query, filterable, index }`，职责只有五件：分组 / 折叠 / 过滤 / 高亮 / 可见窗口。六个本地面板（压缩 / 会话 / 模型 / 设置清单 / 设置取值 / 强度）**全部**改走它（不分组 = `groups` 为空，行为与旧版逐字一致）。渲染侧 `panel::body()` 成对产出 `(lines, clicks)`：每一行“点了算什么”由排版自己说，`dialog` 不再猜「前 N 行是候选」（分组头与候选交错时那一猜必错，而错了只表现为「点了没反应」）。
-  - `index` 永远指向**可见项**（折叠 / 过滤后 `normalize()` 自愈）；`selected()` 在项不可见时返回 `None` —— 否则整组折叠后回车会选中一条屏幕上看不见的候选。
+- **小框架（`state/panel.rs` + `view/panel.rs`）**：`PanelList { groups, items, collapsed, query, filterable, sel }`，职责只有五件：分组 / 折叠 / 过滤 / 高亮 / 可见窗口。六个本地面板（压缩 / 会话 / 模型 / 设置清单 / 设置取值 / 强度）**全部**改走它（不分组 = `groups` 为空，行为与旧版逐字一致）。渲染侧 `panel::body()` 成对产出 `(lines, clicks)`：每一行“点了算什么”由排版自己说，`dialog` 不再猜「前 N 行是候选」（分组头与候选交错时那一猜必错，而错了只表现为「点了没反应」）。
+  - 光标永远落在**可见行**上（折叠 / 过滤后 `normalize()` 自愈）；`selected()` 在光标停在分组头 / 项不可见时返回 `None` —— 否则整组折叠后回车会选中一条屏幕上看不见的候选。分组头可高亮、键盘走得到的来龙去脉见 §11.128。
   - 过滤**忽略折叠**（「搜到了却看不见」比「折叠被绕过」更糟）；分组名命中算整组命中（搜 `deepseek` 会列出该家全部模型）。
 - **侧边栏（`view/sidebar.rs`，宽 26 列）**：整宽 ≥ 88 才出现（80 列终端再切 26 列，主区只剩 52 列，代码块与工具行会折得看不出结构 —— 宁可不画）。清单由 `app` 经 `UiEvent::SessionList` 下发（状态机仍不读库），下标即点击目标（`ClickTarget::SessionRow(i)` / `NewSession`）；刷新时机 = 启动 / `/new` / 切会话 / 回合结束（首次提交后会话才真入库，AI 标题也在这时生成）。分隔线用 ASCII `|`：`│` 是歧义宽度字符，**每一行都出现一次**时会把主区整体推右（§11.19 约定 #3）。
-- **跨供应商模型面板**：`Resources` 新增 `model_groups`（全部启用且有模型的 Provider）+ `reasoning_effort` / `reasoning_effort_levels`。面板默认**只展开当前 Provider**、顶部带搜索、分组头可点 / ←→ 折叠；`Action::SwitchModel` 从 `String` 改成 `{ provider_id, model }` —— 模型名在各家之间会重名，只给名字无法表达「切到另一家的同名模型」。`switch_model()` 跳家时**重建连接**（apiKey / baseUrl / 协议）、该家的模型清单与档位表，并把不在新档位表里的会话级强度**清掉并告知**（不静默留一个发不出去的值）。
+- **跨供应商模型面板**：`Resources` 新增 `model_groups`（全部启用且有模型的 Provider）+ `reasoning_effort` / `reasoning_effort_levels`。面板默认**只展开当前 Provider**、顶部带搜索、分组头可点 / ↑↓ 也能停在头上、←→ 与回车折叠（键盘路径见 §11.128）；`Action::SwitchModel` 从 `String` 改成 `{ provider_id, model }` —— 模型名在各家之间会重名，只给名字无法表达「切到另一家的同名模型」。`switch_model()` 跳家时**重建连接**（apiKey / baseUrl / 协议）、该家的模型清单与档位表，并把不在新档位表里的会话级强度**清掉并告知**（不静默留一个发不出去的值）。
 - **推理强度（「模型强度」）**：三层值 —— 会话覆盖（`session.params.reasoningEffort`，落库）× Provider 默认（`providers[].reasoningEffort`）× 该家档位（`reasoningEffortList`）。`send_options` 现算生效值（会话覆盖 > Provider 默认 > 不发该字段），与桌面端 `session.params?.reasoningEffort || providerCfg?.reasoningEffort` 同口径。展示在输入块元信息行（`virlen | <model> | 强度 高 (默认)`），**点它开面板**；键盘等价物是 `/effort`（不带参数 = 面板，`/effort high` 直写，`/effort default` 恢复跟随）。档位为空时这一行**不显示**（占宽度又不解决问题）—— `/effort` 会给一句「去 provider 补 reasoningEffortList」。
 - **顺手修掉的真缺陷**：切会话 / 续用（`activate`、`bootstrap --session`）原先按「命令行 > app_settings 默认」装配，而会话记录里的 `provider_config_id` / `model_id` 才是权威 —— 不对齐时引擎拿 A 家的连接发 B 家的模型名（请求直接失败），界面也显示错的模型。现由 `align_resources()` 在切会话时**先对齐再切**（失败就拒绝切，不切过去用错的连接），续用时告警并沿用默认。
 - **输入块左右各留 1 列外边距**（`prompt::MARGIN_X`）：`height()` 与 `render()` 必须用**同一个**宽度算折行（两边各算一次迟早错开，症状是输入框比预留高度多一行、底部被顶上去），所以内缩只在 `prompt` 里做一次。副作用：三处按绝对列断言的渲染用例改成「侧边栏宽 + 外边距」起算。
@@ -142,9 +142,9 @@
   - 清单上限从「面板的 10 条」拆成 `SIDEBAR_LIST_MAX = 60`（`history.rs`）：侧边栏能滚、且只在启动 / 切会话 / 回合结束时读一次库，多列几条没有代价；面板仍是 10 条（它只能 ↑↓ 与搜索）。
 - **「... 还有 N 条」是死路，已删**：看见了也翻不到。现在标题行右侧给出 `起点-终点/总数`（如 `3-12/24`），放不下就整块不画（宁可少一项，也不能挤掉标题）。
 - **侧边栏宽 26 → 27 列**（`MIN_AREA_WIDTH` 88 → **89**，保住「主区至少 62 列」这条线；80 列终端本来就整块不画）。
-- **`/new` 清空消息区**（真缺陷）：`switch_session` 一直发 `UiEvent::SessionOpened`（transcript 整块换掉），而 `/new` 那条分支漏了这一步 —— 新建后上一段对话仍在屏幕上，两句不同会话的话读起来完全连得上。现在 `/new` 也发 `SessionOpened { history: vec![] }`（新建会话没有历史），「已新建会话」这句提示落在空消息区里。
+- **`/new` 清空消息区 → 直接回首页字标**（真缺陷 ×2）：`switch_session` 一直发 `UiEvent::SessionOpened`（transcript 整块换掉），而 `/new` 那条分支漏了这一步 —— 新建后上一段对话仍在屏幕上，两句不同会话的话读起来完全连得上。现在 `/new` 也发 `SessionOpened { history: vec![] }`（新建会话没有历史）；随后**不再**压「已新建会话 · 会话 `<id>` · 模型 … · 工作目录 …」那一行 —— `landing()` 只认「transcript 全空」，多一行提示就永远回不到首页（与 §11.91 删掉启动那两条提示同一个道理）。身份信息不丢：会话元信息由 `SessionChanged` 进状态行 / 标题，模型与工作目录首页的输入块元信息行、提示行本来就写着。
 - 用例（+2 → 390）：`state/tests.rs::wheel_over_the_sidebar_scrolls_the_session_list`（一格 2 条 / 消息区不动 / `clamp_sessions_scroll` 收敛 / 指针离开侧边栏后照旧滚消息区 / 没画侧边栏时坐标不生效）；`view/tests.rs::the_sidebar_scrolls_with_the_wheel_and_rows_keep_their_identity`（30 条会话 + 100×24：首屏从最新开始、`/30` 总数可见、滚一格只走两条、**滚动后点击仍落到清单里的真实下标**）。既有滚轮用例的 `Key::WheelUp` 补上坐标 `(0, 5)`（单测不渲染 → `sidebar_zone` 是 `None`，坐标不影响语义）。
-- ⚠️ **未实测**：27 列的排版（当前会话的 `▌` 与标题左缘对齐 / 标题行 `起点-终点/总数` 与分隔列的间距）、`/new` 清空后的观感（只留下那一句「已新建会话」）；macOS / Linux 未冒烟。
+- ⚠️ **未实测**：27 列的排版（当前会话的 `▌` 与标题左缘对齐 / 标题行 `起点-终点/总数` 与分隔列的间距）；macOS / Linux 未冒烟。
 
 **11.99 历史预览 → 真消息 + 分页回补（切会话不再全量读库）/ 侧边栏滚轮改 2 条** —— 动因：用户真机反馈「历史预览会卡顿」 + 「把预览换成真正的消息，但别一次全取；先把屏幕铺满，往上滚再动态加载」。
 - **卡顿的真因不是渲染，是读库**：`bootstrap_chat` 与 `activate` 都走 `get_messages`（**全量**），几千条消息的正文全部反序列化 —— 而屏幂只看得到末几十行。现在只读**尾部窗口**，分页实现**直接用桌面端那份** `virlen_core::session_db::get_message_page_filled`（不是 CLI 自己写的第二套）：它会 ① 按「可见行」反复向更早取数直到 ≥ `HISTORY_MIN_ROWS`（工具调用密集的会话不会只回几条看不见的东西）；② 把页边界对齐到 `role='user'`（轮次起点），否则前插的接缝就落在轮次中间。
@@ -327,7 +327,7 @@
   - 标题的底座只在 `SessionChanged` 里写，且**仅当 `pending_title` 为空**（否则刚写的「✔ 完成」会被紧随的 `SessionChanged` 顶掉）；交互答完后按「还有没有排队交互」决定回底座还是继续「等待」。
 - **PK：改名必须「先读再改」** —— `upsert_session` 是**整行覆盖**，凭空造 `Session` 会把工作目录 / 标签 / 参数一起清空。`rename_session` 因此是 `get_session` → 改 `title` → `upsert_session`，并置 `title_is_placeholder = false`（用户改过名后不许 AI 标题再覆盖）。
   - **导出读全量 `get_messages`**：`rt.messages` 只是尾部窗口（滚动分页用），拿它导会少一大半。格式：md（角色分段 + 工具输出放代码块）/ json（`{format, schemaVersion, exportedAt, session, messages}`，消息原样含 `uiData`）。
-  - **`/delete` 两段式**：第一次只上膛（`OverlayState.delete_armed_ms`，5s 窗口，与 Esc 双击同一个手感），窗口内再来一次 / 或直接 `/delete confirm` 才发 `Action::DeleteSession`；删完 `activate(None)` 回首页。确认状态放在**状态机**（不落库），顺序模式和 TUI 各一份本地实现。
+  - **`/delete` 两段式**：第一次只上膛（`OverlayState.delete_armed_ms`，5s 窗口，与 Esc 双击同一个手感），窗口内再来一次 / 或直接 `/delete confirm` 才发 `Action::DeleteSession`；删完 `activate(None)` 回首页。⚠️ 但与 `/new` 不同：这里**保留**一行「会话已删除 · 会话 … · 模型 …」确认（删除不可撤销，宁可让首页字标被顶掉一次，见 §11.98）。确认状态放在**状态机**（不落库），顺序模式和 TUI 各一份本地实现。
   - **忙闸拍板**：`/rename` `/delete` 忙时拒绝；**`/export` 放行**（只读 + 写文件，不改变运行状态）。
 - **T6：`pinned` 是唯一「不裁」的病根解** —— `OutLine.pinned` 只在 `history::history_lines` 一处置位（它产出的每一行都是用户主动要看的），`trim()` 从最老的**未 pinned** 行开始丢。
   - ⚠️ **绝不丢最新一行**：全是 pinned 时若按「可丢的第一行」算，刚写进来的那行会被立刻裁掉（症状：发了消息却看不见）—— 循环里 `i + 1 == n` 直接 break，剩下的改名「不增长」并记日志。
@@ -404,3 +404,163 @@
 - **文档示例订正**：技术方案 §4.4 原示例写的 `"cancelTurn": "esc esc"` 是实现不了的 —— 覆盖表只能换「哪个键」，**双击语义属于动作**（Esc 按两次取消回合）；想换就写单个键，双击仍然有效。§4.4 已改成 `"esc"`。
 - **未做的部分**：真终端手验（写一份 `cli-keybinds.json` → `chat` → 按新键看效果）**未跑**（本环境无交互终端）；覆盖链路的每一段（解析 / 建表 / 替换 / 警告文案 / 读文件）都有单测，缺的只是「跨进程接一次真实终端」这一步。
 - ⚠️ **测试不能装全局表**：`TABLE` 是 `OnceLock`，装一次就撤不掉；用例里装它会随机弄挂 `input.rs` 的 `Ctrl+U` 断言。所以核心逻辑全部做成接受 `&Table` 的纯函数（`rewrite_keys_with` / `apply_key_with`），只有 `load` 负责装。
+
+**11.125 行缓存只认 `rev`，而写入点不推 `rev` —— 按键写进来的内容永远不上屏** —— 验收：`cargo test -p virlen-cli --lib` **543 passed / 2 ignored**（538 → 543）；`clippy -p virlen-cli --all-targets -- -D warnings` 零告警。
+
+- **症状（三处，都是同一根因）**：① 提交后**自己那一句不出现在屏幕上**，要等引擎第一个事件回来才出现；② `/copy` 的回显、`Ctrl+C` 清空草稿的「输入已清空」、忙时「已排队 N 条」这类**纯按键产生**的行**永远不出现**（等到下一次内容变化才迟到地上屏）；③ `/find` 的命中高亮不显示。
+- **根因**：`RowsCache` 的失效条件只有 `(width, rev, spin)`，而 `rev` 原先**只在 `state/event.rs::apply` 入口那一处** `touch()` 推进 —— 按键路径（`start_turn`→`push`、`/copy`→`push`、`find_open/find_push/find_next`→高亮）根本不走 `apply`。`apply_key` 只置 `dirty`，于是「该重画」成立、「缓存该失效」不成立。538 条用例没有一条踩到：造内容全走 `st.apply(UiEvent::…)`，检查按键结果的用例又只读 `st.transcript()`（数据）而不是帧。
+- **第二条（顺带修的）**：`apply` 原来无条件 `touch()`，而 `UiState::touch()` 顺手把鼠标选区清掉 —— `Usage` / `ContextUsage` 这类**纯计数事件每帧都来**，于是「回合进行中拖选一段复制」必然失败（拖选是 TUI 里唯一能选中正文的手段，终端原生选区已被鼠标捕获吃掉）。
+- **修法**：**内容写入点自己推进版本号** —— `TranscriptState::{push, insert_at, prepend, clear}`，以及 `apply` 内的原地改写（`append_assistant` / `set_assistant` / `finish_tool_row` / `tool_tail`）、`UiEvent::Themes`（行里带颜色）、`find_{open,close,push,backspace,next,prev}`（高亮是画进行里的）；`apply` 末尾只按「`rev` 变了没有」决定要不要作废选区。
+- ⚠️ **纪律：凡 `rows::build` 读到的状态，都必须进缓存键或自带 `rev` 推进** —— 内容、折叠位、思考开关、实时输出尾巴、搜索命中、主题色。漏一个的症状不是「少画一行」，而是「新内容压根不上屏」，而屏幕上「什么都没发生」是最难自查的一类。
+- **回归**：`view/tests.rs` 新增 `the_submitted_prompt_is_visible_in_the_same_frame` / `a_key_driven_notice_is_visible_in_the_same_frame` / `the_find_highlight_invalidates_the_row_cache` / `counter_only_events_keep_the_mouse_selection`（全部是**帧级**断言 + `rows_builds` 计数，不是读数据模型）。
+- **另一处（同批）**：`keybinds::build()` 现在拒绝「两个动作绑到同一个新键」。此前是后写覆盖先写 —— 一个动作**静默失效**，而 `conflicts()` 会跳过「双方都在 `moved` 里」的情况，一句警告都没有；与「认不出的一律整份报错」的既有口径也不一致。用例：`two_actions_on_the_same_new_key_are_rejected`。
+**11.126 TUI 第二批 review 修复（路径类提问 / 帧内 O(n) 扫描 / 压缩取消 / OSC52 上限）** —— 验收：
+`cargo test -p virlen-cli --lib` **549 passed / 2 ignored**（543 → 549）；`-- --ignored`（perf 骨架）
+2 passed；`clippy -p virlen-cli --all-targets -- -D warnings` 零告警；golden 四帧未变。
+
+- **① 以 `/` 开头的正文被当成「未知命令」吞掉**：`/etc/hosts 是什么意思`、`/a/b.rs 解释一下` 这类
+  **提问**以前一律走 `Slash::Unknown` → 回一句「未知命令」，用户根本问不出去。修法在解析层
+  （`commands::is_command_name`）：命令名只可能是字母 / 数字 / `-` / `_` / `?`，**带 `/` `\` `.` `:` 的
+  一律当正文**（单独的 `/` 仍算命令，提示用法比把一句 `/` 发给模型好）。`/retry` `/edit` 的
+  「跳过命令回显行」判据因此不需要特判：路径类正文本来就 `parse_slash → None`。
+- **② 每帧 O(行数) 扫「有没有运行中的工具行」**：`transcript_rows` 决定 spinner 帧是否参与失效时要
+  全表 `any(kind == Tool)`（3000 行每帧扫一遍）。改成**派生缓存 key 在 `rev` 上**
+  （`TranscriptState::has_running_tool`）：内容不变就命中（两次整数比较），内容一变才重算。
+  **不手工增减计数器** —— 那种计数器在 `trim` / `prepend` / 原地翻状态任一处漏掉，症状就是
+  「spinner 永远不转」或「工具早结束了还每 100ms 全量重排」，而派生值没有这个失败模式。
+- **③ 压缩期间「停止」无响应**：主循环对 `compress_session` 是**阻塞 await**（AI 摘要 = 一次模型
+  调用，几十秒），期间收不到 `act_rx`；而状态机在压缩中把 `Ctrl+C` 当成**退出**、`Esc` 什么也不做。
+  修法：`compress_session` 收 `&CancellationToken`（以前自己造一个永远不取消的），令牌放在
+  `Chat::compress_cancel`（`Arc<Mutex<CancellationToken>>`，**每轮 `reset` 一个新令牌**），
+  **TUI 线程**在「压缩中 + `Action::Cancel`」时直接置位 —— 主循环不用先醒过来。
+  取消**不是失败**：core 在落库前返回，上下文一字未改，界面只回「已取消压缩」，不弹错误条
+  （与桌面端 §11.84 同语义）。状态机侧 `running` → `busy()` 两处（`Esc` / `Ctrl+C`）。
+- **④ 两处无界载荷**：`tool_tail` 超限裁剪以前每个 chunk 都 `chars().rev().take().collect::<Vec<_>>()`
+  再重建整串（流式高频输出下持续分配抖动）→ 改「`char_indices` 找切点 + `drain` 原地移位」；
+  `/copy all` 的 OSC52 载荷**没有上限**（长会话可达几百 KB，个别终端会截断 / 卡住 / 吐字到屏幕）→
+  截到 `CLIPBOARD_MAX_CHARS`（10 万字符）并在回显里写明「原文 N 字符，已截断」。
+- **回归**：`commands::path_like_input_is_a_prompt_not_a_command` /
+  `state::path_like_prompt_starts_a_turn` / `state::spinner_only_repaints_while_a_tool_is_running` /
+  `state::cancel_keys_work_while_compressing` / `state::tool_tail_keeps_the_tail_and_cuts_on_char_boundaries` /
+  `state::copy_all_is_capped_and_says_so`。
+- **未做的**：压缩的取消只有「令牌置位」一条路，**真终端手验未跑**（本环境无交互终端）：要验的是
+  「AI 摘要进行中按 Esc 两次 → 秒回『已取消压缩』→ 上下文占用不变」。
+
+**11.127 引擎发了、界面没动静（事件消费闭环）+ 终端集成三件（CSI 2026 / 原生剪贴板 / 工具耗时）** —— 验收：
+`cargo test -p virlen-cli --lib` **575 passed / 3 ignored**（549 → 575）；`-- --ignored`（perf 骨架 + 原生剪贴板自检）
+3 passed；`cargo test -p virlen-core --lib` **1345 passed / 4 ignored**（1343 → 1345）；
+`clippy -p virlen-cli --all-targets -- -D warnings` 零告警；golden 四帧**只有 1 行变**（chat 帧的工具结果行多了 `· 4.2s`）。
+
+- **症状**：引擎在重试（`retrying`）、模型正在生成工具参数（`tool_progress`）时，TUI 的界面上**什么都没有**。
+  桌面端两处都有提示（`RetryingBanner` / 「正在写入 · 1.2k 字符」），CLI 端一条都没有。
+- **根因一（守门只做了一半）**：`tui/tests.rs::every_sink_branch_is_classified` 只校验「`sink.rs` 有分支 →
+  表里登记」，**不校验「引擎会发 → 表里登记」**。于是 `retrying` 落进 `Class::Unknown` → `map::note_unknown`
+  往 `%TEMP%\virlen-cli-tui.log` 写一行 → `return`（`sink.rs`）。界面上什么都没发生，日志没人看。
+- **根因二（登记了但理由写错）**：`tool_progress` 在 `IGNORED` 里，理由写的是「工具实时输出走 raw
+  `agent:tool-output`」—— 把「**模型正在累积工具参数**」(`{index,name,chars}`，`llm_round.rs` 的
+  `StreamEvent::ToolArgsProgress`) 与「工具正在跑、正在吐输出」混成了一件。**理由门槛比条目本身更重要**：
+  它决定后人能不能分清「故意」与「忘了」。
+- **修法 0（先补门，再补功能）**：core 新增 `agent/event_types.rs`，`AGENT_EVENT_TYPES` 由**源码扫描自检**
+  （扫 `AgentEvent::new(` 的第一个 `snake_case` 字面量 + `AgentEvent::error(`，跳过本文件与测试段）保证与 emit 点
+  逐项相等 → 漏补常量时 **core 自己红**。CLI 侧补方向 2 的断言（清单 ⊆ `HANDLED ∪ IGNORED ∪ FALLBACK`），
+  并把 `IGNORED` 的理由检查从「长度 ≥ 6」提到「长度 ≥ 12 且必须归入某一类（重复 / 没有额外信息 / 无信息量 /
+  不需要 / 字段）」—— 弱约束，真正的把关仍是评审，但「走别的通道」这种写法现在会被点名。
+  `vision_image_created` 顺带补进 `IGNORED`（注入的图片消息角色 `vision_image` 在历史与界面一律跳过）。
+- **修法 A（`retrying`）**：`RetryState { attempt, max, deadline_ms, error }`，倒计时用**绝对截止时刻**
+  （`now + delayMs`，重绘节拍抖动不累积误差）；`apply()` 入口「**任何非 `Retrying` 事件都清空**」
+  （与桌面端 `event-handler.ts` 逐字对齐 —— 连 `Usage` 这种纯计数帧也算「这次重试过去了」）。
+  footer 左区**替换**「思考中 Ns」：`正在重试 2/5（3s 后）`（全角括号 = 确定 2 列，不用 `⚠` / `·`）；
+  三级宽度降级纯函数 `retry_label`（全形 → `重试 2/5` → 不画）。**不写窗口标题**：重试 3 次会闪 3 次系统标题，
+  而恢复要靠别的路径（标题通道归 PJ 的注意力提示）。
+- **修法 B（`tool_progress`）**：footer 在「思考中」**之后追加** `正在写入 edit_file（1.2k 字符）`；
+  清空点 `ToolStart` / `ToolDone` / `RunFinished` / `Compressing(true)`；优先级低于 retrying。
+  字数格式 `count()` 从 `state/event.rs` 提到 `state/mod.rs`：**同一个数在两行必须同一口径**。
+- **修法 C（工具耗时，与原方案的一处偏差）**：方案原打算在 `sink.rs` 里用 `Mutex<HashMap<String, Instant>>`
+  自己计时；实读代码发现**引擎已经量好了**（`tool_executor.rs` 把 `step.started_at` 的差值写进
+  `message.elapsedMs`，落库字段与历史同一份）。于是改成**直接读 `elapsedMs`**：省掉一份内存表，历史回放
+  （`history_lines`）与实时路径自动同一个数，也不用担心事件乱序时配对错。没有 `elapsedMs` 就不显示
+  （不是 `0.0s`）。detail 变成 `ok · 1.2k 字符 · 4.2s`，`elapsed_text` 上限 6 列（`0.4s` / `12s` / `1m02s` / `3h07m`）。
+  ⚠️ **不做「运行中实时秒数」**（与 pi 的差异）：每 100ms 改一次工具行的 `detail` 会 `touch()` 整段行缓存，
+  把 T9 的「纯滚动帧 0.49ms / `rows_builds` 增量 0」打回去。运行中已有 spinner + 实时输出尾部，信息够。
+- **修法 D（CSI 2026 逐帧同步输出）**：`term.rs` 新增 `SYNC_BEGIN/END` 与 `run_synced`（成对性收在**一处**，
+  闭包返回 `Err` / 提前 return 也一定写 end）。`draw` 把 `autoresize + draw` 包进去 —— `view::mark_full_repaint`
+  每帧重写整屏，没有它终端会在两批写入之间取帧（流式时撕裂 / 闪烁）。⚠️ **begin/end 的 IO 错误不进 `fails`**：
+  否则「不认 2026 的终端（conhost）」会被判成连续绘制失败 → 误降级到顺序输出模式；决定降级的仍然只有 `draw`。
+  逃生阀 `VIRLEN_CLI_NO_SYNC_UPDATE=1`。不支持的终端丢弃未知私有模式，**不卡住**（2026 只是「暂缓渲染」提示）。
+- **修法 E（原生剪贴板 + 诚实回显）**：新文件 `tui/clipboard.rs`，Windows 走 `CF_UNICODETEXT`
+  （`OpenClipboard` 被占用时 3×20ms 重试 → `EmptyClipboard` → `GMEM_MOVEABLE` + UTF-16LE(含 NUL) →
+  `SetClipboardData`；成功后句柄归系统，只在失败分支 `GlobalFree`），失败退 OSC52；其余平台保持 OSC52。
+  **回显改由 IO 完成方回灌** `UiEvent::CopyResult { chars, total, outcome, report }`：以前那句「已复制 N 字符」
+  是状态机**排队时**就写死的 —— conhost 不实现 OSC52，拖选复制会静默无效却报成功。三档文案：
+  `已复制 18 字符` / `已发送 OSC52（18 字符，终端不支持时不生效）` / `复制失败：<原因，截 30 字>`；
+  `total > chars` 时补「原文 N 字符已截断」。回显去处由 `CopyReport` 定（拖选 → footer，`/copy` → 消息区）。
+  依赖 `windows-sys 0.61` **已在 lockfile**（GUI 侧同一套 API），只加在 `virlen-cli`。
+- **修法 F（`/sessions` 可搜索）**：`PickerPurpose::filterable()` 的 `matches!` 加上 `Sessions`；构建
+  `PanelList` 处要显式 `.filterable(...)`（`open_session_picker` 原来没传这个开关 —— 只改 `filterable()`
+  不够，面板照样不吃字符）。
+- **修法 G（kill ring / `Ctrl+Y`）**：`EditorState` 新增 `kill_ring: Vec<String>`（上限 10）与 `kill_run`；
+  四个删除点（`Ctrl+U` / `Ctrl+K` / `Ctrl+Backspace` / `Ctrl+Delete`）压入；**累积口径按 readline**
+  （同一段连续操作合并成一条：向左删 prepend、向右删 append），判据是「上一次动作就是 kill」——在
+  `snapshot()` 开头统一清 `kill_run`、`push_kill()` 重新置位，**不用时钟**（单测能断言）。
+  `Ctrl+Y` 粘回最近一条，`snapshot(false)` 所以能被 `Ctrl+Z` 撤销。
+  ⚠️ **键位冲突的处理**：`Ctrl+Y` 原先绑的是「重做」，本轮按 readline 口径让给 yank，**重做改到
+  `Ctrl+Shift+Z`**（跨平台取大写 `Z`：Windows 由 `ToUnicodeEx` 的大小写决定，Unix 带 CSI-u 时同样）。
+  老终端不区分 `Ctrl+Shift+Z` 与 `Ctrl+Z`（都送 0x1A），那里重做退回撤销 —— 这是有意的取舍，记在这里。
+  `keybinds` 的动作表 / 键名表 / 显示名三处一起改，`F1` 浮层自动跟着变。**不做 `Alt+Y`（yank-pop）**：
+  多数终端把它送成 `ESC y`，与「Esc 上膛取消回合」冲突。
+- **修法 H（上下文分级 + footer 字形）**：`ctx N%` 按 `>=90` error+BOLD / `>=70` warning / 其余 faint；
+  ⚠️ **阈值只影响颜色**，压缩闸门是 core 的 `COMPRESS_MIN_RATIO = 0.4`，两者别混。footer 的
+  `⏸ 再按一次 Esc 取消回合` 里 `⏸`（U+23F8）是**歧义宽度**字符，而 footer 是撑满宽度的行 → 去掉图标
+  （warning 色已经足够区分）。
+- **回归**：core `event_types_match_emit_sites` / `manifest_is_sorted_and_unique`；CLI
+  `every_engine_event_is_classified`；state `retrying_shows_attempt_and_countdown` /
+  `any_other_event_clears_retrying` / `retrying_does_not_survive_the_turn` / `retry_text_degrades_to_the_short_form` /
+  `tool_progress_shows_in_the_footer` / `tool_start_clears_progress` / `tool_detail_carries_the_elapsed` /
+  `no_start_means_no_elapsed` / `elapsed_text_is_compact` / `copy_notice_text_has_three_forms` /
+  `session_picker_is_filterable` / `model_picker_filter_is_unchanged` / `yank_pastes_the_last_kill` /
+  `consecutive_kills_accumulate_as_one` / `yank_is_undoable` / `yank_without_a_kill_does_nothing`；
+  view `retrying_shows_attempt_and_countdown_in_the_footer` / `tool_progress_is_appended_to_the_footer` /
+  `tool_row_shows_the_elapsed` / `footer_line_has_no_ambiguous_width` / `context_percent_colour_depends_on_the_usage`；
+  term `sync_sequences_are_exactly_the_spec_bytes` / `with_sync_writes_end_even_when_the_closure_fails` /
+  `sync_can_be_switched_off`。
+- **未做 / 未验（逐条写明，别当成已完成）**：
+  1. **真终端手验全部未跑**（本环境无交互终端）：D 要在 WT / conhost / tmux 各看一次长回答流式有没有整屏闪烁；
+     E 要在 conhost / WT 各复制一次粘到记事本核对（只在 Windows 上用 `--ignored` 跑过 `native_copy_roundtrip`，
+     证明 Win32 那段 API 序列是通的，没有验证「粘贴到别的程序」）；A 要拔网线看倒计时、插回看横幅消失；
+     G 要按一次 `Ctrl+K` / `Ctrl+Y` / `Ctrl+Z`。
+  2. **顺序输出模式（`run/render.rs`）仍然不显示 `retrying` / `tool_progress`**：那条通道是「一行一条、不能重画」
+     的形态，重试提示要「原地改一行」或「开始 / 结束两行」，是另一个设计问题（本轮只做 TUI）。它没有分类表，
+     所以也不会被项目 0 的断言抓到 —— 这是已知的第二个缺口。
+  3. **项目 C 的金快照影响评估修正**：原方案说「C 会让 golden 变」，实际只变了 1 行
+     （`chat` 帧的 `⎿ ... ok · 18 字符 · 4.2s … (Ctrl+O 展开)`）；其余三帧没碰。
+  4. P3 三项（markdown 表格 / 工具正文语法高亮 / 退出后留 scrollback）按方案继续延后。
+
+**11.128 模型面板的分组头键盘走不进去（只能鼠标点）** —— 动因：用户真机反馈「模型选中时键盘无法移动到分组来展开 / 折叠，只能用鼠标点」。
+- **根因：光标只能落在候选上**：`PanelList` 的 `index` 是 `items` 下标，↑/↓ 走的是可见候选，←/→ 折叠的是「光标项所在的组」。于是**默认折叠的组**（模型面板只展开当前 Provider）形成死结：组里没有可见候选 → 光标进不去 → ←/→ 永远作用在当前那组。搜索是唯一绕路，可那本是「找模型」用的。
+- **修法：光标从「候选下标」改成行目标 `Sel { Item(i), Group(g) }`**（`state/panel.rs`）。↑/↓ 在 `rows()` 之间走 —— 分组头是停靠点，与鼠标点分组头落在同一个目标上；回车在头上 = 折叠 / 展开（`picker_confirm` 先问 `on_group_header()`）；←/→ 语义不变（`cursor_group()` 读光标所在组，头就是它自己）。
+- **三处自愈（`normalize`）**：候选被折叠掉 → 光标回到**自己那一组的分组头**（位置不动，按 → / Enter 就展开）；搜索中 → 第一条命中的候选（打字是「找它」，停在头上还得再按一次 ↓）；目标整组不命中 → 第一行。
+- **渲染跟着光标走**：`view/panel.rs` 从 `list.cursor()` 取高亮（不再用 `list.index()`），光标所在分组头整行反显 —— 否则键盘移过去**屏幕上一点变化都没有**，用户会以为按键没生效。面板底部提示改为「↑/↓ 选择（能停在分组头）· Enter 确认/折叠 · 输入筛选」（golden `models.txt` 同步重写）。
+- **用例（+3 → 578）**：`state/panel.rs::collapsed_groups_hide_their_items_and_movement_skips_them`（走到分组头 → 展开 → 进组 → 折回头上）、`clicking_a_header_parks_the_cursor_there`（鼠标点完键盘从同一行继续）、`state/tests.rs::arrows_toggle_the_group_under_the_cursor`（↑/↓ + ←/→ + 回车三条路径）、`view/tests.rs::the_group_header_under_the_cursor_is_highlighted`（反显）；既有 `list.index()` 断言（`state/tests.rs` 16 处 + `panel.rs` 2 处）改口成 `Option<usize>`。
+- ⚠️ **未实测**：真终端里反显块在浅色主题下的观感、分组多于一屏时的窗口跟随（`selected_row()` 已把分组头算进居中，但没真机验证）。
+
+**11.129 会话清单被截断 / 切 Agent / 切工作目录（core 先行）** —— 验收：`cargo test -p virlen-cli --lib` **590 passed / 3 ignored**（549 → 590）；`cargo test -p virlen-core --lib` **1351 passed**；`clippy -p virlen-cli -p virlen-core --all-targets -D warnings` 零告警；`golden` 未变（没动模型面板的排版）。
+
+- **会话清单不再截断（`/sessions` 面板 10 条、侧边栏 60 条）**：两处 `.take(max)` 是界面层的硬截断 —— 症状不是「列表长」，而是「库里的会话在界面上不存在」：第 11 条以后的会话在面板里永远看不到，而面板的搜索**只搜已下发的候选**，于是「搜也搜不到」。现在 `load_session_choices(None)` 给全部，`SESSION_LIST_MAX` 只剩顺序输出模式（`--no-tui` 不能滚动）在用。
+  - 面板补翻页键：`PgUp`/`PgDn` = 10 行、`Home`/`End` = 首尾（`PICKER_PAGE` + `PanelList::select_edge`）—— 几百条时一格一格按 ↓ 不现实。
+  - ⚠️ 侧边栏每帧**只拷可见那几行**：原来是先 `Vec<(title, current)>` 拷整张表再切窗口，不截断后就是每帧几百次字符串分配（`view/sidebar.rs`）。
+  - **未做**：`list_sessions()` 本身仍是全量读（连 `system_prompt` 一起反序列化），会话上千时会变慢。下一步该在 DB 层做轻量投影 + 分页（`SELECT id,title,model_id,updated_at`），本轮只解除了界面截断。
+- **`/agent`：CLI 以前**完全忽略**会话记录里的 `agentId`**（`Resources` 不读 `app_settings.agents`）—— 同一条会话在桌面端被限制成「只能读文件」，在 CLI 里却能删文件。本轮补齐：
+  - 新增 `session_rt/agents.rs`：`AgentProfile` 解析（`allowTools` **三态**照抄 `src/domain/tools/allowed.ts`：缺字段 = 不限制 / `[]` = 一个都不给 / `[names]` = 只给名单）、`projectRulesFile` 三态（缺字段 = `AGENTS.md`、显式空串 = 不注入，对齐 `resolveProjectRulesFile`）、技能元信息走 core 的 `native_tools::skill_metas`（与 `list_skills` 工具同一份 SKILL.md 解析，禁止另写一份）。
+  - `Resources` 多两份东西：`all_tool_defs`（**未过滤**的全集）与 `apply_agent()` —— ⚠️ 切 Agent 必须从全集重建工具表，在已过滤的表上再过滤只能越切越少（放宽白名单会静默失效）。`rebuild_system_prompt()` 同时重读项目规则（换 Agent / 换目录都要重读，只改环境段那一行会按旧项目约定干活）。
+  - 进入会话的最后一步 `apply_session_agent`：有 `agent_id` 用它（被删的 Agent 退回「不限制」，与桌面端 `getAgent` 取不到同口径）；新建会话用 `__default__`（对齐 `createSession(agent ?? getDefaultAgent())`）并写进会话字段。
+  - **刻意不跟** `defaultModel` / `defaultParams`：切 Agent 顺手换模型或温度，用户看不出是哪一步改的（要换请 `/model`、`/effort`）。
+  - 面板：`PickerPurpose::Agent` + `Action::SwitchAgent`（可搜索、可翻页）；`/agent <id>` 与面板选中同一条链；/status 多一行 `Agent : 名字 (id) · 工具 N · 技能 M`。
+- **`/cd`（工作目录切换）—— 逻辑落在 core**（桌面端右键菜单已接同一个函数，见 §11.130）：新建 `virlen-core/src/agent/workspace.rs`
+  - `normalize_workspace`：`~`/`%USERPROFILE%` 走 `sandbox::paths::expand_user_path`（唯一实现）、相对路径按**当前会话目录**解析（`/cd ..` 是上一级，不是进程 cwd 的上一级）、必须存在且是目录再 canonicalize。
+  - `rebase_system_prompt`：只改 `- Current working directory: …` 那一行；没有环境段（`allowEnvPrompt` 关掉）就**不动** —— 不能凭一次切换凭空塞回用户明确关掉的内容。
+  - `switch_session_workspace`：改会话 → 落库；⚠️ **写库失败回滚内存**（否则内存说 A、库里是 B，续连回到旧目录而用户看不出）。
+  - 与「工作目录不可变」不矛盾：`resolve_workspace` 拒绝的是**隐式覆盖**（`--workspace` 顶掉记录，当年那个 bug），这里是用户显式动作，写完记录仍是唯一权威值。
+  - CLI 侧：`/cd`（查看）/ `/cd <目录>`（改当前会话）/ `/cd -n <目录>`（只给下一条 `/new`，一次性 `pending_workspace`）。切换后必须一起换三处：`security.workspace`（工具 cwd 与沙盒写根）、提示词（环境段 + 新目录的 `AGENTS.md`）、`@` 文件索引（`rescan_files`）。
+  - ⚠️ 还没落过库的新会话（首次提交前）走 `NoopSessionRepo`：只改内存，否则会在侧栏留下一条「未命名」空会话。
+- **回归**：`switch_agent` 三件（白名单 / 角色段 / 落库）+ 切回宽松 Agent 从全集重建 + 缺 Agent 报错 + 新会话取默认 Agent + `allowTools` 三态（`session_rt/tests.rs`）；Agent 面板开在「当前」上、Esc 回显、空清单给原因、200 条会话搜索命中第 200 条、侧边栏 80 条不截断、翻页/Home/End（`state/tests.rs`）；Agent 面板的帧级断言（`view/tests.rs`）；core 的 `workspace` 6 条（相对路径 / 非法目录 / 只改那一行 / 同目录不算切换 / 落库 + 提示词同步）。
+- **未验**：真终端手验没跑（本环境无交互终端）—— 要验的是「`/agent` 切到只读 Agent 后模型确实不再调写工具」「`/cd` 后 `@` 补全落到新目录」「几百条会话的面板翻页手感」。

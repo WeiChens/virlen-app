@@ -415,3 +415,13 @@
 做法（本轮选的方向）：把 4 个范围写法改成**精确版本**，让 npm 侧对齐 Rust 侧 —— `@tauri-apps/api 2.11.1` / `plugin-fs 2.5.1` / `plugin-opener 2.5.4` / `plugin-shell 2.3.5`（dialog `~2.7.1`、http `~2.5.9` 本来就钉在 minor 内，无需改），再 `pnpm install` 重生成锁文件。
 ⚠️ 反方向（升 Rust crate 到与 npm 同 minor）同样可行：crates.io 上 tauri / 各 plugin 的版本号与 npm 包**逐一对应**（`tauri 2.13.0 ↔ @tauri-apps/api 2.13.0`），改 `Cargo.toml` + `cargo update` 即可，代价是要重验 `unstable` 子 WebView 等 API 兼容性。
 守卫：`pnpm tauri build --no-bundle`（版本检查在编译之前，几秒内就能看完）；两侧版本清单对照 `pnpm ls @tauri-apps/*` ↔ `src-tauri/Cargo.lock`。
+
+**11.130 桌面端的工作目录只能在建会话时选（右键菜单补两个出口）** —— 动因：会话的工作目录在建会话那一刻定死，之后想换只能重建会话（丢历史）；而 CLI 早就能 `/cd`，core 的 `agent::workspace` 也早写好了（§11.129），缺的只是桌面入口。
+- **入口**：输入区左侧「工作目录」按钮**右键** → 两项 —— `切换工作目录` / `编辑器打开`（用设置里的编辑器打开这个目录）。左键行为一个字没变（有会话 = 打开文件夹）。按钮从 2 000 行的 `chat-view.tsx` 挪到 `components/workspace-display.tsx`：躲在页面文件里的局部组件，渲染期用例拉不起来（会连带整棵聊天页的模块图）。
+- **切换走 core**：新命令 `cmd_switch_session_workspace` → `switch_session_workspace`（校验 / 规范化 / 改写提示词那一行 / 写库失败回滚内存）。命令**从库里取会话**，不收前端传的 `Session`：前端那份只含它关心的字段，拿它反推整行会把 `skills` / `params` / `systemPromptManuallyEdited` 写丢。返回值带上改写后的 `systemPrompt`，前端拿它把内存对齐即可（`updateSession` 顺带的那次 upsert 与 core 写的是同一份内容：提示词重组装过才会真的不同，否则 `saveDiff` 的签名相同、不写）。
+- **前端只做 core 做不到的两件事**：① 提示词**整份重组装**（`assembleAgentPrompt(agent, 新目录)`）—— core 只改「当前工作目录」那一行，而项目规则（`AGENTS.md`）/ 技能 / MCP 说明书都是**按目录取的快照**；不重读，模型会按上一个项目的约定干活（与 CLI `rebuild_system_prompt` 同一条要求）。用户手工改过（`systemPromptManuallyEdited`）时**不重写**，那是他的文本。② `sessionStore.updateSession({ workspace, systemPrompt })` —— 侧边栏目录树 / `@` 补全 / Git 面板 / 下一轮引擎请求（`resolveSecurityConfig` 每轮读会话）全读它。
+- ⚠️ **`updated_at` 两侧口径必须一致**：core 早先在切换时刷新 `updated_at`，桌面端 `updateSession` 却不刷（只有发消息算「活跃」）—— 后写的那个会把前一个顶掉，两个平台看到的时间不一样。现在 core 不刷了：换目录是会话元数据，不是活跃。
+- **三道闸**：回合进行中拒绝（这一轮的安全配置与提示词已经拍下，改了只会在下一轮生效，而用户会以为当场生效）；有未保存草稿先确认（`confirmDiscardDraft`）；切换成功后关掉旧目录的右侧标签（与「无会话时换目录」同一条路）。
+- **目录的「编辑器打开」不能复用 `openFile`**：预设模板都是给文件写的（`code -g "${filePath}:${line}"`、`zed "${filePath}:${line}:${column}"`），拿目录去套会变成 `code -g "E:/repo:0"`（把目录当成「第 0 行的文件」）。新增 `buildDirectoryTemplate`：只取模板里的**可执行文件**，拼成 `<exe> "${filePath}"` —— 七家预设的定位参数各不相同（`-g` / `--line` / `/Command`），逐个拆迟早漏一个。
+- **未做 / 未验**：真机手验没跑（目录选择器、VS Code 打开目录、切完目录后 `@` 补全与 Git 面板是否跟着换）；已有后台服务与用户终端仍跑在旧 cwd（不静默杀掉 —— 切回旧目录仍可用，但它们在旧目录里继续工作这件事要说清楚）；手机端没有这个入口。
+- **用例**：`src/tests/domain/editorCommand.test.ts`（七家预设的目录模板都不残留 `-g` / `--line` / `${line}`）、`src/tests/services/session-workspace-service.test.ts`（按新目录重组装 / 手工改过不重写 / 组装失败不回滚已换好的目录 / 同目录不算切换 / 会话途中被删）、`src/tests/ui/workspace-display-menu.test.tsx`（两项菜单、有会话交父层、无会话写 `selectedWorkspace`、取消不动、无目录时禁用）。

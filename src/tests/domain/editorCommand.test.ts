@@ -9,7 +9,8 @@
  * - 空模板边界
  */
 import { describe, it, expect } from 'vitest'
-import { buildEditorCommand } from '@/domain/editor'
+import { buildDirectoryTemplate, buildEditorCommand } from '@/domain/editor'
+import { EDITOR_PRESETS } from '@/domain/editor'
 
 describe('buildEditorCommand', () => {
   it('应替换 filePath 与 line 占位符', () => {
@@ -63,5 +64,47 @@ describe('buildEditorCommand', () => {
     expect(buildEditorCommand('notepad.exe', { filePath: 'a.ts' })).toBe(
       'notepad.exe',
     )
+  })
+})
+
+/**
+ * 目录的打开模板：只用可执行文件，不能让「定位到某行」的参数落到目录上
+ *（`code -g "E:/repo:0"` 会把目录当成「第 0 行的文件」）。
+ */
+describe('buildDirectoryTemplate', () => {
+  it('去掉 -g 与 :${line}，只留可执行文件 + filePath', () => {
+    expect(buildDirectoryTemplate('code -g "${filePath}:${line}"')).toBe(
+      'code "${filePath}"',
+    )
+  })
+
+  it('列占位符（zed 风格）同样不带到目录上', () => {
+    expect(
+      buildDirectoryTemplate('zed "${filePath}:${line}:${column}"'),
+    ).toBe('zed "${filePath}"')
+  })
+
+  it('带引号的可执行文件路径（含空格）保留完整路径', () => {
+    expect(
+      buildDirectoryTemplate(
+        '"C:/Program Files/Microsoft VS Code/bin/code" -g "${filePath}:${line}"',
+      ),
+    ).toBe('"C:/Program Files/Microsoft VS Code/bin/code" "${filePath}"')
+  })
+
+  it('七家内置预设都只留下「<exe> "${filePath}"」', () => {
+    for (const preset of EDITOR_PRESETS) {
+      const tpl = buildDirectoryTemplate(preset.command)
+      expect(tpl.endsWith(' "${filePath}"'), preset.name).toBe(true)
+      // 定位类参数一个都不能留
+      for (const flag of ['-g', '--line', '--column', 'Edit.GoTo']) {
+        expect(tpl.includes(flag), `${preset.name} 残留 ${flag}`).toBe(false)
+      }
+    }
+  })
+
+  it('空模板 → 空字符串（不拼出一条只有引号的命令）', () => {
+    expect(buildDirectoryTemplate('   ')).toBe('')
+    expect(buildDirectoryTemplate('"未闭合')).toBe('')
   })
 })

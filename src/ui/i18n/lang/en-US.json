@@ -2876,5 +2876,10 @@
   "读**插件目录里**的文本文件（相对路径、单文件 ≤ 512KB）。屏蔽词 / 词典放成同目录的 txt，比塞进脚本正文强：越界路径（../、绝对路径、指向目录外的链接）会抛异常。": "Read a text file **inside the plugin directory** (relative path, at most 512KB). Keeping block lists or dictionaries in a txt next to the script beats inlining them: escaping paths (../, absolute paths, links pointing outside) throw.",
   "发 HTTP 请求（只认 http / https，超时上限是插件的 timeoutMs）。返回 { ok, status, headers, body, truncated, json() }。网络失败会抛异常，记得 try/catch —— 入口函数可以直接写成 async。": "Issue an HTTP request (http / https only; the plugin timeoutMs is the upper bound). Returns { ok, status, headers, body, truncated, json() }. Network failures throw, so wrap them in try/catch — the entry function may be async.",
   "写一条日志（与 console.log 等价，最多 200 条）。插件出错时这些日志会跟在错误提示后面 —— 这是排查「插件到底跑到哪一步」的唯一手段。": "Write a log line (same as console.log, at most 200 entries). When a plugin fails these logs are appended to the error message — the only way to see how far the script got.",
-  "写一条警告日志（同样会在出错时回显）。": "Write a warning log line (also shown when the plugin fails)."
+  "写一条警告日志（同样会在出错时回显）。": "Write a warning log line (also shown when the plugin fails).",
+  "切换工作目录": "Switch working directory",
+  "编辑器打开": "Open in editor",
+  "已在该工作目录": "Already in this working directory",
+  "工作目录已切换：$__path__": "Working directory switched: $__path__",
+  "当前回合还没结束，等它结束再切换工作目录": "This turn is still running — switch the working directory after it finishes"
 }

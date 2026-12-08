@@ -25,6 +25,10 @@ pub(crate) enum Slash {
     Compress(CompressArg),
     /// 查看 / 切换当前会话的模型（`/model [<id>]`）
     Model(ModelArg),
+    /// 查看 / 切换 Agent（`/agent [<id>]`）—— 角色段 / 工具白名单 / 技能
+    Agent(AgentArg),
+    /// 工作目录（`/cd [<目录>]`、`/cd -n <目录>`）
+    Cd(WorkspaceArg),
     /// 推理强度（`/effort [<档位>]`）—— 与输入块元信息行里点「强度」同一份数据
     Effort(EffortArg),
     /// 思考区显示开关（`/think on|off`）—— 纯界面开关，不落库、不碰推理强度
@@ -88,9 +92,9 @@ impl Slash {
             // `/theme` 不带参数 = 开主题面板（列清单也是面板）；带参数要真的换主题 → 交 `app`
             Self::Theme(ThemeArg::List) => SlashRoute::Ui,
             // 其余：跑引擎 / 改会话 / 读库拿候选
-            Self::Compress(_) | Self::Effort(_) | Self::Model(_) | Self::Sessions(_)
-            | Self::Settings(_) | Self::New | Self::Exit | Self::Theme(_) | Self::Rename(_)
-            | Self::Export(_) => SlashRoute::Act,
+            Self::Compress(_) | Self::Effort(_) | Self::Model(_) | Self::Agent(_) | Self::Sessions(_)
+            | Self::Cd(_) | Self::Settings(_) | Self::New | Self::Exit | Self::Theme(_)
+            | Self::Rename(_) | Self::Export(_) => SlashRoute::Act,
         }
     }
 
@@ -104,6 +108,8 @@ impl Slash {
             Self::Sessions(_) => "sessions",
             Self::Compress(_) => "compress",
             Self::Model(_) => "model",
+            Self::Agent(_) => "agent",
+            Self::Cd(_) => "cd",
             Self::Effort(_) => "effort",
             Self::Thinking(_) => "think",
             Self::Find(_) => "find",
@@ -130,6 +136,26 @@ pub(crate) enum ModelArg {
     List,
     /// 指定模型 id → 切换（校验与落库在 `session_rt::switch_model`，这里只解析）
     Set(String),
+}
+
+/// `/agent` 的参数
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentArg {
+    /// 不带参数：TUI 弹面板；顺序输出模式打印清单
+    Pick,
+    /// 指定 Agent id → 直接切（角色 / 工具白名单 / 技能跟着换，见 `session_rt::agents`）
+    Set(String),
+}
+
+/// `/cd` 的参数
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorkspaceArg {
+    /// 不带参数：回显当前工作目录（以及 `/cd -n` 待生效的那个）
+    Show,
+    /// 切换**当前会话**的工作目录（写回会话，桌面端也看到）
+    Set(String),
+    /// 只给**下一条新建会话**用（当前会话不动；空串 = 少了参数）
+    NextSession(String),
 }
 
 /// `/effort` 的参数
@@ -275,9 +301,19 @@ pub(crate) struct Completion {
 /// 歧义宽度字符会让整行右移 1 列）。
 pub(crate) const COMPLETIONS: &[Completion] = &[
     Completion {
+        name: "agent",
+        aliases: &["agents"],
+        desc: "切换 Agent（角色 / 工具白名单 / 技能）",
+    },
+    Completion {
         name: "bell",
         aliases: &[],
         desc: "提示音开关（回合结束 / 需要授权时）",
+    },
+    Completion {
+        name: "cd",
+        aliases: &["workspace", "ws"],
+        desc: "切换工作目录（-n = 只给新建会话）",
     },
     Completion {
         name: "compress",
@@ -533,6 +569,18 @@ pub(crate) fn match_files<'a>(files: &'a [String], query: &str) -> Vec<&'a Strin
         .collect()
 }
 
+/// 斜杠后面那一段是不是**命令名**（字母 / 数字 / `-` / `_` / `?`）
+///
+/// ⚠️ 带 `/` `\` `.` `:` 的一律当正文：`/etc/hosts 是什么` / `/a/b.rs 解释一下` 是用户想**问**的
+/// 内容，不是想执行的命令。以前一律按命令处理 —— 于是这类提问被回一句「未知命令」吞掉，用户
+/// 根本问不出去。单独的 `/` 仍算命令（提示用法比把一句 `/` 发给模型好）。
+fn is_command_name(name: &str) -> bool {
+    name.is_empty()
+        || name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '?'))
+}
+
 /// 解析一行输入；不是斜杠命令返回 `None`（= 普通提问）
 pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
     let t = input.trim();
@@ -541,6 +589,10 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
     // `split_whitespace` 已经跳过首尾空白，不必再 `trim()`
     let mut words = rest.split_whitespace();
     let name = words.next().unwrap_or("");
+    // 不像命令名的（路径 / 文件 / URL）是正文，交给模型
+    if !is_command_name(name) {
+        return None;
+    }
     let arg = words.next().unwrap_or("");
     Some(match name.to_ascii_lowercase().as_str() {
         "help" | "h" | "?" => Slash::Help,
@@ -553,6 +605,10 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
         "compress" | "compact" => Slash::Compress(parse_compress_arg(arg)),
         // `/model`（TUI 弹面板 / 顺序模式列清单）/ `/model <id>`（切换）
         "model" => Slash::Model(parse_model_arg(arg)),
+        // Agent：`/agent`（面板 / 清单）/ `/agent <id>`（直接切）
+        "agent" | "agents" => Slash::Agent(parse_agent_arg(arg)),
+        // 工作目录：`/cd <目录>`（改当前会话）/ `/cd -n <目录>`（只管下一条新建会话）
+        "cd" | "workspace" | "ws" => Slash::Cd(parse_workspace_arg(rest)),
         // 推理强度：`/effort`（面板）/ `/effort high`（直接设）/ `/effort default`（跟随 Provider）
         // `/think on|off` 是**思考区显示开关**（产品 PE）—— 与推理强度共用一个命令名：
         // 以前 `/think high` 就是设强度，现在只有 `on|off` 才被当成显示开关，其余仍归强度
@@ -614,6 +670,30 @@ fn parse_compress_arg(arg: &str) -> CompressArg {
         Some(m) => CompressArg::Mode(m),
         None => CompressArg::Invalid(arg.to_string()),
     }
+}
+
+/// 解析 `/agent` 的第二个词：空 = 弹面板（TUI）/ 列清单
+fn parse_agent_arg(arg: &str) -> AgentArg {
+    let t = arg.trim();
+    if t.is_empty() {
+        AgentArg::Pick
+    } else {
+        AgentArg::Set(t.to_string())
+    }
+}
+
+/// 解析 `/cd` 的参数（`rest` = 命令名之后的整串：目录可能带空格，所以按剩余词重新拼）
+///
+/// `-n` / `--new` 是开关，只能放在最前面：`/cd -n ../other`。
+fn parse_workspace_arg(rest: &str) -> WorkspaceArg {
+    let words: Vec<&str> = rest.split_whitespace().skip(1).collect();
+    let Some(first) = words.first().copied() else {
+        return WorkspaceArg::Show;
+    };
+    if matches!(first, "-n" | "--new") {
+        return WorkspaceArg::NextSession(words[1..].join(" "));
+    }
+    WorkspaceArg::Set(words.join(" "))
 }
 
 /// 解析 `/model` 的第二个词：空 = 弹面板（TUI）/ 列清单（顺序输出模式）
@@ -810,8 +890,13 @@ pub(crate) const KEY_HINTS: &[KeyHint] = &[
     },
     KeyHint {
         section: "输入",
-        keys: "Ctrl+Z / Ctrl+Y",
-        desc: "撤销 / 重做",
+        keys: "Ctrl+Z",
+        desc: "撤销（Ctrl+Shift+Z = 重做）",
+    },
+    KeyHint {
+        section: "输入",
+        keys: "Ctrl+Y",
+        desc: "粘回刚删掉的那段（Ctrl+K / Ctrl+U）",
     },
     KeyHint {
         section: "输入",
@@ -905,6 +990,10 @@ pub(crate) fn help_text() -> String {
   /sessions [会话id]  列出最近的会话并切换（不带参数则弹出选择面板）
   /model [模型id]  查看 / 切换当前会话的模型（TUI 里不带参数弹出模型面板：全部 Provider 分组）
                    面板顶部可直接输入筛选；点分组头（或 ←/→）折叠 / 展开；跨供应商切换会连连接一起换
+  /agent [agentid] 查看 / 切换当前会话的 Agent（TUI 里不带参数弹出面板：角色段 / 工具白名单 / 技能一起换）
+                   工具白名单为空的 Agent = 不给任何工具；换 Agent 不动模型与温度
+  /cd [目录]       查看 / 切换当前会话的工作目录（写回会话；安全策略 / 系统提示词 / 文件索引跟着重建）
+                   /cd -n <目录> = 只给下一条新建会话用（当前会话不动）
   /effort [档位]   查看 / 切换推理强度（TUI 里也可直接点输入块元信息行的「强度」）
   /think on|off    显示 / 隐藏思考区（纯界面开关，不落库；`/think high` 仍等于切换推理强度）
   /find [关键字]   会话内搜索（不区分大小写；↑↓ / Enter 在上一条 / 下一条之间跳，Esc 退出）
@@ -1075,6 +1164,18 @@ mod tests {
         assert_eq!(parse_slash("/"), Some(Slash::Unknown(String::new())));
     }
 
+    /// 以 `/` 开头的**正文**不是命令：路径 / 文件 / URL 都要能问出去（以前被当未知命令吞掉）
+    #[test]
+    fn path_like_input_is_a_prompt_not_a_command() {
+        assert_eq!(parse_slash("/etc/hosts 是什么意思"), None);
+        assert_eq!(parse_slash("/a/b.rs 解释一下"), None);
+        assert_eq!(parse_slash("/\\server\\share 有权限吗"), None);
+        assert_eq!(parse_slash("/v1.2 的日志"), None);
+        assert_eq!(parse_slash("/C:/logs/app.log 报什么错"), None);
+        // 字母数字的命令名照旧（拼错的命令仍然要报错，而不是发给模型）
+        assert_eq!(parse_slash("/hlep"), Some(Slash::Unknown("hlep".into())));
+    }
+
     #[test]
     fn help_lists_every_command() {
         let h = help_text();
@@ -1095,6 +1196,8 @@ mod tests {
             "/retry",
             "/edit",
             "/theme",
+            "/agent",
+            "/cd",
         ] {
             assert!(h.contains(c), "帮助里缺少 {c}");
         }
@@ -1110,6 +1213,41 @@ mod tests {
         for s in ["contextWindowTokens", "sandboxMode", "立即生效", "新建会话生效", "app_settings"] {
             assert!(h.contains(s), "帮助里缺少 {s}");
         }
+    }
+
+    /// `/agent` / `/cd`：不带参数 = 面板 / 回显；带参数 = 直接切（目录可带空格；`-n` 只给新建会话）
+    #[test]
+    fn parses_agent_and_workspace_commands() {
+        assert_eq!(parse_slash("/agent"), Some(Slash::Agent(AgentArg::Pick)));
+        assert_eq!(
+            parse_slash("/agent a1"),
+            Some(Slash::Agent(AgentArg::Set("a1".into())))
+        );
+        // 别名（用户会随手敲复数）
+        assert_eq!(
+            parse_slash("/agents __default__"),
+            Some(Slash::Agent(AgentArg::Set("__default__".into())))
+        );
+
+        assert_eq!(parse_slash("/cd"), Some(Slash::Cd(WorkspaceArg::Show)));
+        assert_eq!(
+            parse_slash("/cd .."),
+            Some(Slash::Cd(WorkspaceArg::Set("..".into())))
+        );
+        // 目录可带空格（整串都是路径）
+        assert_eq!(
+            parse_slash("/cd D:/my code/app"),
+            Some(Slash::Cd(WorkspaceArg::Set("D:/my code/app".into())))
+        );
+        assert_eq!(
+            parse_slash("/cd -n ../other"),
+            Some(Slash::Cd(WorkspaceArg::NextSession("../other".into())))
+        );
+        assert_eq!(
+            parse_slash("/workspace README"),
+            Some(Slash::Cd(WorkspaceArg::Set("README".into()))),
+            "别名与主名同一路径（合法性由 app 验）"
+        );
     }
 
     /// `/sessions`：不带参数 = 清单 / 面板；带参数 = 直接切（空 id 不得静默退化成「面板」之外的东西）
@@ -1291,7 +1429,9 @@ mod tests {
         assert_eq!(
             names(&complete("")),
             vec![
+                "agent",
                 "bell",
+                "cd",
                 "compress",
                 "copy",
                 "delete",
@@ -1449,6 +1589,11 @@ mod tests {
             Slash::Compress(CompressArg::Mode(CompressMode::Ai)),
             Slash::Model(ModelArg::List),
             Slash::Model(ModelArg::Set("m".into())),
+            Slash::Agent(AgentArg::Pick),
+            Slash::Agent(AgentArg::Set("a".into())),
+            Slash::Cd(WorkspaceArg::Show),
+            Slash::Cd(WorkspaceArg::Set("..".into())),
+            Slash::Cd(WorkspaceArg::NextSession("../x".into())),
             Slash::Effort(EffortArg::List),
             Slash::Effort(EffortArg::Set("high".into())),
             Slash::Effort(EffortArg::Default),
@@ -1503,6 +1648,9 @@ mod tests {
             Slash::Effort(EffortArg::Default),
             Slash::Model(ModelArg::List),
             Slash::Sessions(SessionArg::Pick),
+            Slash::Agent(AgentArg::Set("a".into())),
+            Slash::Cd(WorkspaceArg::Show),
+            Slash::Cd(WorkspaceArg::Set("..".into())),
             Slash::Settings(SettingsArg::List),
             Slash::New,
             Slash::Exit,

@@ -66,6 +66,20 @@ fn typing_then_enter_submits_and_echoes() {
     assert_eq!(transcript[0].kind, LineKind::User);
 }
 
+/// 以 `/` 开头的**路径类正文**是提问（不是命令）：以前被回一句「未知命令」，用户根本问不出去
+#[test]
+fn path_like_prompt_starts_a_turn() {
+    let mut st = UiState::new();
+    keys(&mut st, "/etc/hosts 是什么意思");
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::Submit("/etc/hosts 是什么意思".into()))
+    );
+    assert!(st.running());
+    let transcript = st.transcript().to_vec();
+    assert_eq!(transcript[0].kind, LineKind::User);
+}
+
 #[test]
 fn empty_enter_is_a_noop() {
     let mut st = UiState::new();
@@ -257,6 +271,7 @@ fn next_message_text_starts_a_new_block_after_the_tool_line() {
         preview: "答案".into(),
         body: "答案".into(),
         ui: None,
+        ms: None,
     });
     st.apply(UiEvent::TextDelta {
         message_id: "m2".into(),
@@ -308,6 +323,7 @@ fn tool_start_dedupes_two_frames_and_keeps_output_tail() {
         preview: "ok".into(),
         body: "ok\n".into(),
         ui: None,
+        ms: None,
     });
     assert!(st.tool_tail().is_empty());
     // 工具行**原地**翻成「成功」（不是再插一行）
@@ -629,6 +645,59 @@ fn expand_splits_embedded_newlines() {
     );
 }
 
+/// spinner 帧号只在**真有运行中的工具行**时参与行缓存失效
+///
+/// 判据是一个派生值（`TranscriptState::has_running_tool`，key 在 `rev` 上）；判错的症状是
+/// 「工具早就结束了，整段对话还每 100ms 重排一次」或反过来「spinner 不转」。
+#[test]
+fn spinner_only_repaints_while_a_tool_is_running() {
+    let mut st = UiState::new();
+    keys(&mut st, "跑个命令");
+    st.apply_key(Key::Enter); // running = true（只有忙时 tick 才推帧号）
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "execute_command".into(),
+        detail: "ls".into(),
+    });
+    let _ = st.transcript_rows(80);
+    let built = st.rows_builds();
+    st.tick();
+    let _ = st.transcript_rows(80);
+    assert!(st.rows_builds() > built, "运行中的工具行要按帧号重排（spinner 在转）");
+
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 2,
+        preview: "ok".into(),
+        body: String::new(),
+        ui: None,
+        ms: None,
+    });
+    let _ = st.transcript_rows(80); // 吃掉 ToolDone 自己造成的那次重排
+    let built = st.rows_builds();
+    st.tick();
+    let _ = st.transcript_rows(80);
+    assert_eq!(st.rows_builds(), built, "工具行收尾后帧号不该再参与失效");
+}
+
+/// 压缩中：「停止」必须能发出来
+///
+/// 以前 Ctrl+C 在压缩中直接退出、Esc 什么也不做 —— 而主循环此时正阻塞在压缩上，
+/// 用户看到的就是「按了没反应」（只能等模型调用自己结束）。
+#[test]
+fn cancel_keys_work_while_compressing() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Compressing(true));
+    assert!(st.compressing());
+    // Ctrl+C：第一下就是取消（不是退出进程）
+    assert_eq!(st.apply_key(Key::CtrlC), Some(Action::Cancel));
+    assert!(!st.should_quit, "压缩中 Ctrl+C 不能直接退出");
+    // Esc：两次确认（与回合取消同一口径）
+    assert_eq!(st.apply_key(Key::Esc), None);
+    assert!(st.interrupt_armed());
+    assert_eq!(st.apply_key(Key::Esc), Some(Action::Cancel));
+}
+
 #[test]
 fn tick_only_advances_while_running() {
     let mut st = UiState::new();
@@ -884,7 +953,7 @@ fn compress_without_mode_opens_picker_and_produces_no_action() {
     assert_eq!(st.apply_key(Key::Enter), None, "不带参数不得直接开压");
     let p = st.picker().expect("应打开选择面板");
     assert_eq!(p.list.items().len(), 2);
-    assert_eq!(p.list.index(), 1, "初始高亮 = 设置里的默认方式");
+    assert_eq!(p.list.index(), Some(1), "初始高亮 = 设置里的默认方式");
     // 命令回显进了 transcript
     assert!(st.transcript().iter().any(|l| l.text == "/compress"));
 }
@@ -895,11 +964,11 @@ fn picker_moves_and_confirms_a_mode() {
     let mut st = UiState::new();
     keys(&mut st, "/compress");
     st.apply_key(Key::Enter);
-    assert_eq!(st.picker().unwrap().list.index(), 0, "没配默认时高亮第一项");
+    assert_eq!(st.picker().unwrap().list.index(), Some(0), "没配默认时高亮第一项");
     assert_eq!(st.apply_key(Key::Down), None);
-    assert_eq!(st.picker().unwrap().list.index(), 1);
+    assert_eq!(st.picker().unwrap().list.index(), Some(1));
     st.apply_key(Key::Down);
-    assert_eq!(st.picker().unwrap().list.index(), 1, "到了底就停住");
+    assert_eq!(st.picker().unwrap().list.index(), Some(1), "到了底就停住");
     assert_eq!(
         st.apply_key(Key::Enter),
         Some(Action::Compress(CompressMode::Raw))
@@ -920,7 +989,7 @@ fn picker_ignores_letter_keys_and_esc_cancels() {
         assert_eq!(st.apply_key(Key::Char(c)), None);
     }
     assert!(st.input().is_empty(), "面板开着时字符不得落进输入框");
-    assert_eq!(st.picker().unwrap().list.index(), 0, "字符不得改变高亮");
+    assert_eq!(st.picker().unwrap().list.index(), Some(0), "字符不得改变高亮");
     assert_eq!(st.apply_key(Key::Esc), None);
     assert!(st.picker().is_none());
     assert!(st.transcript().iter().any(|l| l.text == "→ 已取消压缩"));
@@ -1104,6 +1173,22 @@ fn with_screen(st: &mut UiState, rows: &[&str]) {
     );
 }
 
+/// 取走待写剪贴板并按「原生写入成功」回灌（`app` 的真实路径：IO 完成 → `UiEvent::CopyResult`）
+///
+/// 状态机排队时**不再写回显**（成败由 IO 完成方决定），所以「复制了什么」与「回显长什么样」
+/// 必须分两步断言。
+fn copied(st: &mut UiState) -> String {
+    let job = st.take_clipboard().expect("应该有排队中的复制请求");
+    let chars = job.text.chars().count();
+    st.apply(UiEvent::CopyResult {
+        chars,
+        total: job.total,
+        outcome: CopyOutcome::Native,
+        report: job.report,
+    });
+    job.text
+}
+
 /// 拖选一段 → 松手就复制（copy-on-release，与 opencode 同口径）；单击不复制
 #[test]
 fn dragging_over_messages_copies_the_selected_text() {
@@ -1114,7 +1199,7 @@ fn dragging_over_messages_copies_the_selected_text() {
     st.apply_key(Key::Click(3, 2));
     assert_eq!(st.selection(), None, "单击不是选区");
     st.apply_key(Key::Release(3, 2));
-    assert_eq!(st.take_clipboard(), None, "单击不该复制");
+    assert!(st.take_clipboard().is_none(), "单击不该复制");
 
     // ② 按住往下拖 → 高亮的起止点就是按下的格子与拖到的格子
     st.apply_key(Key::Click(3, 2));
@@ -1122,8 +1207,8 @@ fn dragging_over_messages_copies_the_selected_text() {
     assert_eq!(st.selection(), Some(((3, 2), (12, 3))));
     st.apply_key(Key::Release(12, 3));
     assert_eq!(
-        st.take_clipboard().as_deref(),
-        Some("hello world\n   第二行"),
+        copied(&mut st),
+        "hello world\n   第二行",
         "按屏幕快照裁：行尾空格要去掉，中文按显示列算"
     );
     assert_eq!(st.copy_notice(), Some("已复制 18 字符"));
@@ -1145,8 +1230,8 @@ fn dragging_backwards_or_outside_clamps_to_the_transcript() {
     st.apply_key(Key::Drag(3, 2));
     st.apply_key(Key::Release(3, 2));
     assert_eq!(
-        st.take_clipboard().as_deref(),
-        Some("第一行\n   第二行"),
+        copied(&mut st),
+        "第一行\n   第二行",
         "反着拖也要按屏幕顺序读"
     );
 
@@ -1168,7 +1253,7 @@ fn ctrl_c_copies_the_selection_instead_of_quitting() {
     assert_eq!(st.apply_key(Key::CtrlC), None, "有选区时 CtrlC 不退出");
     assert!(!st.should_quit);
     assert_eq!(st.input(), "草稿", "也不清输入框");
-    assert_eq!(st.take_clipboard().as_deref(), Some("已经写好的回答"));
+    assert_eq!(copied(&mut st), "已经写好的回答");
 
     // Esc：先把选区退掉，且不当成退出
     st.apply_key(Key::Click(3, 2));
@@ -1192,14 +1277,14 @@ fn selection_needs_a_drawn_transcript_with_text_in_it() {
     st.apply_key(Key::Click(3, 2));
     st.apply_key(Key::Drag(9, 2));
     st.apply_key(Key::Release(9, 2));
-    assert_eq!(st.take_clipboard(), None);
+    assert!(st.take_clipboard().is_none());
 
     // 画了但选中的是空白区（只有空格）
     with_screen(&mut st, &["            ", "            "]);
     st.apply_key(Key::Click(3, 2));
     st.apply_key(Key::Drag(11, 2));
     st.apply_key(Key::Release(11, 2));
-    assert_eq!(st.take_clipboard(), None, "全空白不写剪贴板");
+    assert!(st.take_clipboard().is_none(), "全空白不写剪贴板");
 }
 
 /// 面板开着时滚轮不参与：面板只有几行、不需要滚，而「滚了背后那段」反而让人以为改错了行
@@ -1355,6 +1440,7 @@ fn trimming_the_transcript_keeps_indices_consistent() {
         preview: "ok".into(),
         body: String::new(),
         ui: None,
+        ms: None,
     });
     let kinds: Vec<LineKind> = st.transcript().iter().map(|l| l.kind).collect();
     assert!(kinds.contains(&LineKind::ToolOk), "工具行应被翻成成功");
@@ -1631,7 +1717,7 @@ fn sessions_command_asks_for_the_list_then_opens_the_picker() {
     let p = st.picker().expect("清单到了就打开面板");
     assert_eq!(p.purpose, PickerPurpose::Sessions);
     assert_eq!(p.list.items().len(), 2);
-    assert_eq!(p.list.index(), 1, "初始高亮当前会话");
+    assert_eq!(p.list.index(), Some(1), "初始高亮当前会话");
     assert!(p.list.items()[0].label.contains("旧的对话"));
 
     // Enter → 切换动作（**不**回显「→ …」：成功后 transcript 会被整块换掉）
@@ -1651,7 +1737,7 @@ fn sessions_picker_moves_and_esc_cancels_the_switch() {
     st.apply_key(Key::Enter);
     st.apply(UiEvent::SessionChoices(session_choices()));
     assert_eq!(st.apply_key(Key::Up), None);
-    assert_eq!(st.picker().unwrap().list.index(), 0);
+    assert_eq!(st.picker().unwrap().list.index(), Some(0));
     assert_eq!(st.apply_key(Key::Esc), None);
     assert!(st.picker().is_none());
     assert!(
@@ -1728,6 +1814,7 @@ fn opening_another_session_replaces_the_transcript() {
         preview: "ok".into(),
         body: String::new(),
         ui: None,
+        ms: None,
     });
     assert_eq!(st.transcript().last().unwrap().kind, LineKind::ToolOutput);
     // 正文块也重新认：`m1` 不再指向旧 transcript 的下标
@@ -1803,7 +1890,7 @@ fn email_at_sign_does_not_open_file_completion() {
 
 // ==================== `/copy` ====================
 
-/// `/copy` 不走异步侧：状态机直接把文本放进待写队列（TUI 线程用 OSC52 写出）
+/// `/copy` 不走异步侧：状态机只把文本放进待写队列，回显由 IO 完成方回灌
 #[test]
 fn copy_hands_the_text_to_the_tui_thread() {
     let mut st = UiState::new();
@@ -1813,14 +1900,79 @@ fn copy_hands_the_text_to_the_tui_thread() {
     });
     keys(&mut st, "/copy");
     assert_eq!(st.apply_key(Key::Enter), None, "/copy 不产生异步动作");
-    assert_eq!(st.take_clipboard().as_deref(), Some("答案正文"));
-    assert_eq!(st.take_clipboard(), None, "取走之后就空了（不会重发）");
+    // 排队时**不许**先写「已复制」：能不能写进剪贴板还不知道
+    assert!(st
+        .transcript()
+        .iter()
+        .all(|l| !l.text.contains("已复制") && !l.text.contains("OSC52")));
+    assert_eq!(copied(&mut st), "答案正文");
+    assert!(st.take_clipboard().is_none(), "取走之后就空了（不会重发）");
     assert!(
         st.transcript()
             .iter()
             .any(|l| l.text.contains("已复制最后一条回复")),
         "回显要写清复制了什么: {:?}",
         st.transcript()
+    );
+}
+
+/// 实时输出尾部：超过上限只留**尾部**（且不能把中文割成乱码）——
+/// 超限时的裁剪是头部 `drain`，字符边界要保证
+#[test]
+fn tool_tail_keeps_the_tail_and_cuts_on_char_boundaries() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "execute_command".into(),
+        detail: "ls".into(),
+    });
+    // 中文 chunk：字节 ≠ 字符，按字节切会直接 panic（`drain` 的参数必须是边界）
+    for _ in 0..5 {
+        st.apply(UiEvent::ToolOutput {
+            chunk: "中文输出".repeat(500),
+        });
+    }
+    let tail = st.tool_tail();
+    assert_eq!(tail.chars().count(), TOOL_TAIL_MAX, "超限只留尾部这么多字");
+    assert!(tail.ends_with("中文输出"), "留下的是**尾部**（最新输出）: {tail:?}");
+    assert!(!tail.contains('\u{fffd}'), "不能切在字符中间");
+}
+
+/// `/copy all` 超过 OSC52 载荷上限时**截断并说明**（不能默默发一条终端会丢的序列）
+#[test]
+fn copy_all_is_capped_and_says_so() {
+    let mut st = UiState::new();
+    // 造一段超限的 long 会话（每行 1000 字 × 200 行 ≈ 200k 字）
+    let long = "字".repeat(1000);
+    for i in 0..200 {
+        st.apply(UiEvent::AssistantContent {
+            message_id: format!("m{i}"),
+            content: long.clone(),
+        });
+    }
+    keys(&mut st, "/copy all");
+    st.apply_key(Key::Enter);
+    let job = st.take_clipboard().expect("要真的放进待写队列");
+    assert_eq!(job.text.chars().count(), 100_000, "超出上限只拷前 10 万字");
+    assert!(
+        job.total > 200_000,
+        "原文长度要一起带下去（回显要说差多少），实际 {}",
+        job.total
+    );
+    // 回灌（原生写入成功）后才出现回显：必须同时点明**写进去了多少**与**原文多长**
+    st.apply(UiEvent::CopyResult {
+        chars: job.text.chars().count(),
+        total: job.total,
+        outcome: CopyOutcome::Native,
+        report: job.report,
+    });
+    assert!(
+        st.transcript().iter().any(|l| {
+            l.text.contains("100000 字符") && l.text.contains("原文 ")
+                && l.text.contains("字符已截断")
+        }),
+        "必须告诉用户被截断了: {:?}",
+        st.transcript().iter().map(|l| &l.text).collect::<Vec<_>>()
     );
 }
 
@@ -1837,7 +1989,7 @@ fn copy_id_takes_the_full_session_id() {
     });
     keys(&mut st, "/copy id");
     st.apply_key(Key::Enter);
-    assert_eq!(st.take_clipboard().as_deref(), Some("1f2e3d4c-aa11"));
+    assert_eq!(copied(&mut st), "1f2e3d4c-aa11");
 }
 
 /// 没东西可复制时只说一句，不往剪贴板里塞空串（否则用户会粘出一声不响）
@@ -1846,7 +1998,7 @@ fn copy_with_nothing_to_copy_says_so() {
     let mut st = UiState::new();
     keys(&mut st, "/copy");
     st.apply_key(Key::Enter);
-    assert_eq!(st.take_clipboard(), None);
+    assert!(st.take_clipboard().is_none());
     assert!(st
         .transcript()
         .iter()
@@ -1869,7 +2021,7 @@ fn model_command_opens_a_picker_and_switching_emits_an_action() {
     });
     let p = st.picker().expect("清单到了就打开面板");
     assert_eq!(p.purpose, PickerPurpose::Model);
-    assert_eq!(p.list.index(), 0, "初始高亮当前模型");
+    assert_eq!(p.list.index(), Some(0), "初始高亮当前模型");
     assert!(
         p.list.items()[0].label.contains("当前"),
         "{:?}",
@@ -2012,7 +2164,7 @@ fn settings_panel_edits_one_key_and_returns_the_value() {
 
     let p = st.picker().expect("第二级面板");
     assert_eq!(p.purpose, PickerPurpose::SettingValue("sandboxMode"));
-    assert_eq!(p.list.index(), 0, "初始高亮当前生效值（默认 on）");
+    assert_eq!(p.list.index(), Some(0), "初始高亮当前生效值（默认 on）");
     assert!(
         p.list.items()[0].label.contains("当前"),
         "{:?}",
@@ -2044,7 +2196,7 @@ fn value_panel_highlights_the_value_from_the_database() {
     let p = st.picker().expect("取值面板");
     assert_eq!(p.purpose, PickerPurpose::SettingValue("contextWindowTokens"));
     // 32k / 64k / 128k → 下标 2
-    assert_eq!(p.list.index(), 2);
+    assert_eq!(p.list.index(), Some(2));
     assert!(
         p.list.items()[2].label.contains("128k"),
         "{:?}",
@@ -2060,7 +2212,7 @@ fn escaping_the_value_panel_goes_back_to_the_list_quietly() {
         values: Map::new(),
         focus: Some("contextCompressMode".into()),
     });
-    assert_eq!(st.picker().unwrap().list.index(), 1, "focus 把高亮停在刚改的那项");
+    assert_eq!(st.picker().unwrap().list.index(), Some(1), "focus 把高亮停在刚改的那项");
     st.apply_key(Key::Enter);
     assert_eq!(
         st.picker().unwrap().purpose,
@@ -2121,11 +2273,22 @@ fn model_picker_groups_by_provider_and_collapses_the_others() {
     let p = st.picker().expect("应开面板");
     assert!(p.list.has_groups());
     assert_eq!(p.list.groups().len(), 2);
-    assert_eq!(p.list.index(), 1, "高亮当前模型（a2）");
-    // p2 整组默认折叠 → 它的候选不可达
+    assert_eq!(p.list.index(), Some(1), "高亮当前模型（a2）");
+    // p2 整组默认折叠 → 它的候选不可达，但**分组头**走得到
     assert!(!p.list.is_collapsed(0));
     assert!(p.list.is_collapsed(1));
-    assert_eq!(p.list.moved(9), 1, "折叠组里的模型走不到");
+    st.apply_key(Key::Down);
+    assert_eq!(
+        st.picker().unwrap().list.cursor(),
+        Some(PanelRow::Group(1)),
+        "↓ 能停在 p2 的分组头上（折叠组里的模型走不到）"
+    );
+    assert_eq!(st.picker().unwrap().list.index(), None, "分组头上没有选中项");
+    // 回车 = 展开，不是切换模型
+    assert_eq!(st.apply_key(Key::Enter), None, "分组头回车是展开");
+    let p = st.picker().expect("面板不关");
+    assert!(!p.list.is_collapsed(1), "回车把 p2 展开了");
+    assert_eq!(p.list.rows().len(), 6, "两组都展开：两个头 + 四个模型");
 
     // 搜索忽略折叠：输 p2 的组名 → 它的两个模型出现且可选
     for c in "p2".chars() {
@@ -2133,7 +2296,7 @@ fn model_picker_groups_by_provider_and_collapses_the_others() {
     }
     let p = st.picker().expect("搜索不关面板");
     assert_eq!(p.list.rows().len(), 3, "分组头 + 两个模型");
-    assert_eq!(p.list.index(), 2, "高亮自愈到第一条命中项（b1）");
+    assert_eq!(p.list.index(), Some(2), "高亮自愈到第一条命中项（b1）");
     assert_eq!(
         st.apply_key(Key::Enter),
         Some(Action::SwitchModel {
@@ -2142,6 +2305,31 @@ fn model_picker_groups_by_provider_and_collapses_the_others() {
         }),
         "跳 Provider 的切换必须带上 provider_id"
     );
+}
+
+/// 分组头是**键盘可达**的：↑/↓ 能停在头上，←/→ 与回车都能折叠 / 展开
+#[test]
+fn arrows_toggle_the_group_under_the_cursor() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ModelChoices {
+        groups: model_groups(&[("p1", &["a1"]), ("p2", &["b1"])], "p1"),
+        current: "a1".into(),
+    });
+    // ↓ 一次：a1（唯一可见项）→ p2 的分组头
+    st.apply_key(Key::Down);
+    assert_eq!(st.picker().unwrap().list.cursor(), Some(PanelRow::Group(1)));
+    st.apply_key(Key::Right);
+    assert!(!st.picker().unwrap().list.is_collapsed(1), "→ 展开");
+    assert_eq!(
+        st.picker().unwrap().list.cursor(),
+        Some(PanelRow::Group(1)),
+        "展开不动光标（在头上，↓ 才进组）"
+    );
+    st.apply_key(Key::Left);
+    assert!(st.picker().unwrap().list.is_collapsed(1), "← 收起");
+    // 折叠后回车仍然是「展开」，不会选中看不见的 b1
+    assert_eq!(st.apply_key(Key::Enter), None);
+    assert!(!st.picker().unwrap().list.is_collapsed(1));
 }
 
 /// 点分组头 = 折叠 / 展开（不关面板、不选东西）
@@ -2190,7 +2378,7 @@ fn effort_command_opens_the_panel_or_emits_the_action() {
     keys(&mut st, "/effort");
     assert_eq!(st.apply_key(Key::Enter), None);
     let p = st.picker().expect("应开强度面板");
-    assert_eq!(p.list.index(), 3, "高亮当前覆盖（high 在第三档）");
+    assert_eq!(p.list.index(), Some(3), "高亮当前覆盖（high 在第三档）");
     st.apply_key(Key::Esc);
 
     // 带档位：直写（不弹面板）
@@ -2221,7 +2409,7 @@ fn effort_picker_lists_levels_and_emits_an_action() {
     let p = st.picker().expect("应开强度面板");
     assert_eq!(p.purpose, PickerPurpose::Effort);
     assert_eq!(p.list.items().len(), 4, "默认 + 三个档位");
-    assert_eq!(p.list.index(), 0, "没设覆盖 → 高亮「默认」");
+    assert_eq!(p.list.index(), Some(0), "没设覆盖 → 高亮「默认」");
     assert!(
         p.list.items()[0].label.contains("medium"),
         "默认要标出生效值"
@@ -2487,6 +2675,7 @@ fn tool_with_body(st: &mut UiState, body: &str) {
         preview: "88 passed".into(),
         body: body.to_string(),
         ui: None,
+        ms: None,
     });
 }
 
@@ -2528,6 +2717,7 @@ fn ctrl_o_without_a_body_is_a_noop() {
         preview: "ok".into(),
         body: String::new(),
         ui: None,
+        ms: None,
     });
     assert_eq!(st.last_tool_block(), None);
     st.apply_key(Key::ToggleToolBlock);
@@ -2963,7 +3153,7 @@ fn theme_picker_lists_themes_and_hands_the_choice_to_the_app() {
         vec!["dark", "light（当前）", "My-Dark"]
     );
     // 高亮默认落在当前主题上（盲按回车不会把主题切到别的）
-    assert_eq!(p.list.index(), 1);
+    assert_eq!(p.list.index(), Some(1));
 
     // 选第三项：名字交给 `app`（真正换主题的是它，状态机不碰全局主题表）
     st.apply_key(Key::Down);
@@ -3071,6 +3261,7 @@ fn tool_done_keeps_diff_blocks_and_stats() {
             "fullPath": "src/foo.rs",
             "edits": [{ "oldStartLine": 12, "oldString": "a\nb", "newString": "a\nc\nd" }]
         })),
+        ms: None,
     });
     let rows = st.transcript();
     assert_eq!(rows[0].kind, LineKind::ToolOk);
@@ -3098,6 +3289,7 @@ fn plain_tools_have_no_diff_blocks() {
         preview: "abc".into(),
         body: "abc".into(),
         ui: None,
+        ms: None,
     });
     assert!(st.transcript()[1].blocks.is_empty());
     assert_eq!(st.transcript()[0].detail, "a.rs");
@@ -3237,3 +3429,451 @@ fn rename_and_export_go_to_the_async_side() {
     ));
 }
 
+
+// ==================== 项目 A：重试不可见 → 可见 ====================
+
+/// 重试横幅：次数 + 倒计时（用**绝对截止时刻**算，所以断言不依赖现在是几点）
+#[test]
+fn retrying_shows_attempt_and_countdown() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Retrying {
+        attempt: 2,
+        max: 5,
+        delay_ms: 3000,
+        error: "连接被重置".into(),
+    });
+    let text = st.retry_text(80).expect("宽度够时应给全形");
+    assert_eq!(text, "正在重试 2/5（3s 后）", "全角括号：宽度确定");
+    assert!(st.retry_error().is_some(), "错误原文进状态（footer 不放）");
+}
+
+/// 任何**其它**事件都说明这次重试已经过去了 → 横幅消失（与桌面端逐字对齐）
+#[test]
+fn any_other_event_clears_retrying() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Retrying {
+        attempt: 1,
+        max: 5,
+        delay_ms: 4000,
+        error: "timeout".into(),
+    });
+    assert!(st.retry_text(80).is_some());
+    // 连纯计数帧（Usage / 上下文占用）也算「过了」—— 桌面端口径就是这样
+    st.apply(UiEvent::Usage { total: 10 });
+    assert_eq!(st.retry_text(80), None, "Usage 之后横幅应消失");
+}
+
+/// 回合结束后横幅一定不残留（`RunFinished` 是「其它事件」的一个）
+#[test]
+fn retrying_does_not_survive_the_turn() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::Retrying {
+        attempt: 5,
+        max: 5,
+        delay_ms: 1000,
+        error: "最后一次".into(),
+    });
+    st.apply(UiEvent::RunFinished {
+        ok: false,
+        error: Some("失败".into()),
+        elapsed_ms: 1200,
+    });
+    assert_eq!(st.retry_text(80), None);
+}
+
+/// 宽度预算不够时逐级降级：全形 → 短形 → 不画（footer 是撑满行，截断会劈开全角括号）
+#[test]
+fn retry_text_degrades_to_the_short_form() {
+    // 全形「正在重试 2/5（3s 后）」= 8 + 1 + 3 + 6 + 6 = 约 24 列
+    assert_eq!(retry_label(2, 5, 3000, 40).as_deref(), Some("正在重试 2/5（3s 后）"));
+    assert_eq!(retry_label(2, 5, 3000, 12).as_deref(), Some("重试 2/5"));
+    assert_eq!(retry_label(2, 5, 3000, 4), None, "4 列连短形都放不下");
+    // 倒计时为 0（引擎该马上发下一帧）时不给一个假的「0s 后」
+    assert_eq!(retry_label(2, 5, 0, 40).as_deref(), Some("正在重试 2/5"));
+}
+
+// ==================== 项目 B：工具参数累积 ====================
+
+#[test]
+fn tool_progress_shows_in_the_footer() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolProgress {
+        name: "edit_file".into(),
+        chars: 1200,
+    });
+    assert_eq!(
+        st.progress_text(80).as_deref(),
+        Some("正在写入 edit_file（1.2k 字符）"),
+        "字数与工具结果行同一个口径（`count`）"
+    );
+    // 宽度不够退成短形（仍能看出在写哪个工具、写了多少）
+    assert_eq!(
+        st.progress_text(18).as_deref(),
+        Some("edit_file 1.2k")
+    );
+    assert_eq!(st.progress_text(4), None);
+}
+
+/// 真正开跑 / 结束 / 回合结束 / 开始压缩 —— 四个清空点
+#[test]
+fn tool_start_clears_progress() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolProgress {
+        name: "edit_file".into(),
+        chars: 10,
+    });
+    assert!(st.progress_text(80).is_some());
+
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "edit_file".into(),
+        detail: "a.rs".into(),
+    });
+    assert_eq!(st.progress_text(80), None, "开跑后不该还写「正在写入」");
+
+    st.apply(UiEvent::ToolProgress {
+        name: "edit_file".into(),
+        chars: 10,
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 1,
+        preview: "ok".into(),
+        body: String::new(),
+        ui: None,
+        ms: None,
+    });
+    assert_eq!(st.progress_text(80), None, "ToolDone 也清");
+
+    st.apply(UiEvent::ToolProgress {
+        name: "edit_file".into(),
+        chars: 10,
+    });
+    st.apply(UiEvent::Compressing(true));
+    assert_eq!(st.progress_text(80), None, "开始压缩也清");
+}
+
+// ==================== 项目 C：工具行耗时 ====================
+
+/// 结果行的 detail 带上耗时（引擎给的 `elapsedMs`，TUI 不自己计时）
+#[test]
+fn tool_detail_carries_the_elapsed() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolStart {
+        id: "t1".into(),
+        name: "execute_command".into(),
+        detail: "cargo test".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 1200,
+        preview: "88 passed".into(),
+        body: String::new(),
+        ui: None,
+        ms: Some(4200),
+    });
+    let out = st
+        .transcript()
+        .iter()
+        .find(|l| l.kind == LineKind::ToolOutput)
+        .expect("结果行");
+    assert_eq!(out.detail, "ok · 1.2k 字符 · 4.2s");
+}
+
+/// 引擎没给耗时（断点恢复 / 事件乱序）→ 不显示，而不是显示 `0.0s`
+#[test]
+fn no_start_means_no_elapsed() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ToolDone {
+        ok: false,
+        chars: 3,
+        preview: "err".into(),
+        body: String::new(),
+        ui: None,
+        ms: None,
+    });
+    let out = st
+        .transcript()
+        .iter()
+        .find(|l| l.kind == LineKind::ToolOutput)
+        .expect("结果行");
+    assert_eq!(out.detail, "failed · 3 字符");
+    assert!(!out.detail.ends_with('s'), "不该出现一个 0s 的尾巴");
+}
+
+/// 耗时格式：亚秒给一位小数、秒级给整秒、分钟级带补零（最长 6 列）
+#[test]
+fn elapsed_text_is_compact() {
+    assert_eq!(elapsed_text(420), "0.4s");
+    assert_eq!(elapsed_text(1000), "1s");
+    assert_eq!(elapsed_text(12_400), "12s");
+    assert_eq!(elapsed_text(62_000), "1m02s");
+    assert_eq!(elapsed_text(3 * 3_600_000 + 7 * 60_000), "3h07m");
+    for ms in [0, 999, 59_999, 3_599_999, 86_400_000] {
+        assert!(elapsed_text(ms).chars().count() <= 6, "{}", elapsed_text(ms));
+    }
+}
+
+// ==================== 项目 E：复制回显的三档文案 ====================
+
+/// 回显必须区分「写进系统剪贴板」与「只是发了 OSC52」，失败要说明原因
+#[test]
+fn copy_notice_text_has_three_forms() {
+    assert_eq!(
+        copy_notice_text(None, 18, 18, &CopyOutcome::Native),
+        "已复制 18 字符"
+    );
+    assert_eq!(
+        copy_notice_text(Some("最后一条回复"), 18, 18, &CopyOutcome::Native),
+        "已复制最后一条回复（18 字符）"
+    );
+    // 截断要说明原文多长
+    assert_eq!(
+        copy_notice_text(None, 100_000, 120_000, &CopyOutcome::Native),
+        "已复制 100000 字符，原文 120000 字符已截断"
+    );
+    // OSC52 不敢保证成功（conhost 就不实现它）
+    assert_eq!(
+        copy_notice_text(None, 18, 18, &CopyOutcome::Osc52),
+        "已发送 OSC52（18 字符，终端不支持时不生效）"
+    );
+    // 失败：原因截到 30 字（footer / 提示行只有一行）
+    let long = "x".repeat(80);
+    let failed = copy_notice_text(None, 0, 0, &CopyOutcome::Failed(long));
+    assert!(failed.starts_with("复制失败："), "{failed}");
+    assert!(failed.ends_with("..."), "{failed}");
+    assert_eq!(failed.chars().count(), "复制失败：".chars().count() + 33);
+}
+
+// ==================== 项目 F：会话面板可搜索 ====================
+
+/// 搜索行以前只对模型面板开：会话一多就只能一路按 ↓
+#[test]
+fn session_picker_is_filterable() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::SessionChoices(session_choices()));
+    assert!(st.picker().expect("应开面板").list.is_filterable());
+    for c in "旧".chars() {
+        st.apply_key(Key::Char(c));
+    }
+    let p = st.picker().expect("搜索不关面板");
+    assert_eq!(p.list.query(), "旧");
+    assert_eq!(p.list.rows().len(), 1, "只剩命中的那条");
+    assert_eq!(st.apply_key(Key::Enter), Some(Action::SwitchSession("s-old".into())));
+}
+
+/// 回归：模型面板的过滤口径没被改动（分组名命中仍然生效）
+#[test]
+fn model_picker_filter_is_unchanged() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ModelChoices {
+        groups: model_groups(&[("p1", &["a1"]), ("p2", &["b1"])], "p1"),
+        current: "a1".into(),
+    });
+    for c in "b1".chars() {
+        st.apply_key(Key::Char(c));
+    }
+    assert_eq!(st.picker().unwrap().list.query(), "b1");
+    assert_eq!(
+        st.picker().unwrap().list.visible().len(),
+        1,
+        "只有 b1 命中"
+    );
+}
+
+// ==================== 项目 G：kill ring / `Ctrl+Y` ====================
+
+/// `Ctrl+K` 删掉的那一段能被 `Ctrl+Y` 粘回来（以前只能靠撤销，会把后面的编辑一起退掉）
+#[test]
+fn yank_pastes_the_last_kill() {
+    let mut st = UiState::new();
+    keys(&mut st, "hello world");
+    // 光标在末尾：`Ctrl+U` 删掉整行
+    st.apply_key(Key::KillToStart);
+    assert_eq!(st.input(), "");
+    st.apply_key(Key::Yank);
+    assert_eq!(st.input(), "hello world");
+    assert_eq!(st.cursor(), 11, "光标落在粘回来的那段之后");
+}
+
+/// 连续 kill 合并成一条（readline 口径）：`Ctrl+K` 两次不会在 ring 里留两条
+#[test]
+fn consecutive_kills_accumulate_as_one() {
+    let mut st = UiState::new();
+    keys(&mut st, "abcdef");
+    st.apply_key(Key::Home);
+    st.apply_key(Key::KillToEnd); // 删掉 "abcdef"
+    st.apply_key(Key::KillToEnd); // 行尾已空：什么也不删（不产生新条目）
+    st.apply_key(Key::Yank);
+    assert_eq!(st.input(), "abcdef", "两次 Ctrl+K 只该粘回一段");
+
+    // 中间插入过别的编辑 → 重新起一条
+    let mut st = UiState::new();
+    keys(&mut st, "one two");
+    st.apply_key(Key::Home);
+    st.apply_key(Key::KillToEnd); // ring: "one two"
+    keys(&mut st, "mid");
+    st.apply_key(Key::KillToStart); // ring: "mid"（新的一条）
+    st.apply_key(Key::Yank);
+    assert_eq!(st.input(), "mid", "粘的是最近一条");
+}
+
+/// yank 进撤销栈：粘错了能 `Ctrl+Z` 退回去
+#[test]
+fn yank_is_undoable() {
+    let mut st = UiState::new();
+    keys(&mut st, "abc");
+    st.apply_key(Key::KillToStart);
+    st.apply_key(Key::Yank);
+    assert_eq!(st.input(), "abc");
+    st.apply_key(Key::Undo);
+    assert_eq!(st.input(), "", "撤销把粘回来的那段退掉");
+}
+
+/// 没 kill 过时 `Ctrl+Y` 什么也不做（readline 同：不弹提示、不污染输入框）
+#[test]
+fn yank_without_a_kill_does_nothing() {
+    let mut st = UiState::new();
+    keys(&mut st, "abc");
+    st.apply_key(Key::Yank);
+    assert_eq!(st.input(), "abc");
+}
+
+// ==================== 项目 H：上下文分级只影响颜色 ====================
+
+/// 百分比分级只是展示层的东西：它不改任何闸门，也不改 `compress` 判定
+#[test]
+fn context_percent_still_comes_from_the_engine_gate() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::ContextWindowTokens(100_000));
+    st.apply(UiEvent::ContextUsage { tokens: Some(92_000) });
+    assert_eq!(st.status.context_percent(), Some(92));
+}
+
+// ==================== `/agent`：切 Agent 的面板 ====================
+
+fn agent_choices() -> Vec<AgentChoice> {
+    vec![
+        AgentChoice {
+            id: "a1".into(),
+            label: "只读助手 · 只能看".into(),
+            current: false,
+        },
+        AgentChoice {
+            id: "a2".into(),
+            label: "全能助手 ·（当前）".into(),
+            current: true,
+        },
+    ]
+}
+
+/// `/agent` 不带参数：候选到了就开面板、初始高亮当前 Agent，回车发 `SwitchAgent`
+#[test]
+fn agent_picker_opens_on_the_current_agent_and_switches() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::AgentChoices(agent_choices()));
+    let p = st.picker().expect("应开 Agent 面板");
+    assert_eq!(p.purpose, PickerPurpose::Agent);
+    assert_eq!(p.list.index(), Some(1), "初始高亮当前 Agent");
+
+    // ↑ 选到另一个 → 回车：与 `/agent <id>` 同一条动作
+    st.apply_key(Key::Up);
+    assert_eq!(
+        st.apply_key(Key::Enter),
+        Some(Action::SwitchAgent("a1".into()))
+    );
+    assert!(st.picker().is_none(), "选完就关面板");
+}
+
+/// Esc = 取消，且说清「取消的是什么」（与切模型 / 切会话同一套回显口径）
+#[test]
+fn cancelling_the_agent_picker_says_what_was_cancelled() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::AgentChoices(agent_choices()));
+    assert_eq!(st.apply_key(Key::Esc), None);
+    assert!(st.picker().is_none());
+    assert!(st
+        .transcript()
+        .iter()
+        .any(|l| l.text.contains("已取消切换 Agent")));
+}
+
+/// 没有 Agent 时不开空面板（用户只能按 Esc），直接把原因说清
+#[test]
+fn empty_agent_list_explains_instead_of_opening_a_blank_panel() {
+    let mut st = UiState::new();
+    st.apply(UiEvent::AgentChoices(Vec::new()));
+    assert!(st.picker().is_none());
+    assert!(st
+        .transcript()
+        .iter()
+        .any(|l| l.text.contains("virlen-cli agent add")));
+}
+
+// ==================== 会话清单：不截断 + 搜索覆盖全部 ====================
+
+/// 200 条会话全进面板（从前砍到 10 条 → 搜索只能搜到前 10 条，库里明明有的会话永远找不到）
+#[test]
+fn the_session_picker_keeps_every_session_and_search_reaches_the_last_one() {
+    let mut st = UiState::new();
+    let choices: Vec<SessionChoice> = (0..200)
+        .map(|i| SessionChoice {
+            id: format!("s{i}"),
+            label: format!("会话 {:03} | 3 分钟前 | m1", i),
+            title: format!("会话 {:03}", i),
+            current: i == 0,
+        })
+        .collect();
+    st.apply(UiEvent::SessionChoices(choices));
+    let p = st.picker().expect("应开面板");
+    assert_eq!(p.list.items().len(), 200, "一条都不能在界面层被截掉");
+
+    // 搜最后那一条：命中就必须能高亮到它（搜索走 `items` 全表，不是已渲染的窗口）
+    keys(&mut st, "199");
+    assert_eq!(
+        st.picker().unwrap().list.index(),
+        Some(199),
+        "搜索要能找到第 200 条"
+    );
+}
+
+/// 侧边栏的会话清单也不截断（从前止于 60 条：第 61 条以后在界面上不存在）
+#[test]
+fn the_sidebar_list_keeps_every_session() {
+    let mut st = UiState::new();
+    let choices: Vec<SessionChoice> = (0..80)
+        .map(|i| SessionChoice {
+            id: format!("s{i}"),
+            label: format!("会话 {}", i),
+            title: format!("会话 {}", i),
+            current: false,
+        })
+        .collect();
+    st.apply(UiEvent::SessionList(choices));
+    assert_eq!(st.sessions().len(), 80);
+}
+
+/// 长清单的翻页键：PgUp/PgDn = 10 行，Home/End = 首尾（会话 / Agent 可能上千条）
+#[test]
+fn long_pickers_can_page_and_jump_to_the_edges() {
+    let mut st = UiState::new();
+    let choices: Vec<SessionChoice> = (0..50)
+        .map(|i| SessionChoice {
+            id: format!("s{i}"),
+            label: format!("会话 {}", i),
+            title: format!("会话 {}", i),
+            current: i == 0,
+        })
+        .collect();
+    st.apply(UiEvent::SessionChoices(choices));
+    assert_eq!(st.picker().unwrap().list.index(), Some(0));
+
+    st.apply_key(Key::End);
+    assert_eq!(st.picker().unwrap().list.index(), Some(49), "End = 最后一行");
+    st.apply_key(Key::PageUp);
+    assert_eq!(st.picker().unwrap().list.index(), Some(39), "PgUp = 10 行");
+    st.apply_key(Key::Home);
+    assert_eq!(st.picker().unwrap().list.index(), Some(0), "Home = 第一行");
+    st.apply_key(Key::PageDown);
+    assert_eq!(st.picker().unwrap().list.index(), Some(10));
+}

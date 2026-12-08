@@ -19,7 +19,7 @@
 - **Agent 选择（协议 0.6.0）**：新建会话时可指定**归属 Agent**（此前手机建的会话永远归默认 Agent）。
   - 电脑侧：`host.agent.list` 给候选集（白名单：`id` / `name` / `defaultModel`，**不含** `systemPrompt` / `allowTools` / `skills` / `params` / `defaultWorkspace`）；`host.session.create` 的 `CreateSessionParams.agentId` 带归属，未知 id → `E_BAD_REQUEST` 并进审计（`host-source.ts::requireAgent`）；不传 = 默认 Agent（旧行为不变）。
   - 权限位 `session.agent`（常量 `SESSION_AGENT_CAPABILITY`，见 `acl.ts`）：这是**权限**而不是功能标记 —— 选 Agent 就是选 systemPrompt / 工具白名单 / skills，所以 handler 里独立 `assert`，不靠手机端隐藏入口（§7-⑪）。
-  - **已有会话的 Agent 不可改**：换 Agent 就是换提示词与工具白名单，历史对话会前后错配（与「工作目录只在新建时确定」同一条理由）。因此只有「新建时指定」，没有 `setAgent`。
+  - **已有会话的 Agent 不可改**（手机端）：换 Agent 就是换提示词与工具白名单，历史对话会前后错配。因此只有「新建时指定」，没有 `setAgent`。桌面端 / CLI 是用户显式动作，另有入口（`/agent`，见 §11.129）；工作目录同理（桌面右键菜单 / CLI `/cd`，见 §11.129 / §11.130），手机端两者都只限新建时指定。
   - 手机端（`virlen-mobile`）：`store/chat.ts` 的 `draft.agentId` + `loadAgents()`，面板 `ui/components/NewChatPanel.tsx` + `ui/components/ModelPicker.tsx::AgentPicker`。**换 Agent 会清掉草稿里的模型**（与桌面 `chat-view` 那条 effect 同语义）；工作目录**不随 Agent 走**（2026-10 拍板：Agent 只管提示词与工具白名单，`defaultWorkspace` 字段已从前端 / Rust CLI / 候选集一起删掉，`agent.defaultWorkspace` 在手机端只剩「老电脑端才可能给」的兼容回落）；旧电脑端没有该能力 → 选择器不显示，且创建时**不携带** `agentId`（否则会被静默丢掉，用户以为选了却没生效）。
 - **工具消息的四个下行字段（白名单投影，`bridge/dto.ts::toMessageDTO`）**：`toolName` / `toolArgs`（折叠态一行）/ `toolArgsFull`（展开区完整入参）/ `text`。
   工具结果消息（`role:'tool'`）**自己只有结果文本**，名字与入参都在**发起此次调用的 assistant 消息**的 `toolCalls[]` 上 —— 靠 `buildToolCallIndex`（`toolCallId` → `{name, input}`，匹配规则与桌面 `resolveJumpAnchorId` 一致）接起来。

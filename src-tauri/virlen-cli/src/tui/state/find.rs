@@ -105,6 +105,8 @@ impl UiState {
         self.transcript.find.query = query.to_string();
         self.transcript.find.index = 0;
         self.find_refresh();
+        // ⚠️ 高亮是**画进行里**的（`rows::paint_hits`）：不推进版本号，搜索开了也看不见命中
+        self.touch();
         self.dirty = true;
         // 有词就直接跳到第一处命中：用户敲 `/find kw` 想要的是「带我去」，不是「打开一个输入框」
         self.find_jump_to_current();
@@ -116,6 +118,8 @@ impl UiState {
         self.transcript.find.query.clear();
         self.transcript.find.hits.clear();
         self.transcript.find.index = 0;
+        // 高亮要立刻从行里消失（同上）
+        self.touch();
         self.dirty = true;
     }
 
@@ -124,6 +128,7 @@ impl UiState {
         self.transcript.find.query.push(c);
         self.transcript.find.index = 0;
         self.find_refresh();
+        self.touch();
         self.dirty = true;
         self.find_jump_to_current();
     }
@@ -135,6 +140,7 @@ impl UiState {
         }
         self.transcript.find.index = 0;
         self.find_refresh();
+        self.touch();
         self.dirty = true;
         true
     }
@@ -152,6 +158,8 @@ impl UiState {
             return;
         }
         self.transcript.find.index = (self.transcript.find.index + 1) % self.transcript.find.hits.len();
+        // 当前命中的**位置变了**（高亮要跟着走）
+        self.touch();
         self.dirty = true;
         self.find_jump_to_current();
     }
@@ -163,6 +171,7 @@ impl UiState {
         }
         let n = self.transcript.find.hits.len();
         self.transcript.find.index = (self.transcript.find.index + n - 1) % n;
+        self.touch();
         self.dirty = true;
         self.find_jump_to_current();
     }

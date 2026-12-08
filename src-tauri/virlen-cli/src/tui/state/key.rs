@@ -15,8 +15,13 @@ use serde_json::json;
 /// （一格跳一屏等于没有平滑滚动）。
 const WHEEL_STEP: i32 = 3;
 
-/// 侧边栏一格滚几条会话。
+/// 列表面板一页跳几行（PgUp / PgDn）。
 ///
+/// 取 10 而不取「面板窗口高度」：窗口高度是渲染层的产物（随终端尺寸变），状态机拿不到；
+/// 而会话 / Agent 清单现在不截断（可能上千条），一格一格按 ↓ 不现实 —— 固定大步长足够好。
+const PICKER_PAGE: isize = 10;
+
+/// 侧边栏一格滚几条会话。///
 /// 与消息区的 [`WHEEL_STEP`] 刻意不同：侧边栏一条就是一个会话（条目短、数量少），一格 1 条太磨人，
 /// 3 条又容易错过想找的那条 —— 2 条是手感上的折中。
 const SIDEBAR_WHEEL_STEP: i32 = 2;
@@ -237,6 +242,11 @@ impl UiState {
                 self.kill_to_end();
                 None
             }
+            // 粘回刚删掉的那一段（readline 的 `Ctrl+Y`）
+            Key::Yank => {
+                self.yank();
+                None
+            }
             Key::DocStart => {
                 self.editor.cursor = 0;
                 None
@@ -297,9 +307,10 @@ impl UiState {
             // 点击 / 拖动 / 抬起已在函数开头处理 —— 这里只为枚举穷尽
             Key::Click(..) | Key::Drag(..) | Key::Release(..) => None,
             Key::Esc => {
-                if self.running {
+                if self.busy() {
                     // ⚠️ 长任务里一次误触 Esc 不该直接中断回合（取消不可撤销）：第一次只「上膛」并在
                     // footer 提示，窗口期内再按一次才真的取消。
+                    // 压缩中同一条口径（压缩也是一次模型调用，桌面端可取消，见 §11.84）
                     if self.interrupt_armed() {
                         self.interrupt_armed_ms = None;
                         Some(Action::Cancel)
@@ -320,7 +331,9 @@ impl UiState {
                 }
             }
             Key::CtrlC => {
-                if self.running {
+                // 回合 / 压缩进行中：Ctrl+C = 取消当前动作（压缩中也一样 —— 以前这里直接退出，
+                // 而主循环正阻塞在压缩上，用户看到的就是「按了没反应」）
+                if self.busy() {
                     Some(Action::Cancel)
                 } else if self.selection().is_some() {
                     // 有选区时 Ctrl+C = 复制（与 opencode 一致），**不是**清输入 / 退出：
@@ -492,6 +505,9 @@ impl UiState {
     /// 普通字符一律不落进输入框（用户此刻很可能在盲打下一句消息）。
     /// 唯一的例外是**可过滤面板**（模型）：那里字符就是搜索词 —— 面板本身是模态的，
     /// 不存在「打到输入框里去」的可能。
+    ///
+    /// 自定义面板的 ↑/↓ 走的是**渲染行**：分组头也停（见 `state/panel.rs::Sel`），
+    /// Enter 在分组头上 = 折叠 / 展开。
     fn key_for_picker(&mut self, key: Key) -> Option<Action> {
         let filterable = self
             .overlays
@@ -515,6 +531,7 @@ impl UiState {
                 None
             }
             // 分组面板：←/→ = 收起 / 展开当前分组（不再是「上/下一项」——分组本身就是用方向键管的）
+            // 光标停在分组头上时就是那一组（与 Enter 同语义，鼠标点分组头也走这一条）
             Key::Left if grouped => {
                 self.picker_collapse_current(false);
                 None
@@ -529,6 +546,24 @@ impl UiState {
             }
             Key::Right => {
                 self.picker_move(1);
+                None
+            }
+            // 长清单翻页（会话 / Agent 现在**不截断**，几百条时一格一格按 ↓ 不现实）：
+            // 一页 = 10 行（与“一屏”无关 —— 面板窗口高度由渲染层决定，这里只给个大步长）
+            Key::PageUp => {
+                self.picker_move(-PICKER_PAGE);
+                None
+            }
+            Key::PageDown => {
+                self.picker_move(PICKER_PAGE);
+                None
+            }
+            Key::Home => {
+                self.picker_jump(false);
+                None
+            }
+            Key::End => {
+                self.picker_jump(true);
                 None
             }
             // 可过滤面板：字符进搜索框（Backspace 删）
@@ -878,8 +913,11 @@ impl UiState {
     ///
     /// 两条口径是刻意的：
     /// 1. `UserEdited` 也算 —— 改过的那条仍然是「用户说过的话」；
-    /// 2. 跳过看着像命令的行使（`/status` 的回显也是 `User` 行）：`/retry` 要重发的是**提问**，
+    /// 2. 跳过**命令回显**行（`/status` 的回显也是 `User` 行）：`/retry` 要重发的是**提问**，
     ///    把 `/status` 当问题发给模型没有任何意义。
+    ///
+    /// 路径类正文（`/etc/hosts 是什么`）不会被误跳：`parse_slash` 只把命令名认作命令（见
+    /// `commands::is_command_name`），它以 `None` 回应，于是算提问。
     fn find_user_prompt(&self) -> Option<usize> {
         self.transcript.lines
             .iter()
@@ -1043,6 +1081,9 @@ impl UiState {
     /// `Ctrl+Z` 只退一个字，等于没有撤销）。两个分界点：键入间隔超 [`UNDO_MERGE_MS`]，或刚敲下的
     /// 是分隔符（空白 / 标点 —— 于是「逐词退回」是确定的，不靠时钟，单测能直接断言）。
     fn snapshot(&mut self, merging: bool) {
+        // 任何一次编辑都结束「连续 kill」：kill 自己会在 `push_kill` 里重新置位（
+        // 否则先删一句、再打字、再删一句，三句会错合成一条）
+        self.editor.kill_run = false;
         let now = virlen_core::telemetry::now_ms();
         // 任何新的编辑都会让「重做」失效（与所有编辑器同口径）
         self.editor.redo.clear();
@@ -1076,6 +1117,7 @@ impl UiState {
         self.editor.cursor = snap.cursor.min(self.editor.input.chars().count());
         // 撤销后再打字必须新起一段（否则下一次键入会并进刚退回来的那一步里）
         self.editor.typing_run = false;
+        self.editor.kill_run = false;
         self.completion_reset();
     }
 
@@ -1092,6 +1134,7 @@ impl UiState {
         self.editor.input = snap.input;
         self.editor.cursor = snap.cursor.min(self.editor.input.chars().count());
         self.editor.typing_run = false;
+        self.editor.kill_run = false;
         self.completion_reset();
     }
 
@@ -1140,8 +1183,11 @@ impl UiState {
         }
         self.snapshot(false);
         let (from, tod) = (self.byte_at(to), self.byte_at(self.editor.cursor));
+        let killed = self.editor.input[from..tod].to_string();
         self.editor.input.replace_range(from..tod, "");
         self.editor.cursor = to;
+        // 向左删 = 新删的那段在已有累积的**前面**（readline 口径）
+        self.push_kill(&killed, false);
         self.completion_reset();
     }
 
@@ -1153,7 +1199,9 @@ impl UiState {
         }
         self.snapshot(false);
         let (from, tod) = (self.byte_at(self.editor.cursor), self.byte_at(to));
+        let killed = self.editor.input[from..tod].to_string();
         self.editor.input.replace_range(from..tod, "");
+        self.push_kill(&killed, true);
         self.completion_reset();
     }
 
@@ -1165,8 +1213,10 @@ impl UiState {
         }
         self.snapshot(false);
         let (from, to) = (self.byte_at(start), self.byte_at(self.editor.cursor));
+        let killed = self.editor.input[from..to].to_string();
         self.editor.input.replace_range(from..to, "");
         self.editor.cursor = start;
+        self.push_kill(&killed, false);
         self.completion_reset();
     }
 
@@ -1183,7 +1233,53 @@ impl UiState {
         };
         self.snapshot(false);
         let (from, to) = (self.byte_at(self.editor.cursor), self.byte_at(stop));
+        let killed = self.editor.input[from..to].to_string();
         self.editor.input.replace_range(from..to, "");
+        self.push_kill(&killed, true);
+        self.completion_reset();
+    }
+
+    /// 把刚删掉的一段压进 kill ring（**连续 kill 合并成一条**，readline 口径）
+    ///
+    /// `forward` = 删的是光标**右边**的内容 → 新段落接在已有累积的后面；否则接在前面。
+    /// 「连续」的判据是 `kill_run`（上一次动作就是 kill，中途没有任何其它编辑）。
+    fn push_kill(&mut self, killed: &str, forward: bool) {
+        if killed.is_empty() {
+            return;
+        }
+        if self.editor.kill_run {
+            if let Some(last) = self.editor.kill_ring.last_mut() {
+                if forward {
+                    last.push_str(killed);
+                } else {
+                    last.insert_str(0, killed);
+                }
+                return;
+            }
+        }
+        if self.editor.kill_ring.last().map(String::as_str) == Some(killed) {
+            // 相邻相同不重复（连按 `Ctrl+K` 删同一段空白时不刷屏）
+            self.editor.kill_run = true;
+            return;
+        }
+        if self.editor.kill_ring.len() >= KILL_RING_MAX {
+            self.editor.kill_ring.remove(0);
+        }
+        self.editor.kill_ring.push(killed.to_string());
+        self.editor.kill_run = true;
+    }
+
+    /// 粘回 kill ring 最近一条（`Ctrl+Y`）；可被 `Ctrl+Z` 撤销
+    ///
+    /// 不做 yank-pop（`Alt+Y`）：多个终端把 `Alt+Y` 送成 `ESC y`，与「Esc 上瞑取消回合」冲突。
+    fn yank(&mut self) {
+        let Some(text) = self.editor.kill_ring.last().cloned() else {
+            return; // 没 kill 过：什么也不做（与 readline 一致，不弹提示）
+        };
+        self.snapshot(false);
+        let b = self.byte_at(self.editor.cursor);
+        self.editor.input.insert_str(b, &text);
+        self.editor.cursor += text.chars().count();
         self.completion_reset();
     }
 

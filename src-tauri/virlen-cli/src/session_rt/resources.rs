@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use virlen_core::agent::host::HostEnv;
-use virlen_core::agent::prompts::assemble::{compose_system_prompt, PromptParts};
+use virlen_core::agent::prompts::assemble::{compose_system_prompt, PromptParts, SkillMeta};
 use virlen_core::agent::tool_defs;
 use virlen_core::security::SandboxIgnoreRule;
 use virlen_core::agent::types::{
@@ -83,9 +83,16 @@ pub(crate) struct Resources {
     /// 当前 Provider 声明的推理强度档位（空 = 不支持，输入块不显示该段）
     pub(crate) reasoning_effort_levels: Vec<String>,
     pub(crate) tool_defs: Vec<ToolDefinition>,
+    /// **未经白名单过滤**的完整工具表（切 Agent 时从它重建 —— 在过滤后的表上再过滤
+    /// 只会越切越少，放宽白名单就静默失效）
+    pub(crate) all_tool_defs: Vec<ToolDefinition>,
     pub(crate) enable_tools: bool,
     pub(crate) security: NativeToolSecurity,
     pub(crate) system_prompt: String,
+    /// 环境段是否注入（`app_settings.allowEnvPrompt`）—— 重建提示词时要用
+    pub(crate) allow_env: bool,
+    /// `--append-system-prompt`（只影响本次运行；重建提示词时同样保留）
+    pub(crate) append_system_prompt: Option<String>,
     pub(crate) workspace: String,
     pub(crate) max_tool_rounds: i64,
     pub(crate) max_iterations: i64,
@@ -104,6 +111,52 @@ pub(crate) struct ModelGroup {
     pub(crate) models: Vec<String>,
     /// 是不是当前 Provider
     pub(crate) current: bool,
+}
+
+impl Resources {
+    /// 按当前 workspace / 工具表 / Agent 重新组装系统提示词。
+    ///
+    /// 三处需要它：切 Agent（角色段 / 技能段变了）、切工作目录（环境段与项目规则变了）、
+    /// 装配时的首次拼装。项目规则是**现读**的 —— 换了目录就该注入新目录的 `AGENTS.md`，
+    /// 只改环境段里那一行会让模型按旧项目的约定干活。
+    pub(crate) fn rebuild_system_prompt(&mut self, agent: Option<&AgentProfile>) {
+        // MCP 说明书与工具表**同一口径**：只给「本次真的下发了该服务器工具」的服务器
+        let mut servers: Vec<String> = self
+            .tool_defs
+            .iter()
+            .filter_map(|def| virlen_core::mcp::route(&def.name).map(|r| r.server))
+            .collect();
+        servers.sort();
+        servers.dedup();
+        let skills = enabled_skills(agent, self.security.skills_dir.as_deref());
+        // 项目规则文件名三态（与桌面端 `resolveProjectRulesFile` 同口径）：
+        // 没有 Agent / 字段缺失 → 默认 `AGENTS.md`；显式空串 → 不注入。
+        let rules_file = match agent.map(|a| a.project_rules_file.as_deref()) {
+            Some(Some(explicit)) => explicit,
+            _ => PROJECT_RULES_FILE,
+        };
+        self.system_prompt = compose_prompt(
+            Path::new(&self.workspace),
+            agent,
+            rules_file,
+            self.allow_env,
+            self.append_system_prompt.as_deref(),
+            Some(&servers),
+            &skills,
+        );
+    }
+
+    /// 应用 Agent：工具白名单 + 角色段 / 技能段（`None` = 不限制工具、不注入角色）
+    ///
+    /// ⚠️ 工具表必须从 `all_tool_defs` 重新过滤，不能在 `tool_defs` 上再过滤 ——
+    /// 那样「从限制严的 Agent 切到宽松的」会静默失效（只能越切越少）。
+    pub(crate) fn apply_agent(&mut self, agent: Option<&AgentProfile>) {
+        if self.enable_tools {
+            let allow = agent.and_then(|a| a.allow_tools.as_deref());
+            self.tool_defs = filter_tool_defs(self.all_tool_defs.clone(), allow);
+        }
+        self.rebuild_system_prompt(agent);
+    }
 }
 
 /// 推理强度档位的中文短标签（输入块元信息行 / 强度面板共用）
@@ -300,7 +353,9 @@ pub(crate) fn build_resources(
     };
 
     let enable_tools = !cmd.no_tools;
-    let tool_defs = if enable_tools {
+    // ⚠️ 两份工具表：`all_tool_defs` = 未过滤的全集（切 Agent 时从它重建），
+    // `tool_defs` = 本次下发的视图（`apply_session_agent` 按白名单过滤后的结果）。
+    let all_tool_defs = if enable_tools {
         let mut defs = tool_defs::list_tool_definitions();
         // MCP 工具是**运行期动态定义**（不在 definitions.json 里）：管理器已在
         // `SessionRuntime::bootstrap` 里启动并等过，这里读的是已发布快照。
@@ -312,30 +367,26 @@ pub(crate) fn build_resources(
     } else {
         Vec::new()
     };
+    // 首次装配先全量下发；会话的 Agent 在装配链的最后一步（`apply_session_agent`）才过滤，
+    // 因为那一刻才拿得到会话记录里的 `agentId`。
+    let tool_defs = all_tool_defs.clone();
 
     let allow_env = settings
         .get("allowEnvPrompt")
         .and_then(Value::as_bool)
         .unwrap_or(true);
     // MCP 说明书与工具**同一口径**：只给「本次真的下发了该服务器工具」的服务器。
-    // `--no-tools` / `--no-mcp` 下 `tool_defs` 里没有任何 MCP 工具 → 说明书也不注。
-    // CLI 没有 Agent 白名单（工具本就全量下发），所以从实际下发的定义里反推，而不是传 `None`：
-    // 传 `None` 会让 `--no-tools` 时依旧注入一堆用不上的说明书。
     // 工具名已不带 `mcp__` 前缀 → 归属只能问 MCP 路由表。
-    let mcp_servers: Vec<String> = {
-        let mut names: Vec<String> = tool_defs
-            .iter()
-            .filter_map(|def| virlen_core::mcp::route(&def.name).map(|route| route.server))
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    };
-    let system_prompt = build_system_prompt(
+    let mcp_servers = mcp_server_names(&all_tool_defs);
+    // 装配阶段还没有会话 → 没有 Agent：先按「无 Agent」拼一份，`apply_session_agent` 会重建
+    let system_prompt = compose_prompt(
         Path::new(&workspace),
+        None,
+        PROJECT_RULES_FILE,
         allow_env,
         cmd.append_system_prompt.as_deref(),
         Some(&mcp_servers),
+        &[],
     );
 
     Ok(Resources {
@@ -346,9 +397,12 @@ pub(crate) fn build_resources(
         reasoning_effort,
         reasoning_effort_levels,
         tool_defs,
+        all_tool_defs,
         enable_tools,
         security,
         system_prompt,
+        allow_env,
+        append_system_prompt: cmd.append_system_prompt.clone(),
         workspace,
         max_tool_rounds: cmd
             .max_rounds
@@ -514,22 +568,39 @@ pub(crate) fn provider_id_list(providers: &[ProviderLite]) -> String {
         .join(", ")
 }
 
-/// 组装系统提示词。
+/// 工具表里出现的 MCP 服务器名（去重、排序）
 ///
-/// 按 TS `services/agent-service.ts` 的同一顺序拼（`prompts/assemble.rs` 已与 TS
-/// `compose-prompt.ts` 逐字节对齐，有 golden 测试守）：
-/// **基础规范 → 环境 → 项目规则 → 追加指令**。
+/// 说明书与工具**同一口径**：只给真的下发了它工具的服务器，否则就是教模型用一批它看不到的工具。
+pub(crate) fn mcp_server_names(defs: &[ToolDefinition]) -> Vec<String> {
+    let mut names: Vec<String> = defs
+        .iter()
+        .filter_map(|def| virlen_core::mcp::route(&def.name).map(|route| route.server))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 组装系统提示词（**唯一实现**）。
 ///
-/// CLI 不注入角色 / 身份 / 性格 / 技能 —— 那些来自桌面端的 Agent 配置与技能注册表，
-/// headless 下不可得（不是「另一份实现」，而是「没有输入」）。
+/// 顺序与分隔符由 `prompts/assemble.rs` 固定（与 TS `compose-prompt.ts` 逐字节对齐，有 golden 守）：
+/// **基础规范 → 环境 → 项目规则 → 记忆 → 角色 / 身份 / 性格 → 技能 → MCP 说明书 → 追加指令**。
 ///
-/// `mcp_servers`：本次**真的下发了工具**的 MCP 服务器名（`None` = 不过滤）—— 与工具下发
-/// 同一口径，否则会教模型用一批它看不到的工具。
-pub(crate) fn build_system_prompt(
+/// `rules_file`：Agent 指定的项目规则文件名（默认 `AGENTS.md`）。
+/// `skills`：该 Agent 启用的技能元信息（空 = 不注入技能段）。
+/// `mcp_servers`：本次**真的下发了工具**的 MCP 服务器名（`None` = 不过滤）。
+///
+/// ⚠️ 已知差异（`prompts/assemble.rs` 文件头也写了）：CLI 把项目规则**原文**塞进
+/// `PromptParts::project_rules`，没有过 `build_project_rules_prompt` 的包装（桌面端会包装）。
+/// 改这里等于改所有 CLI 会话的提示词首段，要单独评估（会影响 prompt cache）。
+pub(crate) fn compose_prompt(
     workspace: &Path,
+    agent: Option<&AgentProfile>,
+    rules_file: &str,
     allow_env: bool,
     extra: Option<&str>,
     mcp_servers: Option<&[String]>,
+    skills: &[(String, String)],
 ) -> String {
     let env_prompt = if allow_env {
         Some(format!(
@@ -542,13 +613,25 @@ pub(crate) fn build_system_prompt(
         None
     };
 
-    let project_rules = read_project_rules(workspace);
+    let project_rules = read_project_rules_file(workspace, rules_file);
     // MCP 服务器说明书：CLI 的宿主在进会话前已经 `attach` 好了管理器（`--no-mcp` 时是 Noop），
     // 这里同步取「已就绪且本次真有工具下发」的服务器说明书，绝不等待连接。
     let mcp_instructions = virlen_core::mcp::instructions(mcp_servers);
+    let skill_metas: Vec<SkillMeta> = skills
+        .iter()
+        .map(|(name, description)| SkillMeta {
+            name,
+            description,
+        })
+        .collect();
     let mut prompt = compose_system_prompt(&PromptParts {
         env_prompt: env_prompt.as_deref(),
         project_rules: project_rules.as_deref(),
+        agent_name: agent.map(|a| a.name.as_str()).unwrap_or(""),
+        agent_description: agent.map(|a| a.description.as_str()).unwrap_or(""),
+        identity: agent.map(|a| a.identity.as_str()).filter(|s| !s.is_empty()),
+        personality: agent.map(|a| a.personality.as_str()).filter(|s| !s.is_empty()),
+        skills: &skill_metas,
         mcp_instructions: mcp_instructions.as_deref(),
         ..Default::default()
     });
@@ -562,9 +645,13 @@ pub(crate) fn build_system_prompt(
     prompt
 }
 
-/// 读取工作目录下的项目规则文件（读不到 / 超限 / 非文件 → 不注入）
-pub(crate) fn read_project_rules(workspace: &Path) -> Option<String> {
-    let path = workspace.join(PROJECT_RULES_FILE);
+/// 按文件名读项目规则（Agent 的 `projectRulesFile`；空 = 不注入）
+pub(crate) fn read_project_rules_file(workspace: &Path, file_name: &str) -> Option<String> {
+    let name = file_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let path = workspace.join(name);
     let meta = std::fs::metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > MAX_PROJECT_RULES_BYTES {
         return None;

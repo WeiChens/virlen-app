@@ -480,6 +480,56 @@ async fn frontend_kill_button_stops_the_service_during_wait() {
     registry::kill_session_services("s_stop");
 }
 
+/// 用户点输入框的「停止」（会话级取消）必须**立刻**结束 `get` 的等待窗口。
+///
+/// 引擎是直接 `await` 工具 future 的（`tool_executor`），工具内部的等待不接取消 token，run 就会挂到
+/// `waitMs` 到点为止（最长 60s 的假死）。与上一条不同：这里取消的是「本次提问」，**后台服务照跑**。
+#[tokio::test]
+async fn get_wait_ends_immediately_when_the_user_stops_the_run() {
+    let env = TestEnv::new();
+    let ctx = env.ctx_default("s_get_stop", "tc_get_stop");
+    let started = execute_native_tool(
+        &ctx,
+        "start_background_service",
+        &json!({ "name": "blocker", "cmd": CMD_LONG, "defaultWaitTime": 300 }),
+    )
+    .await
+    .unwrap();
+    let id = ui_of(&started)["id"].as_str().unwrap().to_string();
+
+    let stop = env.cancel.clone();
+    let stopper = async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop.cancel();
+    };
+    let began = std::time::Instant::now();
+    let args = json!({ "id": id, "waitMs": 60_000, "waitFor": "never-printed" });
+    let (outcome, ()) = tokio::join!(
+        execute_native_tool(&ctx, "get_background_service", &args),
+        stopper
+    );
+    let elapsed = began.elapsed();
+    let outcome = outcome.unwrap();
+    match &outcome {
+        NativeToolOutcome::Error { content, ui_data } => assert_eq!(
+            ui_data.as_ref().expect("失败应带 uiData")["errorKind"],
+            json!("cancelled"),
+            "content: {content}"
+        ),
+        other => panic!("等待中被停止应报 cancelled，得到 {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "停止后应立刻返回（不等 waitMs），实际 {elapsed:?}"
+    );
+    // 只收尾等待：服务本身不受影响
+    assert!(
+        registry::get("s_get_stop", &id).unwrap().is_running(),
+        "取消等待不得杀掉后台服务"
+    );
+    registry::kill_session_services("s_get_stop");
+}
+
 // ==================== 结束通知（`notice.rs`） ====================
 
 /// 端到端：**工具返回后才退出**的服务必须攒下一条通知，并在轮次边界注入进下一次请求（并落库）。

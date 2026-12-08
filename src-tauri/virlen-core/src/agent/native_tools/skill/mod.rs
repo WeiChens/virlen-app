@@ -7,7 +7,7 @@
 //! 自己扫盘（不复用前端的 localStorage 注册表）的原因：CLI / headless 没有 WebView。技能目录来自
 //! `NativeToolSecurity.skills_dir`。
 
-mod common;
+pub(crate) mod common;
 mod list_skills;
 mod read_skill_source;
 

@@ -95,6 +95,8 @@ import {
 } from '@/ui/shortcuts/commands'
 import { MessageBox } from '@/ui/components/shared/MessageBox'
 import { showToast } from '@/ui/components/shared/Toast'
+import { WorkspaceDisplay } from './components/workspace-display'
+import { switchSessionWorkspace } from '@/services/session-workspace-service'
 // 系统拖进来的文件：监听只有一份（输入框与右侧栏各自登记一个落点）
 import { useNativeFileDrop } from '@/ui/hooks/useNativeFileDrop'
 import { splitDroppedPaths } from '@/services/workspace-file-service'
@@ -105,8 +107,6 @@ import ShowSideBarSvg from '@/ui/components/icons/ShowSideBarSvg'
 import PanelRightSvg from '@/ui/components/icons/PanelRightSvg'
 import { t, tpl } from '@/ui/i18n'
 import settingsEvent from '@/events/settingsEvent'
-import FolderSvg from '@/ui/components/icons/FolderSvg'
-import DropDownSvg from '@/ui/components/icons/DropDownSvg'
 import SearchSvg from '@/ui/components/icons/SearchSvg'
 import './chat-view.scss'
 import { settingsState } from '@/ui/store/settingStore'
@@ -120,8 +120,6 @@ import { ChatViewTabs, type ChatViewTab } from './components/tabs/chat-view-tabs
 import WelcomeScreen from './components/welcome'
 import { appName } from '@/ui/constants'
 import { sessionStore } from '@/ui/store'
-import { openPath } from '@tauri-apps/plugin-opener'
-import * as dialog from '@tauri-apps/plugin-dialog'
 import { getMatch } from '@/utils/common'
 import { getDefaultAgent } from '@/services/agent-service'
 import { repairSessionIfNeeded } from '@/services/chat-service'
@@ -149,144 +147,6 @@ function storeWidth(w: number) {
     localStorage.setItem(SIDEBAR_WIDTH_KEY, String(w))
   } catch { }
 }
-function WorkspaceDisplay({
-  value,
-  setValue,
-  workspaces,
-}: {
-  value?: string
-  setValue: (v: string) => void
-  /** 可用的历史工作目录（无会话时下拉切换） */
-  workspaces?: string[]
-}) {
-  const sessionId = chatState.value.currentSessionId
-  const [dropdownOpen, setDropdownOpen] = useState(false)
-  const dropdownRef = useRef<HTMLDivElement>(null)
-
-  // 点击外部关闭下拉
-  useEffect(() => {
-    if (!dropdownOpen) return
-    function handleClickOutside(e: MouseEvent) {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(e.target as Node)
-      ) {
-        setDropdownOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [dropdownOpen])
-
-  async function handleClick() {
-    if (sessionId) {
-      // 有会话 → 打开文件夹
-      if (!value) return
-      await openPath(value)
-    } else {
-      // 无会话 → 选择工作目录
-      await pickDirectory()
-    }
-  }
-
-  async function pickDirectory() {
-    try {
-      const selected = await dialog.open({
-        directory: true,
-        multiple: false,
-        defaultPath: value,
-      })
-      if (selected) {
-        setValue(selected.replace(/\\/g, '/'))
-      }
-    } catch {
-      // 非 Tauri 环境忽略
-    }
-  }
-
-  const label = value
-    ? value.split('/').pop()?.split('\\').pop()
-    : t('选择文件夹')
-
-  const showDropdown = !sessionId && workspaces && workspaces.length > 0
-  return (
-    <div
-      className={`workspace-display${dropdownOpen ? ' menu-open' : ''}`}
-      ref={dropdownRef}>
-      <button
-        className={`workspace-btn ${value ? 'has-path' : ''} ${showDropdown ? 'has-dropdown' : ''}`}
-        onClick={handleClick}
-        title={
-          sessionId
-            ? value
-              ? tpl('打开工作目录：$__path__', { path: value })
-              : t('此对话未设置工作目录')
-            : value
-              ? `${tpl('当前工作目录：$__path__', { path: value })}\n${t('点击更换')}`
-              : t('点击选择工作目录')
-        }
-        type="button">
-        <FolderSvg />
-        {value && <span className="workspace-label">{label}</span>}
-        {!value && <span className="workspace-placeholder">{label}</span>}
-      </button>
-
-      {/* 无会话时显示历史工作目录下拉按钮 */}
-      {showDropdown && (
-        <>
-          <button
-            className="workspace-dropdown-toggle"
-            onClick={(e) => {
-              e.stopPropagation()
-              setDropdownOpen((prev) => !prev)
-            }}
-            title={t('切换历史工作目录')}
-            type="button">
-            <DropDownSvg />
-          </button>
-          {dropdownOpen && (
-            <div
-              className="workspace-dropdown-menu"
-              onClick={(e) => e.stopPropagation()}>
-              {workspaces.map((wp) => (
-                <button
-                  key={wp}
-                  className={`workspace-dropdown-item ${wp === value ? 'active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setValue(wp)
-                    setDropdownOpen(false)
-                  }}
-                  type="button"
-                  title={wp}>
-                  <FolderSvg />
-                  <span className="workspace-dropdown-label">
-                    {wp.split('/').pop()?.split('\\').pop()}
-                  </span>
-                  <span className="workspace-dropdown-path">{wp}</span>
-                </button>
-              ))}
-              <div className="workspace-dropdown-divider" />
-              <button
-                className="workspace-dropdown-item browse"
-                onClick={async (e) => {
-                  e.stopPropagation()
-                  setDropdownOpen(false)
-                  await pickDirectory()
-                }}
-                type="button">
-                <span className="workspace-dropdown-label">
-                  {t('选择其他文件夹...')}
-                </span>
-              </button>
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  )
-}
-
 function ChatView() {
   const chatInputRef = useRef<{
     setText: (text: string) => void
@@ -552,6 +412,41 @@ function ChatView() {
       })
     },
     [],
+  )
+
+  /**
+   * 右键菜单「切换工作目录」：已有会话走 core（`switchSessionWorkspace`），与 CLI `/cd` 同一条链。
+   *
+   * 三步不能少：确认草稿 → 关掉旧目录的标签 → 落库并让 store 跟着换（提示词重读新目录的规则）。
+   * 回合进行中拒绝：引擎这一轮的安全配置与提示词都已拍下，改了只会在下一轮才生效，
+   * 而用户会以为当场就生效了。
+   */
+  const handleSwitchWorkspace = useCallback(
+    async (dir: string) => {
+      const id = chatState.value.currentSessionId
+      if (!id) return
+      if (isSessionRuntimeBusy(getSessionRuntime(id))) {
+        showToast(t('当前回合还没结束，等它结束再切换工作目录'))
+        return
+      }
+      const confirmed = await confirmDiscardDraft(
+        t('切换工作目录会关闭右侧所有标签页，未保存的修改将丢失。'),
+        t('放弃并切换'),
+      )
+      if (!confirmed) return
+      try {
+        const res = await switchSessionWorkspace(id, dir)
+        if (!res.changed) {
+          showToast(t('已在该工作目录'))
+          return
+        }
+        closeSessionTabs()
+        showToast(tpl('工作目录已切换：$__path__', { path: res.to }), 2500)
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : String(e), 3000)
+      }
+    },
+    [confirmDiscardDraft, closeSessionTabs],
   )
 
   /**
@@ -1799,6 +1694,7 @@ function ChatView() {
                   })()
                 }}
                 workspaces={historyWorkspaces}
+                onSwitchWorkspace={handleSwitchWorkspace}
               />
               {/*
                 右侧面板：一个标签一个视图（文件 / 服务终端 / 用户终端 / 网页 / 开始页 / 文件树）。

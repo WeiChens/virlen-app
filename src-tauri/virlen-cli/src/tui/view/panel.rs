@@ -49,8 +49,9 @@ pub(crate) fn body(list: &PanelList, width: u16, max_rows: u16, t: &Theme) -> Bo
 
     let mut lines = Vec::with_capacity(shown + 1);
     let mut clicks = Vec::with_capacity(shown + 1);
+    let cursor = list.cursor();
     for row in rows[start..end].iter() {
-        render_row(list, *row, width, t, &mut lines, &mut clicks);
+        render_row(list, *row, cursor, width, t, &mut lines, &mut clicks);
     }
     if total > shown {
         // 省略号用 ASCII：`…` 也是歧义宽度字符（见 `view/mod.rs` 约定 #3）
@@ -66,6 +67,7 @@ pub(crate) fn body(list: &PanelList, width: u16, max_rows: u16, t: &Theme) -> Bo
 fn render_row(
     list: &PanelList,
     row: PanelRow,
+    cursor: Option<PanelRow>,
     width: u16,
     t: &Theme,
     lines: &mut Vec<Line<'static>>,
@@ -80,17 +82,24 @@ fn render_row(
             if group.current {
                 label.push_str(" | 当前");
             }
-            let style = if group.current {
+            // 光标停在分组头上时整行反显（与候选行同一个「选中」语汇）
+            let selected = cursor == Some(PanelRow::Group(g));
+            let mut style = if group.current {
                 Style::default()
                     .fg(t.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(t.muted)
             };
+            let mut marker = Style::default().fg(t.accent);
+            if selected {
+                style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+                marker = marker.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+            }
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("{} ", if collapsed { "+" } else { "-" }),
-                    Style::default().fg(t.accent),
+                    marker,
                 ),
                 Span::styled(text::truncate(&label, inner.saturating_sub(2)), style),
             ]));
@@ -100,7 +109,7 @@ fn render_row(
             let Some(item) = list.item(i) else {
                 return;
             };
-            let selected = list.index() == i;
+            let selected = cursor == Some(PanelRow::Item(i));
             let indent = if list.has_groups() { "  " } else { "" };
             let label = text::truncate(
                 &item.label,

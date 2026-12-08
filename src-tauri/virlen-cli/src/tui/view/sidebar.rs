@@ -68,24 +68,27 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState, area: Rect) {
             .fg(t.accent)
             .add_modifier(Modifier::BOLD),
     );
-    // 先拷一份（标题 + 当前标记）：下面要 `st.add_click`（要可变借用），不能再持有清单的借用
-    let sessions: Vec<(String, bool)> = st
-        .sessions()
-        .iter()
-        .map(|s| (s.title.clone(), s.current))
-        .collect();
+    // 先算「窗口」再拷：**只拷可见那几行**。早先是先把整张清单拷成 `Vec<(title, current)>`，
+    // 再按 `capacity` 切——会话一多（现在不再截断）就是每帧几百次字符串分配。
+    let total = st.sessions().len();
     // 行宽：左侧留 1 列竖条位，右侧留 1 列空白（不要贴到分隔列上）
     let row_w = area.width.saturating_sub(3);
     let top = area.y.saturating_add(2);
     // 底部两行留给「新建会话」：最后一行是它，上面一行留白
     let bottom = area.bottom().saturating_sub(2);
     let capacity = bottom.saturating_sub(top) as usize;
-    let total = sessions.len();
     // 上界只有这里知道（要减去可见行数）→ 每帧自愈一次，别让起点停在「滚过头」的位置
     let max_start = total.saturating_sub(capacity);
     st.clamp_sessions_scroll(max_start.min(usize::from(u16::MAX)) as u16);
     let start = usize::from(st.sessions_scroll()).min(max_start);
     let shown = total.saturating_sub(start).min(capacity);
+    let sessions: Vec<(String, bool)> = st
+        .sessions()
+        .iter()
+        .skip(start)
+        .take(shown)
+        .map(|s| (s.title.clone(), s.current))
+        .collect();
     // 标题行右侧：`起点-终点/总数`（放不下时整块不画 —— 不能挤掉标题）
     if total > capacity && shown > 0 {
         let counter = format!("{}-{}/{}", start + 1, start + shown, total);
@@ -97,7 +100,7 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState, area: Rect) {
             text_at(buf, x, area.y, cw, &counter, t.faint_style());
         }
     }
-    if sessions.is_empty() {
+    if total == 0 {
         text_at(
             buf,
             area.x + 1,
@@ -107,8 +110,8 @@ pub(crate) fn render(f: &mut Frame, st: &mut UiState, area: Rect) {
             t.faint_style(),
         );
     }
-    let slice = &sessions[start..(start + shown).min(total)];
-    for (i, (title, current)) in slice.iter().enumerate() {
+    // 已经是可见那几行（不拷整张表）→ 直接按序画
+    for (i, (title, current)) in sessions.iter().enumerate() {
         let y = top + i as u16;
         // 当前会话：品牌竖条 + 正文色 + 加粗；其余压暗。竖条位始终占 1 列，
         // 让所有标题左缘对齐（否则当前项会比其他项右移一格）

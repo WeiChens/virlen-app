@@ -11,6 +11,7 @@ use super::*;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
+use virlen_core::agent::cancellation::CancellationToken;
 use virlen_core::agent::compress::CompressMode;
 use virlen_core::agent::host::HostEnv;
 use virlen_core::agent::types::{Message, TokenUsage};
@@ -157,7 +158,7 @@ async fn raw_compress_appends_summary_and_refreshes_snapshot() {
         .await
         .unwrap();
 
-    let report = compress_session(&mut rt, CompressMode::Raw)
+    let report = compress_session(&mut rt, CompressMode::Raw, &no_cancel())
         .await
         .expect("有历史且占用够高 → 应压缩成功");
     assert_eq!(report.mode, CompressMode::Raw);
@@ -192,7 +193,7 @@ async fn raw_compress_appends_summary_and_refreshes_snapshot() {
     assert_eq!(current_context_tokens(&rt).await, Some(report.after));
 
     // 再压一次：此时占用已很低 → 被 40% 闸门拦下（是 Skipped，不是 Failed）
-    match compress_session(&mut rt, CompressMode::Raw).await {
+    match compress_session(&mut rt, CompressMode::Raw, &no_cancel()).await {
         Err(CompressError::Skipped(m)) => assert!(m.contains("很充裕"), "实际: {m}"),
         other => panic!("应被闸门拦下，实际: {other:?}"),
     }
@@ -212,7 +213,7 @@ async fn compress_failure_leaves_no_partial_summary() {
         .await
         .unwrap();
 
-    match compress_session(&mut rt, CompressMode::Raw).await {
+    match compress_session(&mut rt, CompressMode::Raw, &no_cancel()).await {
         Err(CompressError::Failed(m)) => assert!(m.contains("至少需要 2 条"), "实际: {m}"),
         other => panic!("应为 Failed，实际: {other:?}"),
     }
@@ -237,7 +238,7 @@ async fn compress_without_usage_data_is_skipped_with_a_reason() {
         .await
         .unwrap();
 
-    match compress_session(&mut rt, CompressMode::Raw).await {
+    match compress_session(&mut rt, CompressMode::Raw, &no_cancel()).await {
         Err(CompressError::Skipped(m)) => {
             assert!(m.contains("用量数据"), "要指明「为什么不能判断」: {m}")
         }
@@ -267,7 +268,7 @@ async fn ai_mode_rejects_bridged_provider_before_calling() {
     // 把会话的 Provider 换成 gemini（桥接协议）
     rt.resources.provider.provider_type = "gemini".to_string();
 
-    match compress_session(&mut rt, CompressMode::Ai).await {
+    match compress_session(&mut rt, CompressMode::Ai, &no_cancel()).await {
         Err(CompressError::Failed(m)) => {
             assert!(m.contains("headless") || m.contains("JS 桥"), "实际: {m}")
         }
@@ -455,4 +456,137 @@ async fn activate_loads_a_tail_window_then_pages_backwards() {
     // 到底之后再要 → 空页（不能倒死循环）
     assert!(rt.load_older_history().await.unwrap().is_empty());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 压缩的取消令牌：这些用例不测取消路径（那条在 `tui` 侧按“用户按键 → 令牌”分开覆盖）
+fn no_cancel() -> CancellationToken {
+    CancellationToken::new()
+}
+// ==================== Agent（`/agent`） ====================
+
+fn agents_json() -> Value {
+    json!([
+        {
+            "id": "a-readonly",
+            "name": "只读助手",
+            "description": "只能看文件",
+            "identity": "你是只读助手",
+            "personality": "",
+            "projectRulesFile": "",
+            "allowTools": ["read_file", "file_info"],
+            "skills": []
+        },
+        {
+            "id": "a-all",
+            "name": "全能",
+            "description": "",
+            // 缺 `allowTools` = 不限制（与桌面端三态同口径）
+            "skills": []
+        }
+    ])
+}
+
+/// 切 Agent：工具白名单 / 角色段 / 落库三件事一起生效；切回宽松的要从全集重建
+#[tokio::test]
+async fn switching_agent_applies_the_whitelist_prompt_and_persists() {
+    let (mut rt, dir) = runtime().await;
+    rt.db.repo.upsert_session(&rt.session).await.unwrap();
+    rt.settings.insert("agents".into(), agents_json());
+    let all_tools = rt.resources.tool_defs.len();
+    assert!(all_tools > 2, "默认应全量下发（实际 {all_tools}）");
+
+    let msg = switch_agent(&mut rt, "a-readonly").await.unwrap();
+    assert!(msg.contains("只读助手"), "回显要说清切到了谁: {msg}");
+    assert_eq!(
+        rt.resources
+            .tool_defs
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["read_file", "file_info"],
+        "白名单外的一律不给（顺序仍按契约）"
+    );
+    assert!(rt.resources.system_prompt.contains("# Role"), "角色段要注入");
+    assert!(rt.resources.system_prompt.contains("只读助手"));
+    assert!(
+        rt.resources.system_prompt.contains("你是只读助手"),
+        "身份段要注入"
+    );
+    assert_eq!(rt.session.agent_id.as_deref(), Some("a-readonly"));
+    let stored = rt.db.repo.get_session(&rt.session.id).await.unwrap().unwrap();
+    assert_eq!(stored.agent_id.as_deref(), Some("a-readonly"), "先落库");
+    assert_eq!(stored.allowed_tools.as_deref().map(|v| v.len()), Some(2));
+
+    // ⚠️ 切回不限制的 Agent：必须从 all_tool_defs 重建（在已过滤的表上再过滤就只能越切越少）
+    switch_agent(&mut rt, "a-all").await.unwrap();
+    assert_eq!(rt.resources.tool_defs.len(), all_tools, "白名单放宽要真的放宽");
+    assert!(
+        !rt.resources.system_prompt.contains("只读助手"),
+        "上一个 Agent 的角色段必须消失（提示词是重建，不是追加）"
+    );
+    assert!(rt.resources.system_prompt.contains("全能"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 不存在的 Agent 不能静默退回不限制（用户以为自己切了）
+#[tokio::test]
+async fn switching_to_a_missing_agent_is_an_error() {
+    let (mut rt, dir) = runtime().await;
+    rt.settings.insert("agents".into(), agents_json());
+    let err = switch_agent(&mut rt, "nope").await.unwrap_err();
+    assert!(err.contains("Agent 不存在"), "{err}");
+    assert!(err.contains("a-readonly"), "报错要列可用 id: {err}");
+    assert_eq!(rt.session.agent_id, None, "失败不得改会话");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 新建会话默认套用 `__default__`（与桌面端 `createSession(agent ?? getDefaultAgent())` 同口径）
+#[tokio::test]
+async fn a_new_session_takes_the_default_agent() {
+    let (mut rt, dir) = runtime().await;
+    rt.settings.insert(
+        "agents".into(),
+        json!([{
+            "id": DEFAULT_AGENT_ID,
+            "name": "默认助手",
+            "description": "内置",
+            "allowTools": ["read_file"]
+        }]),
+    );
+    apply_session_agent(&mut rt);
+
+    assert_eq!(rt.session.agent_id.as_deref(), Some(DEFAULT_AGENT_ID));
+    assert_eq!(
+        rt.resources
+            .tool_defs
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["read_file"]
+    );
+    assert!(rt.resources.system_prompt.contains("默认助手"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 工具白名单三态（与 `src/domain/tools/allowed.ts` 逐字一致）
+#[test]
+fn tool_allow_list_has_three_states() {
+    let defs = || {
+        virlen_core::agent::tool_defs::list_tool_definitions()
+            .into_iter()
+            .take(3)
+            .collect::<Vec<_>>()
+    };
+    let names = |v: Vec<virlen_core::agent::types::ToolDefinition>| {
+        v.into_iter().map(|d| d.name).collect::<Vec<_>>()
+    };
+
+    let all = names(defs());
+    assert_eq!(names(filter_tool_defs(defs(), None)), all, "缺字段 = 不限制");
+    assert!(
+        filter_tool_defs(defs(), Some(&[])).is_empty(),
+        "空数组 = 一个都不给"
+    );
+    let one = filter_tool_defs(defs(), Some(&[all[1].clone()]));
+    assert_eq!(names(one), vec![all[1].clone()], "只给名单里的");
 }

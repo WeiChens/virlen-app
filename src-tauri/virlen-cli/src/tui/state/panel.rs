@@ -9,7 +9,9 @@
 //! * `groups` 为空 = 不分组的普通面板（行为与旧版逐字一致）；
 //! * `query` 非空时**忽略折叠**（搜索是「我要找它」，折叠是「先别看」—— 搜索若也被折叠挡住，
 //!   用户会觉得搜索坏了）；
-//! * `index` 永远指向**可见项**（每次改折叠 / 过滤后调 [`PanelList::normalize`] 自愈）。
+//! * 光标可以停在**分组头**上（[`Sel::Group`]）：模型面板默认只展开当前 Provider，
+//!   光标若只能落在候选上，其余分组就永远折着（←/→ 只作用于光标所在的组）；
+//! * 光标永远落在**可见行**上（每次改折叠 / 过滤后调 [`PanelList::normalize`] 自愈）。
 //!
 //! 渲染侧在 `view/panel.rs`：它按 [`PanelList::rows`] 画分组头与候选行，并把**每一行**的
 //! 点击语义（选项 / 分组头 / 不可点）交回给 `dialog` 去登记坐标。
@@ -55,6 +57,8 @@ pub(crate) enum PickerAction {
     CancelQueued(usize),
     /// 切到这个配色主题（产品 PI；名字由 `theme.rs` 校验）
     SetTheme(String),
+    /// 切到这个 Agent（角色段 / 工具白名单 / 技能由 `app` 重建并落库）
+    SwitchAgent(String),
 }
 
 /// 渲染出来的一行（分组头与候选交错）
@@ -64,6 +68,16 @@ pub(crate) enum PanelRow {
     Group(usize),
     /// 候选（`PanelList::items` 的下标）—— 点击 = 选中并确认
     Item(usize),
+}
+
+/// 光标停靠的目标
+///
+/// 分组头也是停靠点。模型面板默认只展开当前 Provider，若光标只能在候选之间走，
+/// 其余分组就永远折着（←/→ 只作用于光标所在的组）—— 键盘路径就断了，只剩鼠标能点开。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sel {
+    Item(usize),
+    Group(usize),
 }
 
 /// 列表面板的状态
@@ -77,8 +91,8 @@ pub(crate) struct PanelList {
     query: String,
     /// 是否接受输入过滤（目前只有模型面板开着）
     filterable: bool,
-    /// 高亮项在 `items` 里的下标
-    index: usize,
+    /// 光标停在哪一行（候选或分组头）
+    sel: Sel,
 }
 
 impl PanelList {
@@ -90,7 +104,7 @@ impl PanelList {
             items,
             query: String::new(),
             filterable: false,
-            index,
+            sel: Sel::Item(index),
         }
     }
 
@@ -103,7 +117,7 @@ impl PanelList {
             items,
             query: String::new(),
             filterable: false,
-            index,
+            sel: Sel::Item(index),
         }
     }
 
@@ -141,19 +155,55 @@ impl PanelList {
     pub(crate) fn query(&self) -> &str {
         &self.query
     }
-    pub(crate) fn index(&self) -> usize {
-        self.index
+    /// 光标下的候选下标（停在分组头上时 `None`）—— 视图走 `cursor()`，这个只剩用例在用
+    #[cfg(test)]
+    pub(crate) fn index(&self) -> Option<usize> {
+        match self.cursor()? {
+            PanelRow::Item(i) => Some(i),
+            PanelRow::Group(_) => None,
+        }
     }
-    /// 当前高亮项 —— **不可见时返回 `None`**
+    /// 光标落点 —— **只会落在可见行上**，一行都看不见时 `None`
     ///
-    /// 为什么不返回「下标对应项」：全部分组折叠时它会指向一条屏幕上看不见的候选，
-    /// 回车就切到了「没看见的东西」。返回 `None` 让回车变成无操作（与 `picker_confirm`
+    /// `sel` 过期时按三条自愈：① 搜索中 → 第一条命中的候选（用户是在找它，停在分组头上还得再按一次 ↓）；
+    /// ② 候选被折叠掉 → 自己那一组的分组头（位置留在原处，按 → / Enter 就展开）；③ 目标整组不命中 → 第一行。
+    pub(crate) fn cursor(&self) -> Option<PanelRow> {
+        let rows = self.rows();
+        let want = self.sel_row();
+        if rows.contains(&want) {
+            return Some(want);
+        }
+        if self.filtering() {
+            if let Some(i) = first_item_row(&rows) {
+                return Some(PanelRow::Item(i));
+            }
+        } else if let Sel::Item(i) = self.sel {
+            if let Some(it) = self.items.get(i) {
+                let g = PanelRow::Group(it.group);
+                if rows.contains(&g) {
+                    return Some(g);
+                }
+            }
+        }
+        rows.first().copied()
+    }
+    /// 光标是不是停在分组头上（`Some(分组)` → 回车 = 折叠 / 展开）
+    pub(crate) fn on_group_header(&self) -> Option<usize> {
+        match self.cursor()? {
+            PanelRow::Group(g) => Some(g),
+            PanelRow::Item(_) => None,
+        }
+    }
+    /// 当前高亮项 —— **光标在分组头上、或一行可见的都没有时 `None`**
+    ///
+    /// 不返回「下标对应项」的原因：折叠后它会指向一条屏幕上看不见的候选，
+    /// 回车就切到了「没看见的东西」。`None` 让回车变成无操作（与 `picker_confirm`
     /// 的 `?` 串起来）。
     pub(crate) fn selected(&self) -> Option<&PanelItem> {
-        if !self.item_visible(self.index) {
-            return None;
+        match self.cursor()? {
+            PanelRow::Item(i) => self.items.get(i),
+            PanelRow::Group(_) => None,
         }
-        self.items.get(self.index)
     }
     pub(crate) fn item(&self, index: usize) -> Option<&PanelItem> {
         self.items.get(index)
@@ -165,15 +215,21 @@ impl PanelList {
     pub(crate) fn group_total(&self, group: usize) -> usize {
         self.items.iter().filter(|it| it.group == group).count()
     }
-    /// 当前高亮项所在的分组（不分组 / 没有候选时 `None`）
+    /// 光标所在的分组（头 = 它自己；候选 = 所属组）
     ///
-    /// 读的是**原始下标**而不是 `selected()`：整组折叠后 `selected()` 已经变 `None` 了，
-    /// 而「把刚才折起来的那组再展开」正需要这个分组号。
-    pub(crate) fn group_of_selected(&self) -> Option<usize> {
-        if self.groups.is_empty() {
-            return None;
+    /// 折叠 / 展开用这个而不是 `selected()`：整组折叠后光标停在分组头上，`selected()` 已是 `None`。
+    pub(crate) fn cursor_group(&self) -> Option<usize> {
+        match self.cursor()? {
+            PanelRow::Group(g) => Some(g),
+            PanelRow::Item(i) => self.items.get(i).map(|it| it.group),
         }
-        self.items.get(self.index).map(|it| it.group)
+    }
+
+    fn sel_row(&self) -> PanelRow {
+        match self.sel {
+            Sel::Item(i) => PanelRow::Item(i),
+            Sel::Group(g) => PanelRow::Group(g),
+        }
     }
 
     /// 过滤是否生效
@@ -250,53 +306,72 @@ impl PanelList {
         rows
     }
 
-    /// 高亮项落在 [`Self::rows`] 的第几行（用于把窗口滚到它那里）
+    /// 光标所在行落在 [`Self::rows`] 的第几行（用于把窗口滚到它那里）
     pub(crate) fn selected_row(&self) -> Option<usize> {
-        self.rows()
-            .iter()
-            .position(|r| *r == PanelRow::Item(self.index))
+        let want = self.cursor()?;
+        self.rows().iter().position(|r| *r == want)
     }
 
-    /// 把高亮放到第 `index` 项（越界 / 不可见都不动 —— 旧坐标可能指向已折叠的行）
-    pub(crate) fn select(&mut self, index: usize) {
+    /// 鼠标点候选（越界 / 不可见都不动 —— 旧坐标可能指向已折叠的行）
+    pub(crate) fn select_item(&mut self, index: usize) {
         if self.item_visible(index) {
-            self.index = index;
+            self.sel = Sel::Item(index);
         }
     }
 
-    /// 在**可见项**之间上下移动（返回新的高亮下标；两端停在原地，不回绕）
-    pub(crate) fn moved(&self, delta: isize) -> usize {
-        let visible = self.visible();
-        if visible.is_empty() {
-            return self.index;
+    /// 鼠标点分组头：光标跟着落过去（点完再按 ↑↓ 从这里继续走）
+    pub(crate) fn select_group(&mut self, group: usize) {
+        if self.groups.get(group).is_some() {
+            self.sel = Sel::Group(group);
         }
-        let cur = visible
-            .iter()
-            .position(|i| *i == self.index)
+    }
+
+    /// ↑/↓：在**渲染行**之间移动（分组头也是停靠点；两端停在原地，不回绕）
+    pub(crate) fn move_cursor(&mut self, delta: isize) {
+        let rows = self.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let cur = self
+            .cursor()
+            .and_then(|w| rows.iter().position(|r| *r == w))
             .unwrap_or(0) as isize;
-        let next = (cur + delta).clamp(0, visible.len() as isize - 1) as usize;
-        visible[next]
+        let next = (cur + delta).clamp(0, rows.len() as isize - 1) as usize;
+        self.sel = match rows[next] {
+            PanelRow::Item(i) => Sel::Item(i),
+            PanelRow::Group(g) => Sel::Group(g),
+        };
     }
 
-    /// 高亮自愈：指向的项被折叠 / 过滤掉时，挪到第一条可见项
+    /// 光标跳到首 / 末行（Home / End）
     ///
-    /// 不做这件事的后果是 `selected()` 悄悄返回一条**看不见**的候选：回车会切到屏幕外的东西。
+    /// 与 ↑/↓ 同一套口径：目标是**渲染行**（分组头也是停靠点）。
+    pub(crate) fn select_edge(&mut self, last: bool) {
+        let rows = self.rows();
+        let Some(row) = (if last { rows.last() } else { rows.first() }).copied() else {
+            return;
+        };
+        self.sel = match row {
+            PanelRow::Item(i) => Sel::Item(i),
+            PanelRow::Group(g) => Sel::Group(g),
+        };
+    }
+
+    /// 光标自愈：把 `sel` 落回 [`Self::cursor`] 指出的可见行
+    ///
+    /// 折叠 / 过滤换了行集合，`sel` 可能指向一行已经不在屏幕上的候选 —— 写回去，
+    /// 回车才不会作用到看不见的东西。
     pub(crate) fn normalize(&mut self) {
         if self.items.is_empty() {
-            self.index = 0;
+            self.sel = Sel::Item(0);
             return;
         }
-        // 下标先收进范围（裁剪 / 重建后可能越界）
-        if self.index >= self.items.len() {
-            self.index = 0;
+        if let Some(row) = self.cursor() {
+            self.sel = match row {
+                PanelRow::Item(i) => Sel::Item(i),
+                PanelRow::Group(g) => Sel::Group(g),
+            };
         }
-        if self.item_visible(self.index) {
-            return;
-        }
-        if let Some(first) = self.visible().first() {
-            self.index = *first;
-        }
-        // 没有任何可见项（整组折叠）：保留下标，`selected()` 会给出 `None`
     }
 
     /// 折叠 / 展开一个分组
@@ -307,18 +382,18 @@ impl PanelList {
         self.normalize();
     }
 
-    /// 折起来（键盘 →：把当前分组收起，高亮留在组内/移到可见项）
+    /// ←：收起光标所在的分组（光标停在分组头上，再按 → / Enter 就展开）
     pub(crate) fn collapse_selected_group(&mut self) {
-        if let Some(g) = self.group_of_selected() {
+        if let Some(g) = self.cursor_group() {
             if !self.is_collapsed(g) {
                 self.toggle_group(g);
             }
         }
     }
 
-    /// 展开（键盘 ← / →）。展开不动高亮，折叠才可能把高亮挤走。
+    /// →：展开光标所在的分组（展开不动光标 —— 它在头上，按 ↓ 进组）
     pub(crate) fn expand_selected_group(&mut self) {
-        if let Some(g) = self.group_of_selected() {
+        if let Some(g) = self.cursor_group() {
             if self.is_collapsed(g) {
                 self.toggle_group(g);
             }
@@ -332,6 +407,13 @@ impl PanelList {
         }
         self.query.push(c);
         self.normalize();
+        // 搜索是「我要找它」：光标本来停在分组头上时直接落到第一条命中的候选
+        // （否则还得再按一次 ↓ 才能回车选中）
+        if self.filtering() && matches!(self.sel, Sel::Group(_)) {
+            if let Some(i) = first_item_row(&self.rows()) {
+                self.sel = Sel::Item(i);
+            }
+        }
     }
 
     /// 过滤词删一个字符
@@ -347,6 +429,14 @@ impl PanelList {
 /// 分组名（分组为空时 `None` —— 不分组的面板没有「组名」可命中）
 fn group_label(list: &PanelList, group: usize) -> Option<&str> {
     list.groups.get(group).map(|g| g.label.as_str())
+}
+
+/// 行序列里第一条**候选**（跳过分组头）
+fn first_item_row(rows: &[PanelRow]) -> Option<usize> {
+    rows.iter().find_map(|r| match r {
+        PanelRow::Item(i) => Some(*i),
+        PanelRow::Group(_) => None,
+    })
 }
 
 #[cfg(test)]
@@ -367,11 +457,14 @@ mod tests {
     /// 不分组：行为与旧版一致（顺序 = 数据顺序，移动两端停住）
     #[test]
     fn flat_list_behaves_like_a_plain_list() {
-        let list = PanelList::flat(vec![item("a", 0), item("b", 0)], 0);
+        let mut list = PanelList::flat(vec![item("a", 0), item("b", 0)], 0);
         assert_eq!(list.rows(), vec![PanelRow::Item(0), PanelRow::Item(1)]);
-        assert_eq!(list.moved(-1), 0, "顶端停住");
-        assert_eq!(list.moved(5), 1, "底端停住");
+        list.move_cursor(-1);
+        assert_eq!(list.index(), Some(0), "顶端停住");
+        list.move_cursor(5);
+        assert_eq!(list.index(), Some(1), "底端停住");
         assert!(!list.has_groups());
+        assert_eq!(list.on_group_header(), None, "不分组的面板没有分组头可停");
     }
 
     /// 分组：折叠的组只剩分组头；移动只在可见项之间走
@@ -406,12 +499,50 @@ mod tests {
             list.rows(),
             vec![PanelRow::Group(0), PanelRow::Item(0), PanelRow::Item(1), PanelRow::Group(1)]
         );
-        // 高亮停在「甲」里；往下走不到折叠组里的 c
-        assert_eq!(list.moved(1), 1);
-        assert_eq!(list.moved(9), 1, "折叠组里的候选不可达");
-        // 展开后又能走到
-        list.toggle_group(1);
-        assert_eq!(list.moved(9), 2);
+        // 高亮停在「甲」里；折叠组的候选走不到，但它的**分组头**停得进去
+        list.move_cursor(1);
+        assert_eq!(list.index(), Some(1), "甲组的第二项");
+        list.move_cursor(1);
+        assert_eq!(
+            list.cursor(),
+            Some(PanelRow::Group(1)),
+            "折叠组只剩分组头 —— 键盘必须能停在它上面"
+        );
+        assert_eq!(list.index(), None, "停在分组头上时没有选中项");
+        assert_eq!(list.on_group_header(), Some(1));
+        // 在头上 → / Enter 就能展开
+        list.expand_selected_group();
+        assert_eq!(list.rows().len(), 5);
+        list.move_cursor(1);
+        assert_eq!(list.index(), Some(2), "展开后 c 可达");
+        // 再折回去：光标从组内挤回分组头
+        list.collapse_selected_group();
+        assert_eq!(list.cursor(), Some(PanelRow::Group(1)));
+    }
+
+    /// 鼠标点分组头后键盘从那一行继续走（同一个光标，不另开一份）
+    #[test]
+    fn clicking_a_header_parks_the_cursor_there() {
+        let mut list = PanelList::grouped(
+            vec![
+                PanelGroup {
+                    label: "甲".into(),
+                    current: false,
+                },
+                PanelGroup {
+                    label: "乙".into(),
+                    current: false,
+                },
+            ],
+            vec![item("a", 0), item("b", 1)],
+            0,
+        );
+        list.select_group(1);
+        assert_eq!(list.cursor(), Some(PanelRow::Group(1)));
+        list.move_cursor(-1);
+        assert_eq!(list.index(), Some(0), "↑ 从分组头走到上一组的最后一项");
+        list.select_item(9);
+        assert_eq!(list.index(), Some(0), "越界 / 不可见的坐标不改光标");
     }
 
     /// 过滤：忽略折叠（搜到的必须看得见），分组名命中算整组命中
@@ -438,7 +569,7 @@ mod tests {
             list.push_query(c);
         }
         assert_eq!(list.rows(), vec![PanelRow::Group(0), PanelRow::Item(0)]);
-        assert_eq!(list.index(), 0, "高亮自愈到唯一命中项");
+        assert_eq!(list.index(), Some(0), "高亮自愈到唯一命中项");
         list.pop_query();
         list.pop_query();
         list.pop_query();
@@ -447,7 +578,7 @@ mod tests {
         assert_eq!(list.rows().len(), 3, "清空过滤后回到折叠视图");
     }
 
-    /// 高亮指向被折叠掉的项时：`selected()` 给 `None`（回车变无操作），下标留在范围内
+    /// 整组折叠：光标停在分组头上 —— 回车是折叠 / 展开，绝不会选中看不见的候选
     #[test]
     fn a_fully_collapsed_list_selects_nothing() {
         let mut list = PanelList::grouped(
@@ -460,6 +591,12 @@ mod tests {
         );
         list.toggle_group(0);
         assert!(list.selected().is_none(), "看不见的候选不能被选中");
-        assert_eq!(list.index(), 1, "下标不越界也不乱跳");
+        assert_eq!(list.cursor(), Some(PanelRow::Group(0)), "光标回到分组头");
+        assert_eq!(list.on_group_header(), Some(0));
+        // 再展开：光标还在头上，按 ↓ 才进组
+        list.toggle_group(0);
+        assert_eq!(list.cursor(), Some(PanelRow::Group(0)));
+        list.move_cursor(1);
+        assert_eq!(list.index(), Some(0));
     }
 }

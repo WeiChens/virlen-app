@@ -9,18 +9,11 @@ use crate::tui::sink::{first_line, input_preview};
 use crate::tui::state::{LineKind, OutLine};
 use virlen_core::agent::types::{Message, Session};
 
-/// 会话清单 / 选择面板最多列几条（`/sessions` 的两种界面共用）
+/// 顺序输出模式（`--no-tui`）列几条会话：那里**不能滚动**，列多了会刷满一屏
 ///
-/// 库里可能存着几百条（每次 `run` 都是一条），全列出来只会让人疯狂按 ↓；更早的会话
-/// 可以用 `/sessions <id>` 直接跳，或者去桌面端找。
+/// TUI 的两个清单（`/sessions` 面板、侧边栏）不再用它：两者都能滚 / 能搜，
+/// 截断到固定条数就是「库里的会话看得到却永远翻不到」。
 pub(crate) const SESSION_LIST_MAX: usize = 10;
-
-/// 侧边栏最多列几条。
-///
-/// 比面板宽得多（[`SESSION_LIST_MAX`]）：侧边栏是常驻的「最近用过的那几段」地图，每次启动只读一次库，
-/// 多列几条不会像面板那样逼人一直按 ↓；放不下时靠**滚轮**翻（`view/sidebar.rs`），
-/// 不再像早先那样静默截断（拖到底也看不到第 11 条）。
-pub(crate) const SIDEBAR_LIST_MAX: usize = 60;
 
 /// 顺序输出模式下打几条历史摘要（TUI **不用**这个数：它按分页窗口显示完整消息）
 pub(crate) const HISTORY_PREVIEW: usize = 5;
@@ -83,15 +76,23 @@ fn push_message_lines(out: &mut Vec<OutLine>, m: &Message) {
                 let line = OutLine::with_detail(
                     LineKind::ToolOutput,
                     preview,
-                    format!(
-                        "{} · {} 字符",
-                        if m.is_error.unwrap_or(false) {
-                            "failed"
-                        } else {
-                            "ok"
-                        },
-                        text.chars().count()
-                    ),
+                    {
+                        let mut d = format!(
+                            "{} · {} 字符",
+                            if m.is_error.unwrap_or(false) {
+                                "failed"
+                            } else {
+                                "ok"
+                            },
+                            crate::tui::state::count(text.chars().count() as u64)
+                        );
+                        // 耗时来自引擎落的 `elapsedMs`：与实时路径同一个字段、同一个格式
+                        if let Some(ms) = m.elapsed_ms.and_then(|v| u64::try_from(v).ok()) {
+                            d.push_str(" · ");
+                            d.push_str(&crate::tui::state::elapsed_text(ms));
+                        }
+                        d
+                    },
                 );
                 // 差异块同样从 `uiData` 解（与实时事件**同一个** 解析器）—— 切走再回来，
                 // `edit_file` 仍能展开看 diff

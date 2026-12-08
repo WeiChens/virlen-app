@@ -35,6 +35,16 @@ uuid = { version = "1", features = ["v4"] }
 # 路径 canonicalize（Windows UNC / 长路径）——`run` 把工作目录规范化后再做路径安全判定
 dunce = "1"
 
+# ── 写系统剪贴板（项目 E）──
+# 原生写入：`CF_UNICODETEXT`（UTF-16LE）—— conhost 不实现 OSC 52，只发 OSC52 会静默无效。
+# 版本与 GUI 侧同一份（已在 lockfile 里，不新增 crate）；只加在本 package，GUI 体积不受影响。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+] }
+
 # ── 交互式 TUI（`virlen-cli chat`）──
 # 内联视口（`Viewport::Inline`，正文固化进终端原生滚动区、输入框钉在底部）——形态与实测见
 # `docs/cli-tui-plan.md`。**只进本 package**：GUI 二进制的依赖与体积完全不受影响。

@@ -238,10 +238,16 @@ impl Tui {
     pub(crate) fn draw(&mut self, st: &mut UiState) -> Result<(), String> {
         loop {
             // autoresize 与 draw 分开调（draw 内部也会 autoresize）——分开只为把失败点记清楚
-            let r = self
-                .terminal
-                .autoresize()
-                .and_then(|()| self.terminal.draw(|f| view::render(f, st)).map(|_| ()));
+            let sync = !sync_disabled();
+            let r = {
+                let mut out = io::stdout();
+                // 整帧包在同步输出里：终端要么看到上一帧、要么看到这一帧，不会看到半帧
+                run_synced(&mut out, sync, || {
+                    self.terminal.autoresize().and_then(|()| {
+                        self.terminal.draw(|f| view::render(f, st)).map(|_| ())
+                    })
+                })
+            };
             match r {
                 Ok(()) => {
                     if self.fails > 0 {
@@ -264,6 +270,41 @@ impl Tui {
             }
         }
     }
+}
+
+// ==================== 逐帧同步输出（CSI 2026） ====================
+
+/// 同步输出的开始 / 结束序列
+///
+/// 为什么要它：`view::mark_full_repaint` 每帧把整屏逐格重写（conhost 宽字符残影的代价），
+/// 终端在两批写入之间取帧就会看到**半帧** —— 流式回答时表现为撕裂 / 闪烁。
+/// 不支持的终端（conhost 的 VT 解析器 / tmux < 3.2）会把未知私有模式**直接丢弃**，
+/// 于是退化为无同步；2026 只是「暂缓渲染」的提示，不支持就根本不暂存，不存在「卡在 begin 里」。
+pub(crate) const SYNC_BEGIN: &str = "\x1b[?2026h";
+pub(crate) const SYNC_END: &str = "\x1b[?2026l";
+
+/// 逃生阀：排障时禁掉逐帧同步（`VIRLEN_CLI_NO_SYNC_UPDATE=1`，不进 `/help`）
+fn sync_disabled() -> bool {
+    std::env::var_os("VIRLEN_CLI_NO_SYNC_UPDATE").is_some()
+}
+
+/// 用 begin / end 包住一次写操作 —— **成对性只在这一处**
+///
+/// 拆成独立函数只为可测：注入一个 `Vec<u8>` 就能断言「闭包返回 Err 也一定写了 end」。
+/// ⚠️ begin/end 的 IO 错误**不进 `fails` 计数**：否则「不认 2026 的终端」会被判成连续绘制失败，
+/// 误降级到顺序输出模式。真正决定降级的仍然只有 `draw` 本身。
+fn run_synced<W: Write, T>(out: &mut W, sync: bool, f: impl FnOnce() -> T) -> T {
+    if !sync {
+        return f();
+    }
+    // 先 flush begin：不然它会和帧字节一起被冲出去，终端就没机会「暂缓」了
+    let _ = out.write_all(SYNC_BEGIN.as_bytes());
+    let _ = out.flush();
+    let value = f();
+    // 无论闭包里发生什么（Err / 提前 return），都不能把终端留在「暂缓渲染」态
+    let _ = out.write_all(SYNC_END.as_bytes());
+    let _ = out.flush();
+    value
 }
 
 // ==================== 剪贴板（OSC52） ====================
@@ -294,11 +335,15 @@ pub(crate) fn osc52_sequence(text: &str) -> String {
     }
 }
 
-/// 写进系统剪贴板（失败只记日志：复制不成功不该打断会话）
+/// 写进系统剪贴板（OSC52）—— 返回「序列真的写进 stdout 了吗」
+///
+/// ⚠️ 返回 `true` **不等于**剪贴板拿到了文本：OSC52 是叫终端自己写，终端不支持时
+/// 会把序列当不可见控制符吞掉（conhost 就是）。所以调用方的回显只能说「已发送」。
+/// 返回 `false` 则是**确定失败**（写 stdout 就错了）。
 ///
 /// ⚠️ 只该由 TUI 线程调用：它与画帧共用 stdout（画帧是整帧重绘、OSC52 不移动光标，不会画乱）。
-pub(crate) fn osc52_copy(text: &str) {
-    write_seq(&osc52_sequence(text), "剪贴板");
+pub(crate) fn osc52_copy(text: &str) -> bool {
+    write_seq(&osc52_sequence(text), "剪贴板")
 }
 
 // ==================== 窗口标题 / 提示音（PJ） ====================
@@ -347,11 +392,15 @@ pub(crate) fn bell(n: u8) {
     write_seq(&"\x07".repeat(usize::from(n)), "提示音");
 }
 
-/// 写一段转义序列（与画帧共用 stdout）
-fn write_seq(seq: &str, what: &str) {
+/// 写一段转义序列（与画帧共用 stdout）；返回是否真的写出去了
+fn write_seq(seq: &str, what: &str) -> bool {
     let mut out = io::stdout();
-    if let Err(e) = out.write_all(seq.as_bytes()).and_then(|()| out.flush()) {
-        log(&format!("{what}写入失败: {e}"));
+    match out.write_all(seq.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!("{what}写入失败: {e}"));
+            false
+        }
     }
 }
 
@@ -441,5 +490,33 @@ mod tests {
                 ModeOp::CursorShow
             ]
         );
+    }
+
+    /// 同步输出的一对序列就是规范字节（多一个或少一个都不行：终端按字面匹配）
+    #[test]
+    fn sync_sequences_are_exactly_the_spec_bytes() {
+        assert_eq!(SYNC_BEGIN.as_bytes(), b"\x1b[?2026h");
+        assert_eq!(SYNC_END.as_bytes(), b"\x1b[?2026l");
+    }
+
+    /// 闭包里返回 Err 也必须写 end（否则终端永远「暂缓渲染」= 整屏不刷新）
+    #[test]
+    fn with_sync_writes_end_even_when_the_closure_fails() {
+        let mut buf: Vec<u8> = Vec::new();
+        let r: Result<(), String> = run_synced(&mut buf, true, || Err("boom".to_string()));
+        assert!(r.is_err(), "闭包的返回值必须原样传回");
+        assert_eq!(
+            String::from_utf8_lossy(&buf),
+            format!("{SYNC_BEGIN}{SYNC_END}"),
+            "begin / end 必须成对且紧贴"
+        );
+    }
+
+    /// 逃生阀：关掉时一个字节都不写
+    #[test]
+    fn sync_can_be_switched_off() {
+        let mut buf: Vec<u8> = Vec::new();
+        assert_eq!(run_synced(&mut buf, false, || 7), 7);
+        assert!(buf.is_empty(), "关掉同步就不该写任何序列");
     }
 }

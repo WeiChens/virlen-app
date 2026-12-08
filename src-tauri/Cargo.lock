@@ -9061,6 +9061,7 @@ dependencies = [
  "unicode-width",
  "uuid",
  "virlen-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

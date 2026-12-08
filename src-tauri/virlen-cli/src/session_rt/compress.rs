@@ -92,6 +92,7 @@ const CONTEXT_TAIL_WINDOW: usize = 30;
 pub(crate) async fn compress_session(
     rt: &mut SessionRuntime,
     mode: CompressMode,
+    cancel: &CancellationToken,
 ) -> Result<CompressReport, CompressError> {
     if !rt.db.repo.is_available() {
         return Err(CompressError::Failed(
@@ -176,7 +177,7 @@ pub(crate) async fn compress_session(
                 CompressMode::Raw => Default::default(),
             },
         },
-        &CancellationToken::new(),
+        cancel,
     )
     .await
     .map_err(CompressError::Failed)?;

@@ -33,20 +33,29 @@ pub(crate) mod tool_block;
 /// 对话内容组（transcript 的行 / 记账表 / 行缓存 / 搜索命中）—— 搬迁自本文件，行为逐字不变
 pub(crate) mod transcript;
 
-pub(crate) use self::editor::{CompletionItem, EditorState, Snapshot, UNDO_MAX, UNDO_MERGE_MS};
+pub(crate) use self::editor::{
+    CompletionItem, EditorState, Snapshot, KILL_RING_MAX, UNDO_MAX, UNDO_MERGE_MS,
+};
 pub(crate) use self::find::FindState;
 
 pub(crate) use self::line::*;
 #[allow(unused_imports)]
 pub(crate) use self::overlays::{
-    preview, ConfirmChoice, Effort, Interaction, OverlayState, Picker, PickerPurpose, SessionChoice,
+    preview, AgentChoice, ConfirmChoice, Effort, Interaction, OverlayState, Picker, PickerPurpose,
+    SessionChoice,
 };
 pub(crate) use self::panel::{PanelGroup, PanelItem, PanelList, PanelRow, PickerAction};
 // 子模块与用例都经 `use super::*` 取用；非测试构建里可能无人引用（不报 unused）
 #[allow(unused_imports)]
 pub(crate) use self::transcript::{RowsCache, TranscriptState, TOOL_TAIL_MAX, TRANSCRIPT_MAX_LINES};
 #[allow(unused_imports)]
-pub(crate) use self::viewport::{ClickArea, ClickTarget, Selection, ViewportState};
+pub(crate) use self::viewport::{
+    ClickArea, ClickTarget, ClipRequest, CopyOutcome, CopyReport, Selection, ViewportState,
+};
+// 复制回显的文案：产品代码里由 `viewport::apply_copy_result` 直接调（同模块），
+// 这里只给用例与将来的其它回灌入口用
+#[allow(unused_imports)]
+pub(crate) use self::viewport::copy_notice_text;
 
 use crate::session_rt::ModelGroup;
 use crate::tui::commands::Slash;
@@ -54,6 +63,7 @@ use crate::tui::commands::{self as cmd};
 // 子模块经 `use super::*` 取用（`json!` / `Map` 主要由 `overlays.rs` 的交互载荷用到）
 #[allow(unused_imports)]
 use serde_json::{json, Map, Value};
+use unicode_width::UnicodeWidthStr;
 use virlen_core::agent::compress::{CompressMode, CONTEXT_WINDOW_TOKENS};
 
 /// 归一化按键（`input.rs` 把 crossterm 的 `KeyEvent` 映射到这里 → 本模块可在无终端下单测）
@@ -111,6 +121,8 @@ pub(crate) enum Key {
     WordDeleteForward,
     KillToStart,
     KillToEnd,
+    /// `Ctrl+Y`：粘回刚删掉的那一段（kill ring 最近一条）
+    Yank,
     DocStart,
     DocEnd,
 }
@@ -141,6 +153,22 @@ pub(crate) enum UiEvent {
     },
     /// 工具实时输出（`agent:tool-output`）
     ToolOutput { chunk: String },
+    /// 模型**正在生成工具参数**（`llm_round` 的 `tool_progress`，已按 `TOOL_PROGRESS_INTERVAL_MS` 节流）
+    ///
+    /// 与 [`Self::ToolOutput`] 不是一回事：这个只有「名字 + 已累积字符数」（没有参数内容），
+    /// 那个是「工具已经在跑、正在吐输出」。桌面端用它显示「正在写入 · 1.2k 字符」。
+    ToolProgress { name: String, chars: u64 },
+    /// 引擎「请求失败、即将重试」（`llm_round::emit_retrying`）
+    ///
+    /// ⚠️ **它不是失败**：不写 `Status`、不点错误条，界面只显「在重试」。任何**其它**事件到达都
+    /// 说明这次重试已经过去了 → 清空（与桌面端 `event-handler.ts` 逐字对齐）。
+    Retrying {
+        attempt: u32,
+        max: u32,
+        delay_ms: u64,
+        /// 引擎给的错误原文（可能含换行）—— 只进状态，不进 footer
+        error: String,
+    },
     /// 工具结束
     ///
     /// `body` = 结果全文（**未截断**）：截断与清洗只在 [`OutLine::with_body`] 一处做
@@ -152,6 +180,9 @@ pub(crate) enum UiEvent {
         preview: String,
         body: String,
         ui: Option<Value>,
+        /// 这次工具跑了几毫秒（引擎在 `tool_result_created.message.elapsedMs` 里给；
+        /// 断点恢复 / 事件乱序时是 `None` —— 那时不显示，而不是显示 `0.0s`）
+        ms: Option<u64>,
     },
     /// token 用量累计（**本进程累计**：用户一共花了多少 token）
     Usage { total: i64 },
@@ -200,6 +231,8 @@ pub(crate) enum UiEvent {
         groups: Vec<ModelGroup>,
         current: String,
     },
+    /// `/agent` 的候选清单（`app` 从 `app_settings.agents` 读好后下发；`current` = 当前 Agent）
+    AgentChoices(Vec<AgentChoice>),
     /// 会话的推理强度（会话级覆盖 / Provider 默认 / 该 Provider 声明的档位）
     ///
     /// 三个值一起下发：输入块要显示「生效值」，面板要能列出全部档位并标出当前那一档。
@@ -235,6 +268,19 @@ pub(crate) enum UiEvent {
     },
     /// 向上回补的一页**更早的**历史：插到 transcript **顶部**（不是末尾）
     HistoryPrepended { lines: Vec<OutLine>, more: bool },
+    /// 复制结果 —— **由 IO 完成方回灌**（`app` 写完系统剪贴板 / OSC52 之后）
+    ///
+    /// 为什么必须回灌：状态机排队时根本不知道成败，而「先写好一句『已复制』」正是旧实现
+    /// 谎报成功的根源（conhost 不实现 OSC52，拖选复制静默无效却说已复制）。
+    CopyResult {
+        /// 实际写进去的字符数
+        chars: usize,
+        /// 原文长度（被上限截断时才看得出差多少）
+        total: usize,
+        outcome: CopyOutcome,
+        /// 回显去哪（排队时就已经定了：拖选 → footer，`/copy` → 消息区）
+        report: CopyReport,
+    },
     /// 退出（主循环要求 UI 线程收摊）
     Shutdown,
 }
@@ -264,6 +310,8 @@ pub(crate) enum Action {
     SwitchModel { provider_id: String, model: String },
     /// 设置会话级推理强度（`None` = 清掉覆盖，跟随 Provider 默认）
     SetEffort(Option<String>),
+    /// 切换 Agent（`session_rt::agents::switch_agent`：工具白名单 / 角色段 / 技能段 → 落库）
+    SwitchAgent(String),
     /// 写一项设置（`session_rt::settings::save_setting`：落库 → 同步内存快照 / 装配快照）
     ///
     /// `value` 已是定型好的 JSON（面板选中即用）；`/settings <键> <值>` 那条路径的文本解析
@@ -336,6 +384,31 @@ impl Status {
     }
 }
 
+/// 重试状态（项目 A）：引擎「请求失败、即将重试」期间的那点信息
+#[derive(Debug, Clone)]
+pub(crate) struct RetryState {
+    pub(crate) attempt: u32,
+    pub(crate) max: u32,
+    /// 这一轮等待的**绝对**截止时刻（`now_ms() + delayMs`）：重绘节拍抖动不会累积误差
+    pub(crate) deadline_ms: i64,
+    /// 引擎给的错误原文（可能含换行）—— 只进状态，不进 footer
+    pub(crate) error: String,
+}
+
+impl RetryState {
+    /// 还剩多久（已经过了就是 0：引擎应马上发下一帧，这里只是不让它变成负数）
+    pub(crate) fn remaining_ms(&self, now_ms: i64) -> i64 {
+        (self.deadline_ms - now_ms).max(0)
+    }
+}
+
+/// 模型正在生成工具参数（项目 B）：只有名字与已累积的字符数（引擎不给参数内容）
+#[derive(Debug, Clone)]
+pub(crate) struct ToolProgress {
+    pub(crate) name: String,
+    pub(crate) chars: u64,
+}
+
 /// UI 状态
 #[derive(Debug)]
 pub(crate) struct UiState {
@@ -354,6 +427,10 @@ pub(crate) struct UiState {
     interrupt_armed_ms: Option<i64>,
     /// 正在压缩上下文（与「回合进行中」互斥；两者都算「忙」，见 [`Self::busy`]）
     compressing: bool,
+    /// 重试状态（项目 A）：只有 `Retrying` 事件点亮它，任何其它事件到达即清空
+    retrying: Option<RetryState>,
+    /// 模型正在累积工具参数（项目 B）：`ToolStart` / `ToolDone` / `RunFinished` / 开始压缩时清空
+    tool_progress: Option<ToolProgress>,
     /// 本回合开始时间（footer 显示已用时；回合结束后清空）
     turn_started_ms: Option<i64>,
     frame: u64,
@@ -383,6 +460,8 @@ impl UiState {
             running: false,
             interrupt_armed_ms: None,
             compressing: false,
+            retrying: None,
+            tool_progress: None,
             turn_started_ms: None,
             frame: 0,
             dirty: true,
@@ -422,6 +501,26 @@ impl UiState {
     }
     pub(crate) fn frame(&self) -> u64 {
         self.frame
+    }
+
+    // ==================== 过程态：重试 / 参数累积（项目 A / B） ====================
+
+    /// 重试速标文案（`budget` = 可用的显示列数；不够就逐级降级，仍不够则不画）
+    pub(crate) fn retry_text(&self, budget: u16) -> Option<String> {
+        let r = self.retrying.as_ref()?;
+        retry_label(r.attempt, r.max, r.remaining_ms(virlen_core::telemetry::now_ms()), budget)
+    }
+
+    /// 工具参数累积的文案（与重试同理，按宽度预算降级）
+    pub(crate) fn progress_text(&self, budget: u16) -> Option<String> {
+        let p = self.tool_progress.as_ref()?;
+        progress_label(&p.name, p.chars, budget)
+    }
+
+    /// 重试中的错误原文（`/status` 等诊断出口用；footer 不放 —— 它可能带换行）
+    #[allow(dead_code)] // 状态已经存着，展示面留给下一轮的诊断命令
+    pub(crate) fn retry_error(&self) -> Option<&str> {
+        self.retrying.as_ref().map(|r| r.error.as_str())
     }
 
     // ==================== 窗口标题（PJ） ====================
@@ -468,6 +567,79 @@ impl UiState {
             self.frame = self.frame.wrapping_add(1);
         }
     }
+}
+
+// ==================== 展示口径（多处共用，只许一份） ====================
+
+/// 计数的人类可读形态：`<1000` 原样，否则 `1.2k`
+///
+/// 单一源：工具结果行（`ok · 1.2k 字符`）与 footer 的「正在写入（1.2k 字符）」必须是同一口径，
+/// 否则同一个数在两行会显示成两个样子。
+pub(crate) fn count(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        format!("{:.1}k", n as f64 / 1000.0)
+    }
+}
+
+/// 一段耗时的短形态（工具行 detail 用）——最长 6 列：`0.4s` / `12s` / `1m02s` / `3h07m`
+///
+/// 为什么不写「4200ms」：工具行右侧还要放字符数与差异统计，detail 一宽就折行。
+pub(crate) fn elapsed_text(ms: u64) -> String {
+    if ms < 10_000 {
+        // 10 秒以内给一位小数（`4.2s`）：多工具回合里差别就在几百毫秒，
+        // 但整秒时不写「1.0s」（多一位没信息量的字）
+        if ms.is_multiple_of(1000) {
+            format!("{}s", ms / 1000)
+        } else {
+            format!("{:.1}s", ms as f64 / 1000.0)
+        }
+    } else if ms < 60_000 {
+        format!("{}s", ms / 1000)
+    } else if ms < 3_600_000 {
+        let s = ms / 1000;
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        let m = ms / 60_000;
+        format!("{}h{:02}m", m / 60, m % 60)
+    }
+}
+
+/// 文本在给定列数内放得下吗（CJK 按 2 列算）
+fn fits_in(s: &str, budget: u16) -> bool {
+    UnicodeWidthStr::width(s) <= usize::from(budget)
+}
+
+/// 重试横幅的三级宽度降级（纯函数）：全形 → 短形 → 不画
+///
+/// 为何不截断：footer 这一行是**撑满宽度**的，截断会把「（3s 后）」砍成半个括号 ——
+/// 而全角括号正是为了在撑满行里宽度确定（见 `view/mod.rs` 约定 #3）。
+/// 剩余时间**向上取整到秒**：还剩 0.3s 时显示「1s 后」比「0s 后」诚实。
+pub(crate) fn retry_label(attempt: u32, max: u32, remaining_ms: i64, budget: u16) -> Option<String> {
+    let full = if remaining_ms > 0 {
+        format!(
+            "正在重试 {attempt}/{max}（{}s 后）",
+            (remaining_ms + 999) / 1000
+        )
+    } else {
+        format!("正在重试 {attempt}/{max}")
+    };
+    if fits_in(&full, budget) {
+        return Some(full);
+    }
+    let short = format!("重试 {attempt}/{max}");
+    fits_in(&short, budget).then_some(short)
+}
+
+/// 工具参数累积的两级降级：`正在写入 edit_file（1.2k 字符）` → `edit_file 1.2k`
+pub(crate) fn progress_label(name: &str, chars: u64, budget: u16) -> Option<String> {
+    let full = format!("正在写入 {name}（{} 字符）", count(chars));
+    if fits_in(&full, budget) {
+        return Some(full);
+    }
+    let short = format!("{name} {}", count(chars));
+    fits_in(&short, budget).then_some(short)
 }
 
 #[cfg(test)]

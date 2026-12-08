@@ -19,7 +19,8 @@
 //! 走的是与 `/new` 同一条 `SessionRuntime::activate`（工作目录 / 安全策略 / 工具跟着重算）。
 //! 输入框两种补全：`/` 命令、`@` 工程文件（索引由 `files.rs` 启动时扫好，`app` 经 `UiEvent::FileIndex` 下发）；
 //! 回合进行中按回车 = **排队**（`take_next_queued` 在回合结束后续发）；输入历史落盘到 `prompt_history.rs`
-//! （跳进程 ↑↓）；`/copy` 走 OSC52（`term::osc52_copy`，状态机只存文本不写终端）；
+//! （跳进程 ↑↓）；`/copy` 与拖选复制走 [`clipboard`]（Windows 原生写入，其余平台 OSC52；
+//! 状态机只排队，成败由 IO 完成方回灌）；
 //! `/settings` 改的是**与桌面端同一份** `app_settings`（设置项表在 `session_rt/settings.rs`：
 //! 取值域 / 默认值 / 写库后的内存同步都在那里，TUI 面板与顺序模式共用）。
 //! 配色与命令在 `theme.rs` / `commands.rs`，排版在 `view/`，终端接管在 `term.rs`。
@@ -32,6 +33,8 @@
 //! 授权是显式二选一（←/→ + Enter，默认「拒绝」），不能像 `run` 那样把空白当「允许」（fail-open）。
 
 pub(crate) mod app;
+/// 写系统剪贴板（项目 E：Windows 原生优先，失败退 OSC52）
+pub(crate) mod clipboard;
 pub(crate) mod commands;
 pub(crate) mod files;
 pub(crate) mod history;

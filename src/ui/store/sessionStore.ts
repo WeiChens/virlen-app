@@ -644,6 +644,7 @@ class SessionStore {
         | 'tags'
         | 'providerConfigId'
         | 'modelId'
+        | 'workspace'
       >
     >,
   ): Session | null {

@@ -5,8 +5,9 @@
 //! 现在把「哪些事件有归宿」写在表里，`classify` 认不出的类型会**记一条日志**（每进程每种一次），
 //! `tui/tests.rs::every_sink_branch_is_classified` 再把「分支没登记」变成 CI 报红。
 //!
-//! ⚠️ `virlen-core` 没有导出事件类型清单常量（`AgentEventType` 只在 TS 侧有类型），所以这张表
-//! 是跨 crate 契约的**手抄本**：改动引擎的 emit 点时要回来补一行，否则只会看到一条运行时日志。
+//! ⚠️ 这张表是跨 crate 契约的**手抄本**，权威源是 `virlen-core` 的
+//! [`AGENT_EVENT_TYPES`]（`agent/event_types.rs`，由源码扫描自检）。两个方向都有断言：
+//! 「`sink.rs` 有分支 → 这里登记」与「引擎会发 → 这里登记」（`tui/tests.rs`）。
 
 /// 有专门分支、会变成 `UiEvent` 的事件
 pub(crate) const HANDLED: &[&str] = &[
@@ -17,11 +18,17 @@ pub(crate) const HANDLED: &[&str] = &[
     "iteration_verify_fail",
     "iteration_verify_pass",
     "iteration_verify_start",
+    // 项目 A / B：引擎一直在发，TUI 以前把它们当未知事件丢了（界面静默）
+    "retrying",
     "tool_call",
+    "tool_progress",
     "tool_result_created",
 ];
 
 /// 故意不画的事件（**每一条都要写理由**，否则后人分不清「故意」与「忘了」）
+///
+/// 理由必须回答「**这个事件里的字段为什么与界面无关**」——说「走别的通道」不算
+/// （`tool_progress` 当初就这么写错：它是「模型正在累积工具参数」，不是运行时输出）。
 pub(crate) const IGNORED: &[(&str, &str)] = &[
     (
         "stream_event",
@@ -37,19 +44,19 @@ pub(crate) const IGNORED: &[(&str, &str)] = &[
     ),
     (
         "stream_end",
-        "回合收尾由 `RunFinished` 表达（含用时与错误），这一帧只表示流结束",
+        "回合收尾由 `RunFinished` 表达（含用时与错误），这一帧没有额外信息",
     ),
     (
         "iteration_end",
-        "与 iteration_start 成对，界面只关心「第几轮开始」",
+        "界面只关心「第几轮开始」（见 iteration_start），end 帧没有额外信息",
     ),
     (
         "iteration_verify_end",
         "验证结果由 pass / fail 两帧表达，end 帧没有额外信息",
     ),
     (
-        "tool_progress",
-        "工具实时输出走 raw `agent:tool-output`（带 toolCallId，不走事件总线）",
+        "vision_image_created",
+        "注入的图片消息角色是 `vision_image`：历史与界面一律跳过（没有可见字段）",
     ),
 ];
 
@@ -123,14 +130,20 @@ mod tests {
         }
     }
 
-    /// 忽略的理由必须有内容（「为什么忽略」是这张表唯一的价值）
+    /// 忽略的理由必须有内容，且**点名理由类别**（「与界面无关」要比「走别的通道」强）
     #[test]
     fn ignored_entries_have_reasons() {
+        // 弱约束（真正的把关是评审）：理由必须归入某一类，而不是一句「不影响」
+        const REASON_KINDS: &[&str] = &["重复", "没有额外信息", "无信息量", "不需要", "字段"];
         for (name, reason) in IGNORED {
             assert!(!name.is_empty());
             assert!(
-                reason.chars().count() >= 6,
+                reason.chars().count() >= 12,
                 "{name} 的忽略理由太短：{reason:?}"
+            );
+            assert!(
+                REASON_KINDS.iter().any(|k| reason.contains(k)),
+                "{name} 的理由没说清「字段为什么与界面无关」（{REASON_KINDS:?} 之一）：{reason:?}"
             );
         }
     }

@@ -52,6 +52,12 @@ pub(crate) struct TranscriptState {
     pub(crate) rev: u64,
     /// 行缓存（宽度 / 版本 / spinner 帧任一变化才重排）
     pub(crate) rows: Option<RowsCache>,
+    /// 「是否存在运行中的工具行」的**派生缓存**（key = `rev`）
+    ///
+    /// 每帧要用它决定 spinner 帧要不要参与失效；直接 `lines.iter().any(kind == Tool)` 是
+    /// O(行数)（3000 行每帧扫一遍）。不手工增减计数：那种计数器漏一处就是 spinner 永远不动 /
+    /// 永远在动 —— 派生值跟着 `rev` 走，内容不变就命中缓存，内容一变就重算。
+    pub(crate) running_tool: Option<(u64, bool)>,
     /// 真正重排过多少次（只被回归用例的访问器读；发布构建里只写不读，不占任何东西）
     pub(crate) rows_builds: u64,
 }
@@ -69,14 +75,19 @@ impl TranscriptState {
             find: FindState::default(),
             rev: 0,
             rows: None,
+            running_tool: None,
             rows_builds: 0,
         }
     }
 
     /// 内容变了：推进版本号让行缓存失效
     ///
-    /// 只在**内容写入点**调（事件处理入口与写入方法）—— `tick` / 滚动 / 改输入框都不能调，
-    /// 否则缓存就永远不会命中。
+    /// ⚠️ **每一个内容写入点都必须调**（`push` / `insert_at` / `prepend` / `clear` 已经自带）：
+    /// 行缓存只按 `rev` 失效，漏一处的症状不是「少画一行」，而是「新内容压根不上屏」——
+    /// 曾经只靠 `apply` 入口那一处 touch，于是按键路径写进来的行（提交的用户消息、`/copy` 的
+    /// 回显、`Ctrl+C` 清空草稿的提示）要等下一个引擎事件才出现。
+    ///
+    /// 而 `tick` / 滚动 / 改输入框不能调，否则缓存永远不会命中。
     pub(crate) fn touch(&mut self) {
         self.rev = self.rev.wrapping_add(1);
     }
@@ -86,10 +97,25 @@ impl TranscriptState {
         self.find.refresh(&self.lines);
     }
 
+    /// 有没有**运行中**的工具行（`LineKind::Tool`；完成的行会原地翻成 `ToolOk`/`ToolFail`）
+    ///
+    /// 结果按 `rev` 缓存 —— 每帧都问，而缓存命中时只是两次整数比较。
+    pub(crate) fn has_running_tool(&mut self) -> bool {
+        if let Some((rev, v)) = self.running_tool {
+            if rev == self.rev {
+                return v;
+            }
+        }
+        let v = self.lines.iter().any(|l| l.kind == LineKind::Tool);
+        self.running_tool = Some((self.rev, v));
+        v
+    }
+
     /// 追加一行（并做超限裁剪；搜索开着时命中表跟着重算）
     pub(crate) fn push(&mut self, line: OutLine) {
         self.lines.push(line);
         self.trim();
+        self.touch();
         if self.find.active() {
             self.refresh_find();
         }
@@ -104,6 +130,7 @@ impl TranscriptState {
         self.shift_from(index, 1);
         self.lines.insert(index, line);
         self.trim();
+        self.touch();
         if self.find.active() {
             self.refresh_find();
         }
@@ -195,6 +222,7 @@ impl TranscriptState {
         }
         self.shift_from(0, n);
         self.lines.splice(0..0, lines);
+        self.touch();
     }
 
     /// 整块换掉（切会话）：内容、记账表、工具尾部、搜索命中一起丢
@@ -211,6 +239,7 @@ impl TranscriptState {
         self.thinking_blocks.clear();
         // 搜索命中的是旧会话的行：留着就会「搜到一段已经不在屏幕上的文字」
         self.find = FindState::default();
+        self.touch();
     }
 
     /// 整段对话的纯文本（`/copy all`）：用户 / 助手正文原样，工具压成一行摘要
@@ -412,16 +441,8 @@ impl UiState {
     pub(crate) fn transcript_rows(&mut self, width: u16) -> &RowsCache {
         // 工具行的 spinner 图标按帧号转：**只有存在运行中的工具行时**帧号才应该参与失效
         // （否则空闲时每 100ms 就白重排一次整段对话）
-        let spin = if self
-            .transcript
-            .lines
-            .iter()
-            .any(|l| l.kind == LineKind::Tool)
-        {
-            self.frame
-        } else {
-            0
-        };
+        let running = self.transcript.has_running_tool();
+        let spin = if running { self.frame } else { 0 };
         let stale = match self.transcript.rows.as_ref() {
             Some(c) => c.width != width || c.rev != self.transcript.rev || c.spin != spin,
             None => true,

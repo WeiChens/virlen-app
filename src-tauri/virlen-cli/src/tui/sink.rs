@@ -137,6 +137,11 @@ impl EventSink for UiEventSink {
                     .and_then(|m| m.get("isError"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                // 耗时由引擎量（`tool_result_created.message.elapsedMs`）：TUI 自己拿 `Instant`
+                // 重新计时只会把「排队等授权」那段算进去，且历史回放时无法复现
+                let ms = msg
+                    .and_then(|m| m.get("elapsedMs"))
+                    .and_then(Value::as_u64);
                 self.send(UiEvent::ToolDone {
                     ok: !failed,
                     chars: content.chars().count(),
@@ -146,6 +151,38 @@ impl EventSink for UiEventSink {
                     // `uiData` 原样下去（`edit_file` 的差异块从这里解）——
                     // 只认 `message.uiData`：引擎把它落进 `messages.ui_data`，历史与实时是同一份
                     ui: msg.and_then(|m| m.get("uiData")).cloned().filter(|v| !v.is_null()),
+                    ms,
+                });
+            }
+            // 模型正在生成工具参数（只有名字与字数）—— footer 显示「正在写入 …」
+            "tool_progress" => {
+                let Some(d) = data else { return };
+                let Some(name) = d.get("name").and_then(Value::as_str) else {
+                    return;
+                };
+                self.send(UiEvent::ToolProgress {
+                    name: name.to_string(),
+                    chars: d.get("chars").and_then(Value::as_u64).unwrap_or(0),
+                });
+            }
+            // 「请求失败、正在重试」（不是失败）：footer 显一个倒计时，不点错误条
+            "retrying" => {
+                let Some(d) = data else { return };
+                let u32_of = |k: &str| {
+                    d.get(k)
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(0)
+                };
+                self.send(UiEvent::Retrying {
+                    attempt: u32_of("attempt"),
+                    max: u32_of("max"),
+                    delay_ms: d.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
+                    error: d
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                 });
             }
             "error" => {

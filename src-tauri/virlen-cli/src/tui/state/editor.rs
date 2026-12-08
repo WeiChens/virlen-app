@@ -20,6 +20,10 @@ pub(crate) struct Snapshot {
 pub(crate) const UNDO_MERGE_MS: i64 = 800;
 /// 撤销 / 重做栈的上限（步）
 pub(crate) const UNDO_MAX: usize = 50;
+/// kill ring 的上限（条）
+///
+/// 10 条够用且不占地：它只靠 `Ctrl+Y` 反复按（没有 yank-pop），越深越难取。
+pub(crate) const KILL_RING_MAX: usize = 10;
 
 /// 斜杠命令补全浮层的状态（候选本身由 `commands` 推导，这里只记「选中哪个」与「用户是不是关掉了」）
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,6 +80,16 @@ pub(crate) struct EditorState {
     /// 上一次编辑的时间（ms，见 [`UNDO_MERGE_MS`]）
     pub(crate) last_edit_ms: i64,
 
+    /// kill ring：最近删掉的几句（`Ctrl+Y` 粘回；上限 [`KILL_RING_MAX`]）
+    ///
+    /// 为什要它：`Ctrl+K` / `Ctrl+U` 删掉的内容以前**就没了**（只能 `Ctrl+Z` 退回去，
+    /// 而那会连后面的编辑一起退）。readline / emacs 的 kill ring 就是为这个场景存在的。
+    pub(crate) kill_ring: Vec<String>,
+    /// 上一次动作是 kill 且中间没有任何其它编辑 —— 决定下一次 kill 要不要**合并**成一条
+    ///
+    /// 与撤销栈的 `typing_run` 同一手法：靠「上一个动作」，不靠时钟（单测才能断言）。
+    pub(crate) kill_run: bool,
+
     /// 斜杠命令补全浮层
     pub(crate) completion: CompletionState,
     /// 工程文件索引（`@` 补全候选；`app` 启动时扫描后下发，状态机不读盘）
@@ -94,6 +108,8 @@ impl EditorState {
             redo: Vec::new(),
             typing_run: false,
             last_edit_ms: 0,
+            kill_ring: Vec::new(),
+            kill_run: false,
             completion: CompletionState::default(),
             files: Vec::new(),
         }
@@ -248,6 +264,8 @@ impl UiState {
         self.editor.undo.clear();
         self.editor.redo.clear();
         self.editor.typing_run = false;
+        // kill ring **不**清：刚删掉的那段就是用户接下来最可能粘的东西
+        self.editor.kill_run = false;
         self.dirty = true;
     }
 

@@ -53,11 +53,19 @@ pub(crate) async fn get_background_service_tool(
     let wait_ms = arg_clamped_i64(args, "waitMs", 0, 0, MAX_GET_WAIT_MS);
     let wait_for = arg_trimmed(args, "waitFor");
     let mut matched = false;
+    // 用户点「停止」= 会话级取消：必须立刻收口，不能等 `waitMs` 到点（最长 60s 的假死）。
+    // 只停「这次等待」，后台服务本身不受影响（它不属于本次提问）。
+    let mut cancelled = false;
     if wait_ms > 0 || wait_for.is_some() {
         // 只扫新增内容（见 `OutputScan`）：等待窗口最长 60s、每 50ms 醒一次
         let mut scan = wait_for.as_deref().map(OutputScan::new);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms.max(0) as u64);
         loop {
+            // 取消排在最前：停止之后这次等待就没有意义了，连「是否已匹配」都不再判
+            if ctx.cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             if !entry.is_running() {
                 break;
             }
@@ -72,12 +80,31 @@ pub(crate) async fn get_background_service_tool(
             if tokio::time::Instant::now() >= deadline {
                 break;
             }
-            // 新输出 / 状态变化都会唤醒；`STATUS_TICK` 兜住「通知发在注册前」的竞态
+            // 新输出 / 状态变化都会唤醒；`STATUS_TICK` 兜住「通知发在注册前」的竞态。
+            // ⚠️ 取消分支与 `runner::wait_window` 同一条纪律：引擎是直接 `await` 工具 future 的，
+            // 工具内部的等待不接取消，run 就会挂在这一步到窗口到点为止。
             tokio::select! {
                 _ = entry.state.notify.notified() => {}
                 _ = tokio::time::sleep(STATUS_TICK) => {}
+                _ = ctx.cancel.cancelled() => { cancelled = true; }
             }
         }
+    }
+    if cancelled {
+        // 走失败通道（`errorKind: cancelled` → 界面按界面语言说「已取消」），
+        // 且**不读增量输出**：已读游标留给下一次真正要读的那一次。
+        let (state, _, _) = entry.snapshot();
+        return Ok(fail(
+            ToolFailure::new(
+                "cancelled",
+                format!(
+                    "[User cancelled] Stopped waiting for background service \"{}\" (id: {}); current status: {state}. \
+                     The service itself is untouched — call get_background_service again to read its output.",
+                    entry.name, entry.id
+                ),
+            )
+            .with_ui(json!({ "id": entry.id, "status": state })),
+        ));
     }
 
     let mode = parse_read_mode(args);

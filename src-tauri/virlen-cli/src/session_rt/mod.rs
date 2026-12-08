@@ -19,6 +19,7 @@
 //! - 这里**不重实现**安全判定：路径/权限/沙盒规则仍由 `virlen_core::security` 与原生工具负责。
 
 
+pub(crate) mod agents;
 pub(crate) mod compress;
 pub(crate) mod manage;
 pub(crate) mod resources;
@@ -30,6 +31,7 @@ mod tests;
 
 // 再导出：调用方（`run.rs` 的 `use crate::session_rt::*;`、`tui` 的具名导入）与
 // `run/tests.rs` 的 `use super::*` 都靠它 —— 搬了文件，**调用点一行都没改**。
+pub(crate) use self::agents::*;
 pub(crate) use self::compress::*;
 pub(crate) use self::manage::*;
 pub(crate) use self::resources::*;
@@ -48,7 +50,7 @@ use virlen_core::agent::types::{
 // ==================== 一次运行的入参 ====================
 
 /// `run` 的选项
-#[derive(Debug, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RunOptions {
     /// 用户输入（位置参数以空格连接）
     pub prompt: String,
@@ -110,6 +112,11 @@ pub(crate) struct SessionRuntime {
     pub(crate) messages_total: usize,
     /// 会话记录里**没有**工作目录（本次用了推出的值、且**未写回会话**）→ 调用方据此提示用户
     pub(crate) workspace_inferred: bool,
+    /// `/cd -n` 指定的「下一条新建会话用哪个目录」
+    ///
+    /// 只在 `activate(None)`（`/new` / `/delete`）时消费一次：写进 `opts.workspace` 的效果等价于
+    /// 启动时给了 `--workspace`，但**不影响切到已有会话**（那里会话记录仍是权威值）。
+    pub(crate) pending_workspace: Option<String>,
     /// 标题是否还是「首行截取」（[`title_from_prompt`]）的兵底值 —— 新会话首回合结束后
     /// 用它决定要不要调一次 AI 标题（见 [`Self::generate_title_if_needed`]）。
     ///
@@ -212,7 +219,7 @@ impl SessionRuntime {
         // 新建会话（未给 `--session`）的标题是「首行截取」的兵底值 → 首回合后可尝试 AI 覆盖
         let title_is_placeholder = opts.session_id.is_none();
 
-        Ok(Self {
+        let mut rt = Self {
             host: host.clone(),
             db,
             settings,
@@ -225,8 +232,12 @@ impl SessionRuntime {
             history_more: history.more,
             messages_total: history.total,
             workspace_inferred,
+            pending_workspace: None,
             title_is_placeholder,
-        })
+        };
+        // 最后一步：把会话记录的 Agent 应用到工具箱与提示词（新建会话 = 默认 Agent）
+        apply_session_agent(&mut rt);
+        Ok(rt)
     }
 
     /// `chat` 的装配：与 [`Self::bootstrap`] **同一条链**，但**只读尾部窗口**。
@@ -288,13 +299,26 @@ impl SessionRuntime {
             None => None,
         };
 
+        // `/cd -n` 指定的目录只对**新建**会话生效（一次性：用掉就清）
+        let pending = if session_id.is_none() {
+            self.pending_workspace.take()
+        } else {
+            None
+        };
+
         // ② 重算资源（工作目录 / 权限 / 沙盒规则 / 工具定义 / 系统提示词都在这一步被重建）
         let rules =
             virlen_core::security::load_sandbox_ignore_rules(self.db.settings.as_ref()).await;
+        // 「问的目录」只能走 `opts.workspace`（`resolve_workspace` 的唯一入口）：临时换一份 opts，
+        // 不去改 `self.opts` —— 否则切回已有会话时它会与记录值冲突而被拒绝。
+        let mut effective_opts = self.opts.clone();
+        if let Some(p) = &pending {
+            effective_opts.workspace = Some(p.clone());
+        }
         let mut resources = build_resources(
             &self.settings,
             rules,
-            &self.opts,
+            &effective_opts,
             &self.cwd,
             recorded.as_deref(),
         )?;
@@ -341,6 +365,8 @@ impl SessionRuntime {
         }
         // 新建（`None`）的标题仍待 AI 生成；续用已有会话不动它的标题
         self.title_is_placeholder = session_id.is_none();
+        // 最后一步：会话记录的 Agent → 工具箱 / 提示词（新建会话 = 默认 Agent）
+        apply_session_agent(self);
         Ok(())
     }
 

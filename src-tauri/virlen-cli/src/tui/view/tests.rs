@@ -218,11 +218,14 @@ fn tool_row_shows_status_icon_and_detail() {
         preview: "88 passed".into(),
         body: String::new(),
         ui: None,
+        ms: Some(4200),
     });
     let text = draw(&mut st, 100, 30);
     assert!(text.contains("✓ execute_command"), "{text}");
     assert!(text.contains("cargo test"), "{text}");
     assert!(text.contains("⎿ 88 passed"), "{text}");
+    // 耗时落在 detail 尾部（引擎给的 `elapsedMs`）
+    assert!(text.contains("4.2s"), "{text}");
 }
 
 #[test]
@@ -479,7 +482,10 @@ fn dragging_over_the_transcript_highlights_and_copies() {
 
     // 松开 → 复制，内容就是这三个字（不会把左侧缩进或行尾空格带上）
     st.apply_key(Key::Release(x + 4, row));
-    assert_eq!(st.take_clipboard().as_deref(), Some("已就绪"));
+    assert_eq!(
+        st.take_clipboard().map(|j| j.text),
+        Some("已就绪".to_string())
+    );
 }
 
 // ==================== 滚动 ====================
@@ -781,12 +787,17 @@ fn type_text(st: &mut UiState, s: &str) {
 }
 
 /// 敲 `/` 就弹出全部候选（带说明），而且都画在输入块**上方**
+///
+/// 用 40 行终端：命令已有 23 条，浮层高度受「输入块上方剩余行数」限制，30 行下末尾几条
+/// 只能靠 ↓ 滚出来（窗口会跟着高亮项走）。这里验的是「够高的终端上一屏看全」。
 #[test]
 fn completion_popup_lists_commands_above_the_prompt() {
     let mut st = state_with_content();
     type_text(&mut st, "/");
-    let text = draw(&mut st, 100, 30);
+    let text = draw(&mut st, 100, 40);
     for c in [
+        "/agent",
+        "/cd",
         "/compress",
         "/copy",
         "/exit",
@@ -855,6 +866,28 @@ fn command_menu_fits_every_command() {
         usize::from(completion::MAX_ROWS) >= crate::tui::commands::COMPLETIONS.len(),
         "加命令时要同步调大 completion::MAX_ROWS（否则末尾命令看不见）"
     );
+}
+
+/// Agent 面板：标题 / 候选 / 键位提示（翻页 + 搜索）都要看得见
+#[test]
+fn agent_picker_draws_candidates_and_the_paging_hint() {
+    let mut st = state_with_content();
+    st.apply(UiEvent::AgentChoices(vec![
+        crate::tui::state::AgentChoice {
+            id: "a1".into(),
+            label: "只读助手 · 只能看文件".into(),
+            current: false,
+        },
+        crate::tui::state::AgentChoice {
+            id: "a2".into(),
+            label: "全能助手（当前）".into(),
+            current: true,
+        },
+    ]));
+    let text = draw(&mut st, 100, 30);
+    assert!(text.contains("切换 Agent"), "{text}");
+    assert!(text.contains("只读助手"), "{text}");
+    assert!(text.contains("PgUp"), "长清单要告诉用户能翻页: {text}");
 }
 
 /// `@` 文件补全：单列路径，长路径从**左边**截（尾部才是文件名）
@@ -1057,6 +1090,48 @@ fn model_picker_shows_provider_groups_and_a_search_box() {
     assert!(!text.contains("x1"), "折叠组里的模型不列出来: {text}");
 }
 
+/// 光标停在分组头上时整行反显（键盘移到头上必须有反馈，否则看着像按坏了）
+#[test]
+fn the_group_header_under_the_cursor_is_highlighted() {
+    let mut st = state_with_content();
+    st.apply(UiEvent::ModelChoices {
+        groups: vec![
+            ModelGroup {
+                provider_id: "p1".into(),
+                label: "本地".into(),
+                models: vec!["m1".into()],
+                current: true,
+            },
+            ModelGroup {
+                provider_id: "p2".into(),
+                label: "远端".into(),
+                models: vec!["x1".into()],
+                current: false,
+            },
+        ],
+        current: "m1".into(),
+    });
+    st.apply_key(Key::Down); // m1（唯一可见项）→ 「远端」分组头
+    let mut t = term(120, 26);
+    t.draw(|f| render(f, &mut st)).unwrap();
+    let buf = t.backend().buffer();
+    let modifier_at = |needle: &str| {
+        let y = (0..buf.area.height)
+            .find(|y| row_text(buf, *y).contains(needle))
+            .unwrap_or_else(|| panic!("应画出 {needle}"));
+        let x = col_of(buf, y, needle).unwrap_or_else(|| panic!("应找到 {needle}"));
+        buf[(x, y)].modifier
+    };
+    assert!(
+        modifier_at("远端").contains(ratatui::style::Modifier::REVERSED),
+        "光标所在的分组头应反显"
+    );
+    assert!(
+        !modifier_at("本地").contains(ratatui::style::Modifier::REVERSED),
+        "其余分组头不反显"
+    );
+}
+
 /// 输入块元信息行显示强度（生效值），点一下开强度面板
 #[test]
 fn prompt_shows_the_effort_and_clicking_it_opens_the_picker() {
@@ -1151,6 +1226,7 @@ fn state_with_tool_body() -> UiState {
         preview: "输出行 1".into(),
         body: long_tool_body(),
         ui: None,
+        ms: None,
     });
     st
 }
@@ -1234,6 +1310,7 @@ fn state_with_edit() -> UiState {
             "fullPath": "src/foo.rs",
             "edits": [{ "oldStartLine": 5, "oldString": "let a = 1;", "newString": "let a = 2;" }]
         })),
+        ms: None,
     });
     st
 }
@@ -1567,6 +1644,8 @@ fn golden_chat() -> UiState {
         preview: "1..160".into(),
         body: "mod rows;\nmod tool_block;".into(),
         ui: None,
+        // 固定耗时：结果行的 detail 因此带 `· 4.2s`（快照里可见）
+        ms: Some(4200),
     });
     st.apply(UiEvent::RunFinished {
         ok: true,
@@ -1663,6 +1742,77 @@ fn golden_frames_match_snapshots() {
     );
 }
 
+// ==================== 行缓存失效（内容写入点负责推进版本号） ====================
+
+/// 提交后的**同一帧**就要看到自己那句：它由 `start_turn` → `push` 写进内容，
+/// 没有对应的引擎事件。缓存只看 `rev`，写入点不推进就“发了消息屏幕上却没东西”（等下一个事件才出现）。
+#[test]
+fn the_submitted_prompt_is_visible_in_the_same_frame() {
+    let mut st = state_with_content();
+    let _ = draw(&mut st, 100, 20);
+    submit(&mut st, "hello-probe");
+    let text = draw(&mut st, 100, 20);
+    assert!(text.contains("hello-probe"), "提交后本帧就应看到用户消息: {text}");
+}
+
+/// 同上：完全不经过引擎的提示（`/copy` / `Ctrl+C` 清空草稿 / 排队回显）也必须立刻上屏。
+/// 旧实现里它们要等到下一个引擎事件（可能永远等不到）。
+#[test]
+fn a_key_driven_notice_is_visible_in_the_same_frame() {
+    let mut st = state_with_content();
+    let _ = draw(&mut st, 100, 20);
+    st.apply_key(Key::Char('x'));
+    st.apply_key(Key::CtrlC); // 清空草稿 → 推一条提示行
+    let text = draw(&mut st, 100, 20);
+    assert!(
+        text.contains("输入已清空"),
+        "按键产生的提示行必须本帧可见: {text}"
+    );
+}
+
+/// 搜索命中高亮是**画进行里**的（`rows::paint_hits`）：开搜索 / 移命中 / 关搜索都得让缓存失效。
+///
+/// 断言看的是“有没有重排”（不是像素）：颜色在 `TestBackend` 里也能抽样，但这条回归的病是
+/// “缓存没失效”（根本不重画），行数口径更直接。
+#[test]
+fn the_find_highlight_invalidates_the_row_cache() {
+    use crate::tui::state::UiEvent;
+    let mut st = state();
+    st.apply(UiEvent::Notice("找到我".into()));
+    let _ = draw(&mut st, 80, 20);
+    let built = st.rows_builds();
+
+    st.find_open("找到");
+    let _ = draw(&mut st, 80, 20);
+    assert_eq!(st.rows_builds(), built + 1, "开搜索（高亮）要重排");
+
+    st.find_close();
+    let _ = draw(&mut st, 80, 20);
+    assert_eq!(st.rows_builds(), built + 2, "关搜索（去高亮）也要重排");
+}
+
+/// 纯计数事件（`Usage` / 上下文占用）**不能**清掉鼠标选区：
+/// 它们每帧都来，一律清的话“回合进行中拖选一段复制”永远不可能成功。
+#[test]
+fn counter_only_events_keep_the_mouse_selection() {
+    let mut st = state_with_content();
+    let _ = draw(&mut st, 100, 20);
+    st.apply_key(Key::Click(40, 2));
+    st.apply_key(Key::Drag(50, 3));
+    assert!(st.selection().is_some(), "拖选应已建立");
+
+    st.apply(UiEvent::Usage { total: 42 });
+    st.apply(UiEvent::ContextUsage { tokens: Some(1) });
+    assert!(
+        st.selection().is_some(),
+        "纯计数事件不得作废选区"
+    );
+
+    // 但内容真的变了就必须作废（选区存的是屏幕坐标）
+    st.apply(UiEvent::Notice("新的一行".into()));
+    assert!(st.selection().is_none(), "内容变了选区必须失效");
+}
+
 /// 只报「第一处不同的行」：整帧倒出来反而看不见差在哪儿
 fn golden_diff(name: &str, want: &str, got: &str) -> String {
     for (i, (a, b)) in want.lines().zip(got.lines()).enumerate() {
@@ -1675,4 +1825,136 @@ fn golden_diff(name: &str, want: &str, got: &str) -> String {
         want.lines().count(),
         got.lines().count()
     )
+}
+
+// ==================== 本轮（A / B / C / H）：过程态、耗时与上下文分级 ====================
+
+/// footer 的最后一行（撑满宽度那一行）
+fn footer_row(buf: &ratatui::buffer::Buffer) -> u16 {
+    buf.area.height - 1
+}
+
+/// 重试横幅：`正在重试 2/5（3s 后）`，并且**替换**掉「思考中」（本回合用时此刻没人关心）
+#[test]
+fn retrying_shows_attempt_and_countdown_in_the_footer() {
+    let mut st = state_with_content();
+    submit(&mut st, "查一下");
+    st.apply(UiEvent::Retrying {
+        attempt: 2,
+        max: 5,
+        delay_ms: 3000,
+        error: "连接被重置".into(),
+    });
+    let mut t = term(110, 20);
+    t.draw(|f| render(f, &mut st)).unwrap();
+    let buf = t.backend().buffer();
+    let y = footer_row(buf);
+    let row = row_text(buf, y);
+    assert!(row.contains("正在重试 2/5（3s 后）"), "{row}");
+    assert!(!row.contains("思考中"), "重试期间不该还显示用时: {row}");
+    // warning 色：重试**不是**失败，不能用错误色
+    let x = col_of(buf, y, "正在重试").expect("footer 里应有重试文案");
+    assert_eq!(buf[(x, y)].fg, crate::tui::theme::theme().warning);
+}
+
+/// 参数累积追加在「思考中」之后（不是替换）：两件事可以同时成立
+#[test]
+fn tool_progress_is_appended_to_the_footer() {
+    let mut st = state_with_content();
+    submit(&mut st, "改一下");
+    st.apply(UiEvent::ToolProgress {
+        name: "edit_file".into(),
+        chars: 1200,
+    });
+    let text = draw(&mut st, 110, 20);
+    assert!(text.contains("思考中"), "{text}");
+    assert!(text.contains("正在写入 edit_file（1.2k 字符）"), "{text}");
+}
+
+/// 工具结果行带耗时（`· 4.2s`）——引擎给的 `elapsedMs` 一路落到 detail
+#[test]
+fn tool_row_shows_the_elapsed() {
+    let mut st = state();
+    submit(&mut st, "跑测试");
+    st.apply(UiEvent::ToolStart {
+        id: "tc1".into(),
+        name: "execute_command".into(),
+        detail: "cargo test".into(),
+    });
+    st.apply(UiEvent::ToolDone {
+        ok: true,
+        chars: 88,
+        preview: "88 passed".into(),
+        body: String::new(),
+        ui: None,
+        ms: Some(4200),
+    });
+    let text = draw(&mut st, 100, 30);
+    assert!(text.contains("ok · 88 字符 · 4.2s"), "{text}");
+}
+
+/// 撑满宽度的那几行不许出现第二个歧义宽度字符（footer 的 `⏸` 就是在本轮被清掉的）
+#[test]
+fn footer_line_has_no_ambiguous_width() {
+    // 三种 footer 形态都过一遍：空闲 / 思考中 + 队列 / 重试
+    let mut idle = state_with_content();
+    let mut busy = state_with_content();
+    submit(&mut busy, "hi");
+    let mut retrying = state_with_content();
+    submit(&mut retrying, "hi");
+    retrying.apply(UiEvent::Retrying {
+        attempt: 2,
+        max: 5,
+        delay_ms: 3000,
+        error: "timeout".into(),
+    });
+    // Esc 待确认（以前这里有一个 `⏸`）
+    let mut armed = state_with_content();
+    submit(&mut armed, "hi");
+    armed.apply_key(Key::Esc);
+    assert!(armed.interrupt_armed());
+
+    for (name, st) in [
+        ("空闲", &mut idle),
+        ("思考中", &mut busy),
+        ("重试", &mut retrying),
+        ("Esc 待确认", &mut armed),
+    ] {
+        let rows = draw::frame_text(st, 100, 20);
+        let footer = rows.last().expect("有 footer");
+        let amb = footer
+            .chars()
+            .filter(|c| UnicodeWidthChar::width_cjk(*c) != UnicodeWidthChar::width(*c))
+            .count();
+        assert_eq!(amb, 0, "{name} 的 footer 有 {amb} 个歧义宽度字符: {footer:?}");
+    }
+}
+
+/// 上下文百分比按阈值分级上色（>=90 红+粗体 / >=70 黄 / 其余暗）；
+/// 阈值**只影响颜色**：`/status` 与压缩闸门读的是同一份 `context_percent()`，一点没变
+#[test]
+fn context_percent_colour_depends_on_the_usage() {
+    let cases = [(20_000u32, "faint"), (75_000, "warning"), (95_000, "error")];
+    for (used, want) in cases {
+        // 首页没有 header：要一条已有内容的状态（常规布局）
+        let mut st = state_with_content();
+        st.apply(UiEvent::ContextWindowTokens(100_000));
+        st.apply(UiEvent::ContextUsage {
+            tokens: Some(i64::from(used)),
+        });
+        let mut t = term(110, 20);
+        t.draw(|f| render(f, &mut st)).unwrap();
+        let buf = t.backend().buffer();
+        let x = col_of(buf, 0, "ctx ").expect("header 里应有 ctx");
+        let cell = &buf[(x, 0)];
+        let theme = crate::tui::theme::theme();
+        let want_color = match want {
+            "error" => theme.error,
+            "warning" => theme.warning,
+            _ => theme.faint,
+        };
+        assert_eq!(cell.fg, want_color, "{used} → {want}");
+        let bold = cell.modifier.contains(ratatui::style::Modifier::BOLD);
+        assert_eq!(bold, want == "error", "{used} → 只有 >=90 才加粗");
+    }
 }

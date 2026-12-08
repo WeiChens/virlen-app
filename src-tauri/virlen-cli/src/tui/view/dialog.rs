@@ -320,7 +320,11 @@ fn picker_hint(purpose: PickerPurpose) -> &'static str {
     match purpose {
         PickerPurpose::Settings => "↑/↓ 选择 · Enter 修改 · Esc 关闭",
         PickerPurpose::SettingValue(_) => "↑/↓ 选择 · Enter 写入 · Esc 返回",
-        PickerPurpose::Model => "↑/↓ 选择 · ←/→ 折叠分组 · 输入筛选 · Enter 确认",
+        PickerPurpose::Model => "↑/↓ 选择（能停在分组头）· Enter 确认/折叠 · 输入筛选",
+        // 会话 / Agent：清单不截断（可能几百条）→ 搜与翻页两条捷径都要写出来
+        PickerPurpose::Sessions | PickerPurpose::Agent => {
+            "↑/↓ 选择 · PgUp/PgDn/Home/End 翻页 · 输入搜索 · Enter 确认"
+        }
         _ => "↑/↓ 选择 · Enter 确认 · Esc 取消",
     }
 }

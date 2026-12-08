@@ -1,6 +1,7 @@
 //! session_db 的 Tauri 命令层（GUI 壳）。实现全在 virlen-core::session_db，本文件只做
 //! 打开库 / 注册状态、Noop 兜底、以及全部 cmd_*（参数兜底 + 调 repo + 埋点）。
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use virlen_core::agent::types::{Message, Session};
@@ -290,6 +291,80 @@ pub async fn cmd_upsert_session(
         result.as_ref().err().map(|s| s.as_str()),
     );
     result
+}
+
+/// 切换会话工作目录的结果
+///
+/// `system_prompt` 是 core 改写后的提示词快照 —— 前端拿它把内存里的会话对齐，不必再查一次库。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSwitchResult {
+    pub from: Option<String>,
+    pub to: String,
+    pub changed: bool,
+    pub system_prompt: String,
+}
+
+/// 切换会话工作目录（桌面端工作目录按钮的右键菜单）
+///
+/// 逻辑全在 core（`agent::workspace::switch_session_workspace`）：校验 / 规范化 / 改写系统提示词里
+/// 那一行 / 落库失败回滚内存。这里只做「从库里取会话 → 交给 core → 把新提示词回给界面」：
+/// 读库里的会话而不是收前端传的 Session 对象，是因为前端那份只包含它改过的字段，
+/// 拿它反推整行会把库里的其它字段（skills / params / 手动改提示词的标记）写丢。
+#[tauri::command]
+pub async fn cmd_switch_session_workspace(
+    state: tauri::State<'_, Arc<dyn SessionRepo>>,
+    settings: tauri::State<'_, Arc<dyn SettingsRepo>>,
+    session_id: String,
+    path: String,
+) -> Result<WorkspaceSwitchResult, String> {
+    let started = crate::telemetry::now_ms();
+    let result = do_switch_session_workspace(state.inner(), settings.inner(), &session_id, &path).await;
+    track_db(
+        "switch_workspace",
+        Some(&session_id),
+        started,
+        None,
+        result.as_ref().err().map(|s| s.as_str()),
+    );
+    result
+}
+
+async fn do_switch_session_workspace(
+    repo: &Arc<dyn SessionRepo>,
+    settings: &Arc<dyn SettingsRepo>,
+    session_id: &str,
+    path: &str,
+) -> Result<WorkspaceSwitchResult, String> {
+    let mut session = repo
+        .get_session(session_id)
+        .await?
+        .ok_or_else(|| "会话不存在（可能已被删除）".to_string())?;
+
+    // 相对路径的基准：会话自己的目录 > 默认工作目录 > 进程 cwd。
+    // 界面上传的通常是目录选择器给的绝对路径，这里主要是把手写 / 粘贴的相对路径也接住。
+    let base = match session.workspace.clone() {
+        Some(w) => PathBuf::from(w),
+        None => {
+            let all = settings.get_all().await.unwrap_or_default();
+            all.get("defaultWorkspace")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+        }
+    };
+
+    let switched =
+        virlen_core::agent::workspace::switch_session_workspace(repo.as_ref(), &mut session, path, &base)
+            .await?;
+    let changed = switched.changed();
+    Ok(WorkspaceSwitchResult {
+        from: switched.from,
+        to: switched.to,
+        changed,
+        system_prompt: session.system_prompt,
+    })
 }
 
 /// 删除会话及其消息

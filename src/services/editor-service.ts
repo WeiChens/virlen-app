@@ -7,6 +7,7 @@
 import { settingsState } from '@/ui/store'
 import {
   EDITOR_PRESETS,
+  buildDirectoryTemplate,
   buildEditorCommand,
   spawnEditorCommand,
 } from '@/domain/editor'
@@ -31,6 +32,12 @@ export interface EditorService {
    * 解析选中配置 → buildEditorCommand 构建 → spawnEditorCommand 启动
    */
   openFile(params: EditorCommandParams): Promise<SpawnResult>
+
+  /**
+   * 在选中的编辑器中打开**目录**（工作目录按钮的右键菜单）：
+   * 只用模板里的可执行文件（不套「定位到某行」的参数，见 `buildDirectoryTemplate`）。
+   */
+  openDirectory(dir: string): Promise<SpawnResult>
 
   /** 使用指定编辑器配置打开文件（不依赖默认选中项） */
   openWithConfig(
@@ -80,6 +87,16 @@ class EditorServiceImpl implements EditorService {
       return { ok: false, message: 'editor not configured' }
     }
     return spawnEditorCommand(config.command, params)
+  }
+
+  async openDirectory(dir: string): Promise<SpawnResult> {
+    const config = this.getSelectedConfig()
+    if (!config) {
+      return { ok: false, message: 'editor not configured' }
+    }
+    return spawnEditorCommand(buildDirectoryTemplate(config.command), {
+      filePath: dir,
+    })
   }
 
   async openWithConfig(

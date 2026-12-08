@@ -657,7 +657,7 @@ export function createDesktopHostSource(deps: DesktopHostSourceDeps): DesktopHos
       return { ok: true as const }
     },
 
-    /** 新建会话可选的工作目录（已有会话的工作目录不可改）。 */
+    /** 新建会话可选的工作目录（手机端不能改已有会话的目录；桌面端有右键菜单入口）。 */
     listWorkspaces(): WorkspaceOptionDTO[] {
       acl.assert('session.workspace')
       const workspaces = collectWorkspaces()

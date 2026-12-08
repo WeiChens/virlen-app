@@ -12,13 +12,16 @@
 //! 状态机类型名、或本文件出现业务符号（落库 / 压缩 / 请求组装）就报红。
 
 use crate::session_rt::{
-    apply_setting, compress_session, current_context_tokens, default_compress_mode, report_line,
-    save_setting, set_effort, setting_by_key, switch_model, CompressError, SessionRuntime,
+    agents_from_settings, apply_setting, compress_session, current_agent, current_context_tokens,
+    default_compress_mode, report_line, save_setting, set_effort, setting_by_key, switch_agent,
+    switch_model, CompressError, SessionRuntime,
 };
-use crate::tui::commands::{CompressArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, ThemeArg};
+use crate::tui::commands::{
+    AgentArg, CompressArg, EffortArg, ModelArg, SessionArg, SettingsArg, Slash, ThemeArg, WorkspaceArg,
+};
 use crate::tui::keybinds;
 use crate::tui::report;
-use crate::tui::state::{Action, Key, SessionChoice, UiEvent, UiState};
+use crate::tui::state::{Action, AgentChoice, Key, SessionChoice, UiEvent, UiState};
 use crate::tui::theme;
 use crate::EXIT_OK;
 use std::io::Write;
@@ -26,6 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use virlen_core::agent::bridge::{self, AgentBridgeState};
+use virlen_core::agent::cancellation::CancellationToken;
 use virlen_core::agent::compress::{self as agent_compress, CompressMode};
 use virlen_core::agent::engine::AgentEngine;
 use virlen_core::agent::event_sink::EventSink;
@@ -36,7 +40,7 @@ mod commands;
 mod ops;
 
 use super::history::{
-    history_lines, resume_hint, session_summary, session_title, SESSION_LIST_MAX, SIDEBAR_LIST_MAX,
+    history_lines, resume_hint, session_summary, session_title,
 };
 use super::plain::run_plain;
 use super::sink::UiEventSink;
@@ -56,6 +60,39 @@ pub(crate) fn theme_choices() -> (Vec<String>, String) {
 struct TurnOutcome {
     result: Result<(), String>,
     elapsed_ms: i64,
+}
+
+/// 压缩的取消令牌（**跨两个线程共用一个**）
+///
+/// 为什么需要这层：主循环在 `compress` 上是**阻塞 await**（AI 摘要 = 一次模型调用，可能几十秒），
+/// 期间收不到 `act_rx` —— 用户按「停止」时只能由 **TUI 线程**把令牌直接置位，压缩才收得了口。
+/// 每轮压缩换一个新令牌（[`Self::reset`]）：否则取消过一次之后，后面每次压缩都会立刻「已取消」。
+#[derive(Clone, Default)]
+pub(crate) struct CompressCancel(std::sync::Arc<std::sync::Mutex<CancellationToken>>);
+
+impl CompressCancel {
+    /// 当前这轮的令牌（要交给 `compress_session` 的那一份）
+    fn token(&self) -> CancellationToken {
+        match self.0.lock() {
+            Ok(t) => t.clone(),
+            // 锁中毒：压缩线程已经没了，给一个新鲜令牌（宁可取消失效也不 panic）
+            Err(_) => CancellationToken::new(),
+        }
+    }
+
+    /// 开新一轮：丢掉上一轮的取消状态
+    fn reset(&self) {
+        if let Ok(mut t) = self.0.lock() {
+            *t = CancellationToken::new();
+        }
+    }
+
+    /// 「停止」：把当前这轮置为已取消（TUI 线程直接调，不等主循环）
+    fn cancel(&self) {
+        if let Ok(t) = self.0.lock() {
+            t.cancel();
+        }
+    }
 }
 
 /// TUI 线程的退出报告
@@ -96,6 +133,9 @@ pub(crate) async fn run_tui(
     let hist_path = prompt_history::path(&host.data_dir());
     // 主循环也要用它（提交时追加）—— 交给 TUI 线程的那份是 clone
     let hist_for_chat = hist_path.clone();
+    // 压缩的取消令牌：TUI 线程（按「停止」）与主循环（发起压缩）共用一个
+    let compress_cancel = CompressCancel::default();
+    let cancel_for_tui = compress_cancel.clone();
 
     let handle = std::thread::Builder::new()
         .name("virlen-cli-tui".to_string())
@@ -104,7 +144,7 @@ pub(crate) async fn run_tui(
             match entered {
                 Ok(tui) => {
                     let _ = ready_tx.send(Ok(()));
-                    tui_loop(tui, evt_rx, act_tx, hist_path)
+                    tui_loop(tui, evt_rx, act_tx, hist_path, cancel_for_tui)
                 }
                 Err(e) => {
                     // 终端接管失败 → 主循环改用顺序输出模式（不 panic、不留半接管状态）
@@ -165,6 +205,7 @@ pub(crate) async fn run_tui(
         compressing: false,
         context_tokens: None,
         hist: hist_for_chat,
+        compress_cancel,
     };
     // 键位覆盖的冲突 / 配置错误直接进消息区：这类问题不明说，用户只会以为「配了没用」
     if let Some(notes) = keymap_notes {
@@ -257,6 +298,7 @@ fn tui_loop(
     mut evt_rx: mpsc::UnboundedReceiver<UiEvent>,
     act_tx: mpsc::UnboundedSender<Action>,
     hist_path: std::path::PathBuf,
+    compress_cancel: CompressCancel,
 ) -> TuiExit {
     let mut st = UiState::new();
     // 输入历史（上一次进程里问过的话）—— ≤ 50 条、几 KB，启动时同步读一次
@@ -296,15 +338,31 @@ fn tui_loop(
             }
         }
         for k in keys.drain(..) {
-            if let Some(a) = st.apply_key(k) {
-                let _ = act_tx.send(a);
+            match st.apply_key(k) {
+                // 压缩中：主循环此刻**阻塞在压缩上**，收不到 `act_rx` —— 「停止」必须由这里
+                // 直接把令牌置位（压缩按「用户取消」收场）；转发动作也只会排在压缩结束后才处理，
+                // 那正是「按了没反应」的来源。
+                Some(Action::Cancel) if st.compressing() => compress_cancel.cancel(),
+                Some(a) => {
+                    let _ = act_tx.send(a);
+                }
+                None => {}
             }
         }
         // 状态机只记「要复制什么 / 攒下了哪几句」，真正干活的是这两行：
-        // * `/copy` → OSC52 写剪贴板（与画帧共用 stdout，但 OSC52 不移动光标）
+        // * 复制 → 写系统剪贴板（Windows 原生，其余平台 OSC52），再把结果**回灌**状态机
+        //   （它排队时不知道成败，回显文案只能由动手的那一方给）
         // * 排队提问 → 回合结束后逐条出队，走与手敲回车同一条 `Action::Submit`
-        if let Some(text) = st.take_clipboard() {
-            term::osc52_copy(&text);
+        if let Some(job) = st.take_clipboard() {
+            let outcome = super::clipboard::copy(&job.text);
+            let chars = job.text.chars().count();
+            // 直接 `apply`：与收到 `UiEvent::CopyResult` 走同一个解释入口，不必多一条通道
+            st.apply(UiEvent::CopyResult {
+                chars,
+                total: job.total,
+                outcome,
+                report: job.report,
+            });
         }
         // 注意力提示（PJ）：状态机只置位，真正写终端在这里（与剪贴板同一条约定）
         if let Some(title) = st.take_title() {
@@ -370,6 +428,8 @@ struct Chat {
     context_tokens: Option<i64>,
     /// 输入历史文件（提交时追加；跨进程 ↑↓ 靠它）
     hist: std::path::PathBuf,
+    /// 压缩的取消令牌（与 TUI 线程共用；见 [`CompressCancel`]）
+    compress_cancel: CompressCancel,
 }
 
 impl Chat {
@@ -473,6 +533,10 @@ impl Chat {
                 if self.running {
                     self.engine.cancel(&self.rt.session.id);
                     self.note("[cancel] 已请求取消当前回合");
+                } else if self.compressing {
+                    // 防御：正常路径下 TUI 线程已经直接置位（主循环此刻正 blocked 在压缩上）
+                    self.compress_cancel.cancel();
+                    self.note("[cancel] 已请求取消压缩");
                 }
                 Flow::Continue
             }
@@ -507,6 +571,11 @@ impl Chat {
             }
             Action::SwitchModel { provider_id, model } => {
                 self.switch_model_to(&provider_id, &model).await;
+                Flow::Continue
+            }
+            // `/agent` 面板选中：与 `/agent <id>` 同一条链（配置读 / 工具白名单 / 落库都在 ops）
+            Action::SwitchAgent(id) => {
+                self.switch_agent_to(&id).await;
                 Flow::Continue
             }
             Action::SetTheme(name) => {

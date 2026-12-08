@@ -182,7 +182,8 @@ mod tests {
             preview: "88 passed".into(),
             body: String::new(),
             ui: None,
-        });
+    ms: None,
+});
         let rows = rows_of(&st, 60);
         assert!(rows[0].starts_with("   ✓ execute_command"), "{rows:?}");
         assert!(rows[0].contains("cargo test"), "{rows:?}");
@@ -204,7 +205,8 @@ mod tests {
             preview: "err".into(),
             body: String::new(),
             ui: None,
-        });
+    ms: None,
+});
         let rows = rows_of(&st, 60);
         assert!(rows[0].starts_with("   ✗ read_file"), "{rows:?}");
     }
@@ -245,7 +247,8 @@ mod tests {
             preview: "测试通过".into(),
             body: "测试通过\n共 88 个用例".into(),
             ui: None,
-        });
+    ms: None,
+});
         let rows = rows_of(&st, 80);
         assert!(rows[1].contains("Ctrl+O 展开"), "{rows:?}");
 
@@ -256,7 +259,8 @@ mod tests {
             preview: "ok".into(),
             body: String::new(),
             ui: None,
-        });
+    ms: None,
+});
         let rows = rows_of(&plain, 80);
         assert!(!rows[0].contains("Ctrl+O"), "{rows:?}");
     }
@@ -274,7 +278,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n"),
             ui: None,
-        });
+    ms: None,
+});
         st.apply_key(Key::ToggleToolBlock);
         let rows = rows_of(&st, 80);
         // 第 0 行是摘要，第 1 行是正文第一行：缩进 INDENT + 2 列

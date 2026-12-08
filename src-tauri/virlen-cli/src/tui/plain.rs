@@ -5,14 +5,14 @@
 
 use crate::run::{self, CliEventSink};
 use crate::session_rt::{
-    apply_setting, compress_session, context_line, current_context_tokens, default_compress_mode,
-    delete_session, effort_text, export_session, message_text, models_text, rename_session,
-    report_line, set_effort, settings_text, switch_model, CompressError, ExportFormat,
-    SessionRuntime, UNTITLED,
+    agents_from_settings, apply_setting, compress_session, context_line, current_agent,
+    current_context_tokens, default_compress_mode, delete_session, effort_text, export_session,
+    message_text, models_text, rename_session, report_line, set_effort, settings_text, switch_agent,
+    switch_model, CompressError, ExportFormat, SessionRuntime, UNTITLED,
 };
 use crate::tui::commands::{
-    BellArg, CompressArg, CopyArg, DeleteArg, EffortArg, ExportArg, ModelArg, SessionArg,
-    SettingsArg, Slash, SlashRoute, ThinkArg, ThemeArg,
+    AgentArg, BellArg, CompressArg, CopyArg, DeleteArg, EffortArg, ExportArg, ModelArg, SessionArg,
+    SettingsArg, Slash, SlashRoute, ThinkArg, ThemeArg, WorkspaceArg,
 };
 use crate::tui::report;
 use crate::tui::theme;
@@ -32,6 +32,8 @@ use super::history::{
 };
 use super::Input;
 use virlen_core::agent::compress as agent_compress;
+use virlen_core::agent::cancellation::CancellationToken;
+use virlen_core::agent::workspace::{normalize_workspace, switch_session_workspace};
 
 // ==================== 顺序输出模式 ====================
 
@@ -136,7 +138,8 @@ pub(crate) async fn run_plain(
                     );
                     continue;
                 };
-                match compress_session(&mut rt, mode).await {
+                // 顺序输出模式没有按键可接 → 一次性令牌（不会有人取消它，语义等价于以前）
+                match compress_session(&mut rt, mode, &CancellationToken::new()).await {
                     Ok(report) => {
                         let window = agent_compress::window_tokens_from_settings(&rt.settings);
                         let _ = writeln!(out, "{}", report_line(&report, window));
@@ -389,6 +392,81 @@ pub(crate) async fn run_plain(
                 let _ = out.flush();
                 continue;
             }
+            // Agent 清单 / 切换（与 TUI 同一条 `session_rt::agents::switch_agent`）
+            Some(Slash::Agent(arg)) => {
+                match arg {
+                    AgentArg::Pick => print_agent_list(&rt, &mut *out),
+                    AgentArg::Set(id) => match switch_agent(&mut rt, &id).await {
+                        Ok(msg) => {
+                            let _ = writeln!(out, "[chat] {}", msg);
+                            let _ = out.flush();
+                        }
+                        Err(e) => {
+                            let _ = writeln!(err, "[chat] {}", e);
+                        }
+                    },
+                }
+                continue;
+            }
+            // 工作目录（`/cd`）：与 TUI 同一条 core 实现（校验 / 提示词同步 / 落库）
+            Some(Slash::Cd(arg)) => {
+                let base = std::path::PathBuf::from(&rt.resources.workspace);
+                match arg {
+                    WorkspaceArg::Show => {
+                        let _ = writeln!(out, "工作目录: {}", rt.resources.workspace);
+                        if let Some(p) = rt.pending_workspace.as_deref() {
+                            let _ = writeln!(out, "下一条新建会话: {}", p);
+                        }
+                        let _ = out.flush();
+                    }
+                    WorkspaceArg::NextSession(path) => {
+                        if path.trim().is_empty() {
+                            let _ = writeln!(err, "[chat] 用法: /cd -n <目录>");
+                        } else {
+                            match normalize_workspace(&path, &base) {
+                                Ok(dir) => {
+                                    rt.pending_workspace = Some(dir.clone());
+                                    let _ = writeln!(err, "[chat] 下一条新建会话将使用目录: {}", dir);
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(err, "[chat] {}", e);
+                                }
+                            }
+                        }
+                    }
+                    WorkspaceArg::Set(path) => {
+                        let agent = current_agent(&rt);
+                        match switch_session_workspace(
+                            rt.db.repo.as_ref(),
+                            &mut rt.session,
+                            &path,
+                            &base,
+                        )
+                        .await
+                        {
+                            Ok(sw) if !sw.changed() => {
+                                let _ = writeln!(err, "[chat] 已在该目录: {}", sw.to);
+                            }
+                            Ok(sw) => {
+                                rt.resources.workspace = sw.to.clone();
+                                rt.resources.security.workspace = sw.to.clone();
+                                rt.workspace_inferred = false;
+                                rt.resources.rebuild_system_prompt(agent.as_ref());
+                                let _ = writeln!(
+                                    out,
+                                    "[chat] 工作目录已切换: {}（安全策略与系统提示词已重建）",
+                                    sw.to
+                                );
+                                let _ = out.flush();
+                            }
+                            Err(e) => {
+                                let _ = writeln!(err, "[chat] {}", e);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             // 会话清单 / 切换（与 TUI 同一条 `SessionRuntime::activate`：工作目录、安全策略、
             // 工具定义都跟着重算，不需要这里再补任何一步）
             Some(Slash::Sessions(arg)) => {
@@ -568,6 +646,68 @@ async fn print_session_list(rt: &SessionRuntime, out: &mut dyn Write) {
     let _ = out.flush();
 }
 
+/// `/status` 里 Agent 那一行：`名字 (id) · 工具 N 个 · 技能 M 个`；没有 Agent 时说明「不限制」
+fn agent_line(rt: &SessionRuntime) -> String {
+    let Some(a) = current_agent(rt) else {
+        return "（未指定：不注入角色段，工具不限制）".to_string();
+    };
+    let tools = match &a.allow_tools {
+        None => "工具不限制".to_string(),
+        Some(list) => format!("工具 {} 个", list.len()),
+    };
+    let skills = if a.skills.is_empty() {
+        "无技能".to_string()
+    } else {
+        format!("技能 {} 个", a.skills.len())
+    };
+    format!("{} ({}) · {} · {}", a.display_name(), a.id, tools, skills)
+}
+
+/// `/agent` 的清单（顺序输出模式；TUI 用面板）
+///
+/// 口径与面板一致：当前那个打 `*`；工具数按「白名单为空 = 不限制」口语化表达
+/// （写「0 个工具」会让人以为切过去之后什么都不能做，而实际是不限制）。
+fn print_agent_list(rt: &SessionRuntime, out: &mut dyn Write) {
+    let current = rt.session.agent_id.as_deref();
+    let agents = agents_from_settings(&rt.settings);
+    if agents.is_empty() {
+        let _ = writeln!(
+            out,
+            "没有 Agent（app_settings.agents 为空）：用 `virlen-cli agent add` 创建"
+        );
+        let _ = out.flush();
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "当前 Agent: {}",
+        current.unwrap_or("（未指定：不注入角色段，工具不限制）")
+    );
+    for a in &agents {
+        let mark = if Some(a.id.as_str()) == current { "*" } else { " " };
+        let tools = match &a.allow_tools {
+            None => "工具不限制".to_string(),
+            Some(list) => format!("{} 个工具", list.len()),
+        };
+        let skills = if a.skills.is_empty() {
+            "无技能".to_string()
+        } else {
+            format!("{} 个技能", a.skills.len())
+        };
+        let _ = writeln!(
+            out,
+            "  {} {}  [{}]  {} · {}",
+            mark,
+            a.display_name(),
+            a.id,
+            tools,
+            skills
+        );
+    }
+    let _ = writeln!(out, "切换: /agent <agentid>");
+    let _ = out.flush();
+}
+
 /// `/status` 的文本（两种模式共用；**必须**写明与桌面端的已知差异，红线 #6）
 ///
 /// `context_tokens` = 当前上下文占用（两种界面各自已取到，避免这里再异步读库）。
@@ -578,6 +718,7 @@ pub(crate) fn status_text(rt: &SessionRuntime, context_tokens: Option<i64>) -> S
     format!(
         "会话    : {}（{}）\n\
          模型    : {} · Provider {}（{}）\n\
+         Agent   : {}\n\
          工作目录: {}\n\
          消息数  : {}（会话内总条数）\n\
          上下文  : {}（100% = {}）\n\
@@ -597,6 +738,7 @@ pub(crate) fn status_text(rt: &SessionRuntime, context_tokens: Option<i64>) -> S
         r.model_id,
         r.provider.provider_id,
         r.provider.provider_type,
+        agent_line(rt),
         r.workspace,
         rt.messages_total,
         context_line(context_tokens, window),

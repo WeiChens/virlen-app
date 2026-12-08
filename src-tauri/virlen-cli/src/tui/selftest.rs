@@ -199,6 +199,23 @@ pub(crate) fn parse_event(v: &Value) -> Option<UiEvent> {
                 .unwrap_or_default()
                 .to_string(),
             ui: None,
+            // 脚本不写 `ms` 就不显示耗时（与「引擎没给」同一条口径）
+            ms: v.get("ms").and_then(Value::as_u64),
+        },
+        // 过程态两项（项目 A / B）：selftest 也要能断言 footer 上的那一行
+        "tool_progress" => UiEvent::ToolProgress {
+            name: v.get("name").and_then(Value::as_str)?.to_string(),
+            chars: v.get("chars").and_then(Value::as_u64).unwrap_or(0),
+        },
+        "retrying" => UiEvent::Retrying {
+            attempt: v.get("attempt").and_then(Value::as_u64).unwrap_or(1) as u32,
+            max: v.get("max").and_then(Value::as_u64).unwrap_or(5) as u32,
+            delay_ms: v.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
+            error: v
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
         },
         "run_finished" => UiEvent::RunFinished {
             ok: v.get("ok").and_then(Value::as_bool).unwrap_or(true),

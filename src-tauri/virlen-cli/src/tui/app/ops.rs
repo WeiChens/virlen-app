@@ -10,6 +10,7 @@
 use super::*;
 use crate::session_rt::{delete_session, export_session, rename_session, ExportFormat};
 use crate::tui::commands::ExportArg;
+use virlen_core::agent::workspace::{normalize_workspace, switch_session_workspace};
 
 impl Chat {
     /// 切换配色主题（`/theme <名称>` 与主题面板里的选中同一条）
@@ -22,6 +23,124 @@ impl Chat {
             Ok(canonical) => {
                 self.push_themes();
                 self.note(format!("→ 主题: {}", canonical));
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// `/agent` 不带参数：把 Agent 候选推给状态机（面板由它开）
+    ///
+    /// 候选直接来自 `app_settings.agents`（与 `virlen-cli agent list`、桌面端编辑器同一份）——
+    /// 不另存一份注册表，否则「命令行能切到的」与「界面上能切到的」会分叉。
+    pub(super) fn agent_choices(&self) {
+        let current = self.rt.session.agent_id.clone();
+        let choices: Vec<AgentChoice> = agents_from_settings(&self.rt.settings)
+            .into_iter()
+            .map(|a| {
+                let is_current = current.as_deref() == Some(a.id.as_str());
+                let summary = a.summary();
+                AgentChoice {
+                    id: a.id,
+                    label: if is_current {
+                        format!("{}（当前）", summary)
+                    } else {
+                        summary
+                    },
+                    current: is_current,
+                }
+            })
+            .collect();
+        let _ = self.evt.send(UiEvent::AgentChoices(choices));
+    }
+
+    /// 切 Agent（`/agent <id>` 与面板选中同一条链）
+    ///
+    /// 忙闸与切模型 / 切会话同一个理由：工具表与系统提示词在回合中途换掉，模型看到的
+    /// 两个半场不一致（前半场有那个工具、后半场没了）。
+    pub(super) async fn switch_agent_to(&mut self, id: &str) {
+        if self.running || self.compressing {
+            self.error("忙时不能切 Agent（等当前操作结束）");
+            return;
+        }
+        match switch_agent(&mut self.rt, id).await {
+            Ok(msg) => {
+                self.note(msg);
+                // `/status` 里的 Agent / 工具数都变了（头部的模型与目录没变）
+                self.push_session(self.rt.messages_total);
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// 工作目录：`/cd`（查看）/ `/cd <目录>`（改当前会话）/ `/cd -n <目录>`（只给下一条新建会话）
+    ///
+    /// 「改当前会话」在 core 里落库（`agent::workspace`），这里只负责**重建运行时装配**：
+    /// 安全策略的可写根、系统提示词的环境段与项目规则、`@` 文件索引 —— 少做任何一项都是静默错误
+    /// （模型按旧项目约定 / 旧目录读文件）。
+    pub(super) async fn set_workspace(&mut self, raw: &str, next_session: bool) {
+        // 相对路径按**当前会话的目录**解析（`/cd ..` 是上一级，不是进程 cwd 的上一级）
+        let base = std::path::PathBuf::from(&self.rt.resources.workspace);
+
+        if next_session {
+            if raw.trim().is_empty() {
+                self.error("用法: /cd -n <目录>（只给下一条 /new 用）");
+                return;
+            }
+            match normalize_workspace(raw, &base) {
+                Ok(dir) => {
+                    self.rt.pending_workspace = Some(dir.clone());
+                    self.note(format!("下一条新建会话将使用目录: {}", dir));
+                }
+                Err(e) => self.error(e),
+            }
+            return;
+        }
+
+        if raw.trim().is_empty() {
+            let mut msg = format!("当前工作目录: {}", self.rt.resources.workspace);
+            if let Some(p) = self.rt.pending_workspace.as_deref() {
+                msg.push_str(&format!("\n下一条新建会话: {}", p));
+            }
+            self.note(msg);
+            return;
+        }
+
+        if self.running || self.compressing {
+            self.error("忙时不能切工作目录（等当前操作结束）");
+            return;
+        }
+        let agent = current_agent(&self.rt);
+        // 还没落过库的新会话（首次提交前）：只改内存 —— 往库里插一行空会话，
+        // 用户会在侧栏看到一条「未命名」；它会在首次提交时随引擎的 upsert 一起写进去。
+        let persisted = match self.rt.db.repo.get_session(&self.rt.session.id).await {
+            Ok(s) => s.is_some(),
+            Err(e) => {
+                self.error(format!("读取会话失败: {}", e));
+                return;
+            }
+        };
+        let repo: &dyn virlen_core::session_db::SessionRepo = if persisted {
+            self.rt.db.repo.as_ref()
+        } else {
+            &virlen_core::session_db::NoopSessionRepo
+        };
+        let outcome = switch_session_workspace(repo, &mut self.rt.session, raw, &base).await;
+        match outcome {
+            Ok(sw) if !sw.changed() => self.note(format!("已在该目录: {}", sw.to)),
+            Ok(sw) => {
+                // 三处内存装配必须一起换（工作目录同时决定工具 cwd / 沙盒写根 / 提示词 / 文件索引）
+                self.rt.resources.workspace = sw.to.clone();
+                self.rt.resources.security.workspace = sw.to.clone();
+                // 记录里现在有真目录了（启动时「目录是推出来的」那条提示不该再出现）
+                self.rt.workspace_inferred = false;
+                // 提示词整份重建：环境段 + 新目录的项目规则（只改那一行会按旧项目约定干活）
+                self.rt.resources.rebuild_system_prompt(agent.as_ref());
+                self.push_session(self.rt.messages_total);
+                self.rescan_files();
+                self.note(format!(
+                    "工作目录已切换: {}（安全策略与系统提示词已重建，文件索引重扫中）",
+                    sw.to
+                ));
             }
             Err(e) => self.error(e),
         }
@@ -42,21 +161,34 @@ impl Chat {
     /// 为什么直接 `await`（不 spawn）：压缩是「一次性、无中间事件」的操作，
     /// 主循环等它即可 —— TUI 线程是独立的，照样在画 spinner 与「正在压缩」提示；
     /// 期间的按键会排在通道里，压缩结束后按原语义处理（输入已被状态机拦住）。
+    ///
+    /// ⚠️ 但「停止」不能也等：主循环此时收不到 `act_rx`，所以取消走的是**共用令牌**
+    /// （[`CompressCancel`]，TUI 线程直接置位）—— 与桌面端可取消压缩同语义（§11.84），
+    /// 取消就**什么都不写库**（core 在落库之前返回，上下文一字未改）。
     pub(super) async fn compress(&mut self, mode: CompressMode) {
         if self.running || self.compressing {
             self.error("正在运行或压缩中，请稍候");
             return;
         }
         self.compressing = true;
+        // 每轮换新令牌：上一轮取消过，不能把这一轮也预先判成已取消
+        self.compress_cancel.reset();
+        let token = self.compress_cancel.token();
         let _ = self.evt.send(UiEvent::Compressing(true));
         self.note(format!(
-            "正在压缩上下文（{}）…（AI 摘要需一次模型调用，请稍候）",
+            "正在压缩上下文（{}）…（AI 摘要需一次模型调用，请稍候；Esc / Ctrl+C 可取消）",
             mode.label()
         ));
-        let result = compress_session(&mut self.rt, mode).await;
+        let result = compress_session(&mut self.rt, mode, &token).await;
+        let cancelled = token.is_cancelled();
         self.compressing = false;
         let _ = self.evt.send(UiEvent::Compressing(false));
         match result {
+            // 取消：**不是失败**（上下文一字未改），不弹错误条
+            _ if cancelled => {
+                self.note("（已取消压缩：上下文没有改动）");
+                self.refresh_context().await;
+            }
             Ok(report) => {
                 // 消息条数变了（多了一条 summary）→ 同步状态行
                 self.rt.messages_total = report.message_count;
@@ -191,9 +323,11 @@ impl Chat {
     ///
     /// 与 `/sessions` 的面板**同一条**取数逻辑（[`Self::load_session_choices`]），
     /// 只是这里不弹面板：侧边栏是常驻的，弹面板反而打扰。
+    ///
+    /// **不截断**：侧边栏能滚（`view/sidebar.rs` 逐帧钳起点），库里有几百条就列几百条 ——
+    /// 从前截到 60 条时，第 61 条以后的会话在界面上根本不存在（只能靠 `/sessions <id>` 猜）。
     pub(super) async fn refresh_sessions(&self) {
-        // 侧边栏比 `/sessions` 面板列得多：它能滚，面板不能（面板只有 ↑↓ 与搜索）
-        match self.load_session_choices(SIDEBAR_LIST_MAX).await {
+        match self.load_session_choices(None).await {
             Ok(choices) => {
                 let _ = self.evt.send(UiEvent::SessionList(choices));
             }
@@ -202,8 +336,8 @@ impl Chat {
         }
     }
 
-    /// 会话清单（面板与侧边栏共用一份取数与排序；`max` = 各自的上限）
-    async fn load_session_choices(&self, max: usize) -> Result<Vec<SessionChoice>, String> {
+    /// 会话清单（面板与侧边栏共用一份取数与排序；`max = None` = 全部）
+    async fn load_session_choices(&self, max: Option<usize>) -> Result<Vec<SessionChoice>, String> {
         let all = self
             .rt
             .db
@@ -212,9 +346,10 @@ impl Chat {
             .await
             .map_err(|e| format!("读取会话失败: {}", e))?;
         let now = virlen_core::telemetry::now_ms();
+        let take = max.unwrap_or(all.len()).min(all.len());
         Ok(all
             .iter()
-            .take(max)
+            .take(take)
             .map(|s| SessionChoice {
                 id: s.id.clone(),
                 label: session_summary(
@@ -233,10 +368,13 @@ impl Chat {
     /// 把「最近使用的会话」推给 UI（`/sessions` 不带参数）—— 面板由状态机开，这里只负责读库
     ///
     /// 读失败不静默：用户敲了命令却什么也没发生是最难排查的一类体验。
+    ///
+    /// **不截断**（与侧边栏同一口径）：面板能滚、能搜 —— 砍成 10 条的结果是「搜也搜不到库里
+    /// 明明存在的那个会话」（搜索只搜已下发的候选）。
     pub(super) async fn session_choices(&self) {
         // 顺序 = 库给的 `updated_at` 降序（最近用过的在上）：面板初始高亮只认「当前」，
         // 但不改顺序 —— 用户扫的还是「最近用过的那几个」
-        match self.load_session_choices(SESSION_LIST_MAX).await {
+        match self.load_session_choices(None).await {
             Ok(choices) => {
                 let _ = self.evt.send(UiEvent::SessionChoices(choices));
             }

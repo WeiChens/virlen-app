@@ -145,6 +145,30 @@ fn every_sink_branch_is_classified() {
     }
 }
 
+/// 项目 0（方向 2）：引擎会发的每一个事件都必须在这张表里有归宿。
+///
+/// 方向 1（上一用例）只看「`sink.rs` 有分支 → 登记」，它无法发现「引擎发了、两边都没提」——
+/// `retrying` / `tool_progress` 就是这样静默丢掉的（落进 `Class::Unknown` → 只写一条
+/// `%TEMP%\virlen-cli-tui.log`）。现在权威清单在引擎侧（`AGENT_EVENT_TYPES`），这里逐项对账。
+#[test]
+fn every_engine_event_is_classified() {
+    use crate::tui::sink::map::{classify, Class};
+    use virlen_core::agent::event_types::AGENT_EVENT_TYPES;
+    assert!(
+        AGENT_EVENT_TYPES.len() >= 10,
+        "引擎清单可疑地短（{}），是不是被改了？",
+        AGENT_EVENT_TYPES.len()
+    );
+    let unknown: Vec<_> = AGENT_EVENT_TYPES
+        .iter()
+        .filter(|n| classify(n) == Class::Unknown)
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "引擎会发这些事件，但 tui/sink/map.rs 没有归宿（Handled / Ignored / Fallback）: {unknown:?}"
+    );
+}
+
 /// contract-v3：`Report` 类命令的文本**只有一份**（`tui/report.rs`）
 ///
 /// 两种模式各自拼一份是「同一件事两个答案」的根源（`/usage` 的时间窗就曾各写一份）。
@@ -1022,7 +1046,8 @@ fn sink_maps_tool_frames() {
     );
     let ev = rx.try_recv().unwrap();
     assert!(
-        matches!(ev, UiEvent::ToolDone { ok: false, chars: 11, ref preview, .. } if preview == "line1 line2")
+        matches!(ev, UiEvent::ToolDone { ok: false, chars: 11, ref preview, .. }
+                     if preview == "line1 line2")
     );
 }
 

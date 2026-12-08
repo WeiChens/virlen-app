@@ -9,9 +9,19 @@ impl UiState {
 
     pub(crate) fn apply(&mut self, ev: UiEvent) {
         self.dirty = true;
-        // 内容（或与内容有关的提示行）变了 → 行缓存失效。放在事件入口这一处：
-        // 所有写入路径（正文增量 / 原地改工具行 / 前插历史）都从这里进
-        self.touch();
+        // ⚠️ 「行缓存失效」与「选区作废」是**两件事**：
+        // * 失效由**各内容写入点**自己推进版本号（`TranscriptState::{push,insert_at,prepend,clear}`
+        //   与下面几个原地改写处）—— 按键路径（提交 / `/copy` 回显 / `/find` 高亮）不走本函数，
+        //   以前靠本函数兜底，结果那些行永远不上屏；
+        // * 选区只在**渲染内容真的变了**时作废。`Usage` / 上下文占用这类纯计数事件每帧都来，
+        //   一律清选区会让「回合进行中拖选复制」永远失败（拖选是 TUI 里唯一能选中正文的手段）。
+        let rev = self.transcript.rev;
+        // 项目 A：只有 `Retrying` 点亮横幅 —— **任何其它**事件都说明这次重试已经过去了（对齐桌面端
+        // `event-handler.ts`：连 `Usage` 这种纯计数帧也算「过了」）。放在入口而不是各分支：
+        // 清空口径只写一次，新事件不需要记得清它。
+        if !matches!(ev, UiEvent::Retrying { .. }) {
+            self.retrying = None;
+        }
         match ev {
             UiEvent::TextDelta { message_id, delta } => self.append_assistant(&message_id, &delta),
             UiEvent::AssistantContent {
@@ -28,27 +38,48 @@ impl UiState {
                 content,
             } => self.set_thinking(&message_id, &content),
             UiEvent::ToolStart { id, name, detail } => {
-                if !id.is_empty() && !self.transcript.started_tools.insert(id) {
-                    return; // 同一次调用的第二帧
+                // 参数已经生成完、工具真的开跑 —— 「正在写入」该收了
+                self.tool_progress = None;
+                // 同一次调用的第二帧：只去重，不写任何内容
+                if id.is_empty() || self.transcript.started_tools.insert(id) {
+                    self.transcript.tool_tail.clear();
+                    self.push(OutLine::with_detail(LineKind::Tool, name, detail));
                 }
-                self.transcript.tool_tail.clear();
-                self.push(OutLine::with_detail(LineKind::Tool, name, detail));
+            }
+            // 模型正在累积参数（还没有内容，只有字数）：footer 一行提示
+            UiEvent::ToolProgress { name, chars } => {
+                self.tool_progress = Some(ToolProgress { name, chars });
+            }
+            // 重试（不是失败）：不写 `Status`、不推 Error 行，只留一个横幅
+            UiEvent::Retrying {
+                attempt,
+                max,
+                delay_ms,
+                error,
+            } => {
+                let now = virlen_core::telemetry::now_ms();
+                self.retrying = Some(RetryState {
+                    attempt,
+                    max,
+                    deadline_ms: now.saturating_add(i64::try_from(delay_ms).unwrap_or(i64::MAX)),
+                    error,
+                });
             }
             UiEvent::ToolOutput { chunk } => {
-                self.transcript.tool_tail.push_str(&sanitize(&chunk));
-                if self.transcript.tool_tail.chars().count() > TOOL_TAIL_MAX {
-                    let keep: String = self
-                        .transcript
-                        .tool_tail
-                        .chars()
-                        .rev()
-                        .take(TOOL_TAIL_MAX)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    self.transcript.tool_tail = keep;
+                let tail = &mut self.transcript.tool_tail;
+                tail.push_str(&sanitize(&chunk));
+                let len = tail.chars().count();
+                if len > TOOL_TAIL_MAX {
+                    // 超限只裁头部，且**不重建整串**（旧实现 `chars().rev().take().collect::<Vec<_>>()`
+                    // 每个 chunk 都分配两份新串：流式高频输出下是持续的分配抖动）。
+                    // `char_indices` 找切点 → `drain` 原地移位，中文字符边界安全。
+                    if let Some((byte, _)) = tail.char_indices().nth(len - TOOL_TAIL_MAX) {
+                        tail.drain(..byte);
+                    }
                 }
+                // 实时输出尾巴是渲染内容的一部分（`tool_block::tail`）：不推进版本号，
+                // 新输出就得等下一个内容事件才看得到
+                self.transcript.touch();
             }
             UiEvent::ToolDone {
                 ok,
@@ -56,22 +87,33 @@ impl UiState {
                 preview,
                 body,
                 ui,
+                ms,
             } => {
                 self.transcript.tool_tail.clear();
+                self.tool_progress = None;
                 // 差异块只在这里解一次（`edit_file` 的 `uiData.edits`）；统计写回**工具行**的
                 // `detail`（也就是 `✓ edit_file  src/foo.rs  3 处 · +18/-6` 那一段）
                 let blocks = crate::diff::parse_edit_ui_data(ui.as_ref());
                 let suffix = crate::diff::summary_suffix(ui.as_ref(), &blocks);
                 self.finish_tool_row(ok, &suffix);
-                // 结果摘要行：`⎿ 预览 · ok · 1.2k 字符`（渲染层按 `⎿` 前缀 + 暗色处理）
+                // 结果摘要行：`⎿ 预览 · ok · 1.2k 字符 · 4.2s`（渲染层按 `⎿` 前缀 + 暗色处理）
                 let line = OutLine::with_detail(
                     LineKind::ToolOutput,
                     preview,
-                    format!(
-                        "{} · {} 字符",
-                        if ok { "ok" } else { "failed" },
-                        count(chars)
-                    ),
+                    {
+                        let mut d = format!(
+                            "{} · {} 字符",
+                            if ok { "ok" } else { "failed" },
+                            count(chars as u64)
+                        );
+                        // 耗时只记「结束那一次」：运行中每帧改 detail 会 `touch()` 整段行缓存，
+                        // 把 T9 的「纯滚动帧 0.49ms」打回去
+                        if let Some(ms) = ms {
+                            d.push_str(" · ");
+                            d.push_str(&elapsed_text(ms));
+                        }
+                        d
+                    },
                 );
                 // 全文与差异块都挂在同一行上（摘要行不变）；`with_body` 自己清洗 + 截断
                 self.push(line.with_body(body).with_blocks(blocks));
@@ -84,6 +126,10 @@ impl UiState {
             }
             UiEvent::Compressing(on) => {
                 self.compressing = on;
+                if on {
+                    // 压缩会换掉整段上下文，那之后的参数累积已经没有意义
+                    self.tool_progress = None;
+                }
             }
             UiEvent::DefaultCompressMode(m) => {
                 self.overlays.default_compress_mode = Some(m);
@@ -119,6 +165,7 @@ impl UiState {
             } => {
                 self.running = false;
                 self.turn_started_ms = None;
+                self.tool_progress = None;
                 // 回合已结束，没有「待确认取消」这回事了（否则下一回合的第一次 Esc 会被当成第二次）
                 self.interrupt_armed_ms = None;
                 self.transcript.tool_tail.clear();
@@ -189,6 +236,10 @@ impl UiState {
             UiEvent::ModelChoices { groups, current } => {
                 self.open_model_picker(groups, &current);
             }
+            // Agent 候选（`/agent` 不带参数）：面板由状态机开，候选由 `app` 读配置下发
+            UiEvent::AgentChoices(choices) => {
+                self.open_agent_picker(choices);
+            }
             // 推理强度：三个值一起进（输入块显示生效值，面板列出档位）
             UiEvent::ReasoningEffort {
                 current,
@@ -222,10 +273,23 @@ impl UiState {
                 {
                     self.overlays.picker = None;
                 }
+                // 行里带着颜色（`rows::build` 取 `theme()`），换主题就是「已画好的行全过期」
+                self.transcript.touch();
             }
+            // 复制结果（IO 完成方回灌）：显式在 footer 还是在消息区，由排队时的 `CopyReport` 决定
+            UiEvent::CopyResult {
+                chars,
+                total,
+                outcome,
+                report,
+            } => self.apply_copy_result(chars, total, outcome, report),
             UiEvent::Shutdown => {
                 self.should_quit = true;
             }
+        }
+        // 渲染内容真的变了 → 屏幕坐标上的选区就指错地方了
+        if self.transcript.rev != rev {
+            self.viewport.sel = None;
         }
         // 搜索开着时 Agent 还在输出：命中位置**按内容重算**（不按屏幕坐标缓存）
         if self.transcript.find.active() {
@@ -245,6 +309,7 @@ impl UiState {
         let mut text = std::mem::take(&mut self.transcript.lines[idx].text);
         text.push_str(delta);
         self.transcript.lines[idx].text = sanitize(&text);
+        self.transcript.touch();
     }
 
     /// 全量内容：**整块替换这条消息的块**（收尾帧用它纠正增量偏差）
@@ -252,6 +317,7 @@ impl UiState {
         let clean = sanitize(content);
         if let Some(idx) = self.assistant_idx(msg_id, false) {
             self.transcript.lines[idx].text = clean;
+            self.transcript.touch();
             return;
         }
         if clean.is_empty() {
@@ -325,15 +391,7 @@ impl UiState {
                 }
                 line.detail.push_str(suffix);
             }
+            self.transcript.touch();
         }
-    }
-}
-
-/// 工具结果字数：小于 1000 直接给出，否则 `1.2k`
-fn count(n: usize) -> String {
-    if n < 1000 {
-        n.to_string()
-    } else {
-        format!("{:.1}k", n as f64 / 1000.0)
     }
 }

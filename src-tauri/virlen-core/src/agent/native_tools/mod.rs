@@ -152,6 +152,18 @@ pub(crate) use vision::queue_image_message;
 // PTY 会话交互：前端中途插键盘 / 改窗口尺寸 / 命名控制键 / 接管交还（Step 1 + Step 2 ③②）
 pub use execute::{pty_key, pty_resize, pty_set_held, pty_write};
 
+/// 技能元信息（`name` / `description`）—— 扫 `<data_dir>/skills/<folder>/SKILL.md`。
+///
+/// 注入系统提示词的「Enabled Skills」段用（与桌面端 `assembleAgentPrompt` 同一口径：只列该 Agent
+/// 启用的那些）。实现就是 `list_skills` 工具用的那份扫盘 / frontmatter 解析：
+/// ⚠️ **别在别的 crate 里另写一份** —— 注入的描述与模型调 `list_skills` 看到的必须一致。
+pub fn skill_metas(skills_dir: &str) -> Vec<(String, String)> {
+    skill::common::scan_skills(skills_dir)
+        .into_iter()
+        .map(|s| (s.name, s.description))
+        .collect()
+}
+
 use crate::agent::bridge::AgentBridgeState;
 use crate::agent::cancellation::CancellationToken;
 use crate::agent::event_sink::EventSink;
