@@ -409,3 +409,9 @@
 
 守卫：`src/tests/ui/import-message-list.test.tsx`（11 条）、`src/tests/ui/message-list-tool-group.test.tsx`（6 条）；
 回归 `npx vitest run` 330 文件 / 3696 条全绿、`npx tsc --noEmit` 通过。
+
+**11.124 CI `pnpm tauri build` 直接死在「Found version mismatched Tauri packages」** —— 报 `tauri (v2.11.1) : @tauri-apps/api (v2.13.0)`、`tauri-plugin-fs (2.5.1) : 2.8.0`、`opener (2.5.4) : 2.7.3`、`shell (2.3.5) : 2.6.0`。
+根因：Tauri CLI 要求 **npm 包与 Rust crate 的 major.minor 一致**（patch 可不同），而两侧的「锁」各自独立 —— `pnpm-lock.yaml` 在 `^2` / `~2` 范围写法下被解到最新 minor，`src-tauri/Cargo.lock` 仍停在旧 minor；本机 `node_modules` 陈旧所以本地不报，CI `pnpm install --frozen-lockfile` 必然报。
+做法（本轮选的方向）：把 4 个范围写法改成**精确版本**，让 npm 侧对齐 Rust 侧 —— `@tauri-apps/api 2.11.1` / `plugin-fs 2.5.1` / `plugin-opener 2.5.4` / `plugin-shell 2.3.5`（dialog `~2.7.1`、http `~2.5.9` 本来就钉在 minor 内，无需改），再 `pnpm install` 重生成锁文件。
+⚠️ 反方向（升 Rust crate 到与 npm 同 minor）同样可行：crates.io 上 tauri / 各 plugin 的版本号与 npm 包**逐一对应**（`tauri 2.13.0 ↔ @tauri-apps/api 2.13.0`），改 `Cargo.toml` + `cargo update` 即可，代价是要重验 `unstable` 子 WebView 等 API 兼容性。
+守卫：`pnpm tauri build --no-bundle`（版本检查在编译之前，几秒内就能看完）；两侧版本清单对照 `pnpm ls @tauri-apps/*` ↔ `src-tauri/Cargo.lock`。
