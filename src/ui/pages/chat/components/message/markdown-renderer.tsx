@@ -2,9 +2,14 @@
 /**
  * Markdown 渲染（react-markdown + remark-gfm，代码高亮交给 `CodeBlock`）。
  *
- * ⚡ 流式性能两级：① rAF 节流把高频 chunk 合并到每帧一次；② 前缀冻结 —— 把「已定稿的块」与「正在增长的
- * 尾部」拆成两棵子树（见 `splitStablePrefix`），前缀被 memo 冻住，内容不变时整棵跳过 reconcile，每帧只重建
- * 尾部。此前每帧 reconcile 整篇文档是主要 CPU 来源；消息结束时整篇一次性渲染，保证最终结果不变。
+ * ⚡ 流式性能三级：
+ * ① rAF 节流（`useThrottledContent`）把高频 chunk 合并到每帧一次；
+ * ② **按块增量**：流式期间交给 `IncrementalMarkdown` —— 已闭合的块复用上一帧的 React 元素
+ *    引用（React 收到同一引用就整棵跳过 reconcile），每帧只重新解析还在生长的尾块；
+ * ③ 消息结束时整篇渲染一次，不留缓存（内存与首屏都更省，最终 DOM 与增量路径一致）。
+ * 旧的「前缀冻结」（`streamMarkdown.ts`）已退役：它把文档切成「[前缀][尾部]」两段，分界点
+ * 往前挪一格前缀就变成新字符串、memo 失效、整个前缀重新解析，且列表 / 引用 / 表格一出现就
+ * 退化为不切分 —— 长回复实际上仍是每帧整篇重解析（见 §11.121）。
  *
  * 🖼 图片走 `LocalImage`：AI 常返回「工作目录相对路径」甚至 `C:\…` 这样的本地绝对路径，
  * 直接塞进 `<img src>` 是一片空白（webview 加载不了 `file:`，相对路径相对的是页面而不是工作目录）。
@@ -16,7 +21,7 @@ import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import CodeBlock from './code-block'
 import LocalImage from '@/ui/components/shared/LocalImage'
-import { createPrefixSplitter } from './streamMarkdown'
+import { IncrementalMarkdown } from './incremental-markdown'
 import { attachDetailsFold } from './details-fold'
 import { allowImageSrc } from './markdown-url'
 import { handleMarkdownLinkClick } from './markdown-link'
@@ -49,7 +54,16 @@ const SANITIZE_SCHEMA = {
 const REHYPE_PLUGINS = [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]
 
 /**
- * rAF 节流 content：streaming 时每帧最多更新一次（高频 content 变化被合并）；非 streaming 立即更新并取消 pending rAF。
+ * 透传给 react-markdown 的其余 props。
+ *
+ * ⚠️ 必须是**模块级常量**：它参与增量渲染的元素缓存键，每次渲染新建 `{urlTransform}` 对象
+ * 就会让缓存永远命中不了（正确但白干，等于每帧整篇重解析）。
+ */
+const MARKDOWN_PROPS = { urlTransform: allowImageSrc }
+
+/**
+ * rAF 节流 content：streaming 时每帧最多更新一次（高频 content 变化被合并）；
+ * 非 streaming 立即更新并取消 pending rAF。
  */
 function useThrottledContent(content: string, streaming?: boolean): string {
   const [displayContent, setDisplayContent] = useState(content)
@@ -95,6 +109,11 @@ interface Props {
   content: string
   isUser?: boolean
   streaming?: boolean
+  /**
+   * 「同一份文档」的标识（聊天里传消息 id）：变化即让增量缓存整表作废。
+   * 不传也能正确渲染（块 key + 文本双判据），传了则换消息时不留旧块元素。
+   */
+  docId?: string
   /**
    * 本地文件链接的宿主回调（`[下一个](next.md)` 这类相对/本地路径）。
    * 只有**文件预览**传（把链接解析到当前文件目录并开新标签）；聊天不传，保持原行为。
@@ -149,19 +168,11 @@ function LinkRenderer({ href, onLocalLink, children, ...props }: any) {
 }
 
 /**
- * 纯渲染体：props 只有两个基本类型，内容不变时 memo 命中、React 整棵跳过（这正是「前缀冻结」能省掉
- * reconcile 的原因）。components 用 useMemo 按 streaming 缓存，保证引用稳定。
+ * components 必须**引用稳定**：它既是 `MarkdownBody` 的 memo 判据，也是增量渲染元素缓存的
+ * 失效条件（每帧新建 = 每帧全量重建）。这里按「什么会改变渲染结果」做依赖。
  */
-const MarkdownBody = memo(function MarkdownBody({
-  content,
-  streaming,
-  onLocalLink,
-}: {
-  content: string
-  streaming?: boolean
-  onLocalLink?: (href: string) => void
-}) {
-  const components = useMemo(
+function useMarkdownComponents(streaming: boolean | undefined, onLocalLink?: (href: string) => void) {
+  return useMemo(
     () => ({
       code: (props: any) => <CodeBlock inlineCode {...props} streaming={streaming} />,
       img: ({ node, ...props }: any) => <LocalImage {...props} />,
@@ -220,13 +231,26 @@ const MarkdownBody = memo(function MarkdownBody({
     }),
     [streaming, onLocalLink],
   )
+}
 
+/**
+ * 整篇渲染体：非流式（已定稿消息）走这里，一次 O(n) 解析、不留任何块缓存。
+ *
+ * props 只有两个基本类型 + 一个稳定引用（components），内容不变时 memo 命中、React 整棵跳过。
+ */
+const MarkdownBody = memo(function MarkdownBody({
+  content,
+  components,
+}: {
+  content: string
+  components: ReturnType<typeof useMarkdownComponents>
+}) {
   return (
     <ReactMarkdown
+      {...MARKDOWN_PROPS}
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={REHYPE_PLUGINS}
-      components={components}
-      urlTransform={allowImageSrc}>
+      components={components}>
       {content}
     </ReactMarkdown>
   )
@@ -237,12 +261,12 @@ export default memo(function MarkdownRenderer({
   content,
   isUser,
   streaming,
+  docId,
   onLocalLink,
 }: Props) {
   // rAF 节流：避免流式高频更新导致 ReactMarkdown 重复解析
   const displayContent = useThrottledContent(content, streaming)
-  // 增量切分器：随组件存活，每帧只扫新增字节（见 `streamMarkdown.ts`）
-  const splitter = useMemo(createPrefixSplitter, [])
+  const components = useMarkdownComponents(streaming, onLocalLink)
   const rootRef = useRef<HTMLDivElement>(null)
 
   // 折叠块（<details>）开合过渡：事件委托挂一次，后续流式 / 虚拟列表重建的节点自动生效
@@ -255,22 +279,21 @@ export default memo(function MarkdownRenderer({
     return <>{displayContent}</>
   }
 
-  // 流式隔离：已定稿前缀冻结，每帧只重建尾部
-  if (streaming) {
-    const [prefix, tail] = splitter.split(displayContent)
-    if (prefix) {
-      return (
-        <div className="markdown-renderer" ref={rootRef}>
-          <MarkdownBody content={prefix} streaming={streaming} onLocalLink={onLocalLink} />
-          <MarkdownBody content={tail} streaming={streaming} onLocalLink={onLocalLink} />
-        </div>
-      )
-    }
-  }
-
   return (
     <div className="markdown-renderer" ref={rootRef}>
-      <MarkdownBody content={displayContent} streaming={streaming} onLocalLink={onLocalLink} />
+      {streaming ? (
+        <IncrementalMarkdown
+          docId={docId}
+          content={displayContent}
+          streaming
+          components={components}
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          markdownProps={MARKDOWN_PROPS}
+        />
+      ) : (
+        <MarkdownBody content={displayContent} components={components} />
+      )}
     </div>
   )
 })

@@ -301,3 +301,41 @@
 ⚠️ 两个容易踩回来的点：**① 不要让这五项各自回到 `useMemo([messages])`**；**② 「正文从空到非空」是一次合法的结构变化**（`hasBody` 翻转 → 前一个工具段不再算「尾段」，默认展开态跟着变），所以流式那条消息的首个 token 会触发一次重算 —— 这是正确行为的成本，不是回归（用例钉住了它）。
 
 守卫：`src/tests/ui/message-list-derive.test.ts`（正文增长 / 数组换引用 / 元素全同 → 返回**同一份对象**；追加消息 / 正文从空到非空导致 tail 收口 / toolCalls id 序列变化 / 切折叠开关 / `reset` → 重算；tool 与 user 消息对象被替换后 `toolResultById` / `userMessages` 必须指向**新对象**）。⚠️ 用例里骨架消息必须**同一份对象复用**：真实链路只换数组引用，每条消息都新建对象的话「对象身份敏感」规则会先把一切判成结构变化（假绿）。
+
+**11.121 流式 Markdown 每帧整篇重解析（性能体检的第三批 → 已改，2026-12-09）** —— `react-markdown` 每次收到新 children 都把**整篇**重新 `parse → run → toJsxRuntime`，而流式回复每帧都换 content（帧合批见 §11.117）。§11.59 的「前缀冻结」把文档切成 `[已定稿前缀][正在增长的尾部]` 两段挡了一层，但有两条**结构性**上限：
+
+1. **前缀是一个整体字符串**：分界点往前挪一格（某个块闭合），`prefix` 就变成新字符串 → `MarkdownBody` 的 memo 失效 → 整个前缀重解析一次。总解析量 ≈ n + 2n/3 + n/3，**与块数仍是二次关系**；
+2. **白名单太保守**：`splitStablePrefix` 规定「边界两侧都不能是列表 / 引用 / 表格」，而 AI 回复里恰恰到处是这三样；再叠上 `MIN_STABLE_PREFIX = 320`，很多回复全程拆不开 → 完全退化成每帧整篇。
+
+**改法**：按**块**缓存 React 元素（不是按「两段字符串」）。已闭合的块只要文本不变就复用上一次创建的元素**引用** —— React 收到同一引用即整棵跳过 reconcile；每帧只重新解析「还在生长的尾块」（语义上唯一正确的选择：`**bo` 追加 `ld**` 必须变成加粗）。落点：切块 `message/markdown-chunks.ts`（纯逻辑、无 React）、渲染壳 `message/incremental-markdown.tsx`、入口 `markdown-renderer.tsx`（`streaming ? 增量 : 整篇`）。旧的 `streamMarkdown.ts` 及其用例已删除。
+
+**正确性怎么保证（四条少一条就会渲染出错）**：
+
+- **等价性校验必须跑与渲染完全相同的管线**：`remarkParse → remarkPlugins → remarkRehype({allowDangerousHtml:true}) → rehypePlugins`。少了 `remark-gfm`，GFM 表格在 CommonMark 下只是普通段落 → 校验误判为「等价」，表格被切坏；
+- **必须比到 hast，而不是 mdast**：`rehype-raw` 会把整棵树重新序列化再交给 parse5，一个跨块的 `<details>` / `<div>` 会把后面内容**全部吞进去**，这种差异只有到 hast 才看得见；
+- **raw HTML 区域按标签栈跟踪到闭合**，不是遇到空行就收工（CommonMark 的 HTML block 在空行结束，但 rehype-raw 的吞并**不会**）；`<div` / ` class="a"` / `>` 这种**开始标签折行**要拼起来再扫，否则「栈是空的」误判会把区域关早；
+- **判 `safe` 的切点必须可证明等价**（空行之后且不在容器里），拿不准一律交给解析器裁决（`verify`）；校验结果按「切点两侧文本的哈希 + 校验器 id」缓存（插件集不同语法就不同，key 必须带 id）。
+
+**实测（本机，virlen 真实插件集 gfm + rehypeRaw + sanitize，每 tick 约 40 字符）**：
+
+| 文档 | ticks | 整篇每帧累计 | 分块增量 | 加速 |
+|---|---|---|---|---|
+| 5.1 KB / 20 节 | 129 | 1410 ms | 92 ms | **15.3×** |
+| 10.4 KB / 40 节 | 260 | 5155 ms | 181 ms | **28.4×** |
+| 15.6 KB / 60 节 | 391 | 13005 ms | 262 ms | **49.6×** |
+| 26.1 KB / 100 节 | 653 | 34966 ms | 532 ms | **65.7×** |
+
+（「分块增量」= 切块自身开销 + 只解析未命中的块。26 KB 那档切块 219 ms / 653 帧 ≈ 0.34 ms/帧，整篇解析单帧 ≈ 53 ms。这些是 Node 侧管线成本；React 元素重建与 DOM 提交那部分靠「元素引用复用」省掉。）
+
+**六条口径（改这块之前逐条读）**：
+
+1. **`components` / `remarkPlugins` / `rehypePlugins` / `markdownProps` 必须引用稳定**：它们是元素缓存的失效条件，每次渲染新建对象 = 缓存永远命中不了（正确但白干）。`markdown-renderer.tsx` 里 `MARKDOWN_PROPS` 是模块级常量、`components` 走 `useMarkdownComponents` 的 `useMemo([streaming, onLocalLink])`。
+2. **`IncrementalMarkdown` 不包 wrapper**：调用方外层已有 `.markdown-renderer`，再套一层 div 会让首尾块的 margin 不再穿透到容器外 —— 气泡高度测量（`contentOverflow`）与虚拟列表 `measureElement` 都会跟着漂。它返回 `Fragment`，块元素直接挂在 `.markdown-renderer` 下（用例断言 `.md-root > p`）。
+3. **`docId` 传消息 id**（`message-bubble.tsx` 正文用 `message.id`、思考区用 `${message.id}:reasoning`）：换消息时整表作废。不传也能正确（缓存靠 key + text 双判据），但会白留一份旧块元素。
+4. **链接引用定义 / 脚注定义直接降级整篇**（`needsFullParse`）：`[1]: https://…` 可以写在文末而被前文引用，切开前一块就拿不到定义。AI 回复里出现「参考文献式」写法时那条消息没有加速 —— 正确性优先。
+5. **分隔用的空行算在前一块里**：「某块刚闭合」那一帧它的文本会从 `段落二\n` 变成 `段落二\n\n` → 多解析一次。**这不是回归**（缓存靠文本比较兜住，绝不会显示错内容）。写用例时第一帧要把空行带上，否则会误判成「稳态解析了两块」。
+6. **非流式（已定稿消息）走整篇一次渲染、不留任何块缓存**：一次 O(n)，内存与首屏都更省；`streaming` 一变整表重建，成本与「结束后整篇渲染一次」相同。
+
+守卫：`src/tests/ui/markdown-chunks.test.ts`（19 条：空串 / 段落与尾块标记 / offset 自洽 / 紧邻列表不切 / 松散列表不切 / 同一引用块内多段不切 / 空行分隔的两个引用块可切 / 未闭合 `<details>` 不切且闭合后可切 / 围栏内部不切 / GFM 表格内部不切 / 引用定义与脚注降级 / 围栏里的「像引用定义」不算 / key 稳定性 / 逐字追写的解析量是 O(块数 + 帧数)）；`src/tests/ui/markdown-incremental.test.tsx`（5 条：稳态只解析尾块、换 `docId` 整表作废、分块 DOM 与整篇逐节点一致、引用定义降级后链接仍成立、不包 wrapper）；`src/tests/ui/markdown-renderer-stream.test.tsx`（2 条：**流式分支的端到端接线** —— rAF 节流 → 按块增量 → `CodeBlock`，逐帧追加后段落/表格/代码块都在、不定稿后 DOM 不跑偏、无 React 报错）。回归：`src/tests/ui/code-block-hooks.test.tsx`（块状/行内切换不抛 React #300，触发条件改用新的切块结果断言）、`src/tests/ui/markdown-{html,local-link,link-browser}.test.tsx`。
+
+⚠️ **`unified` / `remark-parse` / `remark-rehype` 现在是显式依赖**（此前只是 `react-markdown` 的传递依赖，pnpm 的严格布局下顶层 import 不到）。版本必须与它内部一致（`unified@11` / `remark-parse@11` / `remark-rehype@11`），否则「校验用的管线」与「渲染用的管线」是两套语法，等价性校验会给出错误结论。

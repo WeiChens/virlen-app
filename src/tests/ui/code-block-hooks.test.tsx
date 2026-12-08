@@ -10,13 +10,12 @@
  *
  * 成因：`useAutoCenter()` 曾经写在「行内代码」那条提前 return **之后**，
  * 而行内 / 块状两条渲染路径共用同一个 fiber：
- *   ① 流式回复会做「前缀冻结」：把内容切成 [已定稿前缀][正在增长的尾部]，
- *      尾部只是内容的**后缀**，所以它的首块会因为分界点前移而**换人**（见 splitStablePrefix）；
- *   ② 于是同一个 `pre > code` 位置，先渲染「带语言的围栏」（块状路径 → 有 useAutoCenter），
- *      下一帧换成「无语言、单行内容的围栏」（命中行内提前 return → 少一个 hook）→ React 抛 #300。
+ *   ① 正文里相邻的两块可能都是「只有一个代码块」：上一块是带语言的围栏（块状路径 → 有
+ *      useAutoCenter），下一块是无语言、单行内容的围栏（命中行内提前 return → 少一个 hook）；
+ *   ② 它们落在同一个 `pre > code` 位置上（整篇渲染时尤其明显），React 复用 fiber → 抛 #300。
  *
  * 本文件守两条：
- *   ① 触发条件确实存在：用真实的 splitStablePrefix 断言「尾部换人」；
+ *   ① 触发条件确实存在：用真实的切块结果断言「相邻两块可以是这两种围栏」；
  *   ② CodeBlock 在同一位置来回切换块状/行内时 hook 数量不变（不抛 #300 / #310）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +23,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import CodeBlock from '@/ui/pages/chat/components/message/code-block'
 import MarkdownRenderer from '@/ui/pages/chat/components/message/markdown-renderer'
-import { splitStablePrefix } from '@/ui/pages/chat/components/message/streamMarkdown'
+import { splitBlocks } from '@/ui/pages/chat/components/message/markdown-chunks'
 
 // Monaco 在 jsdom 里跑不起来（缺 CSS.escape 等浏览器 API）：只关心 hook 数量，不测着色
 vi.mock('@/ui/components/code-preview/CodePreview', () => ({
@@ -33,7 +32,7 @@ vi.mock('@/ui/components/code-preview/CodePreview', () => ({
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-/** 前缀必须 ≥ MIN_STABLE_PREFIX(320)，否则 splitStablePrefix 不切分 */
+/** 一段足够长的正文：让后面的「代码块」成为独立的一块（而不是与正文粘在同一块里） */
 const PREFIX = '这是一段已经定稿的正文，用来把前缀推过 320 字符阈值。'.repeat(20)
 
 /** 尾部首块 = 带语言的围栏（块状路径） */
@@ -42,6 +41,11 @@ const CONTENT_1 = `${PREFIX}\n\n\`\`\`ts\nconst a = 1\n\`\`\``
 const CONTENT_2 = `${CONTENT_1}\n\n\`\`\`\nnpm install\n\`\`\``
 
 describe('CodeBlock：行内 / 块状切换不改变 hook 数量', () => {
+  /** 切块后取尾块（流式里「还在生长」的那一块） */
+  const tailBlock = (md: string) => {
+    const { blocks } = splitBlocks(md)
+    return blocks[blocks.length - 1]
+  }
   let container: HTMLDivElement
   let root: ReturnType<typeof createRoot>
   let errors: string[]
@@ -64,17 +68,19 @@ describe('CodeBlock：行内 / 块状切换不改变 hook 数量', () => {
     container.remove()
   })
 
-  it('触发条件：前缀冻结会让尾部首块从「带语言围栏」换成「无语言单行围栏」', () => {
-    const [, tail1] = splitStablePrefix(CONTENT_1)
-    const [, tail2] = splitStablePrefix(CONTENT_2)
-
-    expect(tail1).toBe('```ts\nconst a = 1\n```')
-    expect(tail2).toBe('```\nnpm install\n```')
+  it('触发条件：相邻两块可以是「带语言围栏」与「无语言单行围栏」', () => {
+    // 上一块：带语言 → 块状路径
+    expect(tailBlock(CONTENT_1).text.trimEnd()).toBe('```ts\nconst a = 1\n```')
+    // 追加之后：尾块换成无语言单行围栏 → 行内路径
+    expect(tailBlock(CONTENT_2).text.trimEnd()).toBe('```\nnpm install\n```')
+    // 两者都是「还在生长」的尾块（每帧重新解析）
+    expect(tailBlock(CONTENT_1).open).toBe(true)
+    expect(tailBlock(CONTENT_2).open).toBe(true)
   })
 
   it('尾部换人（带语言围栏 → 无语言单行围栏）时，不抛 React #300', async () => {
-    const [, tail1] = splitStablePrefix(CONTENT_1)
-    const [, tail2] = splitStablePrefix(CONTENT_2)
+    const tail1 = tailBlock(CONTENT_1).text
+    const tail2 = tailBlock(CONTENT_2).text
 
     await act(async () => root.render(<MarkdownRenderer content={tail1} />))
     // 带语言围栏 → 块状路径（Monaco / wrapper）

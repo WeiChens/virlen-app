@@ -471,6 +471,7 @@ function MessageBubble({
                             content={message.reasoningContent}
                             isUser={false}
                             streaming={message.streaming}
+                            docId={`${message.id}:reasoning`}
                           />
                         </div>
                       )}
@@ -531,6 +532,7 @@ function MessageBubble({
                         content={showContent}
                         isUser={isUser}
                         streaming={message.streaming}
+                        docId={message.id}
                       />
                     </div>
                   )}

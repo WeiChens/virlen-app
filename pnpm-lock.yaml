@@ -92,12 +92,21 @@ importers:
       remark-gfm:
         specifier: ^4.0.1
         version: 4.0.1
+      remark-parse:
+        specifier: ^11.0.0
+        version: 11.0.0
+      remark-rehype:
+        specifier: ^11.1.2
+        version: 11.1.2
       three:
         specifier: ^0.186.1
         version: 0.186.1
       turndown:
         specifier: ^7.2.4
         version: 7.2.4
+      unified:
+        specifier: ^11.0.0
+        version: 11.0.0
       virlen-remote:
         specifier: 0.8.0
         version: 0.8.0
