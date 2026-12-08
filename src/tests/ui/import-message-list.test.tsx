@@ -4,6 +4,11 @@
  * 只钉这一层的三件事：虚拟滚动的渲染范围 / 勾选回调恰好一次 / 右键菜单的范围与详情。
  * jsdom 没有布局引擎、也没有 ResizeObserver —— 必须自己喂尺寸，否则虚拟库的渲染区间为空，
  * 「一条都没渲染」也能让断言通过（假绿）。替身口径与 `message-list-tool-group.test.tsx` 一致。
+ *
+ * ⚠️ 量的**是哪个**尺寸会随虚拟库版本变，改之前先看库源码：
+ * `@tanstack/virtual-core` 3.19 起容器尺寸取 `clientWidth/clientHeight`
+ *（3.17 及以前是 `offsetWidth/offsetHeight`），行高仍取 `offsetHeight`（`measureElement` 那条路）。
+ * 只桩 `offset*` 的话，容器量到 0 → 渲染区间空 → 每一行都「未渲染」。见 §11.123。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -31,7 +36,8 @@ class NoopResizeObserver {
 }
 ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = NoopResizeObserver
 
-// jsdom 没有布局：按类名给尺寸。虚拟库的 getRect 读 offsetWidth/offsetHeight（不是 getBoundingClientRect）
+// jsdom 没有布局：按类名给尺寸。
+// 容器尺寸走 clientWidth/clientHeight（3.19 起），行高走 offsetHeight（measureElement），两套都要桩
 function sizeOf(el: Element): { width: number; height: number } {
   const cls = el.className
   if (typeof cls === 'string') {
@@ -47,6 +53,18 @@ Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
   },
 })
 Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+  configurable: true,
+  get(this: HTMLElement) {
+    return sizeOf(this).width
+  },
+})
+Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+  configurable: true,
+  get(this: HTMLElement) {
+    return sizeOf(this).height
+  },
+})
+Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
   configurable: true,
   get(this: HTMLElement) {
     return sizeOf(this).width

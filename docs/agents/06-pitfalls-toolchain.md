@@ -372,3 +372,40 @@
 
 守卫：`src/tests/ui/hook-edit-modal.test.tsx`（20 条全绿；「编译校验不通过时连清单都不落」同时守顺序不变量与「诊断真的显示
 在脚本页」）；回归 `npx vitest run` 3696 通过、`npx tsc --noEmit` 通过。
+
+**11.123 虚拟列表用例「一条都没渲染」：库换了量尺寸的属性（virtual-core 3.19，2026-12-08）** —— 现象：CI 上
+`import-message-list.test.tsx` 11 条里 10 条挂 `Error: 第 N 行未渲染`，剩下的 `500 条消息只渲染视口附近的若干行`
+挂 `expected 0 to be greater than or equal to 6`；本机同样红（不挑平台）。同期 `message-list-tool-group.test.tsx` 挂
+一条 `expected 1 to be 2`（末条消息不再渲染）。
+
+根因：`@tanstack/virtual-core` **3.19 起容器尺寸改读 `clientWidth/clientHeight`**：
+
+```js
+// 3.17：const getRect = (el) => ({ width: el.offsetWidth, height: el.offsetHeight })
+// 3.19：const getRect = (el) => ({ width: el.clientWidth, height: el.clientHeight })   ← dist/esm/index.js:6
+```
+
+行高仍走 `offsetHeight`（`measureElement` 那条路，index.js:154）。happy-dom 里两者默认都是 `0`，所以**只桩
+`offset*` 的用例**：容器量到 `0` → 渲染区间为空 → 一行都不渲染。断言恰好是「渲染了若干行」的直接失败；若是
+「不渲染 == 空列表」这种断言，就会变成**假绿**。
+
+怎么进来的：`e665c1e0` 把 `@tanstack/react-virtual` `3.14.12 → 3.14.32` 顺手带上（声明是 `^3.14.12` 这种范围，
+`pnpm update` 会自己跳），传递依赖 `virtual-core` `3.17.10 → 3.19.17`（见 `pnpm-lock.yaml`）。React 适配层是
+`{...options}` 全量透传（`react-virtual/dist/esm/index.js:60`），业务侧 `useVirtualizer` 没有覆盖
+`observeElementRect` / `initialRect`，所以业务代码没动也会变行为。
+
+修法：两种尺寸都桩，且注释写清「容器 client*、行高 offset*」。`import-message-list.test.tsx` 加了
+`clientHeight/clientWidth` 两个 getter；`message-list-tool-group.test.tsx` 原来把「高视口」只给了
+`offsetHeight`，现在 `clientHeight` 对 `.chat-messages-container` 也返回 4000（否则视口从 4000 缩到 600，末条掉出
+`RENDER_RANGE_SCREENS × 4` 的渲染窗口）。
+
+三条口径：
+1. **脚手架里的尺寸桩是「依赖版本的函数」**，不是一次写死的常量：虚拟化库换实现（offset → client）时，
+   桩会静默失效。桩旁边要写清「现在哪个属性被读」，并在升级这类库后跑一次对应用例；
+2. **优先同时桩 `client*` 与 `offset*`** —— 仓库里 `message-list-scroll-restore` / `message-list-user-scroll-wins` /
+   `git-panel` / `model-switcher-scroll` 都是两套都桩，只有这两处漏了；成本极低，能挡住这一类整库级回归；
+3. **别用 `pnpm update` 顺手抬依赖**：`^3.14.12` 这种范围写法的语义是「兼容」，实际可能跨了一个改了测量语义的
+   小版本。要么钉死（`3.14.12`），要么升完就跑全量用例。
+
+守卫：`src/tests/ui/import-message-list.test.tsx`（11 条）、`src/tests/ui/message-list-tool-group.test.tsx`（6 条）；
+回归 `npx vitest run` 330 文件 / 3696 条全绿、`npx tsc --noEmit` 通过。
