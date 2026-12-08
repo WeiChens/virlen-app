@@ -293,3 +293,11 @@
 **④ 顺手补的 SQLite 读放大三项**：`session_db/sqlite.rs::open` 增加 `cache_size=-32000`（32MB page cache）、`mmap_size=268435456`（只读 mmap，仅 64 位）、`temp_store=2`（排序 / FTS transient 索引走内存），一律 `let _ =` 失败忽略 —— 老 SQLite / 特殊文件系统不支持时只是没这层优化，不能因此打不开库。
 
 守卫：无新增用例（探测依赖真实 PATH 与时钟，不适合做断言）。等价验证口径：`cargo clippy -p virlen-app -p virlen-core --all-targets -- -D warnings`、`npx tsc --noEmit`、`npx vitest run src/tests/ui/trajectory-view.test.tsx src/tests/ui/chat-messages.test.tsx src/tests/services`（343 条全绿）；行为回归看 `perf.app.cold_start` 与 `app.init.step` 的 `env` 一项消失（`step_name: 'env'` 不再出现即说明它确实不在启动链上）。
+
+**11.120 流式每帧的五趟全量派生（性能体检 → 已改，2026-12-09）** —— 同一批体检里剩下的那条：`ChatMessages` 为了「只重渲染消息子树」每帧 `setMessages([...session.messages])`（见 §11.117 / `chat-messages.tsx` 的四条口径），代价是 `messages` **每帧换引用**，而元素对象除尾部那条外**全部不变**。`use-virtual-list` 里有五处 `useMemo([messages])`，于是 30fps 下每一帧都重跑一遍：`toolResultById`（新建全部项 Map）、`buildRows`（O(n) + 新建全部行对象）、`buildRowIndexMap`（O(n) 数组 + fill）、`userMessages`（filter）、`localUserSig`（把全部 user id 拼成一个字符串）。本机基准（3000 条消息 / 600 条 user，30 帧 × 10 轮）：**改造前 0.250ms/帧，改造后 0.007ms/帧**（≈36×）；更值钱的是**引用稳定性** —— `rows` / `toolResultById` / `userMessages` 每帧换引用会把下游的 `memo` / `useMemo` 全部击穿（`toolResultsFor` 的依赖就是 `toolResultById`）。
+
+口径：新增 `message-list/derive.ts`，把五项合并成**一趟 O(n) 指针扫描**，结构没变就返回**上一次的同一份对象**。三条不变式写在文件头，改动前必读：**(a) 结构指纹是消息对象的纯函数**（`id` / `role` / toolCalls 的 id 序列 / 有无正文 / 有无附件块 / `toolCallId`），按对象身份缓存在 `WeakMap` —— 新消息付一次计算，之后每帧只付一次指针比较；**(b) `role: 'tool' | 'user'` 的消息对象身份一变就算结构变化** —— `toolResultById` / `userMessages` 会把这些对象**按引用**交给下游（气泡 memo、`toolResultsFor` 的结果数组），只比指纹会把旧对象留在缓存里（症状：气泡里显示上一版工具输出 / 旧正文）；流式增长的永远是 assistant，所以这条不会把高频路径重新打穿；**(c) 切会话必须 `reset()`**（`clearRowCaches` 里一并调）—— 快照持有 `messages` 与消息对象，不清就是旧会话留在内存里（与 §11.118 的窗口回收同一条理由）。
+
+⚠️ 两个容易踩回来的点：**① 不要让这五项各自回到 `useMemo([messages])`**；**② 「正文从空到非空」是一次合法的结构变化**（`hasBody` 翻转 → 前一个工具段不再算「尾段」，默认展开态跟着变），所以流式那条消息的首个 token 会触发一次重算 —— 这是正确行为的成本，不是回归（用例钉住了它）。
+
+守卫：`src/tests/ui/message-list-derive.test.ts`（正文增长 / 数组换引用 / 元素全同 → 返回**同一份对象**；追加消息 / 正文从空到非空导致 tail 收口 / toolCalls id 序列变化 / 切折叠开关 / `reset` → 重算；tool 与 user 消息对象被替换后 `toolResultById` / `userMessages` 必须指向**新对象**）。⚠️ 用例里骨架消息必须**同一份对象复用**：真实链路只换数组引用，每条消息都新建对象的话「对象身份敏感」规则会先把一切判成结构变化（假绿）。

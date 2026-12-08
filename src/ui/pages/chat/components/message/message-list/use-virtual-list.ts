@@ -10,7 +10,8 @@ import type { Range, Virtualizer } from '@tanstack/react-virtual'
 import type { Message } from '@/types'
 import { sessionStore } from '@/ui/store'
 import { previewOfMessage } from './helpers'
-import { buildRows, buildRowIndexMap, type ListRow } from './rows'
+import type { ListRow } from './rows'
+import { createListDeriver, type ListDeriver } from './derive'
 import { createScrollHold } from './scroll-hold'
 import {
   AT_BOTTOM_THRESHOLD,
@@ -54,13 +55,25 @@ export function useVirtualList({
   containerRef,
   toolResultsCacheRef,
 }: Params) {
-  const toolResultById = useMemo(() => {
-    const map = new Map<string, Message>()
-    for (const m of messages) {
-      if (m.role === 'tool' && m.toolCallId) map.set(m.toolCallId, m)
-    }
-    return map
-  }, [messages])
+  /**
+   * 结构派生（`toolResultById` / `rows` / `rowIndexOfMessage` / `userMessages` / `localUserSig`）。
+   *
+   * ⚠️ 别改回「各自一个 `useMemo([messages])`」：流式期间 `messages` **每帧**换引用（元素对象
+   * 除尾部那条外全部不变），那样等于一个 token 一拍就把这五项全量重算一遍（§11.120）。
+   * `derive.ts` 按「结构指纹」判断，正文增长时直接返回上一次的同一份对象 —— 引用相等，
+   * 下游的 `memo` / `useMemo`（含 `toolResultsFor`）一并白嫖。
+   */
+  const deriverRef = useRef<ListDeriver | null>(null)
+  if (!deriverRef.current) deriverRef.current = createListDeriver()
+  const deriver = deriverRef.current
+  const derived = useMemo(
+    () => deriver.resolve(messages, groupTools),
+    // deriver 是稳定实例（只创建一次），不进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, groupTools],
+  )
+  const { toolResultById, rows, rowIndexOfMessage, userMessages, localUserSig } =
+    derived
 
   /**
    * 取某条消息 toolCalls 对应的结果数组（按索引对齐）。引用未变时返回缓存。
@@ -146,29 +159,19 @@ export function useVirtualList({
   /** 清空按行缓存（切会话时调用，避免旧会话的消息对象被长期持有） */
   const clearRowCaches = useCallback(() => {
     groupRowsCacheRef.current.clear()
+    // 结构快照同样持有 messages / 消息对象：不清掉等于把旧会话留在内存里
+    deriverRef.current?.reset()
   }, [])
 
-  // 连续的工具调用合并成一行（见 rows.ts）；未启用折叠时退化为「一条消息 = 一行」。
-  const rows = useMemo(
-    () => buildRows(messages, groupTools),
-    [messages, groupTools],
-  )
+  // rows（连续的工具调用合并成一行，见 rows.ts）来自上面的结构派生。
   /** 供「只注册一次」的回调读取最新的行模型 */
   const rowsRef = useRef<readonly ListRow[]>(rows)
   rowsRef.current = rows
-  /** 消息下标 → 行下标（锚点 / 检索命中等入口拿到的是消息下标） */
-  const rowIndexOfMessage = useMemo(
-    () => buildRowIndexMap(messages, rows),
-    [messages, rows],
-  )
+  // rowIndexOfMessage（消息下标 → 行下标，锚点 / 检索命中等入口用）同样来自结构派生
   const rowIndexOfMessageRef = useRef<readonly number[]>(rowIndexOfMessage)
   rowIndexOfMessageRef.current = rowIndexOfMessage
 
-  // 用户消息（本地已加载的，用于「跟随最新用户消息」）
-  const userMessages = useMemo(
-    () => messages.filter((m) => m.role === 'user'),
-    [messages],
-  )
+  // userMessages（本地已加载的用户消息，用于「跟随最新用户消息」）来自结构派生。
 
   // 后端「全量用户消息索引」覆盖整个会话历史，不依赖分页；
   // 本会话刚发送、尚未进索引的消息由本地已加载消息补齐。
@@ -176,13 +179,8 @@ export function useVirtualList({
     ? sessionStore.getUserMessageIndex(sessionId)
     : EMPTY_ANCHOR_USERS
 
-  // 本地「user 消息集合」的签名：流式更新 assistant / tool 时不变，用它做依赖可避免
-  // 锚点列表在高频 token 更新中重建。
-  const localUserSig = useMemo(() => {
-    const ids: string[] = []
-    for (const m of messages) if (m.role === 'user') ids.push(m.id)
-    return ids.join('\u0001')
-  }, [messages])
+  // localUserSig（本地 user 消息 id 序列的签名）来自结构派生：流式更新 assistant 时它不变，
+  // 锚点列表就不会在高频 token 更新中重建。
 
   /**
    * 上一次的锚点数组：id 序列不变就复用同一引用。
