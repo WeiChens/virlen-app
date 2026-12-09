@@ -5,6 +5,11 @@
  * 供应商 / 模型一多（「自动获取」一次就是几十上百个模型）时靠滚动找是不可用的，
  * 所以面板顶部固定一条检索框：输入即过滤（同时命中供应商名与模型名），
  * 键盘 ↑↓ 移动高亮、Enter 选中。过滤与「一维序列」的换算见 ./model-options。
+ *
+ * 两种视图（检索框右侧的图标按钮切换，选择记在 localStorage）：
+ * - 列表：一行一个模型，适合「记得名字、按供应商往下找」；
+ * - 标签：每个模型是一个 chip，横向铺开自动换行，面板同时放大一档（更宽更高）——
+ *   短模型名不再各占一整行，同一屏能扫到的模型多出几倍。
  */
 import { useState, useRef, useEffect } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
@@ -13,6 +18,8 @@ import { settingsState, sessionStore, chatState } from '@/ui/store'
 import DropDownSvg from '@/ui/components/icons/DropDownSvg'
 import SearchSvg from '@/ui/components/icons/SearchSvg'
 import CloseSvg from '@/ui/components/icons/CloseSvg'
+import GridViewSvg from '@/ui/components/icons/GridViewSvg'
+import ListViewSvg from '@/ui/components/icons/ListViewSvg'
 import { t, tpl } from '@/ui/i18n'
 import { filterModelOptions } from './model-options'
 import './model-switcher.scss'
@@ -20,8 +27,31 @@ import './model-switcher.scss'
 /** `.dropdown-provider-header` 的高度：它 sticky 在列表顶部，会盖住一条可视区 */
 const STICKY_HEADER_H = 30
 
+/** 面板视图：两档，无第三态（取值不认识就回落到列表） */
+type ViewMode = 'list' | 'chips'
+const VIEW_STORAGE_KEY = '_model_switcher_view'
+
+function readViewMode(): ViewMode {
+  try {
+    return localStorage.getItem(VIEW_STORAGE_KEY) === 'chips' ? 'chips' : 'list'
+  } catch {
+    // 存储被禁用时读会抛：偏好拿不到就用默认视图，不该拦住整个面板
+    return 'list'
+  }
+}
+
+function saveViewMode(mode: ViewMode) {
+  try {
+    localStorage.setItem(VIEW_STORAGE_KEY, mode)
+  } catch {
+    // 存不下只是「下次回到默认视图」，不影响本次切换
+  }
+}
+
 function ModelSwitcher() {
   const [open, setOpen] = useState(false)
+  /** 面板视图（持久化）：标签视图的宽度 / 高度与行内布局都跟着它变 */
+  const [view, setView] = useState<ViewMode>(readViewMode)
   /** 检索关键词（只作用于本面板，不进任何 store） */
   const [keyword, setKeyword] = useState('')
   /** 键盘光标：`filtered.flat` 的下标，-1 = 无（鼠标悬停也会同步过来，高亮始终只有一条） */
@@ -31,6 +61,8 @@ function ModelSwitcher() {
   const searchRef = useRef<HTMLInputElement>(null)
   // 当前选中项的 DOM 节点：每次打开列表都要把它滚进可视区（见下方 effect）
   const activeItemRef = useRef<HTMLButtonElement | null>(null)
+
+  const isChipView = view === 'chips'
 
   const enabledProviders = settingsState.value.providers.filter(
     (p) => p.enabled,
@@ -102,6 +134,9 @@ function ModelSwitcher() {
   //
   // 用 `useEffect`（不是 `useLayoutEffect`）：列表在挂载后才拿到布局；即便晚一帧也不会闪，
   // 因为这个 effect 在首帧绘制之前就跑完了。
+  //
+  // 依赖里带 `view`：切视图会把行高 / 换行全变一遍（chip 只有一行的一半高），
+  // 不重算就会停在切之前那个滚位，选中项又跑出可视区。
   useEffect(() => {
     if (!open) return
     const list = listRef.current
@@ -126,7 +161,7 @@ function ModelSwitcher() {
     // 首尾两项会自然贴边（浏览器会把 scrollTop 夹到 [0, scrollHeight - clientHeight]）。
     const target = itemTop - (list.clientHeight - itemHeight) / 2
     list.scrollTop = target > 0 ? target : 0
-  }, [open, currentProviderId, currentModelId])
+  }, [open, currentProviderId, currentModelId, view])
 
   function closeDropdown() {
     setOpen(false)
@@ -138,6 +173,17 @@ function ModelSwitcher() {
     setKeyword('')
     setCursor(currentIndex)
     setOpen(true)
+  }
+
+  /**
+   * 切视图：关键词与光标位置都保留（用户往往正用关键词筛着再换视图看），
+   * 焦点还给检索框 —— 否则焦点会留在按钮上，接着敲字就无效，↑↓ Enter 也不生效。
+   */
+  function toggleView() {
+    const next: ViewMode = isChipView ? 'list' : 'chips'
+    setView(next)
+    saveViewMode(next)
+    searchRef.current?.focus()
   }
 
   // 外部点击关闭
@@ -266,6 +312,29 @@ function ModelSwitcher() {
 
   const label = getDisplayLabel()
 
+  /**
+   * 一个模型项：两种视图只差外壳 —— 列表是整行的 `.dropdown-model-item`，
+   * 标签是自适应宽度的 `.dropdown-model-chip`。`data-model-index` / 光标态 / 选中态
+   * 两处必须完全一致：键盘光标走的是 `flat` 上的一维下标，外壳一套就错位。
+   */
+  function renderModelItem(providerId: string, model: string, index: number) {
+    const isActive = providerId === currentProviderId && model === currentModelId
+    const stateClass = `${isActive ? ' active' : ''}${index === cursor ? ' is-cursor' : ''}`
+    return (
+      <button
+        key={`${providerId}-${model}`}
+        data-model-index={index}
+        ref={isActive ? activeItemRef : undefined}
+        className={`${isChipView ? 'dropdown-model-chip' : 'dropdown-model-item'}${stateClass}`}
+        onMouseEnter={() => setCursor(index)}
+        onClick={() => handleSelect(providerId, model)}
+        title={model}>
+        <span className="model-name">{model}</span>
+        {isActive && <span className="check-mark">✓</span>}
+      </button>
+    )
+  }
+
   return (
     <div className="model-switcher" ref={containerRef}>
       <button
@@ -283,7 +352,7 @@ function ModelSwitcher() {
       </button>
 
       {open && (
-        <div className="model-dropdown">
+        <div className={`model-dropdown${isChipView ? ' is-chip-view' : ''}`}>
           {enabledProviders.length === 0 ? (
             <div className="dropdown-empty">
               <p>{t('暂无可用模型服务')}</p>
@@ -292,32 +361,44 @@ function ModelSwitcher() {
           ) : (
             <>
               <div className="dropdown-search">
-                <SearchSvg className="dropdown-search-icon" fill="currentColor" />
-                <input
-                  ref={searchRef}
-                  type="text"
-                  value={keyword}
-                  onChange={(e) => changeKeyword(e.target.value)}
-                  onKeyDown={handleSearchKeyDown}
-                  placeholder={t('搜索模型或供应商')}
-                  aria-label={t('搜索模型或供应商')}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                {keyword && (
-                  <button
-                    type="button"
-                    className="dropdown-search-clear"
-                    onClick={() => {
-                      changeKeyword('')
-                      searchRef.current?.focus()
-                    }}
-                    title={t('清空输入')}
-                    aria-label={t('清空输入')}
-                    tabIndex={-1}>
-                    <CloseSvg fill="currentColor" />
-                  </button>
-                )}
+                <div className="dropdown-search-field">
+                  <SearchSvg className="dropdown-search-icon" fill="currentColor" />
+                  <input
+                    ref={searchRef}
+                    type="text"
+                    value={keyword}
+                    onChange={(e) => changeKeyword(e.target.value)}
+                    onKeyDown={handleSearchKeyDown}
+                    placeholder={t('搜索模型或供应商')}
+                    aria-label={t('搜索模型或供应商')}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  {keyword && (
+                    <button
+                      type="button"
+                      className="dropdown-search-clear"
+                      onClick={() => {
+                        changeKeyword('')
+                        searchRef.current?.focus()
+                      }}
+                      title={t('清空输入')}
+                      aria-label={t('清空输入')}
+                      tabIndex={-1}>
+                      <CloseSvg fill="currentColor" />
+                    </button>
+                  )}
+                </div>
+                {/* 视图切换：图标是「点下去会变成什么」（列表时给网格，标签时给列表） */}
+                <button
+                  type="button"
+                  className={`dropdown-view-toggle${isChipView ? ' is-active' : ''}`}
+                  onClick={toggleView}
+                  title={isChipView ? t('切换为列表视图') : t('切换为标签视图')}
+                  aria-label={isChipView ? t('切换为列表视图') : t('切换为标签视图')}
+                  aria-pressed={isChipView}>
+                  {isChipView ? <ListViewSvg /> : <GridViewSvg />}
+                </button>
               </div>
 
               <div className="dropdown-list" ref={listRef}>
@@ -327,8 +408,6 @@ function ModelSwitcher() {
                   </div>
                 ) : (
                   filtered.groups.map((group) => {
-                    const isCurrentProvider = group.providerId === currentProviderId
-
                     return (
                       <div key={group.providerId} className="dropdown-provider-group">
                         <div className="dropdown-provider-header">
@@ -341,25 +420,17 @@ function ModelSwitcher() {
                           <div className="dropdown-no-models">
                             {t('暂无模型，请先获取模型列表')}
                           </div>
+                        ) : isChipView ? (
+                          // 标签视图：chip 横向铺开、装不下自动换行（分组头仍 sticky）
+                          <div className="dropdown-model-chips">
+                            {group.models.map((model, i) =>
+                              renderModelItem(group.providerId, model, group.start + i),
+                            )}
+                          </div>
                         ) : (
-                          group.models.map((model, i) => {
-                            const index = group.start + i
-                            const isActive =
-                              isCurrentProvider && model === currentModelId
-                            return (
-                              <button
-                                key={`${group.providerId}-${model}`}
-                                data-model-index={index}
-                                ref={isActive ? activeItemRef : undefined}
-                                className={`dropdown-model-item${isActive ? ' active' : ''}${index === cursor ? ' is-cursor' : ''}`}
-                                onMouseEnter={() => setCursor(index)}
-                                onClick={() => handleSelect(group.providerId, model)}
-                                title={model}>
-                                <span className="model-name">{model}</span>
-                                {isActive && <span className="check-mark">✓</span>}
-                              </button>
-                            )
-                          })
+                          group.models.map((model, i) =>
+                            renderModelItem(group.providerId, model, group.start + i),
+                          )
                         )}
                       </div>
                     )

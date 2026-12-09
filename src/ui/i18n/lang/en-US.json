@@ -1056,6 +1056,8 @@
   "写入知识库": "Write to Knowledge Base",
   "切换历史工作目录": "Switch to a recent workspace",
   "切换模型": "Switch model",
+  "切换为标签视图": "Switch to tag view",
+  "切换为列表视图": "Switch to list view",
   "列出文档": "List Documents",
   "列出知识库": "List Knowledge Bases",
   "创建中...": "Creating...",

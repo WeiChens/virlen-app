@@ -93,16 +93,33 @@
     animation: dropdownUp 0.15s ease;
     overflow: hidden;
 
-    // 检索行固定在面板顶部（不进滚动容器），滚列表时它不动
+    // 标签视图：宽高一并放大一档（300 → 600、380 → 480）。
+    // 加宽是为了让 chip 一行排得下几个、少换行；加高是因为「一行能放更多」后
+    // 同屏行数如果不变，可见模型数并不会变多。
+    &.is-chip-view {
+      width: min(600px, calc(100vw - 24px));
+      max-height: 480px;
+    }
+
+    // 检索行：输入框撑满，右侧固定一个视图切换按钮
     .dropdown-search {
-      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 6px;
       flex-shrink: 0;
       padding: 8px;
       border-bottom: 1px solid var(--border-color, #f2f2f2);
 
+      // 输入框本体：放大镜与 ✕ 都贴它两边，不与右侧的切换按钮搭定位
+      .dropdown-search-field {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+      }
+
       .dropdown-search-icon {
         position: absolute;
-        left: 18px;
+        left: 10px;
         top: 50%;
         transform: translateY(-50%);
         width: 12px;
@@ -134,7 +151,7 @@
 
       .dropdown-search-clear {
         position: absolute;
-        right: 14px;
+        right: 6px;
         top: 50%;
         transform: translateY(-50%);
         display: inline-flex;
@@ -155,6 +172,49 @@
 
         &:hover {
           color: var(--text-primary, #1a1a1a);
+        }
+      }
+
+      // 视图切换（iconbtn）：与输入框同高的 28px 方形，和输入框外的图片 / 语音按钮同一套尺寸
+      .dropdown-view-toggle {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-secondary, #f7f7f8);
+        color: var(--text-secondary, #888);
+        cursor: pointer;
+        transition:
+          color 0.15s,
+          border-color 0.15s,
+          background 0.15s;
+
+        svg {
+          width: 14px;
+          height: 14px;
+        }
+
+        &:hover {
+          border-color: var(--accent-color, #4f46e5);
+          background: var(--bg-primary, #fff);
+          color: var(--accent-color, #4f46e5);
+        }
+
+        // 当前就是标签视图：底色提示「已经在这一档了」，图标同时换成「切回列表」
+        &.is-active {
+          border-color: var(--accent-color, #4f46e5);
+          background: var(--primary-soft);
+          color: var(--accent-color, #4f46e5);
+        }
+
+        &:focus-visible {
+          outline: var(--focus-ring);
+          outline-offset: 1px;
         }
       }
     }
@@ -301,6 +361,63 @@
           font-size: var(--font-size-sm);
           font-weight: 700;
           flex-shrink: 0;
+        }
+      }
+
+      // ==================== 标签视图的 chip ====================
+      // flex + wrap：短模型名按内容宽度排，一行装几个算几个，超出自动换行
+      // （等宽网格会让「gpt-4o」也占一整格，白白浪费面积）
+      .dropdown-model-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 8px 12px 10px 14px;
+      }
+
+      .dropdown-model-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        // 超长模型名不撑破一行：在 chip 内部省略（全名在 title 里）
+        max-width: 100%;
+        padding: 3px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-primary, #fff);
+        color: var(--text-primary, #1a1a1a);
+        font-size: var(--font-size-sm);
+        line-height: 1.4;
+        cursor: pointer;
+        transition:
+          color 0.15s,
+          border-color 0.15s,
+          background 0.15s;
+
+        .model-name {
+          min-width: 0;
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+        }
+
+        .check-mark {
+          flex-shrink: 0;
+          font-size: var(--font-size-2xs);
+          font-weight: 700;
+        }
+
+        // 光标 = 描边提亮；背景比 .active 淡一档，两个态同时命中时仍分得出主次
+        &:hover,
+        &.is-cursor {
+          border-color: var(--accent-color, #4f46e5);
+          background: var(--hover-bg, #f5f5f5);
+        }
+
+        // 当前模型：描边 + 品牌薄涂，与设置页模型标签的选中态同一色语汇
+        &.active {
+          border-color: var(--accent-color, #4f46e5);
+          background: var(--primary-soft);
+          color: var(--accent-color, #4f46e5);
         }
       }
     }
