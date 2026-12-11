@@ -52,6 +52,34 @@ function abandonPendingScroll(
 }
 
 /**
+ * 库内的待追目标**此刻想把人带到哪**（没目标 → null）。
+ *
+ * 目标有两种：绝对偏移（`lastTargetOffset`）与「滚到底部」（`toEnd` + 当下的最大偏移）。
+ * 指数目标（`scrollToIndex`）先按下标算一次位置 —— 但**用户接管时点只拿它判一次**，
+ * 不必像 `reconcileScroll` 那样等行重测回来，所以按现成 `measurementsCache` 取 `start` 就够。
+ */
+function targetOffsetOf(
+  rowVirtualizer: Virtualizer<HTMLDivElement, Element>,
+): number | null {
+  const inst = rowVirtualizer as unknown as {
+    scrollState?: { toEnd?: boolean; index?: number | null; lastTargetOffset?: number }
+  }
+  const state = inst.scrollState
+  if (!state) return null
+  if (state.toEnd) {
+    const el = rowVirtualizer.scrollElement
+    if (!el) return null
+    return Math.max(0, el.scrollHeight - el.clientHeight)
+  }
+  if (state.index != null) {
+    const start = rowVirtualizer.measurementsCache[state.index]?.start
+    if (start === undefined) return null
+    return start
+  }
+  return state.lastTargetOffset ?? null
+}
+
+/**
  * 复位窗口最长跑多少帧（约 2s）：窗口恢复 / 行重测分几拍回来时要连续纠正，
  * 但不能无限跑 —— 到点还在动就说明有别的东西在抢（这时让位比硬拉更安全）。
  */
@@ -129,6 +157,13 @@ export function useScrollController({
   /** 复位窗口的 rAF 句柄与代数（代数让被取消的旧帧老实退出） */
   const restoreRafRef = useRef<number | null>(null)
   const restoreGenRef = useRef(0)
+  /**
+   * 这一拍 `scrollTop` 是我们自己（或库）写的，不是用户挪的。
+   *
+   * 复位窗口 / 回补锚点校正 / 贴底跟随都会写 `scrollTop`，写之前打上标记，把**读回的那次
+   * scroll 事件**排除在「用户接管」之外 —— 见 `userTookOverScroll`。
+   */
+  const programmaticWriteRef = useRef(false)
 
   const loadOlder = useCallback(async () => {
     const sid = chatState.value.currentSessionId
@@ -157,6 +192,11 @@ export function useScrollController({
     try {
       const ok = await sessionStore.loadOlderMessages(sid)
       if (ok && sid === chatState.value.currentSessionId) {
+        // 前插这一帧不能再有「待追目标」在跑：库的锚定会把用户读的那行放回原处，
+        // 可若库里还挂着贴底 / 跳转目标（用户上滑时没有 wheel / pointerdown 的那条路
+        // 见下方 scroll 监听），下一帧目标重发一次就把 `scrollTop` 写回底部 ——
+        // 用户看到的正是「往上滑、闪一下、回到滑之前的位置」。
+        abandonPendingScroll(rowVirtualizer)
         const s = sessionStore.getSession(sid)
         if (s) setMessages([...s.messages])
       }
@@ -195,6 +235,7 @@ export function useScrollController({
       if (start === undefined) return
       const target = Math.max(0, start + anchor.offset)
       if (Math.abs(el.scrollTop - target) <= 1) return
+      programmaticWriteRef.current = true
       el.scrollTop = target
       // 库内部偏移跟着走：否则下一帧会按旧偏移算渲染范围（视口空一块 / 渲染错行）
       rowVirtualizer.scrollOffset = el.scrollTop
@@ -221,6 +262,7 @@ export function useScrollController({
       if (target === null) return false
       // 贴底也直接写 scrollTop：`scrollToIndex` 会留下一个「追到底部」的库内目标
       // （见 `abandonPendingScroll`），用户切回窗口后一上翻就被拽回去。
+      programmaticWriteRef.current = true
       el.scrollTop =
         target === 'end'
           ? Math.max(0, el.scrollHeight - el.clientHeight)
@@ -303,6 +345,45 @@ export function useScrollController({
   ])
 
   /**
+   * 判定「这一拍的位置**是用户自己挪的**」（而非浏览器夹的 / 库写的 / 我们写的）→ 有则作废待追目标。
+   *
+   * 为何不能只靠 wheel / pointerdown / keydown（§11.82 的第一版）：
+   * - 拖滚动条只有 `scroll` 事件，一个动手信号都没有；
+   * - 页面没焦点时 `keydown` 落在 body 上，到不了 window，PgUp / 空格翻页同样是「无信号上滑」。
+   * 这两类上滑时，库里那个「滚到底部」的目标会把每一拍高度变化都变成一次「拽回底部」——
+   * 症状正是用户报的「往上滑，闪一下回到滑之前的位置」。
+   *
+   * 接管证据 = 位置**不是**我们写的，且**偏离目标**超过一屏：
+   * - 自己写的（复位 / 回补锚点校正 / 行尺寸补偿）视为「位置没被用户动过」——
+   *   库的补偿就是贴着目标在走，容差内。`programmaticWriteRef` 托标记，
+   *   读回的**第一次** scroll 排掉；至于库自己的补偿写入，它写出的偏移本来就靠近目标，
+   *   `isScrolling` 只由真的滚动事件置位，所以不会误判。
+   * - 一屏的容差是为了不把「前插后锚点重算差几像素」当成用户接管。
+   *
+   * 已在本库 3.19 上验证：`_classifyScrollEvent` 把我们的读回归类为 `readBack`，
+   * 不会退掉命令；只有真的 `external` 移动才会。库自己已经在 scroll 监听里做了这件事
+   * （`scroll-classifier.ts::externalRetiresCommand`：`!approxEqual(offset, lastTargetOffset)`），
+   * 这里提前一步把同一条路走完 —— 好处是**不依赖库内部实现细节**，升级后仍成立。
+   * @param el 容器
+   * @param scrollTop 这一拍读到的偏移
+   */
+  const userTookOverScroll = useCallback(
+    (el: HTMLDivElement, scrollTop: number) => {
+      if (programmaticWriteRef.current) {
+        programmaticWriteRef.current = false
+        return
+      }
+      if (restoringRef.current) return
+      const target = targetOffsetOf(rowVirtualizer)
+      if (target === null) return
+      const tolerance = Math.max(el.clientHeight, 200)
+      if (Math.abs(target - scrollTop) <= tolerance) return
+      abandonPendingScroll(rowVirtualizer)
+    },
+    [rowVirtualizer],
+  )
+
+  /**
    * 容器**高度**变了 = 窗口被最小化 / 恢复、聊天区被藏起来又放回来、面板占满被解除：
    * 这些时机浏览器会把 scrollTop 夹掉（中段也不例外，见 `scroll-restore.ts` 头注释），
    * 而容器自己不会告诉虚拟库「该回哪去」—— 在这里补。
@@ -340,10 +421,12 @@ export function useScrollController({
   }, [restoreLostPosition])
 
   /**
-   * 用户一动手就收手：复位窗口期间意图是冻结的，继续拉会跟手打架。
-   * 同时作废库内的待追目标（贴底 / 跳转 / 「回到底部」按钮都会留下一个，见 `abandonPendingScroll`）。
-   */
-  useEffect(() => {
+ * 用户一动手就收手：复位窗口期间意图是冻结的，继续拉会跟手打架。
+ * 同时作废库内的待追目标（贴底 / 跳转 / 「回到底部」按钮都会留下一个，见 `abandonPendingScroll`）。
+ * ⚠️ 只挂「动手信号」是不够的：拖滚动条、页面没焦点时的键盘翻页都**没有** wheel / pointerdown，
+ * 它们的接管证据只有「位置动了」—— 那条在下面的 scroll 监听里判（见 `userTookOverScroll`）。
+ */
+useEffect(() => {
     const cancel = () => {
       stopRestoreHold()
       abandonPendingScroll(rowVirtualizer)
@@ -540,6 +623,15 @@ export function useScrollController({
       const { scrollTop, scrollHeight, clientHeight } = container!
       const distFromBottom = scrollHeight - clientHeight - scrollTop
 
+      // 用户自己接管了滚动（拖滚动条 / 无焦点键盘翻页都只留这一条证据）→
+      // 作废库里的待追目标。排在下面「记意图」**之前**：意图跟的是用户停在的位置。
+      //
+      // ⚠️ 这不是唯一一道锁：本库 3.19 的 `externalRetiresCommand` 已经会在真正的
+      // `external` 滚动事件上自行退掉命令（位置偏离目标即止）。它管不到的是
+      // ① 回补前插那一帧（锚定与重发同帧，见 `loadOlder`）；
+      // ② 库把我们的写入误判为「用户把它拽走了」的那些拍。这一道管②，`loadOlder` 那道管①。
+      userTookOverScroll(container!, scrollTop)
+
       // 记住「离开这一屏时在哪」：位置被浏览器挪走（窗口最小化 / 恢复、面板占满）后靠它复位。
       // ⚠️ 复位窗口期间不记：那几拍的偏移是浏览器夹出来的，记下来就把真正的锚点覆盖掉了。
       if (!restoringRef.current) {
@@ -582,7 +674,7 @@ export function useScrollController({
       if (remeasureTimer) clearTimeout(remeasureTimer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [userTookOverScroll])
 
   useLayoutEffect(() => {
     if (!hasMoreInDb || loadingOlderRef.current) return

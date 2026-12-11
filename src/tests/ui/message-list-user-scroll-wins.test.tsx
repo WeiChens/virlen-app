@@ -268,4 +268,52 @@ describe('消息列表：用户上滚之后位置不能被抢回去', () => {
     await nextFrames(4)
     expect(list.scrollTop).toBe(reading)
   })
+
+  /**
+   * 「没有任何动手信号」的上翻：拖滚动条只有 scroll 事件，页面没焦点时的 PgUp / 空格同理
+   * （keydown 落在 body 上，到不了 window 上那个监听）。
+   *
+   * ⚠️ 实测结论（写在这里免得后人误以为这条用例钉的是 `userTookOverScroll`）：
+   * 本库 3.19 自己就会在这种上翻上退掉命令（`scroll-classification::externalRetiresCommand`：
+   * 非 read-back 且位置偏离目标的滚动就退命），所以**把 `userTookOverScroll` 整个注释掉，
+   * 这条用例仍然是绿的**。它是「库升级后行为不变」的回归网，不是那次修复的守卫 ——
+   * 真正靠 `userTookOverScroll` 兜底的是下面那条回补用例。
+   *
+   * 采样全程而不是只看终点：库的 reconcile 是逐帧重写，拽回去再被拉回来也算抽搐。
+   */
+  it('拖滚动条 / 键盘翻页上滚（无 wheel·pointerdown·keydown）：位置不被拽回底部', async () => {
+    const { list, total } = mount()
+    contentHeight = total
+    const bottom = total - VIEWPORT
+    await nextFrames(1)
+    scrollToEl(list, bottom)
+
+    // 贴底时追加一条：库里留下「滚到底部」的目标（见上一条的心路）
+    pushMessage({
+      id: 'm-follow',
+      role: 'assistant',
+      content: '跟随中的回复',
+      timestamp: 20,
+    } as Message)
+    await nextFrames(2)
+    expect(list.scrollTop).toBe(bottom + ROW)
+
+    // 用户上翻到离底部好几屏的位置 —— 只有 scroll 事件，**不发** wheel / pointerdown / keydown
+    const reading = bottom + ROW - 1500
+    scrollToEl(list, reading)
+
+    // 模型继续输出（内容一路变高）：库的 reconcile 不该把视口拽回底部
+    contentHeight = total + ROW + 600
+    const bottomTarget = contentHeight - VIEWPORT
+    const samples: number[] = []
+    await act(async () => {
+      for (let i = 0; i < 8; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        samples.push(list.scrollTop)
+      }
+    })
+    // 任何一拍被拽到底部就是「抽搐」——哪怕下一拍又被拉回来也算
+    expect(samples.filter((top) => Math.abs(top - bottomTarget) < 1)).toEqual([])
+    expect(list.scrollTop).toBe(reading)
+  })
 })
