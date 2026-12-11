@@ -1,515 +1,293 @@
 <div align="center">
   <img src="public/logo.png" alt="Virlen Logo" width="120" height="120">
   <h1 align="center">Virlen</h1>
-  <p align="center">
-    All-in-One AI Agent Desktop Client — Multi-Model, Tool Calling, Vision, Skills
-  </p>
-  <p align="center">
-    <img src="https://img.shields.io/badge/version-1.1.74-blue" alt="version">
-    <img src="https://img.shields.io/badge/Tauri-2.0-purple" alt="tauri">
-    <img src="https://img.shields.io/badge/React-19-61DAFB" alt="react">
-    <img src="https://img.shields.io/badge/TypeScript-7.0.2-3178C6" alt="typescript">
-    <img src="https://img.shields.io/badge/Rust-1.91-000000" alt="rust">
-  </p>
 </div>
 
----
+[中文](./README-CN.md) | **English**
 
-## 📖 Introduction
+![Tauri](https://img.shields.io/badge/Tauri-2.x-purple)![Rust](https://img.shields.io/badge/Rust-core-000000)![React](https://img.shields.io/badge/React-19-61DAFB)
 
-**Virlen** is a cross-platform AI Agent desktop application built with [Tauri v2](https://v2.tauri.app/). It's more than just an AI chat client — it's an **extensible AI Agent platform** that supports:
+## Introduction
 
-- **Multi-Model Providers**: Compatible with OpenAI, Anthropic, Gemini and other mainstream LLM APIs
-- **Function Calling**: AI can autonomously perform file operations, command execution, web scraping, search, visual analysis, and more
-- **File Attachments**: Drag & drop (or paste) files into the input box — they are referenced by absolute path only (never copied into the workspace), rendered as chips in the message bubble, and read on demand by the agent's own file tools
-- **On-Device Vision Engine**: Powered by [Quasivision](https://crates.io/crates/quasivision) — UI detection, OCR, object detection, and icon classification, all running locally without internet
-- **Skill System**: Pluggable Skill mechanism that gives the AI domain-specific expertise
-- **Security Mechanisms**: Path allowlist/blocklist, file access control, Shell sandbox execution, and StormBreaker tool-call storm protection for comprehensive system safety
-- **Pause/Resume**: Supports pausing and resuming during Tool Call execution (Run Snapshot model)
-- **Context Compression**: LLM-powered intelligent context compression for long conversations without token overflow
-- **Search Providers**: Pluggable search provider architecture supporting Tavily, Bocha, SearXNG, and more
-- **Rust Native Engine**: The agent loop, tool execution & SQLite session persistence run natively in Rust (enabled by default) — conversations survive even if the WebView UI stalls
-- **DeepSeek Tokenizer**: Accurate token counting in Rust (byte-level BPE) for usage estimation when the API doesn't return token counts
-- **AI-Generated Titles**: Auto-title conversations with the LLM (falls back to user-message truncation), with `thinking: false` to avoid reasoning consuming the token budget
+Virlen is an **all-in-one AI agent desktop client**. It is not a chat wrapper around one vendor's API — it is a local
+agent runtime with a keyboard-friendly workspace around it.
 
----
+Give it a goal. It reads your files, runs commands in a real sandbox, looks at screenshots with a vision model that
+never leaves your machine, and keeps working when you close the window. Providers are pluggable, tools are 39 and
+native, and the whole agent loop if you want it lives in Rust next to your data.
 
-## 🚀 Quick Start
+> **Status:** v1.1.74, actively developed. Windows is the primary target; macOS and Linux builds share the same core.
+
+## Features
+
+- **Multi-provider, one conversation** — OpenAI-compatible endpoints, Anthropic Messages, Gemini. Custom base URL,
+  headers, per-model reasoning effort. Switch models mid-session.
+- **39 native tools, not a JS bridge** — file I/O with hash-checked edits, document parsing (PDF/Word/Excel/PPT),
+  ripgrep search, command execution, background services, MCP resources, knowledge base, long-term memory. One tool is
+  one Rust function call.
+- **On-device vision** — UI element detection, OCR (CN/EN), 254 object classes, 81 icons. Brought to you by
+  [Quasivision](https://crates.io/crates/quasivision), running on ONNX Runtime with DirectML / CoreML. A text-only
+  model still "sees" your screenshots, because the image is analysed locally and replaced with text before the request
+  leaves the machine.
+- **Real OS-level sandbox** — every command runs inside a write-isolated boundary enforced by the kernel:
+  restricted token + NTFS ACL + Job Object on Windows, Landlock on Linux, Seatbelt on macOS. Three-state permissions
+  (`allow` / `ask` / `deny`) per tool, plus risk classification of every command.
+- **Pause anywhere, resume exactly there** — a run is a snapshot: if a tool call is waiting for your approval, the
+  session is persisted. Close the app, reopen it, and the agent continues from the exact step — it never re-runs a step
+  that already produced a result.
+- **Compaction that keeps the cache** — long conversations are summarised by the model itself; the summary request is
+  shaped to match the chat request so prefix caching still hits (measured 54% → 98%+). A zero-cost local mode is the
+  fallback.
+- **Extensible without a rebuild** — Skills (Markdown expertise), Hooks (TypeScript plugins at 6 lifecycle points),
+  MCP servers (stdio / SSE), search providers (Tavily / Bocha / SearXNG), and a discovery plaza for importing shared
+  skills as a ZIP.
+- **Workspace, not just chat** — the right-hand panel is a tabbed workspace: text editor and file previews, your own
+  interactive terminal, background service consoles, a browser, and a workspace file tree. Chat and trajectory are two
+  views of the same messages.
+- **Sessions that survive the UI** — messages, settings, and agent configs are written to one local SQLite database by
+  the Rust engine (WAL, single writer). A stalled WebView never costs you a conversation.
+- **Headless mode** — the same engine, same database, no window: a CLI for scripting and a `chat` command for the
+  terminal.
+- **Bilingual UI** — Chinese and English, light and dark, configurable typography.
+
+## Preview
+
+> Screenshots are not bundled in the repository yet. The app name and logo are in `public/`; drop captures into
+> `docs/images/` and reference them here.
+
+## Why the architecture looks like this
+
+Most "AI desktop apps" are a WebView over a remote API. That shape breaks in three places, and Virlen is built around
+those three:
+
+**1. The agent must outlive the window.**
+The agent loop, tool execution, and persistence live in `virlen-core` — a Rust crate with **zero `tauri::` dependency**.
+The GUI and the CLI are two thin shells over the same core, the same sandbox, and the same `virlen.db`. A run is a
+snapshot; state is on disk before it is on screen.
+
+**2. Commands need a boundary the agent cannot argue with.**
+Prompt-level guardrails are a suggestion. Virlen enforces write isolation in the OS: child processes physically cannot
+write outside the workspace, temp directory, and explicitly granted roots — and even inside them, `.git`, `.agents` and
+similar paths stay protected. Approval is a policy layer *above* that boundary, not a replacement for it.
+
+**3. Everything expensive should happen once.**
+Rendering a 20,000-message conversation, re-parsing a streaming Markdown reply every frame, re-counting tokens on every
+request — each of those is a visible stutter. So the message list is virtualised with an anchor that survives history
+prepends, streaming replies are rendered block-by-block with closed blocks reused by reference, and usage is recorded by
+the engine rather than inferred by the UI.
+
+Read the deep notes in [`docs/agents/`](./docs/agents/) — the pitfalls file is where every one of those decisions is
+argued, with the failure it was written to prevent.
+
+## Getting started
 
 ### Prerequisites
 
-| Dependency                                     | Version |
-| ---------------------------------------------- | ------- |
-| [Node.js](https://nodejs.org/)                 | ≥ 18    |
-| [pnpm](https://pnpm.io/)                       | ≥ 8     |
-| [Rust](https://www.rust-lang.org/)             | ≥ 1.78  |
-| [Tauri CLI](https://v2.tauri.app/start/cli/)   | ≥ 2.0   |
-| [LLVM / libclang](https://releases.llvm.org/)  | ≥ 15    |
+| Dependency                          | Version | Notes                        |
+| ----------------------------------- | ------- | ---------------------------- |
+| [Node.js](https://nodejs.org/)      | ≥ 18    | frontend build               |
+| [pnpm](https://pnpm.io/)            | ≥ 8     | package manager              |
+| [Rust](https://www.rust-lang.org/)  | ≥ 1.78  | agent core                   |
+| [Tauri CLI](https://v2.tauri.app/)  | ≥ 2.0   | desktop shell                |
+| [LLVM / libclang](https://releases.llvm.org/) | ≥ 15 | **build-time only** |
 
-> `libclang` is a **build-time-only** requirement: `bindgen` generates the FFI
-> bindings for the embedded QuickJS engine that evaluates `js` sandbox rules.
-> Windows: install LLVM (e.g. `C:\Program Files\LLVM`) and set
-> `LIBCLANG_PATH=<LLVM>\bin`. `clang-sys` only probes `LIBCLANG_PATH` and
-> `llvm-config.exe` — it **never scans `PATH`** — so a non-default install
-> location (or a distribution without `llvm-config.exe`) **must** set it
-> explicitly. Set it as a **persistent user environment variable**, then
-> **reopen your terminal / IDE**: a temporary `$env:LIBCLANG_PATH` in one shell
-> does not reach the shell that `tauri dev` spawns.
+> Why is libclang needed? A JS sandbox rule engine (QuickJS) is embedded in the core, and `bindgen` generates its FFI
+> bindings at build time. `clang-sys` only probes `LIBCLANG_PATH` and `llvm-config.exe` — it **never scans `PATH`**.
+> On Windows, install LLVM and set `LIBCLANG_PATH=<LLVM>\bin` as a **persistent user variable**, then reopen your
+> terminal: a `$env:LIBCLANG_PATH` set in one shell does not reach the shell `tauri dev` spawns. The symptom is
+> "`cargo build` works, `pnpm tauri dev` fails with *Unable to find libclang*".
 
-### Install & Run
+### Install and run
 
 ```bash
-# 1. Install frontend dependencies
-pnpm install
-
-# 2. Start development mode (frontend + Tauri desktop app)
-pnpm tauri dev
+pnpm install          # frontend dependencies
+pnpm tauri dev        # desktop app in dev mode (frontend + Rust)
 ```
-
-Browser-only development mode (frontend only):
 
 ```bash
-pnpm dev
+pnpm dev              # browser-only frontend (no native features)
+pnpm tauri build      # production build & installers
 ```
 
-Production build:
+On first launch, a short setup flow asks for one provider (API key + base URL, or pick an OpenAI-compatible endpoint).
+Everything is stored locally; no account is required.
 
-```bash
-pnpm tauri build
-```
+## Using it
 
----
+The desktop app is designed to be driven from the keyboard and to stay out of the way:
 
-## 🏗️ Architecture
+| Action | Shortcut |
+| ------ | -------- |
+| Search all sessions | `Ctrl` + `P` |
+| New conversation | `Ctrl` + `N` |
+| Stop the current run | `Esc` |
+| Approve / deny a pending tool call | inline card, or answer in the right panel |
+| Jump to a message | session anchor dots on the right edge |
 
-Virlen adopts a **Hexagonal Architecture (Ports & Adapters)**, decoupling core business logic from infrastructure implementations.
+The agent proposes, you decide. Anything that writes outside the workspace, escapes the sandbox, or matches a
+"dangerous" command pattern stops at an approval card and tells you exactly what it wants to do and why.
 
-```
-src/
-├── domain/           # Core Domain — pure business logic, no external dependencies
-│   ├── agent/        # Agent models & system prompts (including context compression prompts)
-│   ├── engine/       # Agent engine — orchestrates LLM, Tool, and Session interactions
-│   │   ├── engine.ts          # Main engine flow (sendMessage)
-│   │   ├── llm-round.ts       # Single LLM round management
-│   │   ├── tool-executor.ts   # Tool executor (multi-step, pause/resume)
-│   │   ├── run-state.ts       # Run state management
-│   │   ├── compress-context.ts# LLM context compression
-│   │   ├── storm-breaker.ts   # Tool call storm protection
-│   │   └── types.ts           # Engine internal types
-│   ├── ports/        # Port interface definitions (driving + driven)
-│   │   ├── AgentEnginePort.ts   # Agent engine port
-│   │   ├── ProviderPort.ts      # LLM Provider port
-│   │   ├── SandboxPort.ts       # Sandbox execution port
-│   │   ├── SearchProviderPort.ts# Search provider port
-│   │   ├── SecurityPort.ts      # Security policy port
-│   │   └── ToolRegistry.ts      # Tool registry interface
-│   ├── provider/     # Provider domain models & configuration
-│   ├── search/       # Search provider domain models (config, types, registry)
-│   ├── security/     # Security policies — path allowlist/blocklist validation
-│   └── tools/        # Tool definitions & executor interfaces
-│
-├── infrastructure/   # Infrastructure Layer — port implementations
-│   ├── agentRepo/    # Agent persistence
-│   ├── provider/     # LLM Provider implementations (OpenAI / Anthropic / Gemini)
-│   ├── sandbox/      # Sandbox execution implementation (PluginShellSandbox)
-│   ├── search-providers/ # Search provider implementations
-│   │   ├── tavily.ts      # Tavily search
-│   │   ├── bocha.ts       # Bocha search
-│   │   ├── searxng.ts     # SearXNG self-hosted search
-│   │   └── factory.ts     # Provider factory
-│   ├── securityRepo/ # Security configuration persistence
-│   ├── sessionRepo/  # Session persistence
-│   ├── tools/        # Tool implementations — one file per tool, grouped by category
-│   │   ├── file/          # File ops (read, write, edit, delete, copy/move, list, info, mkdir, parse_document)
-│   │   ├── search/        # Filename & content search
-│   │   ├── execute/       # Command / script execution (+ approval & risk classification)
-│   │   ├── knowledge-base/# Knowledge base tools
-│   │   ├── web/           # Web search & fetch
-│   │   ├── vision/        # Vision analysis tool
-│   │   ├── skill/         # Skill management tools
-│   │   ├── system/        # System tools (time, user choice)
-│   │   └── output-store.ts# Cross-layer tool output stream (UI / services)
-│   └── vision/       # Vision service implementation
-│
-├── services/         # Application Service Layer — orchestrates business workflows
-│   ├── agent-service.ts         # Agent service (prompt assembly)
-│   ├── chat-service.ts          # Chat service (send messages, pause/resume)
-│   ├── env-service.ts           # Environment info auto-detection
-│   ├── export-service.ts        # Export service
-│   ├── provider-service.ts      # Provider service
-│   ├── search-provider-init.ts  # Search provider initialization
-│   ├── search-provider-service.ts # Search provider management
-│   ├── security-service.ts      # Security service
-│   └── tool-service/            # Tool interaction service
-│       ├── command_confirm.ts   # Command execution confirmation
-│       ├── user_choice.ts       # User choice interaction
-│       └── index.ts             # Tool service entry
-│
-├── ui/               # Frontend UI Layer (React + MobX + Sass)
-│   ├── assets/       # Static assets (fonts, etc.)
-│   ├── components/   # Common UI components
-│   ├── constants/    # Constants (including quick action templates)
-│   ├── hooks/        # Custom hooks (theme, font size, time)
-│   ├── i18n/         # Internationalization (Chinese/English)
-│   ├── layout/       # Window layout (frameless window)
-│   ├── pages/        # Pages
-│   │   ├── chat/         # Chat page
-│   │   ├── Settings/     # Settings page
-│   │   ├── setupFlow/    # First-time setup flow
-│   │   └── test/         # Test page
-│   ├── store/        # MobX state management
-│   ├── styles/       # Global styles & theme variables
-│   ├── App.tsx       # App root component
-│   └── App.css       # Global CSS
-│
-├── events/           # Custom event bus (menu, settings, tool interactions, etc.)
-├── skill/            # Skill system (loading, registration, management, store)
-├── types/            # Global type definitions
-└── utils/            # Utility functions (Diff, DB, EventEmitter, UUID, etc.)
-```
+## Configuration
 
-### Core Engine Workflow
+Settings are grouped by concern, and each group lives in the same local database as the conversations:
 
-```
-User Message → AgentEngine.sendMessage()
-            │
-            ├── Context Compression Check ← compressContext()
-            │   └── Token limit exceeded → LLM summarizes & replaces early messages
-            │
-            ▼
-      doLLMRound() ──→ Call LLM Provider (streaming output)
-            │
-            ├── Returns text → stream output to user
-            │
-            └── Returns tool_calls → createRun()
-                        │
-                        ├── StormBreaker Detection ← storm protection
-                        │   └── Storm detected → throw interrupt, terminate loop
-                        │
-                        ▼
-                  executeToolSteps()
-                        │
-                  ┌─────┴─────┐
-                  │           │
-               ┌──┴──┐   ┌───┴────┐
-               │Sandbox│   │  User   │
-               │ Exec  │   │Confirm  │
-               └──┬──┘   └───┬────┘
-                  │           │
-                  ▼           ▼
-            Continue Next   Pause waiting
-            LLM Round       for user confirmation
-                            then resume (Run Snapshot)
-```
+| Group | What you configure |
+| ----- | ------------------ |
+| **Providers** | endpoints, keys, model lists, reasoning effort, custom headers |
+| **Agents** | system prompt, tool whitelist (three-state), skills, workspace |
+| **Security** | path allow/deny lists, sandbox-bypass rules, per-tool permissions |
+| **Search** | Tavily / Bocha / SearXNG, default engine |
+| **MCP** | servers (stdio / SSE), tool & resource exposure |
+| **Hooks** | TypeScript plugins bound to 6 lifecycle points |
+| **Knowledge base** | local RAG collections, embedding provider |
+| **Memory** | long-term memory: consolidation, recall tuning, export |
+| **Phone control** | pair a phone over WebRTC, per-action audit log |
+| **General / Chat / Editor / Browser / Code display** | appearance, behaviour, typography |
 
-### Rust Native Engine
+## Supported providers
 
-Since P1–P3, the core engine has been progressively ported to Rust (`src-tauri/virlen-core/src/agent/`) and is **enabled by default** (`useRustEngine`):
+| Provider | Protocol | Notes |
+| -------- | -------- | ----- |
+| **OpenAI-compatible** | `/v1/chat/completions`, `/v1/responses` | any compatible service, including self-hosted gateways |
+| **Anthropic** | Messages API | Claude family, tool use, streaming, prefix caching |
+| **Gemini** | Gemini API | provided by the JS bridge rather than the native core |
 
-- **Chat loop**: LLM round → tool execution → result merge, pause/resume via Run Snapshot, cancellation handling
-- **SQLite session persistence**: sessions & messages are written directly to `virlen.db` by Rust (WAL + single-writer + `spawn_blocking`) — no IndexedDB, no dependency on the JS thread
-- **Native tools**: all 37 tools (file ops, document parsing, declaring deliverables, command execution, background services, search, knowledge base, long-term memory, task list, user choice, message history, skills, current time, on-device vision, web fetch/search) execute natively in Rust — there is no JS bridge for tools anymore
-- **DeepSeek V3 tokenizer**: byte-level BPE token counting (`cmd_count_tokens`) powers accurate usage estimation in context compression
-- **Pseudo-vision analysis**: for text-only models, image blocks are replaced with local vision-analysis text natively in Rust
+Tool definitions are emitted per platform variant (Windows / macOS / Linux), so the model sees shell syntax that
+actually exists on your machine.
 
-Functions still provided by JS (bridged): **Gemini provider**, `compressContext`, `generateTitle`. See `docs/rust-engine.md` for the full matrix.
+## Built-in tools
 
-These three checks — `npx tsc --noEmit`, `pnpm test` (Vitest), and `cargo test --workspace` — are enforced by CI on every version tag (`v*`); a failing check blocks the release. See `.github/workflows/`.
+39 tools, all executed natively in Rust:
 
----
+| Group | Tools |
+| ----- | ----- |
+| **Files** | `read_file` · `write_file` · `edit_file` · `delete_file` · `copy_move_file` · `list_files` · `file_info` · `mkdir` · `parse_document` · `present` |
+| **Search** | `search_files_by_name` · `search_text_in_files` (ripgrep, respects `.gitignore`) |
+| **Execution** | `execute_command` · `execute_script` · `start_background_service` · `get_background_service` · `kill_background_service` · `list_background_services` |
+| **Web** | `web_search` · `web_fetch` (HTML → Markdown) |
+| **Vision** | `vision_analyze` (on-device) |
+| **Knowledge base** | `list_knowledge_bases` · `search_knowledge_base` · `write_to_knowledge_base` · `list_knowledge_base_documents` · `get_knowledge_base_document` · `delete_knowledge_base_document` |
+| **Memory** | `memory_search` · `memory_recall` · `memory_write` |
+| **Skills** | `list_skills` · `read_skill_source` |
+| **MCP** | `list_mcp_resources` · `read_mcp_resource` |
+| **Planning & interaction** | `todo_write` · `user_choice` · `get_current_time` |
+| **History** | `list_messages` · `read_messages` (read back what compaction hid) |
 
-## 🔌 Supported LLM Providers
+`edit_file` refuses to write if the file changed since it was read (hash conflict detection). `present` declares an
+**existing** file or `http(s)` URL as a deliverable — it stays pinned in the right panel instead of being replaced by
+the next file you preview — and refuses anything the panel cannot render, rather than opening an unviewable tab.
 
-| Provider        | API Protocol          | Features                                                               |
-| --------------- | --------------------- | ---------------------------------------------------------------------- |
-| **OpenAI** Compat| `/v1/chat/completions`| Supports all OpenAI API-compatible services (including custom endpoints), tool calls, streaming |
-| **Anthropic**   | Messages API          | Claude series models, tool calls, streaming                            |
-| **Gemini**      | Gemini API            | Google models, tool calls, streaming                                   |
+## Extending
 
-Supports custom Provider configuration (API Key, Base URL, model list), and `reasoningEffort` for different models (e.g., `low`/`medium`/`high` for o-series models). Custom HTTP Headers are also supported for special authentication needs.
+**Skills** are folders with a `SKILL.md` and any supporting files. They are plain Markdown instructions, loaded on
+demand and visible to the model only when relevant — so 20 installed skills cost almost nothing until one is used.
+Skills can be imported from a ZIP or installed from the plaza.
 
----
+**Hooks** are TypeScript files stored under `<data dir>/hooks/`, bound to six points in the lifecycle:
 
-## 🛠️ Built-in Tools
+| Hook | Runs | Can |
+| ---- | ---- | --- |
+| `request.before` | before a request is sent | rewrite the system prompt / headers, block the request |
+| `message.before` | before the latest message | inspect or block it |
+| `tool.before` | before a tool runs | rewrite arguments, deny the call |
+| `tool.after` | after a tool returns | rewrite the result text |
+| `response.after` | after the model answers | rewrite the final text |
+| `session.before` | before a conversation turn | block it, or append to this turn's system prompt |
 
-Virlen comes with a rich set of tools for the AI Agent:
+Plugins never receive your API key — only provider facts (type, base URL, name, config id). A failing plugin's policy is
+explicit: `continue` or `block`.
 
-| Category        | Tool Name              | Description                                                       |
-| --------------- | ---------------------- | ----------------------------------------------------------------- |
-| **File Ops**    | `read_file`            | Read file content (with line range, SHA256 hash validation)       |
-|                 | `write_file`           | Write/overwrite files (auto-create parent directories)            |
-|                 | `edit_file`            | Precise text replacement (with hash conflict detection, count control) |
-|                 | `delete_file`          | Delete file or directory                                          |
-|                 | `file_info`            | Get file/directory metadata                                       |
-|                 | `copy_move_file`       | Copy or move files/directories                                    |
-|                 | `list_files`           | List directory contents (recursive, max depth, hidden files)      |
-|                 | `mkdir`                | Create directory (single or batch, recursive, idempotent)         |
-|                 | `parse_document`       | Parse a document into plain text (PDF / Word / Excel / PowerPoint / CSV) |
-|                 | `search_files_by_name` | Search by filename (plain text, regex, glob patterns)             |
-|                 | `search_text_in_files` | Search file contents (Rust ripgrep-based, auto-skip binary files) |
-| **Command Exec**| `execute_command`      | Execute shell commands (timeout, sandbox-safe execution)          |
-|                 | `execute_script`       | Create a script file and execute it (Python/Node/Shell); deleted after run by default |
-| **Web Search**  | `web_search`           | Internet search (Tavily, Bocha, SearXNG multi-provider)          |
-|                 | `web_fetch`            | Fetch web pages (HTML→Markdown conversion)                        |
-| **Vision**      | `vision_analyze`       | On-device visual analysis (UI detection, OCR, 254 objects, 81 icons) |
-| **System**      | `get_current_time`     | Get current time (with timezone parameter)                        |
-| **Interaction** | `user_choice`          | Show choice dialog to user (single/multi-select)                  |
-| **Skills**      | `list_skills`          | List all available skills                                         |
-|                 | `read_skill_source`    | View skill source code directory and SKILL.md                     |
-| **Knowledge Base**| `list_knowledge_bases` | List all available knowledge bases (name, ID, document count)   |
-|                 | `search_knowledge_base`| Semantic search within a knowledge base                           |
-|                 | `write_to_knowledge_base` | Write text to a knowledge base (auto chunk + embed)            |
-|                 | `list_knowledge_base_documents` | List documents in a knowledge base                     |
-|                 | `get_knowledge_base_document` | Get the full content of a document                       |
-|                 | `delete_knowledge_base_document` | Delete a document from a knowledge base             |
-| **Task List**   | `todo_write`           | Create/update the task list (full replace, up to 50 items; editable from the title bar) |
-| **Chat History**| `list_messages`        | List compressed-away messages (paged timeline, keyword filter)    |
-|                 | `read_messages`        | Read compressed-away messages by id + window                      |
+**MCP** servers run as separate processes (stdio) or connect over SSE; their tools and resources appear alongside the
+native ones.
 
----
-
-## 🧩 Skill System
-
-Virlen supports injecting domain-specific expertise into the AI Agent through its **Skill mechanism**. Skills are defined in Markdown files, containing detailed domain knowledge, workflows, and constraints.
-
-Built-in skills include:
-
-| Skill                        | Description              |
-| ---------------------------- | ------------------------ |
-| 📝 `article-writer`          | Article writing assistant |
-| 🎨 `canvas-design`           | Canva design tool        |
-| 📋 `content-planner`         | Content planning         |
-| 📋 `create-plan`             | Plan creation            |
-| 🎮 `develop-web-game`        | Web game development     |
-| 📄 `docx`                    | Word document generation |
-| 🎬 `films-search`            | Movie search             |
-| 🖌️ `frontend-design`         | Frontend design          |
-| 📧 `imap-smtp-email`         | Email sending/receiving  |
-| 🎵 `music-search`            | Music search             |
-| 📑 `pdf`                     | PDF document processing  |
-| 📊 `pptx`                    | PPT presentation generation |
-| 🎞️ `remotion`                | Video generation         |
-| 🎥 `seedance` / `seedream`   | AI video/image generation |
-| 📈 `stock-analyzer`          | Stock analysis           |
-| 📰 `stock-announcements`     | Stock announcement query |
-| 🔍 `stock-explorer`          | Stock market data query  |
-| 📰 `technology-news-search`  | Tech news search         |
-| 🌤️ `weather`                 | Weather forecast         |
-| 📗 `xlsx`                    | Excel spreadsheet generation |
-
----
-
-## 🔒 Security Mechanisms
-
-Virlen provides **multi-layered security protection**:
-
-### File Access Security
-
-- **Blocklist**: Automatically protects system-sensitive directories (e.g., Windows `C:/Windows`, macOS `/etc`, Linux `/etc/shadow`, etc.)
-- **Allowlist**: Permits access to specific temporary directories
-- **Working Directory**: Agent's working directory is accessible by default
-- **Write Control**: Write operations are strictly limited to the allowlist and working directory
-- **Cross-Platform**: Different default security policies for Windows / macOS / Linux
-
-### Shell Sandbox Execution
-
-- Secure sandbox based on `@tauri-apps/plugin-shell` — all command executions are sandbox-isolated
-- High-risk commands prompt user confirmation dialog before execution
-- Command execution timeout control prevents malicious long-running processes
-
-### Tool Call Storm Protection (StormBreaker)
-
-- Sliding window detection mechanism (window size: 6, threshold: 3)
-- Detects repeated calls to the same (toolName, args) pattern
-- Automatically interrupts execution when a storm pattern is detected, preventing infinite loops from consuming resources
-
----
-
-## 🖼️ On-Device Vision Engine
-
-Virlen features the built-in **Quasivision** vision engine (ONNX Runtime), with all visual analysis running locally — no internet connection required:
-
-- **UI Element Detection**: Detect buttons, icons, images, text blocks, containers, and more
-- **OCR Text Recognition**: PP-OCR v5 model, supports Chinese and English
-- **Object Detection**: YOLOE-26n model, recognizes 254 everyday object categories
-- **Icon Classification**: Recognizes 81 common icon meanings
-
-> Vision model files are located in `src-tauri/resources/quasivision_models/` and are loaded automatically on first launch.
-
----
-
-## 🧪 Technology Stack
-
-### Frontend
-
-| Technology                                                     | Usage                           |
-| -------------------------------------------------------------- | ------------------------------- |
-| [React 19](https://react.dev/)                                | UI framework                    |
-| [TypeScript 7.0.2](https://www.typescriptlang.org/)             | Type safety                     |
-| [Vite 7](https://vite.dev/)                                   | Build tool                      |
-| [MobX 6](https://mobx.js.org/)                                | State management                |
-| [Sass](https://sass-lang.com/)                                | CSS preprocessor                |
-| [react-markdown](https://github.com/remarkjs/react-markdown)  | Markdown rendering              |
-| [remark-gfm](https://github.com/remarkjs/remark-gfm)          | GFM extension (tables, task lists, etc.) |
-| [PrismJS](https://prismjs.com/)                               | Code syntax highlighting        |
-| [Vitest](https://vitest.dev/)                                 | Unit testing framework          |
-| [Turndown](https://github.com/mixmark-io/turndown)            | HTML → Markdown conversion      |
-| [Cheerio](https://cheerio.js.org/)                            | Server-side HTML parsing        |
-| [JSZip](https://stuk.github.io/jszip/)                        | File packaging                  |
-
-### Backend (Rust)
-
-| Technology                                                | Usage                                       |
-| --------------------------------------------------------- | ------------------------------------------- |
-| [Tauri 2](https://v2.tauri.app/)                         | Desktop application framework               |
-| [Serde](https://serde.rs/)                               | Serialization/deserialization               |
-| [Walkdir](https://crates.io/crates/walkdir)              | Directory traversal                         |
-| [Ignore](https://crates.io/crates/ignore)                | .gitignore rule matching                    |
-| [Grep](https://crates.io/crates/grep) (ripgrep core)     | High-performance text search                |
-| [Regex](https://crates.io/crates/regex)                  | Regular expression engine                   |
-| [Sha2](https://crates.io/crates/sha2)                    | File hash validation (SHA256)               |
-| [Quasivision](https://crates.io/crates/quasivision) 0.2  | On-device vision AI (ONNX Runtime + DirectML/CoreML) |
-| [Tokio](https://tokio.rs/)                               | Async runtime                               |
-| [Trash](https://crates.io/crates/trash)                  | Safe deletion to recycling bin              |
-| [Image](https://crates.io/crates/image)                  | Image encoding/decoding                     |
-| [Base64](https://crates.io/crates/base64)                | Base64 encoding/decoding                    |
-| [Encoding_rs](https://crates.io/crates/encoding_rs)      | Multi-encoding support                      |
-| [Rusqlite](https://crates.io/crates/rusqlite)            | SQLite session/message persistence (bundled, WAL) |
-| [Turbovec](https://crates.io/crates/turbovec)            | Vector index for local RAG (quantized + SIMD) |
-| [Reqwest](https://crates.io/crates/reqwest)              | Async HTTP client (native LLM providers, web_fetch/web_search) |
-| [htmd](https://crates.io/crates/htmd)                    | HTML → Markdown for the native `web_fetch` (pure Rust) |
-| [Once_cell](https://crates.io/crates/once_cell)          | Lazy static initialization (tokenizer singleton) |
-| [Async-trait](https://crates.io/crates/async-trait)      | Async trait objects (Provider / SessionRepo) |
-
----
-
-## 📦 Project Structure Overview
+## Project layout
 
 ```
 virlen-app/
-├── public/                   # Static assets
-├── src/                      # Frontend source (TypeScript + React)
-│   ├── domain/               # Core domain layer
-│   ├── infrastructure/       # Infrastructure (Provider, Tool implementations)
-│   ├── services/             # Application services
-│   ├── ui/                   # User interface
-│   ├── skill/                # Skill system
-│   ├── types/                # Type definitions
-│   ├── utils/                # Utility functions
-│   └── tests/                # Vitest unit tests (domain / infrastructure / services / rag / ui / utils)
-├── src-tauri/                # Cargo workspace root (Rust)
-│   ├── src/                  # GUI shell (`virlen-app`): window/tray/plugins + every #[tauri::command]
-│   │   ├── lib.rs            # Tauri entry (window, tray, plugin & command registration)
-│   │   ├── commands/         # All #[tauri::command] (agent / session_db / rag)
-│   │   ├── host/tauri_host.rs # GUI `HostEnv` impl (resource_dir / app_data_dir)
-│   │   ├── telemetry.rs      # Tauri telemetry sink + panic-drain command
-│   │   ├── deepseek_tokenizer.rs # DeepSeek V3 byte-level BPE token counter
-│   │   ├── vision_service.rs # Vision command shell
-│   │   ├── common_service.rs # Common service
-│   │   ├── load_env.rs       # Environment info
-│   │   └── task_manager.rs   # Task management (cancellation)
-│   ├── virlen-core/          # Core library — zero `tauri::`, shared by GUI & CLI
-│   │   └── src/agent/        # Native agent engine (chat loop, native tools, provider)
-│   │       ├── session_db/   # SQLite session/config persistence (WAL + single-writer)
-│   │       ├── sandbox/      # Cross-platform sandbox (Job Object / Landlock)
-│   │       ├── security/     # Sandbox-ignore rule engine (text/regex + embedded QuickJS)
-│   │       ├── rag/          # Local RAG (knowledge base, vector index, embeddings)
-│   │       ├── vision/       # On-device vision core (quasivision)
-│   │       ├── host/         # `HostEnv` trait + `CliHost`
-│   │       ├── file_ops.rs   # File operations
-│   │       └── search.rs     # File search
-│   ├── virlen-cli/           # Headless CLI package — depends on `virlen-core` only
-│   │   └── src/              # Command implementations (lib: lib.rs / config.rs / run.rs / list.rs / tui) + three-line entry main.rs
-│   ├── resources/            # Resource files (skills, vision models, tokenizer)
-│   │   ├── default-skills/   # Built-in skill definitions
-│   │   ├── quasivision_models/ # Vision AI models
-│   │   └── deepseek_tokenizer/ # DeepSeek V3 tokenizer.json (token counting)
-│   ├── icons/                # App icons
-│   └── tauri.conf.json       # Tauri configuration
-├── package.json              # Frontend dependencies & scripts
-├── pnpm-lock.yaml            # Dependency lock
-├── pnpm-workspace.yaml       # pnpm workspace config
-├── vite.config.ts            # Vite build config
-├── vitest.config.ts          # Vitest test config
-├── tsconfig.json             # TypeScript config
-├── tsconfig.node.json        # Node TypeScript config
-└── index.html                # App entry HTML
+├── src/                    # frontend (React 19 + MobX + Sass, hexagonal)
+│   ├── domain/             # pure business logic — no I/O
+│   ├── infrastructure/     # adapters: providers, tools, repos
+│   ├── services/           # application workflows
+│   ├── ui/                 # chat, settings, workspace panel
+│   └── tests/              # Vitest suite across domain / infra / services / ui
+├── src-tauri/
+│   ├── virlen-core/        # the engine — zero tauri:: dependency
+│   │   ├── agent/          # chat loop, native tools, compression, memory, hooks, MCP
+│   │   ├── sandbox/        # OS write isolation (Win / Linux / macOS)
+│   │   ├── security/       # rule engine (text / regex / embedded QuickJS)
+│   │   ├── rag/            # local knowledge base + vector store
+│   │   ├── session_db/     # SQLite persistence (WAL, single writer)
+│   │   └── vision/         # on-device vision (Quasivision)
+│   ├── virlen-cli/         # headless CLI + terminal UI
+│   └── src/                # GUI shell: windows, tray, commands
+│       └── resources/      # vision models, tokenizer, bundled assets
+├── docs/                   # architecture notes & decision log
+└── public/                 # logo and static assets
 ```
 
----
+Three crates, one direction: `virlen-core` ← `virlen-cli` ← `virlen-app`. The core never depends on Tauri; that is what
+makes headless mode possible without a second implementation.
 
-## 🛠️ Development Commands
+## Headless CLI
 
-| Command             | Description                           |
-| ------------------- | ------------------------------------- |
-| `pnpm dev`          | Start frontend dev server (port 1420) |
-| `pnpm build`        | Build frontend for production         |
-| `pnpm tauri dev`    | Start Tauri desktop app dev mode      |
-| `pnpm tauri build`  | Build desktop app installer           |
-| `pnpm clean`        | Clean dist directory                  |
-| `pnpm test`         | Run unit tests (Vitest)               |
-| `pnpm test:watch`   | Run tests in watch mode               |
-| `pnpm test:ui`      | Launch Vitest UI test panel           |
-| `pnpm cli`          | Headless CLI (`config get/set`, `run`) |
-
-### Headless CLI
-
-The desktop app and the CLI share the same `app_settings` table inside one `virlen.db`, so both always read the same configuration:
+The CLI shares the app's database and settings, so `config set` changes what the desktop app reads:
 
 ```bash
-pnpm cli config path                  # -> <data dir>/virlen.db (same file as the desktop app)
-pnpm cli config get                   # print every setting as JSON
-pnpm cli config get providers         # print selected keys (exit 1 if a key is missing)
-pnpm cli config set defaultSelectModel gpt-4o      # bare values default to JSON, strings fall back
-pnpm cli config set --string maxTokens 4096        # --string forces a JSON string
+pnpm cli config get                     # print all settings as JSON
+pnpm cli config set defaultSelectModel gpt-4o
+pnpm cli run "explain this repo"        # one agent turn; stdout = answer, stderr = tool progress
+pnpm cli run --session <id> "continue"  # resume an existing session
+pnpm cli chat                           # interactive TUI
+pnpm cli list-session --json            # sessions / agents
+pnpm virlen-cli memory list             # long-term memory: list, redistill, export, integrity check
 ```
 
-`run` — execute one agent turn headless (same session database as the desktop app):
+Notes for scripts: non-TTY stdin means pending approvals are **denied** (fail-closed), and redirecting only
+stdout/stderr leaves stdin attached — redirect stdin too (`< NUL` / `< /dev/null`) or the process will look stuck.
+Providers implemented only in the JS bridge (Gemini) are unavailable here.
 
-```bash
-pnpm cli run "explain the README"               # stdout = assistant text; stderr = tool progress/errors
-pnpm cli run --session <id> "keep going"        # continue an existing session (reads its history)
-pnpm cli run --no-tools --json "hi"             # disable tools / emit events as JSON Lines
-pnpm cli run --provider <id> --model <id> "…"   # override provider/model (defaults to defaultSelectModel)
-pnpm cli run --workspace D:/proj "refactor x"   # working directory (defaults to the cwd)
-```
+## Deployment
 
-List commands (same database: sessions come from the `sessions` table, agents from `app_settings.agents`):
+The app is distributed as platform installers (Tauri bundles: MSI/NSIS on Windows, DMG on macOS, AppImage/deb on Linux)
+built by `.github/workflows/build-{windows,macos,linux}.yml`. The CLI ships as a ZIP with the vision models next to the
+binary, so it runs after unzipping. A version tag (`v*`) runs the full quality gate — `tsc`, `vitest`, `cargo test
+--workspace` — and a failing check blocks the release.
 
-```bash
-pnpm cli list-session                  # sessions (latest 50 by default; --limit 0 = all)
-pnpm cli list-session -g agent         # group by agent (-g workdir = group by working directory)
-pnpm cli list-session -g workdir --json
-pnpm cli list-agent                    # agents (with session counts / default model / default workspace)
-pnpm cli list-agent --json
-```
+## Development
 
-⚠️ Agent config used to live only in the desktop app's localStorage (invisible to the CLI). It is now sourced
-from the `agents` key in the database — **launching the new desktop build once** performs the one-time migration
-(after that `list-agent` has data).
+| Command | Description |
+| ------- | ----------- |
+| `pnpm dev` | frontend dev server |
+| `pnpm tauri dev` | desktop app in dev mode |
+| `pnpm test` | Vitest suite |
+| `pnpm test:watch` / `pnpm test:ui` | watch mode / UI panel |
+| `pnpm build` | type-check + production frontend build |
+| `pnpm tauri build` | installers |
+| `pnpm cli` | run the headless CLI from source |
+| `pnpm build:cli` | release CLI binary |
+| `pnpm update` | bump the version across all manifests |
 
-Boundaries (also documented in `pnpm cli run --help`):
+Before touching the agent loop, the sandbox, or the message list, read the relevant section of
+[`docs/agents/06-pitfalls-toolchain.md`](./docs/agents/06-pitfalls-toolchain.md). It records the real failures behind
+each design decision, and a change that "looks simpler" is usually the one that was already tried.
 
-- messages are persisted to SQLite by the Rust engine itself (the same `virlen.db` as the desktop app);
-- all 37 tools run natively, no frontend needed; **providers without a native implementation (Gemini) are not supported** (they need the JS bridge — rejected at setup time);
-- pending approvals (`ask` permissions) and `user_choice` prompt on the terminal and read stdin (`y`/`yes` = allow); when stdin is **not** a TTY (pipe / CI) they are **always denied** (fail-closed). ⚠️ Redirecting only stdout/stderr leaves stdin attached to the terminal, so the CLI will wait for input (looks stuck) — redirect stdin too (`< NUL` / `< /dev/null`) or switch the permission to allow/deny;
-- allow/deny path lists and skipped dirs live in the desktop app's localStorage and are invisible to the CLI (treated as empty); path safety still relies on workspace + sandbox + the three-state permission table;
-- when resuming with `--session`, the **working directory comes from the session record** (immutable after creation): a conflicting `--workspace` is rejected; only when the record is empty does it fall back to the default workspace → cwd, without writing back to the session.
+## Contributing
 
-`VIRLEN_DATA_DIR` overrides the data directory (handy for portable installs / tests).
+Issues and pull requests are welcome — [open an issue](https://github.com/WeiChens/virlen-app/issues) or:
 
-Release builds ship the CLI as a **zip** (`virlen-cli-<platform>.zip`): the on-device vision models (`quasivision_models/`, 37 MB) sit **next to the binary** and a `README.txt` explains the rest — unzip and run, no extra setup. To keep the models elsewhere, point `VIRLEN_RESOURCE_DIR` at their parent directory; the built-in fallbacks are `<exe_dir>/resources` then `<exe_dir>`. The Windows package also carries `DirectML.dll` (ONNX Runtime's DirectML provider is a load-time import and the system copy is too old). `deepseek_tokenizer/` is **not** needed by the CLI — context usage is read from the DB.
+1. Fork the repo, branch from `main` (`git checkout -b feat/thing`).
+2. Keep the three gates green: `npx tsc --noEmit`, `pnpm test`, `cargo test --workspace`.
+3. Commit with a conventional prefix (`feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `chore:`).
+4. Open the pull request and describe the failure you were seeing, not just the code you changed.
 
-The CLI entry lives in `src-tauri/virlen-cli/src/main.rs` (a three-line shim over `virlen_cli::run`); **all command implementations live in that package's lib** (`src/lib.rs` for arg parsing/dispatch plus `config.rs` / `run.rs` / `list.rs` / `tui/`) — `virlen-core` contains no command entry points. The CLI package depends on `virlen-core` only, so it pulls in no Tauri code and never needs `dist/`. Workspace notes are in `docs/AGENTS.md` §11.14.
+## Star History
 
----
+[![Star History Chart](https://api.star-history.com/svg?repos=weichens%2Fvirlen-app&type=Date)](https://star-history.com/#weichens/virlen-app&Date)
 
-## 📄 License
+## License
 
-This project is open-sourced under the MIT License.
-
----
+[MIT License](./LICENSE) © 2025 JianweiChen
 
 <div align="center">
-  <sub>Built with ❤️ using Tauri, React & Rust</sub>
+  <sub>Built with Rust, React and a strong dislike of mystery latency.</sub>
 </div>
