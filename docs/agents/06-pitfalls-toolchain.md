@@ -245,6 +245,7 @@
 
 - **回补前插那一帧**：库的锚定把「用户读的那行」放回原处是对的，可若库里此刻还挂着贴底 / 跳转目标，reconcile 下一帧重发一次就把 `scrollTop` 写回底部（症状：往上滚、闪一下、回到滑之前的位置）。现在 `loadOlder()` 在 `setMessages` **之前**调一次 `abandonPendingScroll()`（只清「下一帧就会重发」的那个私有目标，不影响锚定本身）。
 - **「没有动手信号」的上翻**：拖滚动条只有 `scroll` 事件；页面没焦点时 `keydown` 落在 body 上、到不了 window（PgUp / 空格同理）。§11.82 原来只在 wheel / touchstart / pointerdown / keydown 上作废目标，这两类全漏。现在 `onScroll` 里加 `userTookOverScroll()`：**位置不是我们写的、且偏离库的目标超过一屏** → 视为用户接管，当场作废目标。自己写的几个入口（复位窗口 / 回补锚点校正）写之前给 `programmaticWriteRef` 打标记，把读回的那一次 scroll 排除在外；复位窗口期间（`restoringRef`）一律不判（那几拍是浏览器夹出来的）。
+  - ⚠️ 2026-12-15 判据改了（§11.132）：先排自己写下去的读回（`lastTargetOffset` ± 一屏）；目标改用库的 `getOffsetForIndex(index, align)`。旧写法（拿行首 `start` 比估值底部）会在贴底收敛途中把自己写的读回当成用户接管，运行中切回对话直接停在半路。
 
 **⚠️ 别照 §11.82 原文以为「库不会因用户滚动而放弃」——那是 3.17 的结论。** 3.19 的 `scroll-classifier.ts::externalRetiresCommand` 已经会在真正的 `external` 滚动事件上自行退命（`!approxEqual(offset, command.lastTargetOffset)`，且只对 `index != null` 的命令）。实测（happy-dom + 上述用例）：把 `userTookOverScroll` 整个注释掉，**「拖滚动条上翻」那条用例仍然是绿的** —— 库自己退了。所以那一条现在只是**库里行为的回归网**（升级后行为变了才红），不是这次修复的守卫；`userTookOverScroll` 的价值是「不依赖库内部实现细节」（升级不用重新验证）+ 上面 `loadOlder` 那条前插路径。写这类守卫时**务必先做一次红验证**（把修复注释掉跑一遍），否则很容易写出一条永远绿的用例。
 
@@ -447,16 +448,39 @@
   - HWND 层级（实测枚举）：`Tauri Window` → `WRY_WEBVIEW`（铺满客户区）→ `Chrome_WidgetWin_0` → `Chrome_WidgetWin_1`（键盘焦点最后落在这一层）。
 - ❌ **`WindowEvent::Focused(true)` 到得比空窗还晚**：事件到达时焦点往往已经在子窗口里了（v4/v5 拿它当闸口，每拍都读到「没丢」→ 一次也没动过手，日志满屏 `结果=不用动/收工`）。
 - ✅ **常驻盯梢 `watch_loop`（`commands/webview_focus.rs`）**：20ms 一拍读 `GetForegroundWindow()` + `GetGUIThreadInfo(0)`；`Focused(false)` 时开 30s 盯梢、`Focused(true)` 收紧到 3s，其余时间 200ms 兜底（事件漏了也能 200ms 内补上）。命中闸口就 `SetFocus(主 webview 子窗口)`（**必须回主线程**：跨线程静默失败），当场 `GetFocus()` 读回验证。
-- ⚠️ **绝对不要顺手再 `webview.set_focus()`（WebView2 `MoveFocus(PROGRAMMATIC)`）**：那条异步落到渲染进程时会把 DOM 焦点挪到页面第一个可聚焦元素上（见下面 ②）。wry 自己在 `WM_SETFOCUS` 时已经会补。
+- ⚠️ **绝对不要顺手再 `webview.set_focus()`（WebView2 `MoveFocus(PROGRAMMATIC)`）**：那条异步落到渲染进程时会把 DOM 焦点挪到页面第一个可聚焦元素上（见下面 ②）。wry 自己在 `WM_SETFOCUS` 时已经会补。**（2026-12-15 补：原来「宿主」就是 wry 自己 —— 它在顶层窗口 `WM_SETFOCUS` 里调 `MoveFocus(PROGRAMMATIC)`，删不掉 → 只能前端抢回，见 §11.133）**
 - **闸真正要看的是「前台窗口是不是我们」**：`GetForegroundWindow() == 顶层 HWND`（比 `is_focused()` 直接），否则会把别人的焦点抢过来。
 - ⚠️ **判据三条缺一不可**（`focus_lost_from`，纯函数 + 单测）：`hwndFocus` 为空 / 等于顶层窗口 / **它的根窗口（`GetAncestor(…, GA_ROOT)`）不是我们** —— 第三条就是 v4 那个「`动没动=false`」的病因：激活过程里 `GetGUIThreadInfo(0)` 读到的是**前台线程**，我们的窗口还没真正成为前台时读到的是**别人的** `hwndFocus`，只看「等不等于顶层窗口」会把这种情况全部当成「没事」→ 一手不动，空窗照旧。
 - ⚠️ **重试不能在第一拍「不用动」就 break**：激活过程本来就是瞬态的，`「窗口还没在前台」/「刚动过手待确认」都得下一拍再看`。事件那条还是 **20/80/180/450ms 四拍**（首拍 ≤20ms / 末拍 ≥400ms）；真正盖住那段空窗的是 `watch_loop`。
 - **主 webview 的 HWND 自己记**：`tauri::Webview` 不暴露 HWND（`webview_focus::init` 在 `with_webview` 回调里枚举 `WRY_WEBVIEW` 子窗口，取面积最大的那个 = 主 webview，右侧「网页」标签那个原生子 webview 只是其中一块）。tauri 2.11 与本 crate 用的是**同一份** `windows` 0.61，HWND 可以直接比 / 直接传；窗口里另有一份 0.56 是 `trash` 带进来的。
 - **② 宿主把 DOM 焦点挪到第一个可聚焦元素（前端）**：真机日志抓到 —— 还焦点后 **~9ms** `focusin` 就落到侧栏「用量统计」按钮（没人点、没人按）。旧 `attempt()` 下一拍看到「焦点不在 body、也不是输入框」→ 判成「别人拿走了」→ `armed=false` 收手，于是「等一会还是跳到按钮上」。
-- ✅ **抢回窗口**（`input/use-window-focus-restore.ts`）：`lastRestoredAt` 起 **1.2s 内**，若用户没点鼠标、没敲键盘（`!pointed && !sawKey`）而焦点被挪走 → `el.focus()` 抢回（最多 5 次防拉扯）；用户自己点了别的控件不抢。
+- ✅ **抢回窗口**（原 `input/use-window-focus-restore.ts`；2026-12-15 已全局化 → §11.133 `ui/hooks/useWindowFocusRestore.ts`）：`lastRestoredAt` 起 **1.2s 内**，若用户没点鼠标、没敲键盘（`!pointed && !sawKey`）而焦点被挪走 → `el.focus()` 抢回（最多 5 次防拉扯）；用户自己点了别的控件不抢。
 - ⚠️ **`armed` 在「成功还过一次」后不能清**：它是「用户把焦点留在输入框」这个事实，只在 `focusin` 落到别的控件（且不满足抢回）时才失效。清掉的后果（真机 10:59:44）：切回来成功还一次 → 再切走切回，restore 直接跳过（`armed=false`）→ 又跳按钮。
 - 前端这条只负责 DOM 焦点：`armed` 只由 `focusin` 的 target 判定（不用 `hasFocus`、不猜 `activeElement`）；两条耳朵（DOM `window focus` + Tauri `onFocusChanged`）谁到谁触发；还焦点按 16/60/150/300/600ms 反复确认；DOM 确认落回输入框后再叫一次 `cmd_focus_main_webview` 补原生焦点（后端同一道闸）。
 - ⚠️ **`armed` 的初值必须看挂载那一刻的 `document.activeElement`**：输入框挂载即自动聚焦（`if (!disabled) focus()`），而那一刻本 hook 的监听还没挂上，初值写成 `false` 会让「刚打开会话就切窗」这条路径仍然丢焦点。
 - **真机排查入口**：debug 构建里每步都写 **stdout 与 `%TEMP%/virlen-focus.log`**（不只终端——排查不能要求用户从终端里拄日志），**行首带本地时间戳 `[HH:MM:SS.mmm]`**：要和采样脚本（`GetGUIThreadInfo` 20–60ms 一行）逐拍对齐才答得出「事件到达那一刻焦点在哪一层」。每拍打印前台/焦点的**句柄 + 类名**（`一拍：前台=0xf07aa[Tauri Window](我们=true) 焦点=…[…]`）；前端把 `focusin` / `还焦点` / `抢回焦点` / 第一个 keydown（带 `距触发=Xms`、`之前指针=…`）一并传上来（`cmd_focus_diag`）。**光看终端不够、也别靠猜：先看这个文件。**
 - ⚠️ **别在旧构建上验**：机器上可能同时养着 `C:\app\Virlen\virlen-app.exe`（已安装副本）与 `pnpm tauri dev` 的 `target\debug\virlen-app.exe`，两个窗口 Alt+Tab 都会切到。已安装副本不含新代码，测它会得出「还是一样」的假结论——验之前先看 `Get-Item <exe> | Select LastWriteTime`（或看 `[focus]` 日志有没有出现）。
-- 守卫：`src/tests/ui/input-focus-restore.test.tsx`（7 条：切窗还焦点 / 重试 / 页面内失焦不抢 / 离开期间已聚焦不抢 / **宿主挪走 → 抢回** / 用户点了不抢 / 连续切窗（中间不输入）仍还）、`src/tests/ui/input-focus-restore-tauri.test.tsx`（3 条：DOM 耳朵不来靠 Tauri 事件还 / `payload=false` 不动 / 别的控件拿着不抢）、`cargo test -p virlen-app`（`should_refocus` 四态 + `focus_lost_from` 三条 + 重试节奏）。**真机手验已通过**（2026-12-15，用户确认三种切窗场景「都好了」）；早期数据来自采样脚本，不是用例。
+- 守卫：`src/tests/ui/window-focus-restore.test.tsx`（10 条，全局任意控件；原 `input-focus-restore.test.tsx` 那 7 条已并入并扩到非聊天输入框）、`src/tests/ui/window-focus-restore-tauri.test.tsx`（3 条：DOM 耳朵不来靠 Tauri 事件还 / 别的控件拿着不抢 / `payload=false` 不动）、`cargo test -p virlen-app`（`should_refocus` 四态 + `focus_lost_from` 三条 + 重试节奏）。**真机手验已通过**（2026-12-15，用户确认聊天输入框三种切窗场景「都好了」；别的输入框见 §11.133）；早期数据来自采样脚本，不是用例。
+
+**11.132 会话运行中「切到轨迹再切回对话」不在最下方（用户报；2026-12-15 修复）** —— 现象：会话正在跑（流式输出）时切到「轨迹」再切回「对话」，列表停在中段、不再贴底；空闲时切来切去没事，**只有运行中才会**。
+- **为什么只有运行中**：切轨迹会把 `ChatMessageList` **卸载**（`chat-messages.tsx` 按 `view` 二选一），切回来是重新挂载。重挂后的贴底归 `settleToBottom`（`message-list/use-scroll-controller.ts`）：空闲那条路先滚一次，再每 50ms 轮询布局稳定、稳定后**再滚一次**（`scrollToIndex(末行, {align:'end'})`）；流式那条路**只发这一枪就 return**（高度一直在长，等不到稳定）。于是运行中能不能贴底全押在这一条命令上。
+- ❌ **病因：§11.82 补记里那个 `userTookOverScroll` 把「自己写下去的读回」当成「用户接管」**。`scrollToIndex` 的首次目标按**估值**（`ESTIMATED_ITEM_HEIGHT = 120`）算 —— 写下去的是「估值底部」；紧接着行挂载，实测（300 / 600 / 3000…）替换估值、总高一路涨；这期间 `scroll` 事件读回的**还是上一次写下去的那个偏移**（异步事件，完全可能落在下一帧库的 `reconcileScroll` 重定目标之前），而旧判据拿它去比「此刻的目标」：`targetOffsetOf` 对指数目标取 `measurementsCache[index].start`（**行首**，不是 `align:'end'` 要对齐的行尾 / 贴底）→ 长末行差出几千像素 > 一屏 → `abandonPendingScroll` 把命令作废 → 又没贴到底（距底 > 120）→ `wasAtEnd` 跟随也不接手 → 永远停在中段。空闲能好，就是因为轮询还会重新发命令（新订的 `lastTargetOffset` === 写下去的位置）。
+- 两处修（都在 `use-scroll-controller.ts`）：
+  1. `userTookOverScroll` 先排「自己写的」：位置落在 `scrollState.lastTargetOffset`（**上一次写下去的目标**，含被浏览器夹到最大偏移的那一拍）± 一屏内 → 直接 return；`phase` 为 `smooth` / `smoothFinishing` 也不判（对齐库的 `externalRetiresCommand` 只对 `!isAnimating` 退命）；之后才拿「此刻的目标」比。
+  2. `targetOffsetOf` 的指数目标改用库的 `getOffsetForIndex(index, state.align)` 重算（用当下实测高度、夹到最大偏移）：`align:'end'` 的目标是行尾贴视口底（末行 == 贴底），不是 `start`。
+- 守卫：`src/tests/ui/message-list-remount-stream.test.tsx`（流式中卸载→重挂后停在最下方 / 重挂后继续流式增长仍跟到底）。**已做红验证**：还原修复前两条都红（预期 dist ≤ 120，实测 2168 / 5028）。
+- ⚠️ **写这类用例的两个几何要点**：① `.chat-messages-container` 的 `scrollHeight` 要取 `.vm-list` 的 inline height（自洽），行高按 `data-index` 给 `offsetHeight`；② scroll 事件用 `setTimeout 0` 补发（**早于 rAF**）—— 补在 rAF 之后（库的重定目标先跑，位置就追平了）修前也是绿的，钉不住这个 bug。
+- 未做：真机手验待用户确认。
+
+**11.133 切窗回来焦点还是跳「用量统计」——只是别的输入框（设置页等）（用户报；2026-12-15 修复）** —— 现象：`fix: 修复聚焦回归`（§11.131）之后聊天输入框好了，但设置页这类输入框（input / textarea）里聚焦、切窗再回来，焦点**还是**跳到侧栏「用量统计」按钮上。`%TEMP%/virlen-focus.log` 现场（11:41:12）：`还焦点：跳过（armed=false，源=dom）` → `focusin：textarea[192.168.1.10]` → 7ms 后 `focusin：button[用量统计]`。
+- ❌ **病因一：还焦点只装在聊天输入框上**。旧 `input/use-window-focus-restore.ts` 的 `armed` 只认那一个 textarea（`focusin` 的 target === el），别的控件一律 `跳过` —— 日志里每行都是 `armed=false`。
+- ❌ **病因二（宿主到底是谁）：把 DOM 焦点挪到第一个可聚焦元素的不是我们的 `webview.set_focus()`，是 wry 自己**。`wry-0.55.1/src/webview2/mod.rs` 的 `parent_subclass_proc` 给**顶层窗口**装了 subclass：收到 `WM_SETFOCUS | WM_ENTERSIZEMOVE` 就调 `ICoreWebView2Controller::MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)`。真机日志的逐拍顺序：激活后 ~1ms Chromium **自己把焦点还给原控件**（`focusin：textarea[…]`），~7ms 后那记 `MoveFocus` 把它挪到页面第一个可聚焦元素（聊天页 = 侧栏「用量统计」：`<ripple-button>` 不是标准元素、不可聚焦，它就是 DOM 里第一个真 `<button>`）。
+- **为什么只能「抢回」**：这记 `MoveFocus` 在 wry 里、由顶层窗口的 `WM_SETFOCUS` 触发（拿不到它的 proc 指针，摘不掉）→ 前端记着原控件，切回来后发现焦点被挪走就还回去。
+- ✅ **这次修：还焦点全局化**（`src/ui/hooks/useWindowFocusRestore.ts`，挂在 `App.tsx`；旧的 `input/use-window-focus-restore.ts` 删掉）：
+  - `focusin` 记「最后聚焦的控件」（`body` / `documentElement` 不算；`disabled` / 已断开的不还）；
+  - 口径照旧（§11.131）：两条耳朵 DOM `window focus` + Tauri `onFocusChanged(true)` / 16-60-150-300-600ms 重试 / 落回后 `cmd_focus_main_webview` 补原生焦点 / 抢回窗口 `GRAB_BACK_MS = 1200ms`、最多 5 次、用户点过（`pointerdown`）敲过（`keydown`）不抢；
+  - 抢回窗口改从 `max(activateAt, lastRestoredAt)` 起算 1.2s：宿主挪焦点可能落在我们第一拍**之前**（真机里 `还焦点` 那行比 `focusin：button` 早 ~7ms，但不保证每次都早）；
+  - `focusin` 落到别的控件、且不在抢回窗口里 → 认账：`lastFocused` 换成新控件（用户 Tab / 点别处 / 弹窗自动聚焦都走这条）。
+- 真机日志里可直接确认修复：切窗回来后应是 `还焦点：开始（input[…] / textarea[…]）` → `还焦点：DOM 已回到 …`（不再是 `跳过（没有可还的控件…）`）；宿主再挪走会有 `抢回焦点（button[用量统计]，第 1 次）`。
+- 守卫：`src/tests/ui/window-focus-restore.test.tsx`（10 条：设置页输入框切窗还焦点 / 宿主挪走→抢回 / DOM 焦点没丢也抢回 / 用户点了不抢 / 页内挪焦点还新的 / 离开期间别的控件拿到焦点 / 连续切窗 / 没聚焦过不抢 / 目标已移除 / 契约：挂 App、聊天输入框不再单独挂）、`src/tests/ui/window-focus-restore-tauri.test.tsx`（3 条：DOM 耳朵不来靠 Tauri 事件 / 别的控件拿着还给它 / `payload=false` 不动）。**已做红验证**：把 `canGrabBack` 关掉 → 宿主挪走那 3 条红。全量 `npx vitest run` 336 文件 / 3736 条全绿、`npx tsc --noEmit` 通过。
+- 未做：真机手验待用户确认。

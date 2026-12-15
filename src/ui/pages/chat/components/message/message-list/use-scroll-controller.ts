@@ -52,29 +52,45 @@ function abandonPendingScroll(
 }
 
 /**
+ * 库里的待追目标（`Virtualizer` 私有的 `scrollState`；没有 → null）。
+ * 只列我们读的字段：`toEnd` / `index` + `align` / `lastTargetOffset` / `phase`。
+ */
+interface PendingScroll {
+  toEnd?: boolean
+  index?: number | null
+  align?: 'auto' | 'start' | 'center' | 'end'
+  lastTargetOffset?: number
+  phase?: string
+}
+
+function pendingScrollOf(
+  rowVirtualizer: Virtualizer<HTMLDivElement, Element>,
+): PendingScroll | null {
+  const inst = rowVirtualizer as unknown as { scrollState?: PendingScroll | null }
+  return inst.scrollState ?? null
+}
+
+/**
  * 库内的待追目标**此刻想把人带到哪**（没目标 → null）。
  *
- * 目标有两种：绝对偏移（`lastTargetOffset`）与「滚到底部」（`toEnd` + 当下的最大偏移）。
- * 指数目标（`scrollToIndex`）先按下标算一次位置 —— 但**用户接管时点只拿它判一次**，
- * 不必像 `reconcileScroll` 那样等行重测回来，所以按现成 `measurementsCache` 取 `start` 就够。
+ * 三种：滚到底部（`toEnd`）、指数目标（`scrollToIndex`）、绝对偏移（`lastTargetOffset`）。
+ * 指数目标必须**按库的同一套对齐口径**重算（`getOffsetForIndex`：用当下的实测高度、夹到最大偏移）：
+ * `align:'end'` 的目标是「行尾贴视口底」（末行时 = 贴底），不是行首 `start`。
+ * 拿 `start` 当目标，长末行会差出好几屏 —— 贴底收敛途中会被当成「用户接管」掐死（§11.132）。
  */
 function targetOffsetOf(
   rowVirtualizer: Virtualizer<HTMLDivElement, Element>,
+  state: PendingScroll,
 ): number | null {
-  const inst = rowVirtualizer as unknown as {
-    scrollState?: { toEnd?: boolean; index?: number | null; lastTargetOffset?: number }
-  }
-  const state = inst.scrollState
-  if (!state) return null
   if (state.toEnd) {
     const el = rowVirtualizer.scrollElement
     if (!el) return null
     return Math.max(0, el.scrollHeight - el.clientHeight)
   }
   if (state.index != null) {
-    const start = rowVirtualizer.measurementsCache[state.index]?.start
-    if (start === undefined) return null
-    return start
+    const info = rowVirtualizer.getOffsetForIndex(state.index, state.align)
+    if (info) return info[0]
+    return state.lastTargetOffset ?? null
   }
   return state.lastTargetOffset ?? null
 }
@@ -356,8 +372,10 @@ export function useScrollController({
    * 接管证据 = 位置**不是**我们写的，且**偏离目标**超过一屏：
    * - 自己写的（复位 / 回补锚点校正 / 行尺寸补偿）视为「位置没被用户动过」——
    *   库的补偿就是贴着目标在走，容差内。`programmaticWriteRef` 托标记，
-   *   读回的**第一次** scroll 排掉；至于库自己的补偿写入，它写出的偏移本来就靠近目标，
-   *   `isScrolling` 只由真的滚动事件置位，所以不会误判。
+   *   读回的**第一次** scroll 排掉；库自己写的那几拍（含被浏览器夹到最大偏移）
+   *   靠「位置 == `lastTargetOffset`（上一次写下去的目标）」排掉 ——
+   *   ⚠️ 不能拿「此刻的目标」判这一拍：收敛期间行高从估算换成实测，目标会一路变大，
+   *   而位置还是上一拍写的那个，看着就像「用户跑远了」（§11.132）。
    * - 一屏的容差是为了不把「前插后锚点重算差几像素」当成用户接管。
    *
    * 已在本库 3.19 上验证：`_classifyScrollEvent` 把我们的读回归类为 `readBack`，
@@ -374,9 +392,20 @@ export function useScrollController({
         return
       }
       if (restoringRef.current) return
-      const target = targetOffsetOf(rowVirtualizer)
-      if (target === null) return
+      const state = pendingScrollOf(rowVirtualizer)
+      if (!state) return
+      // 平滑滚动进行中：位置逐帧在动（都是这条命令自己发起的）→ 不判（库也是这么做的）
+      if (state.phase === 'smooth' || state.phase === 'smoothFinishing') return
       const tolerance = Math.max(el.clientHeight, 200)
+      // 自己写下去的读回（含被浏览器夹到最大偏移的那一拍）→ 不是用户
+      if (
+        typeof state.lastTargetOffset === 'number' &&
+        Math.abs(state.lastTargetOffset - scrollTop) <= tolerance
+      ) {
+        return
+      }
+      const target = targetOffsetOf(rowVirtualizer, state)
+      if (target === null) return
       if (Math.abs(target - scrollTop) <= tolerance) return
       abandonPendingScroll(rowVirtualizer)
     },

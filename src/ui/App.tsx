@@ -6,6 +6,8 @@ import { useAccentColor } from './hooks/useAccentColor'
 import { useFontSize } from './hooks/useFontSize'
 import { useZoom } from './hooks/useZoom'
 import { useApplyCodeDisplay } from './hooks/useCodeDisplay'
+// 切窗回来把 DOM 焦点还给离开前最后聚焦的控件（全局：聊天输入框 / 设置页输入框……）
+import { useWindowFocusRestore } from './hooks/useWindowFocusRestore'
 import { useLanguage } from './i18n'
 import { settingsState } from '@/ui/store/settingStore'
 import React from 'react'
@@ -26,6 +28,8 @@ function App() {
   // 代码显示：把主题 / 字号落到 <html data-code-theme> 与一份 --code-* 样式表（DOM 侧消费）
   useApplyCodeDisplay()
   useLanguage()
+  // 切窗回来还焦点：任意控件（wry 在窗口重新激活时会把焦点挪到页面第一个可聚焦元素，见 §11.133）
+  useWindowFocusRestore()
 
   // 首次启动且未配置模型 → 显示引导流程
   const [page, setPage] = useState<'onboarding' | 'chat'>(() => {
