@@ -342,6 +342,9 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             drag_drop::init(app.handle());
 
+            // 切窗回来把键盘焦点送回主 webview：先记住主 webview 的子窗口句柄（§11.131）
+            commands::webview_focus::init(app.handle());
+
             // 预热 DeepSeek tokenizer（后台线程解析，不阻塞启动；失败静默）
             deepseek_tokenizer::prewarm(app.handle());
 
@@ -366,6 +369,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             #[cfg(desktop)]
             tray::handle_window_event(window, event);
+            // 切窗回来把键盘焦点送回主 webview（§11.131）：前端看不见「OS 键盘焦点在哪个
+            // 窗口上」，而且焦点真丢时 Chromium 连 window focus 都不派发 —— 只能后端驱动
+            commands::webview_focus::on_window_event(window, event);
             #[cfg(not(desktop))]
             let _ = (window, event);
         })
@@ -626,6 +632,10 @@ pub fn run() {
             browser_view::browser_view_history,
             browser_view::browser_view_current_url,
             browser_view::browser_view_close,
+            // 切窗回来把键盘焦点送回主 webview（§11.131）
+            commands::webview_focus::cmd_focus_main_webview,
+            // 同一套日志通道（只记到 stdout / %TEMP%，debug 构造才有内容）
+            commands::webview_focus::cmd_focus_diag,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

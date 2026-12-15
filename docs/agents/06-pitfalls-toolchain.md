@@ -432,3 +432,31 @@
 - **目录的「编辑器打开」不能复用 `openFile`**：预设模板都是给文件写的（`code -g "${filePath}:${line}"`、`zed "${filePath}:${line}:${column}"`），拿目录去套会变成 `code -g "E:/repo:0"`（把目录当成「第 0 行的文件」）。新增 `buildDirectoryTemplate`：只取模板里的**可执行文件**，拼成 `<exe> "${filePath}"` —— 七家预设的定位参数各不相同（`-g` / `--line` / `/Command`），逐个拆迟早漏一个。
 - **未做 / 未验**：真机手验没跑（目录选择器、VS Code 打开目录、切完目录后 `@` 补全与 Git 面板是否跟着换）；已有后台服务与用户终端仍跑在旧 cwd（不静默杀掉 —— 切回旧目录仍可用，但它们在旧目录里继续工作这件事要说清楚）；手机端没有这个入口。
 - **用例**：`src/tests/domain/editorCommand.test.ts`（七家预设的目录模板都不残留 `-g` / `--line` / `${line}`）、`src/tests/services/session-workspace-service.test.ts`（按新目录重组装 / 手工改过不重写 / 组装失败不回滚已换好的目录 / 同目录不算切换 / 会话途中被删）、`src/tests/ui/workspace-display-menu.test.tsx`（两项菜单、有会话交父层、无会话写 `selectedWorkspace`、取消不动、无目录时禁用）。
+
+**11.131 聊天输入框聚焦后切窗再回来，打字没落点（用户报回 ×4；2026-12-15 真机采样定位后修复）** —— 现象：光标在聊天输入框里，切到别的窗口再切回来，接着敲字**没落点**，得重新点一下输入框。**两条病因叠在一起，缺一条都修不好**：① OS 键盘焦点有 ~770ms 空窗（后端）；② 宿主随后会把 DOM 焦点挪到页面第一个可聚焦元素（前端，侧栏「用量统计」按钮）。
+
+**v1/v2 两轮都失败，错在「怎么判断该还」和「谁去还」这两处：**
+- ❌ v1 用 `document.hasFocus()` 当判据：WebView2 里它在窗口失焦后**不一定变**，于是「切窗失焦」被当成「页面内挪走了焦点」→ 再也不还；
+- ❌ v1/v2 用「`blur` 之后下一拍读 `document.activeElement`，落在 `body` 以外就算页面内挪走」：失活那一刻 `activeElement` 可能是 `documentElement` 或空，同样误判；
+- ❌ v3 加了 Tauri `onFocusChanged` 那条耳朵 + 2 帧 rAF 重试，仍然不行 —— 因为**焦点真丢的时候 webview 子窗口没拿回 OS 键盘焦点，Chromium 连 `window focus` 都不派发**，前端这条链是聋的（`MoveFocus` 只改 DOM 焦点，给不了 OS 键盘焦点）。
+
+**v6 最终口径（两条病因，缺一不可）——含 2026-12-15 真机实测数字，别丢：**
+- **真机真相（两次采样查出来的，v1–v4 都栽在不知道这三条）：**
+  - 切回来时 OS 键盘焦点**先落在顶层窗口自己身上**（`hwndFocus == Tauri Window`），Windows 大概 **~770ms 后**才把它交回 webview 子窗口（旧构建那次是 **5.7s**）—— 用户一切回来就开始敲字，这段空窗里敲的字**一个也到不了页面**（得重新点一下输入框就是这个原因）；
+  - 这整段时间前端看到的是「**一切正常**」：`document.activeElement` 还是 `textarea`、`document.hasFocus()` 还是 `true`、Chromium 也没派发 `window blur/focus` → **不能靠前端自己发现**（`[focus] 前端请求还焦点：active=textarea hasFocus=true` 就是现场证据）；
+  - HWND 层级（实测枚举）：`Tauri Window` → `WRY_WEBVIEW`（铺满客户区）→ `Chrome_WidgetWin_0` → `Chrome_WidgetWin_1`（键盘焦点最后落在这一层）。
+- ❌ **`WindowEvent::Focused(true)` 到得比空窗还晚**：事件到达时焦点往往已经在子窗口里了（v4/v5 拿它当闸口，每拍都读到「没丢」→ 一次也没动过手，日志满屏 `结果=不用动/收工`）。
+- ✅ **常驻盯梢 `watch_loop`（`commands/webview_focus.rs`）**：20ms 一拍读 `GetForegroundWindow()` + `GetGUIThreadInfo(0)`；`Focused(false)` 时开 30s 盯梢、`Focused(true)` 收紧到 3s，其余时间 200ms 兜底（事件漏了也能 200ms 内补上）。命中闸口就 `SetFocus(主 webview 子窗口)`（**必须回主线程**：跨线程静默失败），当场 `GetFocus()` 读回验证。
+- ⚠️ **绝对不要顺手再 `webview.set_focus()`（WebView2 `MoveFocus(PROGRAMMATIC)`）**：那条异步落到渲染进程时会把 DOM 焦点挪到页面第一个可聚焦元素上（见下面 ②）。wry 自己在 `WM_SETFOCUS` 时已经会补。
+- **闸真正要看的是「前台窗口是不是我们」**：`GetForegroundWindow() == 顶层 HWND`（比 `is_focused()` 直接），否则会把别人的焦点抢过来。
+- ⚠️ **判据三条缺一不可**（`focus_lost_from`，纯函数 + 单测）：`hwndFocus` 为空 / 等于顶层窗口 / **它的根窗口（`GetAncestor(…, GA_ROOT)`）不是我们** —— 第三条就是 v4 那个「`动没动=false`」的病因：激活过程里 `GetGUIThreadInfo(0)` 读到的是**前台线程**，我们的窗口还没真正成为前台时读到的是**别人的** `hwndFocus`，只看「等不等于顶层窗口」会把这种情况全部当成「没事」→ 一手不动，空窗照旧。
+- ⚠️ **重试不能在第一拍「不用动」就 break**：激活过程本来就是瞬态的，`「窗口还没在前台」/「刚动过手待确认」都得下一拍再看`。事件那条还是 **20/80/180/450ms 四拍**（首拍 ≤20ms / 末拍 ≥400ms）；真正盖住那段空窗的是 `watch_loop`。
+- **主 webview 的 HWND 自己记**：`tauri::Webview` 不暴露 HWND（`webview_focus::init` 在 `with_webview` 回调里枚举 `WRY_WEBVIEW` 子窗口，取面积最大的那个 = 主 webview，右侧「网页」标签那个原生子 webview 只是其中一块）。tauri 2.11 与本 crate 用的是**同一份** `windows` 0.61，HWND 可以直接比 / 直接传；窗口里另有一份 0.56 是 `trash` 带进来的。
+- **② 宿主把 DOM 焦点挪到第一个可聚焦元素（前端）**：真机日志抓到 —— 还焦点后 **~9ms** `focusin` 就落到侧栏「用量统计」按钮（没人点、没人按）。旧 `attempt()` 下一拍看到「焦点不在 body、也不是输入框」→ 判成「别人拿走了」→ `armed=false` 收手，于是「等一会还是跳到按钮上」。
+- ✅ **抢回窗口**（`input/use-window-focus-restore.ts`）：`lastRestoredAt` 起 **1.2s 内**，若用户没点鼠标、没敲键盘（`!pointed && !sawKey`）而焦点被挪走 → `el.focus()` 抢回（最多 5 次防拉扯）；用户自己点了别的控件不抢。
+- ⚠️ **`armed` 在「成功还过一次」后不能清**：它是「用户把焦点留在输入框」这个事实，只在 `focusin` 落到别的控件（且不满足抢回）时才失效。清掉的后果（真机 10:59:44）：切回来成功还一次 → 再切走切回，restore 直接跳过（`armed=false`）→ 又跳按钮。
+- 前端这条只负责 DOM 焦点：`armed` 只由 `focusin` 的 target 判定（不用 `hasFocus`、不猜 `activeElement`）；两条耳朵（DOM `window focus` + Tauri `onFocusChanged`）谁到谁触发；还焦点按 16/60/150/300/600ms 反复确认；DOM 确认落回输入框后再叫一次 `cmd_focus_main_webview` 补原生焦点（后端同一道闸）。
+- ⚠️ **`armed` 的初值必须看挂载那一刻的 `document.activeElement`**：输入框挂载即自动聚焦（`if (!disabled) focus()`），而那一刻本 hook 的监听还没挂上，初值写成 `false` 会让「刚打开会话就切窗」这条路径仍然丢焦点。
+- **真机排查入口**：debug 构建里每步都写 **stdout 与 `%TEMP%/virlen-focus.log`**（不只终端——排查不能要求用户从终端里拄日志），**行首带本地时间戳 `[HH:MM:SS.mmm]`**：要和采样脚本（`GetGUIThreadInfo` 20–60ms 一行）逐拍对齐才答得出「事件到达那一刻焦点在哪一层」。每拍打印前台/焦点的**句柄 + 类名**（`一拍：前台=0xf07aa[Tauri Window](我们=true) 焦点=…[…]`）；前端把 `focusin` / `还焦点` / `抢回焦点` / 第一个 keydown（带 `距触发=Xms`、`之前指针=…`）一并传上来（`cmd_focus_diag`）。**光看终端不够、也别靠猜：先看这个文件。**
+- ⚠️ **别在旧构建上验**：机器上可能同时养着 `C:\app\Virlen\virlen-app.exe`（已安装副本）与 `pnpm tauri dev` 的 `target\debug\virlen-app.exe`，两个窗口 Alt+Tab 都会切到。已安装副本不含新代码，测它会得出「还是一样」的假结论——验之前先看 `Get-Item <exe> | Select LastWriteTime`（或看 `[focus]` 日志有没有出现）。
+- 守卫：`src/tests/ui/input-focus-restore.test.tsx`（7 条：切窗还焦点 / 重试 / 页面内失焦不抢 / 离开期间已聚焦不抢 / **宿主挪走 → 抢回** / 用户点了不抢 / 连续切窗（中间不输入）仍还）、`src/tests/ui/input-focus-restore-tauri.test.tsx`（3 条：DOM 耳朵不来靠 Tauri 事件还 / `payload=false` 不动 / 别的控件拿着不抢）、`cargo test -p virlen-app`（`should_refocus` 四态 + `focus_lost_from` 三条 + 重试节奏）。**真机手验已通过**（2026-12-15，用户确认三种切窗场景「都好了」）；早期数据来自采样脚本，不是用例。

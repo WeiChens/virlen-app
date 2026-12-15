@@ -32,6 +32,7 @@ import { useInputHeight } from './use-input-height'
 import { useAttachments } from './use-attachments'
 import { useClipboardFiles } from './use-clipboard-files'
 import { useInputSessionState } from './use-input-session-state'
+import { useWindowFocusRestore } from './use-window-focus-restore'
 import { usePathAutocompleteState } from './use-path-autocomplete-state'
 import { useNativeDragDrop } from './use-native-drag-drop'
 import { useInputHandlers } from './use-input-handlers'
@@ -291,6 +292,9 @@ function ChatInput(
   useEffect(() => {
     if (!disabled) textareaRef.current?.focus()
   }, [disabled])
+
+  // 切窗回来把焦点还给输入框（WebView2 失焦会清掉 DOM 焦点，回来不会自己还）
+  useWindowFocusRestore(textareaRef, disabled)
 
   // 自动高度（仅增高不缩矮，保留用户手动拉伸）；有固定高度时由 flex 接管
   useEffect(() => {

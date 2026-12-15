@@ -112,6 +112,10 @@ windows = { version = "0.61", features = [
     #   —— 注意这两个类型在 Win32::UI::Notifications，不在 Win32::UI::Shell
     "Win32_UI_Notifications",
     "Win32_UI_Shell",
+    # 切窗回来还焦点（commands/webview_focus.rs）：SetFocus 把 OS 键盘焦点交回 webview 子窗口
+    "Win32_UI_Input_KeyboardAndMouse",
+    # 焦点日志要本地时间戳（GetLocalTime）：与抓包脚本的采样日志逐拍对账
+    "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # 进程树管理：Job Object（命令超时/终止时连后代进程一键全杀）+ Toolhelp32 递归枚举
