@@ -378,6 +378,8 @@ fn anthropic_marks_three_cache_breakpoints() {
         3,
         vec![
             msg("user", json!("第一轮"), None, None),
+            // 必须插一条 assistant：两条连续 user 现在会被合并成一条（`push_user_blocks`）
+            msg("assistant", json!("好的"), None, None),
             msg("user", json!("第二轮"), None, None),
         ],
     );
@@ -397,9 +399,10 @@ fn anthropic_marks_three_cache_breakpoints() {
 
     // ③ 只有**最后一条**消息的**最后一个**块带断点；更早的消息一个都不带
     let msgs = body["messages"].as_array().unwrap();
-    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs.len(), 3);
     assert_eq!(count_breakpoints(&msgs[0]), 0, "历史消息不得带断点");
-    let tail = msgs[1]["content"].as_array().unwrap().last().unwrap();
+    assert_eq!(count_breakpoints(&msgs[1]), 0, "历史消息不得带断点");
+    let tail = msgs[2]["content"].as_array().unwrap().last().unwrap();
     assert_eq!(tail["cache_control"], json!({ "type": "ephemeral" }));
 
     // 上限 4：这里一共 3 个
@@ -541,6 +544,77 @@ fn anthropic_data_url_media_type_is_read_from_the_url() {
     })]);
     assert_eq!(body[0]["source"]["media_type"], "image/webp");
     assert_eq!(body[0]["source"]["data"], "ZZZ");
+}
+
+// ==================== 轮次边界注入的 user 消息（连续 user 合并） ====================
+
+/// 轮次边界注入的用户消息（运行中排队的输入）紧跟在 tool_result 那条 user 之后：
+/// 直接再 push 一条 user 就是「连续两条 user」，部分网关直接 400 —— 必须并进同一条 user turn。
+#[test]
+fn anthropic_merges_injected_user_message_into_the_tool_result_turn() {
+    let p = NativeAnthropicProvider::new("test", "key", "https://api.test.com");
+    let mut assistant = msg("assistant", json!(""), None, None);
+    assistant.tool_calls = Some(vec![ToolUseContent {
+        type_: "tool_use".into(),
+        id: "call_1".into(),
+        name: "read_file".into(),
+        input: json!({}),
+    }]);
+    let mut tool = msg("tool", json!("ok"), None, None);
+    tool.tool_call_id = Some("call_1".into());
+
+    let body = p.build_request(&chat_request(vec![
+        msg("user", json!("开始"), None, None),
+        assistant,
+        tool,
+        msg("user", json!("改用另一个方案"), None, None),
+    ]));
+    let messages = body["messages"].as_array().unwrap();
+    // user / assistant / user(tool_result + text)：末尾两条 user 必须合并成一条
+    assert_eq!(messages.len(), 3, "{body}");
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[2]["role"], "user");
+    let content = messages[2]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{body}");
+    assert_eq!(content[0]["type"], "tool_result", "tool_result 必须仍在最前面");
+    assert_eq!(content[1]["type"], "text");
+    assert_eq!(content[1]["text"], "改用另一个方案");
+}
+
+/// 轮次边界注入的清单 feedback（同样落在 user turn 里）也合并，不另起一条。
+#[test]
+fn anthropic_merges_feedback_message_into_the_previous_user_turn() {
+    let p = NativeAnthropicProvider::new("test", "key", "https://api.test.com");
+    let mut tool = msg("tool", json!("ok"), None, None);
+    tool.tool_call_id = Some("call_1".into());
+
+    let body = p.build_request(&chat_request(vec![
+        tool,
+        msg("feedback", json!("【用户更新了任务清单】"), None, None),
+    ]));
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{body}");
+    let content = messages[0]["content"].as_array().unwrap();
+    assert_eq!(content[0]["type"], "tool_result");
+    assert_eq!(content[1]["type"], "text");
+    assert_eq!(content[1]["text"], "【用户更新了任务清单】");
+}
+
+/// 普通连续两条 user（失败重试等）同样合并，不拼出服务端拒收的连续 user。
+#[test]
+fn anthropic_merges_consecutive_user_messages() {
+    let p = NativeAnthropicProvider::new("test", "key", "https://api.test.com");
+    let body = p.build_request(&chat_request(vec![
+        msg("user", json!("第一句"), None, None),
+        msg("user", json!("第二句"), None, None),
+    ]));
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{body}");
+    let content = messages[0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["text"], "第一句");
+    assert_eq!(content[1]["text"], "第二句");
 }
 
 #[test]

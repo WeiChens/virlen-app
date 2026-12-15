@@ -71,7 +71,9 @@ export function useInputHandlers(p: Params) {
       p.files.length > 0 ||
       p.quotes.length > 0 ||
       p.skills.length > 0
-    if ((!trimmed && !hasAttachment) || p.disabled || p.loading || p.compacting)
+    // 注意：不拦 loading —— AI 回复中按 Enter 仍要交给上层（它把这句话入队，不丢弃）；
+    // 压缩中 / 硬禁用才真的不退。
+    if ((!trimmed && !hasAttachment) || p.disabled || p.compacting)
       return
     const currentGoal = p.goal.trim() || undefined
     p.onSend(

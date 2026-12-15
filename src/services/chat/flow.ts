@@ -54,7 +54,12 @@ import {
 import { sanitizeLoneSurrogates } from '@/utils/text'
 import { flushTodoDraft, flushTodoDraftMessages } from '@/services/todo-service'
 import { dropTodoDrafts } from '@/ui/store/todoDraftStore'
+import { dropQueuedMessages } from '@/ui/store/queuedMessageStore'
 import { setRoundBoundaryHandler } from '@/services/rust-engine'
+import {
+  dispatchQueuedAfterRound,
+  takeQueuedMessageForBoundary,
+} from './send-queue'
 
 /**
  * 会话是否正在跑 run（并发保护的判据）：手机端是第二个操作源，没有这层会起两个 run 写同一份 messages。
@@ -80,12 +85,21 @@ function isSessionActivelyWorking(sessionId: string): boolean {
 const resumingSessions = new Set<string>()
 
 /**
- * 轮次边界处理器：落地「AI 回复期间用户已应用」的清单变更并返回消息。
- * 注册在此（而非 rust-engine 直接 import todo-service）避免循环依赖。
+ * 轮次边界要注入本轮消息列表的全部消息（工具已回复、下一次 LLM 请求尚未发出）。
+ * ① 用户已「应用」的清单草稿（逐字落地成 feedback）；② 运行中排队的下一句用户消息（纯文本队首）。
  */
-setRoundBoundaryHandler((sessionId) =>
-  flushTodoDraftMessages(sessionId, 'round_boundary'),
-)
+function collectRoundBoundaryMessages(sessionId: string): Message[] {
+  return [
+    ...flushTodoDraftMessages(sessionId, 'round_boundary'),
+    ...takeQueuedMessageForBoundary(sessionId),
+  ]
+}
+
+/**
+ * 轮次边界处理器：落地「AI 回复期间用户已应用」的清单变更 / 排队消息，返回要注入的消息。
+ * 注册在此（而非 rust-engine 直接 import）避免循环依赖。
+ */
+setRoundBoundaryHandler(collectRoundBoundaryMessages)
 
 /**
  * 创建新会话（systemPrompt / Agent 默认值在 Service 层组装，持久化委托 store）。
@@ -215,6 +229,7 @@ export async function deleteSessions(ids: string[]): Promise<number> {
   dropSessionRuntime(ids)
   dropPendingInteractions(ids)
   dropTodoDrafts(ids)
+  dropQueuedMessages(ids)
   return count
 }
 
@@ -346,8 +361,8 @@ export async function sendMessage(
       onEvent: createEventHandler(sessionId, sessionRt, events, traceId),
       onUserInteraction: toolInteract.handler,
       maxToolRounds: settingsState.value.maxToolRounds,
-      // 轮次边界：工具回复后、下一次 LLM 请求前注入用户已应用的清单变更
-      onRoundBoundary: (sid) => flushTodoDraftMessages(sid, 'round_boundary'),
+      // 轮次边界：工具回复后、下一次 LLM 请求前注入用户已应用的清单变更 / 排队消息
+      onRoundBoundary: collectRoundBoundaryMessages,
     })
   } catch (e: any) {
     markErrored(sessionId)
@@ -419,6 +434,12 @@ async function finishRound(
   }
   if (!isNormalRoundEnd(outcome)) return
   await autoCompressAfterRound(sessionId, events, outcome)
+  /*
+   * 本轮正常跑完才续发排队消息（与自动压缩同一判据）：取消 / 报错 / 暂停的半截轮次不自动续发，
+   * 队列留给用户自己决定（与 TUI `take_next_queued` 的「回合结束逐条出队」同口径）。
+   * 不 await：派发出去的 doSend 自己会走到下一轮 finishRound，await 会把 promise 链无限嵌套。
+   */
+  dispatchQueuedAfterRound(sessionId)
 }
 
 /**
@@ -530,8 +551,8 @@ async function resumePausedRunImpl(
       onEvent: createEventHandler(sessionId, sessionRt, events, traceId),
       onUserInteraction: toolInteract.handler,
       maxToolRounds: settingsState.value.maxToolRounds,
-      // 恢复后同样从轮次边界注入（草稿可能是暂停期间用户应用的）
-      onRoundBoundary: (sid) => flushTodoDraftMessages(sid, 'round_boundary'),
+      // 恢复后同样从轮次边界注入（草稿 / 排队消息可能是暂停期间用户追加的）
+      onRoundBoundary: collectRoundBoundaryMessages,
     })
   } catch (e: any) {
     markErrored(sessionId)
@@ -694,7 +715,7 @@ export async function sendMessageWithGoal(
       onUserInteraction: toolInteract.handler,
       maxToolRounds: settingsState.value.maxToolRounds,
       // 迭代模式：Verifier 反馈与工具轮次同样存在边界，同一时机注入
-      onRoundBoundary: (sid) => flushTodoDraftMessages(sid, 'round_boundary'),
+      onRoundBoundary: collectRoundBoundaryMessages,
     })
   } catch (e: any) {
     markErrored(sessionId)

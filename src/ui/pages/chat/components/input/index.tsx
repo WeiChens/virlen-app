@@ -44,6 +44,9 @@ import {
 } from './attachment-strips'
 import { GoalInputRow } from './goal-input-row'
 import { InputToolbar } from './input-toolbar'
+import { QueueStrip } from './queue-strip'
+import { removeQueuedMessage } from '@/ui/store/queuedMessageStore'
+import type { QueuedMessageItem } from '@/ui/store/queuedMessageStore'
 import ContextMenu, {
   useContextMenu,
 } from '@/ui/components/shared/ContextMenu'
@@ -305,6 +308,45 @@ function ChatInput(
     }
   }, [value, wrapperHeight])
 
+  /**
+   * 取回一条排队消息：出队，并把正文 / 附件 / 迭代目标放回输入框（已有内容不覆盖，接在后面）。
+   * 同一条只可能被取回一次：出队在前，重复点击第二次什么也不做。
+   */
+  function handleRestoreQueued(item: QueuedMessageItem) {
+    if (!sessionId) return
+    removeQueuedMessage(sessionId, item.id)
+    setValue((prev) => (prev ? `${prev}\n${item.content}` : item.content))
+    if (item.images?.length) {
+      setImages((prev) => [...prev, ...item.images!])
+    }
+    if (item.files?.length) {
+      setFiles((prev) => {
+        const seen = new Set(prev.map((f) => f.path))
+        return [
+          ...prev,
+          ...item.files!.filter((f) => !seen.has(f.path)),
+        ]
+      })
+    }
+    item.quotes?.forEach((q) => addQuote(q))
+    if (item.skills?.length) {
+      setSkills((prev) => {
+        const seen = new Set(prev.map((s) => s.name))
+        return [
+          ...prev,
+          ...item.skills!.filter((s) => !seen.has(s.name)),
+        ]
+      })
+    }
+    if (item.goal) {
+      setGoal((prev) => prev || item.goal!)
+      setGoalExpanded(true)
+    }
+    queueMicrotask(() => {
+      textareaRef.current?.focus()
+    })
+  }
+
   // 键盘事件：保留在组件内，补全导航需要 autoItems / autoSelectIdx 且顺序敏感
   function handleKeyDown(e: KeyboardEvent) {
     // 补全打开时的键盘导航
@@ -349,8 +391,8 @@ function ChatInput(
     }
 
     if (e.key === 'Enter' && !e.shiftKey) {
-      // AI 工作中 / 压缩中：不拦截回车，交给默认行为插换行
-      if (loading || compacting) return
+      // 压缩中：不拦截回车，交给默认行为插换行（与旧口径一致）
+      if (compacting) return
       e.preventDefault()
       handlers.handleSend()
       return
@@ -453,6 +495,9 @@ function ChatInput(
           onChange={handlers.handleFileChange}
         />
 
+        {/* 排队消息条（AI 回复期间按 Enter 的输入） */}
+        <QueueStrip sessionId={sessionId} onRestore={handleRestoreQueued} />
+
         {/* 引用条（只存被引用消息的元数据 + 正文快照） */}
         <QuoteStrip
           quotes={quotes}
@@ -540,12 +585,14 @@ function ChatInput(
             inputMenu.openAt(e, undefined)
           }}
           placeholder={
-            images.length > 0 ||
-            files.length > 0 ||
-            quotes.length > 0 ||
-            skills.length > 0
-              ? t('添加描述或直接发送...')
-              : placeholder
+            loading
+              ? t('AI 回复中，Enter 排队发送；Shift+Enter 换行')
+              : images.length > 0 ||
+                  files.length > 0 ||
+                  quotes.length > 0 ||
+                  skills.length > 0
+                ? t('添加描述或直接发送...')
+                : placeholder
           }
           disabled={
             // 硬禁用时才禁用输入框；AI 工作中仍可继续输入，只是不能发送

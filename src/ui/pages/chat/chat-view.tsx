@@ -102,6 +102,8 @@ import { useNativeFileDrop } from '@/ui/hooks/useNativeFileDrop'
 import { splitDroppedPaths } from '@/services/workspace-file-service'
 
 import { useToolUI } from './components/tool-ui'
+import { enqueueQueuedMessage } from '@/ui/store/queuedMessageStore'
+import { setQueuedMessageSender } from '@/services/chat/send-queue'
 import HideSideBarSvg from '@/ui/components/icons/HideSideBarSvg'
 import ShowSideBarSvg from '@/ui/components/icons/ShowSideBarSvg'
 import PanelRightSvg from '@/ui/components/icons/PanelRightSvg'
@@ -1272,8 +1274,22 @@ function ChatView() {
       return
     }
 
-    // 如果当前正在回复，不允许重复发送
-    if (isCurrentWorking) return
+    // AI 回复中：不丢弃这句输入 —— 入队（纯文本队首在下一轮 LLM 请求前注入本轮；
+    // 其余在本轮正常结束后由 finishRound 派发的 sender 走同一条 doSend）
+    if (isCurrentWorking) {
+      const queuedSid = chatState.value.currentSessionId
+      if (queuedSid) {
+        enqueueQueuedMessage(queuedSid, {
+          content,
+          ...(images?.length ? { images } : {}),
+          ...(files?.length ? { files } : {}),
+          ...(quotes?.length ? { quotes } : {}),
+          ...(skills?.length ? { skills } : {}),
+          ...(goal ? { goal } : {}),
+        })
+      }
+      return
+    }
 
     let sessionId = chatState.value.currentSessionId
 
@@ -1510,6 +1526,27 @@ function ChatView() {
       )
     }
   }
+
+  /**
+   * 排队消息的「回合结束后派发」发送器（finishRound 正常跑完后调，见 `services/chat/send-queue.ts`）。
+   * 用 ref 取当下这一份 doSend（每次渲染重建闭包），只注册一次。
+   */
+  const doSendRef = useRef(doSend)
+  doSendRef.current = doSend
+  useEffect(() => {
+    setQueuedMessageSender((sid, item) =>
+      doSendRef.current(
+        sid,
+        item.content,
+        item.images,
+        item.goal,
+        item.files,
+        item.quotes,
+        item.skills,
+      ),
+    )
+    return () => setQueuedMessageSender(null)
+  }, [])
 
   function handleGoToSettings() {
     setShowProviderPrompt(false)

@@ -1002,6 +1002,100 @@
       background: var(--bg-primary, #fff);
     }
 
+    // ==================== 排队消息条 ====================
+    // AI 回复期间按 Enter 的输入（与附件条同样「限高 + 内部滚动」，不把盒子无限拉长）
+    .queue-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 2px 0 4px;
+      min-width: 0;
+      max-height: 96px;
+      overflow-y: auto;
+
+      &::-webkit-scrollbar {
+        width: 4px;
+        height: 4px;
+      }
+
+      &::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb, #ccc);
+        border-radius: 2px;
+      }
+
+      .queue-strip-header {
+        font-size: var(--font-size-xs);
+        color: var(--accent-color, #4f46e5);
+        padding: 0 2px;
+        user-select: none;
+      }
+
+      .queue-strip-item {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+
+      .queue-strip-text {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        padding: 3px 8px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 8px;
+        background: var(--bg-primary, #fff);
+        color: var(--text-primary, #1a1a1a);
+        font-size: var(--font-size-sm);
+        text-align: left;
+        cursor: pointer;
+
+        &:hover {
+          border-color: var(--accent-color, #4f46e5);
+        }
+
+        .queue-strip-index {
+          flex-shrink: 0;
+          font-size: var(--font-size-2xs);
+          color: var(--text-secondary, #999);
+        }
+
+        .queue-strip-body {
+          flex: 1;
+          min-width: 0;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+
+        .queue-strip-attach {
+          flex-shrink: 0;
+          font-size: var(--font-size-2xs);
+          color: var(--accent-color, #4f46e5);
+        }
+      }
+
+      .queue-strip-remove {
+        flex-shrink: 0;
+        width: 22px;
+        height: 22px;
+        border: none;
+        background: transparent;
+        border-radius: 6px;
+        color: var(--text-secondary, #999);
+        cursor: pointer;
+        line-height: 1;
+        font-size: var(--font-size-2xs);
+
+        &:hover {
+          background: var(--hover-bg, rgba(0, 0, 0, 0.06));
+          color: var(--text-primary, #1a1a1a);
+        }
+      }
+    }
+
     // ==================== 附件条 ====================
     // chip 本体样式在 shared/FileChip/style.scss、shared/SkillChip/style.scss，这里只管排布。
     // 三条统一「限高 + 内部滚动」：附件区高度有上限，一次拖 10 个文件 / 20 张图

@@ -87,6 +87,23 @@ pub(super) fn mark_tail_block(message: &mut Value) -> bool {
     }
 }
 
+/// user 消息入列：上一条若是 user 就把内容块**并进去**（Anthropic 要求 user / assistant 交替）。
+///
+/// 踩坑场景：轮次边界注入的 user / feedback 消息（运行中排队的输入、用户已应用的清单变更）
+/// 紧跟在 `tool_result` 那条 user 之后 —— 另起一条就是「连续两条 user」，部分网关直接 400。
+/// 追加在已有块之后：tool_result 仍在该 turn 的最前面（Anthropic 的硬要求）。
+fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some("user") {
+            if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
+                arr.extend(blocks);
+                return;
+            }
+        }
+    }
+    messages.push(json!({ "role": "user", "content": blocks }));
+}
+
 // 缓存断点的 3 个落点（官方上限 4 个；全部在 `build_request` 里就地打）：
 //
 // 1. **最后一个工具定义** —— 纯静态；只要工具集相同，跨会话也能复用；
@@ -156,34 +173,26 @@ impl NativeAnthropicProvider {
 
         let request_messages = slice_messages(&request.messages);
         for msg in request_messages {
-            // `vision_image`：工具把图片交给模型。模型侧它就是一条 user 消息，但必须**并入**
+            // `vision_image`：工具把图片交给模型。模型侧它就是一条 user 消息，必须并入
             // 紧邻的 user turn（那里正是上一条 tool_result）：Anthropic 要求 tool_result 位于
             // 该 turn 块数组的**最前面**，追加 text + image 正好在后；另起一条会变成
-            // 「连续两条 user」，部分网关直接 400。
+            // 「连续两条 user」，部分网关直接 400（合并逻辑见 [`push_user_blocks`]）。
             if msg.role == VISION_IMAGE_ROLE {
                 let blocks = anthropic_blocks(
                     msg.content.as_array().map(Vec::as_slice).unwrap_or(&[]),
                 );
-                if let Some(last) = messages.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some("user") {
-                        if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
-                            arr.extend(blocks);
-                            continue;
-                        }
-                    }
-                }
-                messages.push(json!({ "role": "user", "content": blocks }));
+                push_user_blocks(&mut messages, blocks);
                 continue;
             }
 
             if msg.role == "summary" || msg.role == "feedback" {
-                messages.push(json!({
-                    "role": "user",
-                    "content": [{
+                push_user_blocks(
+                    &mut messages,
+                    vec![json!({
                         "type": "text",
                         "text": text_of_content(&msg.content),
-                    }],
-                }));
+                    })],
+                );
                 continue;
             }
 
@@ -258,7 +267,7 @@ impl NativeAnthropicProvider {
                 ),
                 None => blocks,
             };
-            messages.push(json!({ "role": "user", "content": blocks }));
+            push_user_blocks(&mut messages, blocks);
         }
 
         let mut body = json!({

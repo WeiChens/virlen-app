@@ -35,6 +35,15 @@ export {
   dropTodoDrafts,
 } from './todoDraftStore'
 export type { TodoDraft } from './todoDraftStore'
+export {
+  queuedMessageState,
+  getQueuedMessages,
+  enqueueQueuedMessage,
+  shiftQueuedMessage,
+  removeQueuedMessage,
+  dropQueuedMessages,
+} from './queuedMessageStore'
+export type { QueuedMessageItem, NewQueuedMessage } from './queuedMessageStore'
 export { settingsState, resolveDefaultWorkspace } from './settingStore'
 export type {
   SettingsStore,
