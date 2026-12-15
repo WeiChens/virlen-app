@@ -1,182 +1,208 @@
 /**
- * 后台服务样式 — 标题栏入口 + 浮层（运行中 / 已结束两页）+ 服务终端标签
+ * 后台服务样式 — 「后台服务」视图（左侧终端输出 + 右侧服务列表）
  *
- * 类名统一 `service-*`；与工具卡片（tool-call/style.scss）共用的只有 `.service-status`（状态徽标，
- * 定义在那边的最外层）。颜色优先用主题变量（`ui/styles/theme.css`），未定义的语义色带 fallback。
+ * 终端是主工作区（用户要在这儿敲键盘 / 看日志），吃满左侧；列表是导航副区，靠右、灰面、限宽可滚动。
+ * 类名统一 `service-*` / `services-*`；与工具卡片（tool-call/style.scss）共用的只有 `.service-status`
+ *（状态徽标，定义在那边的最外层）。颜色优先用主题变量（`ui/styles/theme.scss`），未定义的语义色带 fallback。
  */
-.service-entry {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+$service-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
 
-  .service-entry-btn {
-    position: relative;
-
-    &.active {
-      color: var(--primary-color, #3b6ef6);
-      background: var(--hover-bg, #f0f0f0);
-    }
-  }
-}
-
-/* 运行中数量徽标（口径：还有东西在跑吗）；已结束的条目不算 */
-.service-badge {
-  position: absolute;
-  top: -2px;
-  right: -3px;
-  min-width: 1.5em;
-  height: 1.5em;
-  padding: 0 0.4em;
-  border-radius: 999px;
-  background: var(--success-color, #16a34a);
-  color: #fff;
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  line-height: 1.5;
-  text-align: center;
-  border: 1.5px solid var(--bg-primary, #fff);
-  pointer-events: none;
-}
-
-.service-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 60;
-  width: 460px;
-  max-width: calc(100vw - 32px);
-  padding: 10px 12px 12px;
-  border: 1px solid var(--border-color, #e5e5e5);
-  border-radius: 10px;
+.services-view {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
   background: var(--bg-primary, #fff);
-  box-shadow: 0 12px 32px rgba(16, 24, 40, 0.14);
-  text-align: left;
 }
 
-.service-popover-head {
+/* 右侧：服务列表（导航副区 —— 比主区低一档的灰面，限宽、可滚动） */
+.services-side {
+  flex: 0 0 clamp(220px, 28%, 320px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  /* 侧栏在右 → 分隔线在它的左缘（朝向终端那一侧） */
+  border-left: 1px solid var(--border-color, #e5e5e5);
+  background: var(--bg-secondary, #f7f7f8);
+}
+
+/* 头部高度吃 `--side-panel-head-h`：与左侧终端头（`.service-console-head`）同一行高，
+   两栏的头在同一条水平线上，底下各自接内容 */
+.services-side-head {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  min-height: var(--side-panel-head-h, 37px);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-color, #e5e5e5);
 
-  .service-popover-title {
+  .services-side-title {
     font-size: var(--font-size-md);
     font-weight: 600;
     color: var(--text-primary, #1a1a1a);
   }
+}
 
-  /* 「仅本会话」：面板的可见范围提示（会话隔离是这套工具的核心口径） */
-  .service-scope {
-    padding: 1px 8px;
+/* 「仅本对话 / 全部对话」：列表的可见范围提示（会话隔离是这套工具的核心口径）。
+   灰底上给一枚白底小胶囊，与列表行拉开层次 */
+.service-scope {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color, #e5e5e5);
+  background: var(--bg-primary, #fff);
+  font-size: var(--font-size-xs);
+  line-height: 16px;
+  color: var(--text-secondary, #666);
+  white-space: nowrap;
+}
+
+.services-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+
+.services-group + .services-group {
+  margin-top: 4px;
+}
+
+/* 分组头：滚动时吸顶（要有底色盖住滑过去的行；负左右外边距 = 铺满列表的 8px 内边距，
+   否则吸顶条两侧会露出下面滚过去的行） */
+.services-group-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 -8px;
+  padding: 8px 14px 4px;
+  background: var(--bg-secondary, #f7f7f8);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-secondary, #666);
+
+  .services-group-count {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
     border-radius: 999px;
-    border: 1px dashed var(--border-color, #e5e5e5);
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary, #888);
-    white-space: nowrap;
-  }
-
-  .service-close {
-    border: none;
-    background: transparent;
-    color: var(--text-secondary, #888);
-    cursor: pointer;
-    font-size: var(--font-size-sm);
-    line-height: 1;
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
-
-    &:hover {
-      background: var(--hover-bg, #f0f0f0);
-      color: var(--text-primary, #1a1a1a);
-    }
+    background: color-mix(in srgb, var(--text-primary, #1a1a1a) 9%, transparent);
+    color: var(--text-secondary, #666);
+    font-size: var(--font-size-2xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    text-align: center;
   }
 }
 
-/* 占位推进器（标题行 / 行头用） */
+.services-group-empty {
+  padding: 6px 6px 8px;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary, #666);
+}
+
+.services-empty {
+  padding: 24px 10px;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary, #666);
+}
+
+/* 左侧：选中服务的终端输出（ServiceTerminal 自己撑满这一格）—— 主工作区，吃满剩下的宽度 */
+.services-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+
+  > * {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+}
+
+/* 没选中服务时的占位：居中一句 + 一枚极淡的终端提示符当视觉锚点（不让大块空白发飘，
+   也不放插画 / 图标去抢主区） */
+.services-main-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary, #666);
+
+  .services-main-empty-glyph {
+    font-family: $service-mono;
+    font-size: 2.4em;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: color-mix(in srgb, var(--text-primary, #1a1a1a) 16%, transparent);
+    user-select: none;
+  }
+}
+
+.services-side-foot {
+  flex: none;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border-color, #e5e5e5);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--text-secondary, #666);
+}
+
+/* 占位推进器（行头用） */
 .service-spacer {
   flex: 1;
   min-width: 0;
 }
 
-.service-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color, #e5e5e5);
-
-  .service-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 10px;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--text-secondary, #888);
-    font: inherit;
-    font-size: var(--font-size-sm);
-    cursor: pointer;
-
-    &:hover {
-      background: var(--hover-bg, #f2f4f7);
-    }
-
-    &.active {
-      border-color: var(--primary-color, #3b6ef6);
-      color: var(--primary-color, #3b6ef6);
-      background: color-mix(in srgb,
-          var(--primary-color, #3b6ef6) 8%,
-          transparent);
-    }
-
-    /* 条数直接挂在页签上：另一页有没有东西一眼可见，不必点过去看 */
-    .service-tab-count {
-      min-width: 16px;
-      height: 16px;
-      padding: 0 4px;
-      border-radius: 999px;
-      background: var(--border-color-light, #eceff3);
-      color: var(--text-secondary, #888);
-      font-size: var(--font-size-2xs);
-      font-weight: 700;
-      line-height: 16px;
-      text-align: center;
-    }
-
-    &.active .service-tab-count {
-      background: var(--primary-color, #3b6ef6);
-      color: var(--primary-fg, #fff);
-    }
-  }
-}
-
-.service-rows {
-  max-height: 44vh;
-  overflow-y: auto;
-}
-
 .service-row {
-  padding: 8px 6px;
+  position: relative;
+  padding: 8px 10px;
   border-radius: 8px;
+  /* 整行可点（选中它在左侧看终端输出）—— 键盘也能进（Enter / 空格） */
+  cursor: pointer;
+  transition: background-color 0.12s ease;
 
   & + .service-row {
-    border-top: 1px solid var(--border-color-light, #eceff3);
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
+    margin-top: 2px;
   }
 
+  /* 悬停 / 选中统一用薄涂（theme-agnostic，见 §11.54 ⑭：`--hover-bg` 在暗色档比选中还亮） */
   &:hover {
-    background: var(--hover-bg, #fafbfc);
+    background: color-mix(in srgb, var(--text-primary, #1a1a1a) 7%, transparent);
+  }
+
+  /* 选中态（左侧终端正显示它）：品牌色薄涂 + 靠主区那条竖线（侧栏在右 → 左缘朝向终端） */
+  &.is-selected {
+    background: color-mix(in srgb, var(--accent-color, #4f46e5) 12%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent-color, #4f46e5);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent-color, #4f46e5);
+    outline-offset: -2px;
   }
 
   .service-row-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
 
     .service-row-name {
+      /* 名字占满剩余宽度：徽标与终止按钮恒贴右缘，逐行对齐好扫 */
+      flex: 1 1 auto;
       min-width: 0;
       font-weight: 600;
       font-size: var(--font-size-sm);
@@ -185,104 +211,135 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+  }
 
-    /* 归属会话（只在「新对话页」的全局视图里出现）：用户必须一眼看出这条是谁的 */
-    .service-row-session {
-      flex: 0 1 auto;
-      min-width: 0;
-      max-width: 45%;
-      padding: 0 6px;
-      border-radius: 4px;
-      background: var(--hover-bg, #f2f4f7);
-      font-size: var(--font-size-xs);
-      line-height: 16px;
-      color: var(--text-secondary, #888);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+  /* 列表这枚状态徽标落在浅灰底上：共用那套（描边 + `--color-success` 文字）是给白底 / 深色终端头调的，
+     浅灰底上荧光绿文字不到 2:1 → 这里换成「状态色文字档 + 浅底」，只换配色不改语义
+     （文案与 class 仍来自 `service-status.ts`）。选择器带上 .service-row 压过 tool-call 那套 */
+  .service-status {
+    flex: 0 0 auto;
+    padding: 0 6px;
+    border: none;
+    border-radius: 999px;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  .service-status.is-running {
+    border: none;
+    background: var(--color-success-bg, #dafbe1);
+    color: var(--color-success-text, #2e7d32);
+  }
+
+  .service-status.is-exited,
+  .service-status.is-killed {
+    border: none;
+    background: color-mix(in srgb, var(--text-primary, #1a1a1a) 8%, transparent);
+    color: var(--text-secondary, #666);
+  }
+
+  .service-status.is-failed {
+    border: none;
+    background: var(--color-error-bg, #ffebe9);
+    color: var(--color-error-text, #991b1b);
+  }
+
+  .service-status.is-pending {
+    border: none;
+    background: var(--color-warning-bg, #fffbeb);
+    color: var(--color-warning-text, #b45309);
   }
 
   .service-row-cmd {
-    margin-top: 3px;
+    margin-top: 4px;
+    font-family: $service-mono;
     font-size: var(--font-size-sm);
-    color: var(--accent-color, #4f46e5);
+    line-height: 1.45;
+    color: var(--text-secondary, #666);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    .service-row-prompt {
+      color: var(--text-tertiary, #767676);
+      user-select: none;
+    }
   }
 
   .service-row-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 3px 12px;
-    margin-top: 3px;
+    gap: 2px 8px;
+    margin-top: 4px;
     font-size: var(--font-size-xs);
-    color: var(--text-tertiary, #999);
+    line-height: 1.5;
+    color: var(--text-secondary, #666);
+    font-variant-numeric: tabular-nums;
+
+    /* 归属会话（只在「新对话页」的全局视图里出现）：用户必须一眼看出这条是谁的 */
+    .service-row-session {
+      max-width: 100%;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--text-primary, #1a1a1a) 7%, transparent);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .service-row-unread {
+      color: var(--accent-color, #4f46e5);
+      font-weight: 600;
+    }
   }
 
-  /* 行内终止：悬停 / 聚焦才显形（与记忆面板的行内操作同一口径），常驻会吵 */
+  /* 行内终止：常驻但低对比（破坏性动作不该抢眼），悬停 / 聚焦才转红；只画图标省宽度，
+     名字用 aria-label / title 说全（与终端头部那颗文字按钮同一个口径） */
   .service-kill-btn {
     flex: 0 0 auto;
-    padding: 2px 9px;
-    border: 1px solid var(--border-color, #e5e5e5);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid transparent;
     border-radius: 6px;
-    background: var(--bg-primary, #fff);
-    color: var(--text-secondary, #888);
+    background: transparent;
+    color: var(--text-tertiary, #767676);
     font: inherit;
-    font-size: var(--font-size-xs);
+    font-size: 0.85em;
+    line-height: 1;
     cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.15s;
+    transition:
+      color 0.12s ease,
+      background-color 0.12s ease,
+      border-color 0.12s ease;
 
     &:hover:not(:disabled) {
-      border-color: var(--error-color, #dc2626);
-      color: var(--error-color, #dc2626);
+      border-color: color-mix(in srgb, var(--color-error, #cf222e) 35%, transparent);
+      background: var(--color-error-bg, #ffebe9);
+      color: var(--color-error-text, #991b1b);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent-color, #4f46e5);
+      outline-offset: 1px;
     }
 
     &:disabled {
       cursor: default;
-      color: var(--text-tertiary, #999);
-    }
-  }
-
-  &:hover .service-kill-btn,
-  &:focus-within .service-kill-btn,
-  .service-kill-btn:disabled {
-    opacity: 1;
-  }
-
-  /* 整行可点（P3：打开终端弹窗）—— 键盘也能进（Enter / 空格） */
-  &.is-clickable {
-    cursor: pointer;
-
-    &:focus-visible {
-      outline: 2px solid var(--primary-color, #3b6ef6);
-      outline-offset: -2px;
+      opacity: 0.55;
     }
   }
 }
 
-.service-panel-empty {
-  padding: 12px 6px;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary, #888);
-}
-
-.service-foot {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border-color, #e5e5e5);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
-  color: var(--text-tertiary, #999);
-}
-
-/* ==================== 服务终端（P3，右侧面板里的一个标签） ====================
+/* ==================== 服务终端（「后台服务」视图的左侧主区） ====================
  *
- * 不再是一个弹窗：终端本体挂在标签页容器（`.side-panel-pane`）里，宽高都交给面板，
- * 用户拖宽 / 占满时终端跟着变（尺寸经 `cmd_service_console_resize` 同步给伪控制台）。
+ * 终端本体挂在 `.services-main` 里，宽高都交给那一格；右侧列表选中哪一行，这里就显示哪条。
  * 头部 / 命令行 / 元信息 / 提示各自固定高度，终端占满剩下的。
  * 配色沿用终端令牌（--terminal-*），保证与命令终端、卡片里那份观感一致。
  */
@@ -351,7 +408,7 @@
     }
   }
 
-  /* 头部那颗 ✕（与标签栏的 × 同一个动作：关掉这个标签） */
+  /* 头部那颗 ✕（可选：视图里不画，只有独立挂载时才用得上） */
   .service-console-close {
     flex: 0 0 auto;
     width: 24px;
@@ -371,11 +428,13 @@
   }
 }
 
-/* 命令行 + 元信息行：与执行命令的终端卡（.pty-cmd-line）同一套观感 */
+/* 命令行 + 元信息行：与执行命令的终端卡（.pty-cmd-line）同一套观感（等宽字体） */
 .service-console-cmd {
   flex-shrink: 0;
-  padding: 4px 10px 0;
+  padding: 6px 10px 0;
+  font-family: $service-mono;
   font-size: var(--font-size-sm);
+  line-height: 1.5;
   color: var(--terminal-text-secondary, rgba(255, 255, 255, 0.6));
   white-space: pre-wrap;
   word-break: break-all;
@@ -386,8 +445,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 12px;
+  gap: 2px 10px;
   padding: 4px 10px 6px;
+  font-family: $service-mono;
   font-size: var(--font-size-xs);
   color: var(--terminal-text-secondary, rgba(255, 255, 255, 0.6));
 

@@ -1,12 +1,14 @@
 /**
- * ServiceTerminal — 后台服务的终端**面板**（右侧面板里的一个标签）
+ * ServiceTerminal — 后台服务的终端**面板**（「后台服务」视图中间那一块）
  *
  * 覆盖这些容易出错的地方：
  * 1. **输入开关**：只有 `interactive`（跑在伪控制台里 + 仍在运行）才把键击送出去 ——
  *    已结束 / 管道模式下敲键盘必须静默无效；
  * 2. **提示文案**：不能输入时要说清是「服务已结束」还是「管道模式」，并如实提示输出被截断；
  * 3. **尺寸上报**：首帧（控制台状态还没回来）也必须把尺寸问出去 ——「还不知道」不等于「不能输入」；
- *    状态明确为「不能输入」后即停止上报（不能白刷 IPC，也不能让伪控制台停在默认尺寸）。
+ *    状态明确为「不能输入」后即停止上报（不能白刷 IPC，也不能让伪控制台停在默认尺寸）；
+ * 4. **列表数据由宿主传入**（`service` / `refresh`）：名字 / 进程 / 退出码 / 终止都对同一份数据，
+ *    终止后靠 `refresh` 立刻对账，不等下一个轮询 tick。
  *
  * 增量续接 / `reset` 整段重放 / 切走停轮询那四条要真实 sleep 400~600ms，已随全量测试提速删除；
  * 取回见 `git log -- src/tests/ui/service-terminal.test.tsx`。
@@ -24,7 +26,6 @@ import * as xtermModule from '@xterm/xterm'
 import ServiceTerminal from '@/ui/pages/chat/components/service/ServiceTerminal'
 import {
   killBackgroundService,
-  listBackgroundServices,
   readServiceConsole,
   resizeServiceConsole,
   writeServiceConsole,
@@ -134,20 +135,25 @@ function svc(over: Partial<BackgroundServiceInfo> = {}): BackgroundServiceInfo {
 
 let root: ReturnType<typeof createRoot> | null = null
 let onClose: ReturnType<typeof vi.fn<() => void>>
+let refresh: ReturnType<typeof vi.fn<() => Promise<void>>>
 
-/** 挂一次面板；返回重渲染（改 `active` 用，同一个根不会重建终端实例） */
-function mount(over: { active?: boolean; sessionLabel?: string } = {}) {
+/** 挂一次面板；返回重渲染（改 `service` / `active` 用，同一个根不会重建终端实例） */
+function mount(
+  over: { service?: BackgroundServiceInfo; active?: boolean; sessionLabel?: string } = {},
+) {
   onClose = vi.fn<() => void>()
+  refresh = vi.fn<() => Promise<void>>(() => Promise.resolve())
   const host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
-  const render = (next: { active?: boolean } = {}) =>
+  const render = (next: { service?: BackgroundServiceInfo; active?: boolean } = {}) =>
     act(() =>
       root!.render(
         <ServiceTerminal
           sessionId="s1"
           serviceId="svc_1"
-          name="dev"
+          service={next.service ?? over.service ?? svc()}
+          refresh={refresh}
           sessionLabel={over.sessionLabel}
           active={next.active ?? over.active ?? true}
           onClose={onClose}
@@ -189,8 +195,6 @@ beforeEach(() => {
     })
   }
   document.body.innerHTML = ''
-  vi.mocked(listBackgroundServices).mockReset()
-  vi.mocked(listBackgroundServices).mockResolvedValue([svc()])
   vi.mocked(killBackgroundService).mockReset()
   vi.mocked(readServiceConsole).mockReset()
   vi.mocked(writeServiceConsole).mockReset()
@@ -237,20 +241,25 @@ it('管道模式：首帧问一次探测，知道不能输入之后不再上报'
   expect(resizeServiceConsole).toHaveBeenCalledTimes(1)
 })
 
-it('已结束：只读回放（提示 + 键击不送出去 + 没有终止按钮）', async () => {
-  vi.mocked(listBackgroundServices).mockResolvedValue([
-    svc({ status: 'exited', killed: true, returnCode: 1 }),
-  ])
+it('active=false（切走 / 没在看）：一个控制台请求都不发', async () => {
+  vi.mocked(readServiceConsole).mockResolvedValue(chunk({}))
+  mount({ active: false })
+  await flush()
+  expect(readServiceConsole).not.toHaveBeenCalled()
+})
+
+it('已结束：只读回放（提示 + 键击不送出去 + 没有终止按钮 + 退出码）', async () => {
   vi.mocked(readServiceConsole).mockResolvedValue(
     chunk({ text: 'exited\n', next: 7, running: false, interactive: false }),
   )
 
-  mount()
+  mount({ service: svc({ status: 'exited', killed: true, returnCode: 1 }) })
   await flush()
 
   expect(written()).toBe('exited\n')
   expect(text('.service-console-foot')).toContain('服务已结束，只能查看输出')
   expect(document.querySelector('.service-console-kill')).toBeNull()
+  expect(text('.service-console-meta')).toContain('退出码 1')
   // 已退出的终端不再闪光标（光标判定挂在终端主体 wrapper 上，`XtermTerminal.scss` 据此中和光标）
   expect(
     document.querySelector('.pty-terminal-body-wrapper')!.className,
@@ -261,27 +270,26 @@ it('已结束：只读回放（提示 + 键击不送出去 + 没有终止按钮�
 })
 
 it('管道模式（没有伪控制台）：如实说明不能输入', async () => {
-  vi.mocked(listBackgroundServices).mockResolvedValue([
-    svc({ terminal: false, interactive: false }),
-  ])
   vi.mocked(readServiceConsole).mockResolvedValue(
     chunk({ terminal: false, interactive: false }),
   )
 
-  mount()
+  mount({ service: svc({ terminal: false, interactive: false }) })
   await flush()
   expect(text('.service-console-foot')).toContain('当前平台不支持交互输入，只能查看输出')
 })
 
-/** 头部：身份在左（名字 + 沙盒），状态徽标与两个动作按钮靠右；✕ = 关标签 */
-it('头部：状态在名字右边，右端依次是 状态 / 终止 / ✕；✕ 上报关闭', async () => {
+/** 头部：身份在左（名字 + 沙盒），状态徽标与两个动作按钮靠右；✕ = 关闭（可选） */
+it('头部：状态在名字右边，右端依次是 状态 / 终止 / ✕；命令与元信息都在；✕ 上报关闭', async () => {
   vi.mocked(readServiceConsole).mockResolvedValue(chunk({}))
-  mount()
+  mount({ sessionLabel: '会话标题' })
   await flush()
 
   const head = document.querySelector('.service-console-head')!
   const name = head.querySelector('.service-console-name')!
   const status = head.querySelector('.service-status')!
+  expect(name.textContent).toBe('dev')
+  expect(head.querySelector('.terminal-sandbox-badge')).not.toBeNull()
   // 状态在名字**右边**（左侧只留身份，状态与动作同属右端那一组）
   expect(
     name.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -294,24 +302,50 @@ it('头部：状态在名字右边，右端依次是 状态 / 终止 / ✕；✕
     'service-console-close',
   ])
 
+  expect(text('.service-console-cmd')).toBe('$ npm run dev')
+  const meta = text('.service-console-meta')
+  expect(meta).toContain('对话：会话标题')
+  expect(meta).toContain('服务 ID：svc_1')
+  expect(meta).toContain('进程 1234')
+  expect(meta).toContain('已运行 1m10s')
+
   act(() => {
     ;(head.querySelector('.service-console-close') as HTMLButtonElement).click()
   })
   expect(onClose).toHaveBeenCalledTimes(1)
 })
 
-/** 头部「终止」：与面板行内那颗按钮同一套动作（直接杀 + toast + 就地刷新） */
-it('头部的终止：打到标签自己的会话，并立刻对账成已结束', async () => {
+/** 没有 onClose（嵌在「后台服务」视图里）就不画 ✕：离开视图靠切 tab */
+it('不传 onClose：头部没有 ✕', async () => {
+  vi.mocked(readServiceConsole).mockResolvedValue(chunk({}))
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  refresh = vi.fn<() => Promise<void>>(() => Promise.resolve())
+  act(() => {
+    root!.render(
+      <ServiceTerminal
+        sessionId="s1"
+        serviceId="svc_1"
+        service={svc()}
+        refresh={refresh}
+        active
+      />,
+    )
+  })
+  await flush()
+  expect(document.querySelector('.service-console-close')).toBeNull()
+  expect(document.querySelector('.service-console-kill')).not.toBeNull()
+})
+
+/** 头部「终止」：与列表行内那颗同一套动作（直接杀 + toast + 调 refresh 立刻对账） */
+it('头部的终止：打到自己的会话，toast 后调 refresh；刷新回已结束后按钮消失', async () => {
   const dead = svc({ status: 'exited', killed: true, returnCode: 1 })
-  vi.mocked(listBackgroundServices)
-    .mockResolvedValueOnce([svc()])
-    .mockResolvedValue([dead])
   vi.mocked(killBackgroundService).mockResolvedValue(dead)
   vi.mocked(readServiceConsole).mockResolvedValue(chunk({}))
 
-  mount({ sessionLabel: '会话标题' })
+  const render = mount()
   await flush()
-  expect(text('.service-console-session')).toBe('对话：会话标题')
 
   act(() => {
     ;(document.querySelector('.service-console-kill') as HTMLButtonElement).click()
@@ -320,6 +354,11 @@ it('头部的终止：打到标签自己的会话，并立刻对账成已结束'
 
   expect(killBackgroundService).toHaveBeenCalledWith('s1', 'svc_1')
   expect(showToast).toHaveBeenCalledWith('已终止 dev')
-  // 刷新之后已经没有运行中的服务 → 头部的终止按钮消失
+  expect(refresh).toHaveBeenCalledTimes(1)
+
+  // 宿主对账后把已结束的那一行传回来 → 头部的终止按钮消失
+  await act(async () => {
+    render({ service: dead })
+  })
   expect(document.querySelector('.service-console-kill')).toBeNull()
 })

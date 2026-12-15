@@ -337,9 +337,8 @@
   width: 14px;
   height: 14px;
 
-  /* 服务终端 / 开始页 / 文件树标签：这几个图标自带 200×200 属性尺寸，
+  /* 开始页 / 文件树标签：这两个图标自带 200×200 属性尺寸，
      包一层 14px 的框把它们收进来（fill 跟文字色） */
-  &.is-service,
   &.is-page {
     display: inline-flex;
     align-items: center;

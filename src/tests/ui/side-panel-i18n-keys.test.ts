@@ -22,8 +22,8 @@ const FILES = [
   'src/ui/pages/chat/components/side-panel/browser/BrowserPane.tsx',
   // 内容区：文件面板的全部文案（保存 / 重新加载 / 在系统程序中打开 / HTML 预览提示…）
   'src/ui/pages/chat/components/workspace-file/index.tsx',
-  // 第二种内容：后台服务入口浮层 + 终端标签
-  'src/ui/pages/chat/components/service/ServiceEntry.tsx',
+  // 第二种内容：后台服务视图（列表 + 终端输出）
+  'src/ui/pages/chat/components/service/ServicesView.tsx',
   'src/ui/pages/chat/components/service/ServiceTerminal.tsx',
   // 用户自己的终端（退出码 / 被关掉的提示）
   'src/ui/pages/chat/components/terminal/UserTerminal.tsx',

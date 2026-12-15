@@ -38,9 +38,11 @@ import ChatInput, {
 } from './components/input'
 import ProviderPrompt from './components/modals/provider-prompt'
 import TodoEntry from './components/todo/TodoEntry'
-// 后台服务：标题栏入口 + 面板（与本会话的 service 工具同一张注册表）
-import ServiceEntry from './components/service/ServiceEntry'
-import type { ServiceTabTarget } from './components/service/ServiceEntry'
+// 后台服务视图（与对话 / 轨迹同一层级）：左侧服务列表 + 中间终端输出
+import ServicesView, {
+  type ServiceFocusRequest,
+} from './components/service/ServicesView'
+import { useServiceList } from './components/service/use-service-list'
 import GitEntry from './components/git/GitEntry'
 import SearchDialog from './components/search'
 // 右侧面板容器：多个文件 / 终端 / 网页各占一个标签
@@ -54,7 +56,6 @@ import {
   moveTab,
   openFileTab,
   openPageTab,
-  openServiceTab,
   pinTab,
   replacePageTab,
   replaceTabWith,
@@ -160,22 +161,47 @@ function ChatView() {
   const [showProviderPrompt, setShowProviderPrompt] = useState(false)
   const [showSearch, setShowSearch] = useState(false)
   /**
-   * 消息区停在哪个视图（对话 / 轨迹）：**按会话记**（与 dsh 的 per-session view 一致），
-   * 切走再切回来还是原来那个 tab。只记非默认值，默认（对话）不占条目、也不必持久化。
+   * 视图停在哪个 tab（对话 / 轨迹 / 后台服务）：**按会话记**（与 dsh 的 per-session view 一致），
+   * 切走再切回来还是原来那个 tab。新对话页也算一桶（`NEW_PANEL_KEY`）—— 那里的「后台服务」是
+   * 全局视图（列出所有会话的服务）。只记非默认值，默认（对话）不占条目、也不必持久化。
    */
   const [viewBySession, setViewBySession] = useState<Record<string, ChatViewTab>>({})
   const currentSessionId = chatState.value.currentSessionId
-  /** 当前视图：没有会话时恒为「对话」（新对话页没有轨迹可看） */
-  const activeView: ChatViewTab =
-    (currentSessionId ? viewBySession[currentSessionId] : undefined) ?? 'chat'
+  const viewKey = currentSessionId ?? NEW_PANEL_KEY
+  const rawView: ChatViewTab = viewBySession[viewKey] ?? 'chat'
+  /**
+   * 后台服务列表由本组件**统一轮询**：tab 上的运行中数量徽标与「后台服务」视图共用这一份
+   *（视图里再轮询一遍只会白花 IPC，两处数字还可能对不上）。视图打开时 1s，平时 5s。
+   */
+  const { services: serviceList, refresh: refreshServices } = useServiceList(
+    currentSessionId ?? null,
+    rawView === 'services',
+  )
+  /**
+   * 新对话页的 tab 条只在「有后台服务」时出现（服务是活进程，切到新对话页也不能找不到它，P4）；
+   * 没有任何服务时保持原来的欢迎页（不多一条空 tab 条）。
+   */
+  const showTabs = Boolean(currentSessionId) || serviceList.length > 0
+  /** 当前视图：tab 条不显示时（新对话页且无服务）恒为「对话」 */
+  const activeView: ChatViewTab = showTabs ? rawView : 'chat'
+  /** tab 上那颗「运行中」徽标（已结束的不算） */
+  const serviceRunning = serviceList.filter((s) => s.status === 'running').length
   /** tab 点击：只改本会话那一条（同一 tab 再点一次不产生新对象，避免无意义重渲染） */
   const selectView = useCallback((next: ChatViewTab) => {
-    const sid = chatState.value.currentSessionId
-    if (!sid) return
+    const key = chatState.value.currentSessionId ?? NEW_PANEL_KEY
     setViewBySession((current) =>
-      current[sid] === next ? current : { ...current, [sid]: next },
+      current[key] === next ? current : { ...current, [key]: next },
     )
   }, [])
+  /** 新对话页的服务全没了 → tab 条收走，视图跟着回「对话」（否则会停在看不见的 tab 上） */
+  useEffect(() => {
+    if (showTabs) return
+    setViewBySession((current) =>
+      (current[viewKey] ?? 'chat') === 'chat'
+        ? current
+        : { ...current, [viewKey]: 'chat' },
+    )
+  }, [showTabs, viewKey])
   /** 检索结果的跳转目标（滚动定位 + 临时高亮） */
   const [searchJump, setSearchJump] = useState<MessageJumpTarget | null>(null)
   const searchJumpNonceRef = useRef(0)
@@ -601,28 +627,34 @@ function ChatView() {
   )
 
   /**
-   * 服务面板点一行 → 右侧开一个服务终端标签（已开着就只切过去）。
-   * 标签落在当前会话那一桶；标签自己的 `sessionId` 可能是另一个会话
-   *（新对话页的全局视图），轮询 / 终止都走标签自己的。
+   * 打开某个服务的终端（工具卡片上的「打开终端」）：切到「后台服务」tab，并把中间终端聚焦到那一条。
+   * 服务视图与对话 / 轨迹是同一层级的东西，不再往右侧面板开标签。
    */
+  const [serviceFocus, setServiceFocus] = useState<ServiceFocusRequest | null>(null)
+  const serviceFocusNonceRef = useRef(0)
   const handleOpenService = useCallback(
-    (target: ServiceTabTarget) => {
-      const { key, bucket } = bucketNow()
-      applyBucketTabs(key, openServiceTab(bucket.tabs, target))
+    (target: { sessionId: string; serviceId: string }) => {
+      selectView('services')
+      serviceFocusNonceRef.current += 1
+      setServiceFocus({
+        sessionId: target.sessionId,
+        serviceId: target.serviceId,
+        nonce: serviceFocusNonceRef.current,
+      })
     },
-    [applyBucketTabs, bucketNow],
+    [selectView],
   )
 
   /**
-   * 工具卡片（后台服务）里的「打开终端」：与面板点一行走**同一个** `handleOpenService`。
+   * 工具卡片（后台服务）里的「打开终端」：与左侧列表点一行同一个落点（中间终端）。
    * 会话 id 在这里按当前会话补 —— 卡片只知道服务的 id / 名字（它不知道自己被哪一桶渲染）。
    */
   useEffect(
     () =>
-      commentEvent.on('openServiceTerminal', ({ serviceId, name }) => {
+      commentEvent.on('openServiceTerminal', ({ serviceId }) => {
         const sessionId = chatState.value.currentSessionId
         if (!sessionId) return
-        handleOpenService({ sessionId, serviceId, name })
+        handleOpenService({ sessionId, serviceId })
       }),
     [handleOpenService],
   )
@@ -1678,7 +1710,7 @@ function ChatView() {
       )}
 
       <div className="chat-main" ref={chatMainRef} style={{ position: 'relative' }}>
-        <div className={`chat-header${chatState.value.currentSessionId?" active":""}`}>
+        <div className={`chat-header${showTabs ? " active" : ""}`}>
           <div className="chat-toolbar">
             <button className="toggle-sidebar-btn" onClick={toggleSidebar}>
               {chatState.value.sidebarOpen ? (
@@ -1700,11 +1732,7 @@ function ChatView() {
               {chatState.value.currentSessionId && (
                 <TodoEntry sessionId={chatState.value.currentSessionId} />
               )}
-              {/* 后台服务：有会话 = 本会话；新对话页 = 全部会话；点行在右侧面板开终端标签 */}
-              <ServiceEntry
-                sessionId={chatState.value.currentSessionId ?? null}
-                onOpenService={handleOpenService}
-              />
+              {/* 后台服务：入口在 header 下方的 tab（对话 / 轨迹 / 后台服务同一层级） */}
               {/* 源代码管理：徽标 = 未提交变更数；不是 Git 仓库时入口不出现 */}
               <GitEntry
                 sessionId={chatState.value.currentSessionId ?? null}
@@ -1763,13 +1791,25 @@ function ChatView() {
               )}
             </div>
           </div>
-          {/* 对话 / 轨迹：与 dsh 一致，header 正下方一条 tab（有会话才出现） */}
-          {chatState.value.currentSessionId && (
-            <ChatViewTabs value={activeView} onChange={selectView} />
+          {/* 对话 / 轨迹 / 后台服务：header 正下方一条 tab；新对话页只在有后台服务时出现 */}
+          {showTabs && (
+            <ChatViewTabs
+              value={activeView}
+              onChange={selectView}
+              showTrajectory={Boolean(chatState.value.currentSessionId)}
+              serviceRunning={serviceRunning}
+            />
           )}
         </div>
 
-        {chatState.value.currentSessionId ? (
+        {activeView === 'services' ? (
+          <ServicesView
+            sessionId={chatState.value.currentSessionId ?? null}
+            services={serviceList}
+            refresh={refreshServices}
+            focus={serviceFocus}
+          />
+        ) : chatState.value.currentSessionId ? (
           <>
             <ChatMessages
               ref={chatMessagesRef}

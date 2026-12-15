@@ -25,9 +25,6 @@ vi.mock('@/ui/pages/chat/components/workspace-file', () => ({
 vi.mock('@/ui/pages/chat/components/sidebar/workspace-tree', () => ({
   default: () => <div className="stub-tree" />,
 }))
-vi.mock('@/ui/pages/chat/components/service/ServiceTerminal', () => ({
-  default: () => <div className="stub-service" />,
-}))
 vi.mock('@/ui/pages/chat/components/terminal/UserTerminal', () => ({
   default: () => <div className="stub-terminal" />,
 }))

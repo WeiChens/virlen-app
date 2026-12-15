@@ -2,17 +2,16 @@
  * 右侧面板的标签页模型（纯函数：容器与宿主共用这一份，不碰 DOM、不碰 React）。
  *
  * 三条口径：
- * 1. **id 由内容决定**：文件是 `file:<绝对路径>`，服务终端是 `service:<会话id>:<服务id>`
- *    （服务 id 只在会话内唯一）。同一个内容再点一次是「激活已有标签」而不是再开一个 ——
+ * 1. **id 由内容决定**：文件是 `file:<绝对路径>`，用户终端是 `terminal:<终端id>`。
+ *    同一个内容再点一次是「激活已有标签」而不是再开一个 ——
  *    文件开两份会各持一份草稿、互相踩；终端开两份则是两个 xterm 抢同一个伪控制台；
  *    ⚠️ 但这只对**同一个会话**成立：宿主把标签按会话分桶（`side-panel/sessions.ts`），
  *    落库时给 id 加一个会话前缀 —— 同一个文件在两个会话里各有一份草稿，id 必须分开。
- *    所以**去重一律按内容（kind + 路径 / 服务 / 终端 id）判，不按 `id` 字符串比**：
+ *    所以**去重一律按内容（kind + 路径 / 终端 id）判，不按 `id` 字符串比**：
  *    `id` 在容器眼里是不透明的渲染 key（前缀由宿主加），比对它就会「同一个文件开两份」；
- * 2. **kind 目前六种**：`file`（文本编辑 / 预览）、`service`（后台服务终端）、
- *    `guide`（开始页：右侧栏的「门厅」，三个入口胶囊）、`files`（工作区文件树）、
- *    `terminal`（**用户自己的交互终端**，一个终端一个标签）与 `browser`（**网页**，
- *    一个网页一个标签）。渲染分支在 `index.tsx::renderTab()`，加一种内容只加一支；
+ * 2. **kind 目前五种**：`file`（文本编辑 / 预览）、`guide`（开始页：右侧栏的「门厅」，
+ *    三个入口胶囊）、`files`（工作区文件树）、`terminal`（**用户自己的交互终端**，一个终端一个标签）
+ *    与 `browser`（**网页**，一个网页一个标签）。渲染分支在 `index.tsx::renderTab()`，加一种内容只加一支；
  *    打开/关闭/选中这套逻辑不用改；
  * 3. **关掉当前激活的标签**：请**右边**那位上来（浏览器的口径：关掉当前页，右边那页顶上来），
  *    没有右邻居再退到左边；全关光就是 `null`（宿主据此把整个容器卸掉）。
@@ -48,17 +47,6 @@ export type SidePanelTab =
        * 都会把它变成常驻，此后不再被顶掉。
        */
       pinned?: boolean
-    }
-  | {
-      id: string
-      kind: 'service'
-      /** 归属会话（同一服务 id 只在**它自己的**会话里唯一） */
-      sessionId: string
-      serviceId: string
-      /** 标签上显示的服务名：列表还没轮询回来时也要有标题 */
-      name: string
-      /** 归属会话标签（新对话页的全局视图才有；本会话视图不显示） */
-      sessionLabel?: string
     }
   | {
       id: string
@@ -130,7 +118,7 @@ export function fileTab(
 
 /**
  * 这个标签是「预览位」吗（斜体 + 会被下一个打开的文件顶掉）。
- * 只有文件标签有这个概念：服务 / 终端 / 网页 / 页面都是用户明确要的东西。
+ * 只有文件标签有这个概念：终端 / 网页 / 页面都是用户明确要的东西。
  *
  * ⚠️ 故意不写成类型谓词（`tab is 文件标签`）：那样调用处写在 `tab.kind === 'file'` 里面时，
  * 否定分支会被 TS 算成 `never`（谓词的否分支是「排除整个文件标签」），
@@ -143,7 +131,7 @@ export function isPreviewTab(tab: SidePanelTab): boolean {
 /**
  * 标签的**内容身份**（跳会话时用来比「是不是同一个东西」）。
  *
- * 与各 `open*Tab` 的去重口径一致：文件看路径、服务看「会话 + 服务 id」、终端看终端 id、
+ * 与各 `open*Tab` 的去重口径一致：文件看路径、终端看终端 id、
  * 网页看自己的序号、页面看 kind。⚠️ **不含会话前缀** —— `id` 带着前缀（跨桶唯一），
  * 拿 `id` 比会得出「同一个文件是两个东西」，把标签搬进别的会话时就会撇出两条重复的。
  */
@@ -151,8 +139,6 @@ export function tabContentKey(tab: SidePanelTab): string {
   switch (tab.kind) {
     case 'file':
       return `file:${tab.path}`
-    case 'service':
-      return `service:${tab.sessionId}:${tab.serviceId}`
     case 'terminal':
       return `terminal:${tab.termId}`
     case 'browser':
@@ -160,11 +146,6 @@ export function tabContentKey(tab: SidePanelTab): string {
     default:
       return tab.kind
   }
-}
-
-/** 服务终端标签的 id：会话 + 服务（服务 id 只在会话内唯一，跨会话会撞） */
-export function serviceTabId(sessionId: string, serviceId: string): string {
-  return `service:${sessionId}:${serviceId}`
 }
 
 /** 用户终端标签的 id：终端 id 本身全局唯一（Rust 侧计数器）——前缀仍由宿主按会话加 */
@@ -247,20 +228,6 @@ export function terminalTab(input: {
   return { id: terminalTabId(input.termId), kind: 'terminal', ...input }
 }
 
-/** 造一个服务终端标签 */
-export function serviceTab(input: {
-  sessionId: string
-  serviceId: string
-  name: string
-  sessionLabel?: string
-}): SidePanelTab {
-  return {
-    id: serviceTabId(input.sessionId, input.serviceId),
-    kind: 'service',
-    ...input,
-  }
-}
-
 /** 造一个「页面」标签（开始页 / 工作区文件树） */
 export function pageTab(kind: SidePanelPageKind): SidePanelTab {
   return { id: kind === 'guide' ? GUIDE_TAB_ID : FILES_TAB_ID, kind }
@@ -316,23 +283,6 @@ export function replacePageTab(
   const next = [...rest]
   next.splice(at, 0, moved)
   return { tabs: next, activeId: opened.activeId, added: true }
-}
-
-/** 打开一个服务终端标签：已开着就只切过去（同一个伪控制台不能交给两份 xterm） */
-export function openServiceTab(
-  tabs: SidePanelTab[],
-  input: { sessionId: string; serviceId: string; name: string; sessionLabel?: string },
-): { tabs: SidePanelTab[]; activeId: string; added: boolean } {
-  // 按「会话 + 服务」找（不按 id）：服务 id 只在会话内唯一，与标签 id 的前缀无关
-  const opened = tabs.find(
-    (tab) =>
-      tab.kind === 'service' &&
-      tab.sessionId === input.sessionId &&
-      tab.serviceId === input.serviceId,
-  )
-  if (opened) return { tabs, activeId: opened.id, added: false }
-  const tab = serviceTab(input)
-  return { tabs: [...tabs, tab], activeId: tab.id, added: true }
 }
 
 /**
@@ -393,7 +343,7 @@ export interface OpenFileOptions {
  * 预览位在哪：**当前激活的那个预览位文件标签**的下标；`-1` = 没有可占的格子（新标签追加到末尾）。
  *
  * 只认文件标签、只认预览位 —— 常驻标签（present 交付 / 用户动手留下看的）不许被顶掉，
- * 服务 / 终端 / 网页 / 页面也一样（它们背后有进程、有历史，不是「路过看一眼」）。
+ * 终端 / 网页 / 页面也一样（它们背后有进程、有历史，不是「路过看一眼」）。
  */
 function previewSlotIndex(tabs: SidePanelTab[], activeId: string | null): number {
   if (!activeId) return -1

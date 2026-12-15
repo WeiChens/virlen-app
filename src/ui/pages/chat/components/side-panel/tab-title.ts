@@ -8,8 +8,7 @@
  * 口径（与标签栏一致，**顺序即优先级**）：
  * - 文件 → 文件名（不是全路径，长路径会把标签撑爆）；
  * - 终端 → shell 类型名（同名无所谓，靠 tooltip 里的工作目录区分，不编「终端 1 / 2」）；
- * - 网页 → 页面标题 → 主机名 → 「浏览器」（还没导航过的空白页）；
- * - 服务 → 服务名 → 服务 id（列表还没轮询回来时也要有个标题）。
+ * - 网页 → 页面标题 → 主机名 → 「浏览器」（还没导航过的空白页）。
  */
 import { t } from '@/ui/i18n'
 import { shellLabel } from '../terminal/shells'
@@ -28,7 +27,5 @@ export function tabDisplayName(tab: SidePanelTab): string {
       return shellLabel(tab.shell)
     case 'browser':
       return tab.title || urlLabel(tab.url) || t('浏览器')
-    case 'service':
-      return tab.name || tab.serviceId
   }
 }

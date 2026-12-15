@@ -37,7 +37,6 @@ import SidePanel from '@/ui/pages/chat/components/side-panel'
 import {
   fileTab,
   pageTab,
-  serviceTab,
   type SidePanelTab,
 } from '@/ui/pages/chat/components/side-panel/tabs'
 import { scopeTabs } from '@/ui/pages/chat/components/side-panel/sessions'
@@ -134,29 +133,6 @@ vi.mock('@/ui/pages/chat/components/sidebar/workspace-tree', () => ({
   ),
 }))
 
-/** 服务终端换成桩：容器只验「标签长什么样 / active 怎么传」，真实终端语义在 `service-terminal.test.tsx` */
-vi.mock('@/ui/pages/chat/components/service/ServiceTerminal', () => ({
-  default: (props: {
-    sessionId: string
-    serviceId: string
-    name: string
-    sessionLabel?: string
-    active: boolean
-    onClose?: () => void
-  }) => (
-    <div
-      className="service-console-pane"
-      data-service={`${props.sessionId}:${props.serviceId}`}
-      data-name={props.name}
-      data-session-label={props.sessionLabel ?? ''}
-      data-active={String(props.active)}>
-      <button type="button" className="stub-service-close" onClick={props.onClose}>
-        close
-      </button>
-    </div>
-  ),
-}))
-
 /** 稳定引用：容器里的 effect 依赖这几个回调，内联箭头会让它们每帧重跑 */
 const activeChanges: string[] = []
 const closedIds: string[] = []
@@ -202,11 +178,6 @@ const TAB_A = fileTab('E:/repo/src/a.ts')
 const TAB_B = fileTab('E:/repo/src/b.ts')
 const TAB_C = fileTab('E:/repo/src/c.ts')
 const TAB_D = fileTab('E:/repo/src/d.ts')
-const TAB_SVC = serviceTab({
-  sessionId: 's1',
-  serviceId: 'svc_1',
-  name: 'dev',
-})
 
 ;(globalThis as never as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true
@@ -1076,61 +1047,6 @@ it('标签右键「刷新」：转发给被右键的那个标签的面板', asyn
   expect(menuButton('刷新')!.disabled).toBe(false)
   await clickMenu('刷新')
   expect(reloadCalls).toEqual(['E:/repo/src/b.ts'])
-})
-
-/**
- * 服务终端是第二种内容（`kind: 'service'`）：标题就是服务名，内容和文件一样**一直挂着**，
- * 只把 `active` 传下去（终端面板靠它暂停轮询）。
- */
-it('服务标签：标题是服务名，内容常挂只切 active / hidden', async () => {
-  await renderPanel([TAB_A, TAB_SVC], TAB_A.id)
-
-  expect(
-    tabsEls().map((el) => el.querySelector('.side-panel-tab-name')!.textContent),
-  ).toEqual(['a.ts', 'dev'])
-  // 服务标签有自己的图标（套在 `.side-panel-tab-icon` 框里）
-  expect(tabsEls()[1].querySelector('.side-panel-tab-icon.is-service')).not.toBeNull()
-  expect(document.querySelector('.side-panel-tab-icon.is-service svg')).not.toBeNull()
-
-  const pane = () => document.querySelector<HTMLElement>('.service-console-pane')!
-  expect(pane().dataset.service).toBe('s1:svc_1')
-  expect(pane().dataset.active).toBe('false')
-  expect(panes()[1].hasAttribute('hidden')).toBe(true)
-
-  // 切到服务标签：同一块 DOM，只翻转 hidden / active（卸载会把屏幕内容与已读偏移丢掉）
-  const node = pane()
-  await renderPanel([TAB_A, TAB_SVC], TAB_SVC.id)
-  expect(pane()).toBe(node)
-  expect(pane().dataset.active).toBe('true')
-  expect(panes()[1].hasAttribute('hidden')).toBe(false)
-  expect(panes()[0].hasAttribute('hidden')).toBe(true)
-
-  // 头部那颗 ✕ 关的就是**这个**标签（服务终端没有草稿，直接走 onCloseTab）
-  act(() =>
-    pane().querySelector<HTMLButtonElement>('.stub-service-close')!.click(),
-  )
-  expect(closedIds).toEqual([TAB_SVC.id])
-})
-
-/** 服务终端没有路径 / 没有草稿：右键菜单不能出现文件类动作与「刷新」 */
-it('服务标签的右键菜单：只有关闭类，没有文件类与刷新', async () => {
-  await renderPanel([TAB_A, TAB_SVC], TAB_SVC.id)
-  await rightClickTab(1)
-
-  expect(menuLabels()).toEqual([
-    '关闭',
-    '关闭其他',
-    '关闭右侧标签页',
-    '关闭已保存',
-    '全部关闭',
-  ])
-  // 服务终端没有草稿 → 算「已保存」，可以被「关闭已保存」一并关掉
-  expect(menuButton('关闭已保存')!.disabled).toBe(false)
-
-  // 文件标签那份菜单不受影响（文件类动作还在）
-  await rightClickTab(0)
-  expect(menuLabels()).toContain('编辑器打开')
-  expect(menuButton('刷新')!.disabled).toBe(false)
 })
 
 it('只有一个标签：「关闭其他」「关闭右侧标签页」都禁用', async () => {

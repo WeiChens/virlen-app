@@ -1,5 +1,5 @@
 /**
- * 视图切换 tab（对话 / 轨迹）样式 —— 照 dsh 的 conversation tab：
+ * 视图切换 tab（对话 / 轨迹 / 后台服务）样式 —— 照 dsh 的 conversation tab：
  * 13/16 文字、间距 36px、选中项 2px 下划线。
  *
  * ⚠️ 下划线是 `bottom: -1px`：它必须压住 header 的**底边线**，所以那 1px 分隔线挂在
@@ -57,5 +57,23 @@
   /* 放在 :hover 之后：同特异度，后者覆盖前者（选中项 hover 也保持品牌色） */
   &.is-active {
     color: var(--accent-color, #4f46e5);
+  }
+
+  /* 「后台服务」上的运行中数量：轻量上标，不改 tab 高度（行高 16 内对齐）
+     盒子的每一维都挂在自身字号上（徽标尺寸必须跟「设置 → 字体大小」走，
+     写死 px 时字大一号就把数字裁了；见 `tests/ui/font-size-follows-setting.test.ts`） */
+  .chat-view-tab-badge {
+    margin-left: 0.35em;
+    padding: 0 0.4em;
+    min-width: 1.5em;
+    height: 1.5em;
+    border-radius: 0.75em;
+    background: var(--success-color, #16a34a);
+    color: #fff;
+    font-size: calc(var(--font-size-2xs) - 1px);
+    font-weight: 700;
+    line-height: 1.5;
+    text-align: center;
+    vertical-align: 1px;
   }
 }

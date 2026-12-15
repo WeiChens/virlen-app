@@ -48,7 +48,7 @@ import {
   fileTab,
   openFileTab,
   openPageTab,
-  openServiceTab,
+  openTerminalTab,
   terminalTab,
   type SidePanelTab,
 } from '@/ui/pages/chat/components/side-panel/tabs'
@@ -279,16 +279,21 @@ describe('会话分桶 · 新对话页过继给刚建出来的会话', () => {
 })
 
 describe('会话分桶 · 与标签模型的配合', () => {
-  it('带前缀的标签仍按内容去重（服务终端同一会话+服务只开一份）', () => {
+  it('带前缀的标签仍按内容去重（同一终端只开一份）', () => {
     const key = S1
-    const scoped = scopeTabs(key, [
-      openServiceTab([], { sessionId: S1, serviceId: 'svc_1', name: 'dev' }).tabs[0],
-    ])
+    const term = {
+      termId: 'term_1',
+      sessionId: S1,
+      shell: 'powershell',
+      cwd: 'E:/repo',
+      pid: 1,
+    }
+    const scoped = scopeTabs(key, [openTerminalTab([], term).tabs[0]])
     const again = withBucketTabs(
       { [key]: { tabs: scoped, activeId: null, open: true } },
       key,
-      // 宿主重复点同一行：`openServiceTab` 按「会话 + 服务」找，不会因为前缀不同而再开一份
-      openServiceTab(scoped, { sessionId: S1, serviceId: 'svc_1', name: 'dev' }),
+      // 宿主重复打开同一个终端：`openTerminalTab` 按终端 id 找，不会因为前缀不同而再开一份
+      openTerminalTab(scoped, term),
     )
     expect(bucketOf(again, key).tabs.length).toBe(1)
     expect(bucketOf(again, key).activeId).toBe(scoped[0].id)
@@ -356,7 +361,13 @@ describe('会话分桶 · 整批搬（拖侧栏徒标到标签栏 / 另一个会
     buckets = withBucketTabs(
       buckets,
       S1,
-      openServiceTab(bucketOf(buckets, S1).tabs, { sessionId: S1, serviceId: 'svc_1', name: 'dev' }),
+      openTerminalTab(bucketOf(buckets, S1).tabs, {
+        termId: 'term_1',
+        sessionId: S1,
+        shell: 'powershell',
+        cwd: 'E:/repo',
+        pid: 1,
+      }),
     )
     const sourceIds = bucketOf(buckets, S1).tabs.map((tab) => tab.id)
 

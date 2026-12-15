@@ -7,9 +7,8 @@
  *    不给每个面板各写一套「量可用宽度 + 拖左边缘」。切换标签时宽度当然也不跳；
  * 3. **切标签不卸载**：所有标签的内容**一直挂着**，只做显隐 —— 换成卸载再挂载，
  *    草稿、Monaco 撤销栈、滚动位置全丢（文件面板的草稿只活在组件 state 里）；
- * 4. **五类内容**：文件（`workspace-file`）、后台服务终端（`service/ServiceTerminal`）、
- *    **用户自己的终端**（`terminal/UserTerminal`）、**网页**（`browser/BrowserPane`）、
- *    开始页 / 文件树，加一种 kind 只加 `renderTab()` 的一支；
+ * 4. **五类内容**：文件（`workspace-file`）、**用户自己的终端**（`terminal/UserTerminal`）、
+ *    **网页**（`browser/BrowserPane`）、开始页 / 文件树，加一种 kind 只加 `renderTab()` 的一支；
  * 5. **标签可拖拽换顺序**：顺序归宿主（`tabs` 是它的 state），容器只在拖动中就地预览，
  *    松手时用 `onMoveTab(id, toIndex)` 上报一次 —— 两边同一个下标口径（`tabs.ts::moveTab`）。
  *    **拖到侧栏的会话项上 = 把标签转移给那个会话**（`onTransferTab`）：
@@ -35,7 +34,7 @@
  * `onCloseTab`，不再问第二遍。切会话**不再**确认：标签与草稿都跟着会话留着。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { t, tpl } from '@/ui/i18n'
+import { t } from '@/ui/i18n'
 import { MessageBox } from '@/ui/components/shared/MessageBox'
 import ContextMenu, {
   useContextMenu,
@@ -44,7 +43,6 @@ import ContextMenu, {
 import { fileMenuItems } from '@/ui/components/shared/ContextMenu/menus'
 import CloseSvg from '@/ui/components/icons/CloseSvg'
 import FileTypeIcon from '@/ui/components/icons/FileTypeIcon'
-import ServerSvg from '@/ui/components/icons/ServerSvg'
 import CompassSvg from '@/ui/components/icons/CompassSvg'
 import FolderSvg from '@/ui/components/icons/FolderSvg'
 import TerminalSvg from '@/ui/components/icons/TerminalSvg'
@@ -54,7 +52,6 @@ import FullScreenSvg from '@/ui/components/icons/FullScreenSvg'
 import ExitFullScreenSvg from '@/ui/components/icons/ExitFullScreenSvg'
 import HideRightSideBarSvg from '@/ui/components/icons/HideRightSideBarSvg'
 import WorkspaceFilePanel from '../workspace-file'
-import ServiceTerminal from '../service/ServiceTerminal'
 import UserTerminal from '../terminal/UserTerminal'
 import type { UserTerminalShell } from '@/infrastructure/terminal'
 import WorkspaceTree from '../sidebar/workspace-tree'
@@ -604,8 +601,8 @@ function SidePanel({
   /**
    * 右键菜单的项。四条口径：
    * 1. 关闭类一律以「右键的那个标签」为锚点（关闭其他 / 关闭右侧不会因为当前激活的是别人而作用错对象）；
-   * 2. 「关闭已保存」= 关掉所有**没有**未保存草稿的标签（与 VS Code 同口径；服务终端没有草稿，一并算「已保存」）；
-   * 3. 文件类动作只给**文件**标签（服务终端没有路径可复制 / 没有编辑器），且用全应用唯一那份工厂、
+   * 2. 「关闭已保存」= 关掉所有**没有**未保存草稿的标签（与 VS Code 同口径）；
+   * 3. 文件类动作只给**文件**标签（终端 / 网页没有路径可复制 / 没有编辑器），且用全应用唯一那份工厂、
    *    `withOpen:false` —— 面板头已经有「在系统程序中打开」；
    * 4. 「刷新」= 让那个**文件**面板重新读盘（有草稿会先问）：动作住在面板里（`load()` 与
    *    草稿确认都在那儿），所以由面板登记上来（见 `reloadRegistrarOf`），容器只负责转发。
@@ -668,8 +665,8 @@ function SidePanel({
      * 「正在被看」= 这个标签是当前激活的**而且**面板没收起。
      * 只有被看的那个标签才去盯磁盘 / 订目录：标签全部常驻挂载（本会话的其它标签、别的会话
      * 挂着的、面板收起时的那一批都在），谁都能订就是一个落盘换来十几次读盘。
-     * 注：`active`（终端 / 服务终端的那份）仍然只看「是不是选中标签」—— 收起时终端进程与
-     * 服务轮询照旧活着，那是它们本来的语义。
+     * 注：`active`（终端 / 网页的那份）仍然只看「是不是选中标签」—— 收起时终端进程照旧活着，
+     * 那是它们本来的语义。
      */
     const live = active && !collapsed
     if (tab.kind === 'file') {
@@ -723,20 +720,6 @@ function SidePanel({
             onSearchQueryChange={setFilesQuery}
           />
         </div>
-      )
-    }
-    if (tab.kind === 'service') {
-      // 会话 id 取标签自己的（全局视图里服务可能属于另一个会话）；切走时停轮询、不卸载
-      return (
-        <ServiceTerminal
-          sessionId={tab.sessionId}
-          serviceId={tab.serviceId}
-          name={tab.name}
-          sessionLabel={tab.sessionLabel}
-          active={active}
-          // 头部那颗 ✕ 与标签栏的 × 同一条路：服务终端没有草稿，直接关
-          onClose={() => onCloseTab(tab.id)}
-        />
       )
     }
     if (tab.kind === 'terminal') {
@@ -1156,7 +1139,6 @@ function SidePanel({
             /** 预览位（临时标签）：文字斜体，下一个打开的文件顶掉它（见 `tabs.ts` 头注释第 6 条） */
             const preview = isPreviewTab(tab)
             const label = tabDisplayName(tab)
-            // 服务标签的 tooltip 带上归属会话：两个会话各有一个 dev 时要分得清；
             // 终端标签的 tooltip 给工作目录（标签文字已经是 shell 类型名，几个终端可能同名）；
             // 网页标签的 tooltip 给完整地址（标题只有主机名，同主机的两页靠它区分）
             const title =
@@ -1164,13 +1146,11 @@ function SidePanel({
                 ? isPreviewTab(tab)
                   ? `${tab.path} · ${t('预览模式')}`
                   : tab.path
-                : tab.kind === 'service' && tab.sessionLabel
-                  ? `${label} · ${tpl('对话：$__name__', { name: tab.sessionLabel })}`
-                  : tab.kind === 'terminal'
-                    ? `${label} · ${tab.cwd}`
-                    : tab.kind === 'browser'
-                      ? tab.url || t('浏览器')
-                      : label
+                : tab.kind === 'terminal'
+                  ? `${label} · ${tab.cwd}`
+                  : tab.kind === 'browser'
+                    ? tab.url || t('浏览器')
+                    : label
             return (
               /* 一个标签 = 外层 div（拖动 / 右键 / 整行点击都挂它）+ 里面一颗真按钮 `role="tab"`
                  + 平级的关闭按钮。
@@ -1217,11 +1197,6 @@ function SidePanel({
                   title={title}
                 >
                   {tab.kind === 'file' && <FileTypeIcon filename={label} className="side-panel-tab-icon" />}
-                  {tab.kind === 'service' && (
-                    <span className="side-panel-tab-icon is-service">
-                      <ServerSvg />
-                    </span>
-                  )}
                   {tab.kind === 'guide' && (
                     <span className="side-panel-tab-icon is-page">
                       <CompassSvg />

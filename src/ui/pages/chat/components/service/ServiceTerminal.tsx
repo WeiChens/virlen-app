@@ -1,5 +1,5 @@
 /**
- * ServiceTerminal — 后台服务的**终端面板**（右侧面板里的一个标签）：点服务面板里的行打开。
+ * ServiceTerminal — 后台服务的**终端面板**（「后台服务」视图的左侧主区）：右侧列表选中哪一行就显示哪条。
  *
  * 与四个工具、服务面板的关系：三者读**同一张注册表**（会话隔离）。这里做的是「用户亲自接管这个服务」——
  * 终端本体就是 `execute_command` 用的那个 `<XtermTerminal>`（`transport` 换成服务的三条命令），
@@ -12,49 +12,48 @@
  * - **从「新对话页」的全局视图打开**（P4）：`sessionLabel` 给出归属会话 —— 面板里头也要说得清
  *   「这条是谁的」（同一行服务可能属于另一个会话）。
  *
- * 标签的关闭有两条路：标签栏那颗 ×，以及头部右侧的 ✕（两者走同一个 `onClose` —— 就是容器的
- * `onCloseTab`，邻居口径 / 草稿确认都只在那里写一份）；Esc 仍不接管（面板里按 Esc 不该丢标签）。
- * 头部排布：**名字 / 沙盒在左，状态徽标 + 终止 + 关闭靠右**（状态跟着动作走，左侧留给身份）。
- * `active=false` 表示这个标签被切走了：**标签仍然挂着**（切回来要保留屏幕内容），但轮询暂停。
+ * 列表那一行（名称 / 进程 / 状态 / 沙盒 / 退出码）由宿主统一轮询后以 `service` 传入（与右侧列表、
+ * tab 徽标同一份数据，不再自己再轮询一遍列表）；`onClose` 只有头部的 ✕ 用（视图里不传 = 不画 ✕，
+ * 离开视图靠切 tab）。`active=false` 表示这个终端暂时没人看：**不卸载**但停轮询。
  */
 import { useMemo, useRef } from 'react'
 import { t, tpl } from '@/ui/i18n'
 import {
   resizeServiceConsole,
   writeServiceConsole,
+  type BackgroundServiceInfo,
 } from '@/infrastructure/backgroundService'
 import { SandboxBadge } from '../tool-call/SandboxBadge'
 import { serviceStatusLabel } from '../tool-call/service-status'
 import { XtermTerminal, type PtyTransport } from '../tool-call/XtermTerminal'
 import { useServiceConsole } from './use-service-console'
 import { useServiceKill } from './use-service-kill'
-import { useServiceList } from './use-service-list'
 import './style.scss'
 
 interface Props {
   sessionId: string
   serviceId: string
-  /** 标签上的名字（列表还没轮询回来时先顶着；列表回来以列表为准） */
-  name: string
-  /** 归属会话标签（只有从「新对话页全局视图」打开时才有 —— 面板里同样要说清这条是谁的） */
+  /** 列表里那一行（ServicesView 统一轮询）：名字 / 进程 / 状态 / 沙盒 / 退出码都从这里取 */
+  service?: BackgroundServiceInfo
+  /** 终止后立刻对账（与列表同一份数据的 refresh） */
+  refresh: () => Promise<void> | void
+  /** 归属会话标签（只有新对话页的全局视图才传 —— 终端里同样要说清这条是谁的） */
   sessionLabel?: string
-  /** 当前是不是激活的标签：切走了就停轮询（内容与偏移都保留） */
+  /** 当前是不是激活着的：切走了就停轮询（内容与偏移都保留） */
   active: boolean
-  /** 关闭这个标签（宿主传 `onCloseTab`：邻居口径与草稿确认都在容器那边） */
-  onClose: () => void
+  /** 头部那颗 ✕（不传 = 不画；离开视图靠切 tab） */
+  onClose?: () => void
 }
 
 export default function ServiceTerminal({
   sessionId,
   serviceId,
-  name,
+  service,
+  refresh,
   sessionLabel,
   active,
   onClose,
 }: Props) {
-  // 列表只为头部那几个字段（名称 / 命令 / 进程 / 沙箱 / 退出码 / 运行时长）：状态与控制台各管一段
-  const { services, refresh } = useServiceList(sessionId, active, active)
-  const service = services.find((s) => s.id === serviceId)
   const { stream, info, gone, clipped } = useServiceConsole(sessionId, serviceId, active)
   const { killing, kill } = useServiceKill(refresh)
 
@@ -112,7 +111,7 @@ export default function ServiceTerminal({
     <div className="service-console-pane" aria-label={t('服务终端')}>
       <div className="service-console-head">
         {/* 左侧只留身份（名字 + 沙盒）：状态与动作同属一组，一起靠右 */}
-        <span className="service-console-name">{service?.name ?? name}</span>
+        <span className="service-console-name">{service?.name ?? serviceId}</span>
         <SandboxBadge kind={service?.sandbox} />
         <span className="service-spacer" />
         <span className={`service-status is-on-dark ${status.className}`}>
@@ -128,14 +127,16 @@ export default function ServiceTerminal({
             ■ {killing === service.id ? t('终止中') : t('终止')}
           </button>
         )}
-        <button
-          type="button"
-          className="service-console-close"
-          onClick={onClose}
-          title={t('关闭')}
-          aria-label={t('关闭')}>
-          ✕
-        </button>
+        {onClose && (
+          <button
+            type="button"
+            className="service-console-close"
+            onClick={onClose}
+            title={t('关闭')}
+            aria-label={t('关闭')}>
+            ✕
+          </button>
+        )}
       </div>
 
       {service?.cmd && (

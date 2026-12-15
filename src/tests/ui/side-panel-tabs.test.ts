@@ -28,14 +28,11 @@ import {
   openBrowserTab,
   openFileTab,
   openPageTab,
-  openServiceTab,
   openTerminalTab,
   pageTab,
   pinTab,
   replacePageTab,
   replaceTabWith,
-  serviceTabId,
-  serviceTab,
   tabContentKey,
   tabDir,
   tabLabel,
@@ -48,7 +45,7 @@ import {
   type SidePanelTab,
 } from '@/ui/pages/chat/components/side-panel/tabs'
 
-/** 文件标签的路径（服务标签不该出现在这些断言里，出现就把 id 顶上来） */
+/** 文件标签的路径（非文件标签不该出现在这些断言里，出现就把 id 顶上来） */
 const filePathOf = (tab: SidePanelTab): string =>
   tab.kind === 'file' ? tab.path : tab.id
 
@@ -265,9 +262,6 @@ it('内容身份：与各 open*Tab 的去重口径一致，且不看会话前缀
   expect(tabContentKey(terminalTab({ termId: 'term_1', sessionId: 's1', shell: 'pwsh', cwd: 'E:/', pid: 1 }))).toBe(
     'terminal:term_1',
   )
-  expect(tabContentKey(serviceTab({ sessionId: 's1', serviceId: 'svc_1', name: 'dev' }))).toBe(
-    'service:s1:svc_1',
-  )
   expect(tabContentKey(browserTab({ seq: 3, url: 'https://a.com/' }))).toBe('browser:3')
   expect(tabContentKey(pageTab('guide'))).toBe('guide')
   expect(tabContentKey(pageTab('files'))).toBe('files')
@@ -291,48 +285,6 @@ it('重排：没动位置 / 不存在的 id 都返回原引用（不触发重渲
   expect(moveTab(tabs, fileTabId('nope'), 1)).toBe(tabs)
   expect(moveTab(tabs, fileTabId('a'), 99).map(filePathOf)).toEqual(['b', 'a'])
   expect(moveTab(tabs, fileTabId('b'), -3).map(filePathOf)).toEqual(['b', 'a'])
-})
-
-/**
- * 服务终端标签：身份 = 会话 + 服务。同一个服务再点一次只能「切过去」——
- * 两份 xterm 抢同一个伪控制台，键击与尺寸都会互相打断。
- */
-it('服务标签：id 带会话（同一服务 id 在不同会话下是两个身份）', () => {
-  expect(serviceTabId('s1', 'svc_1')).toBe('service:s1:svc_1')
-  const first = openServiceTab([], { sessionId: 's1', serviceId: 'svc_1', name: 'dev' })
-  const other = openServiceTab(first.tabs, {
-    sessionId: 's2',
-    serviceId: 'svc_1',
-    name: 'dev',
-  })
-  expect(first.added).toBe(true)
-  expect(first.activeId).toBe('service:s1:svc_1')
-  expect(other.tabs.length).toBe(2)
-  expect(other.activeId).toBe('service:s2:svc_1')
-})
-
-it('服务标签：已开着就只切过去（列表引用不变），并与文件标签共存', () => {
-  const opened = openServiceTab([fileTab('a')], {
-    sessionId: 's1',
-    serviceId: 'svc_1',
-    name: 'dev',
-  })
-  expect(opened.tabs.length).toBe(2)
-  expect(opened.tabs[1]).toMatchObject({
-    kind: 'service',
-    sessionId: 's1',
-    serviceId: 'svc_1',
-    name: 'dev',
-  })
-
-  const again = openServiceTab(opened.tabs, {
-    sessionId: 's1',
-    serviceId: 'svc_1',
-    name: 'dev',
-  })
-  expect(again.added).toBe(false)
-  expect(again.tabs).toBe(opened.tabs)
-  expect(again.activeId).toBe('service:s1:svc_1')
 })
 
 /**
