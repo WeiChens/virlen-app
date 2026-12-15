@@ -480,6 +480,81 @@ async fn frontend_kill_button_stops_the_service_during_wait() {
     registry::kill_session_services("s_stop");
 }
 
+/// 用户点输入框的「停止」（会话级取消）必须**立刻**结束 `start` 的等待窗口（并终止服务）。
+///
+/// 引擎是直接 `await` 工具 future 的（`tool_executor`），工具内部不接取消 token 就会挂到
+/// `defaultWaitTime` 到点为止（最长 60s 的假死）。与「前端终止按钮」（上一例）不同：这里取消的是**本次提问**。
+/// 本次回归还覆盖前一段：spawn 本身也接取消（预取消不启动任何东西）。
+#[tokio::test]
+async fn start_wait_ends_immediately_when_the_user_stops_the_run() {
+    let env = TestEnv::new();
+    let ctx = env.ctx_default("s_start_stop", "tc_start_stop");
+    let args = json!({ "name": "blocker", "cmd": CMD_LONG, "defaultWaitTime": 60_000 });
+    let stop = env.cancel.clone();
+    let stopper = async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop.cancel();
+    };
+    let began = std::time::Instant::now();
+    let (outcome, ()) = tokio::join!(
+        execute_native_tool(&ctx, "start_background_service", &args),
+        stopper
+    );
+    let elapsed = began.elapsed();
+    let outcome = outcome.unwrap();
+    let content = content_of(outcome.clone());
+    assert!(
+        content.contains("terminated before the wait finished"),
+        "content: {content}"
+    );
+    assert_eq!(ui_of(&outcome)["killed"], serde_json::Value::Bool(true));
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "停止后应立刻返回（不等 defaultWaitTime），实际 {elapsed:?}"
+    );
+    registry::kill_session_services("s_start_stop");
+}
+
+/// 已取消时根本不该启动 spawn：立刻回 `cancelled`，一个服务条目 / 进程都不产生。
+///
+/// 回归背景：spawn（沙盒 prepare + ConPTY / CreateProcess）曾写在 `async fn` 里同步跑 ——
+/// 全程看不到 `ctx.cancel`，启动一旦卡住，点「停止」无人接（§11.51 同一类缺陷）。
+#[tokio::test]
+async fn start_is_cancelled_before_spawn_when_the_user_already_stopped() {
+    let env = TestEnv::new();
+    env.cancel.cancel();
+    let ctx = env.ctx_default("s_start_precancel", "tc_start_precancel");
+    let began = std::time::Instant::now();
+    let outcome = execute_native_tool(
+        &ctx,
+        "start_background_service",
+        &json!({ "name": "never", "cmd": CMD_LONG, "defaultWaitTime": 60_000 }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "预取消应立即返回，实际 {:?}",
+        began.elapsed()
+    );
+    match &outcome {
+        NativeToolOutcome::Error { content, ui_data } => {
+            assert!(content.contains("cancelled"), "content: {content}");
+            assert_eq!(
+                ui_data.as_ref().expect("失败应带 uiData")["errorKind"],
+                json!("cancelled")
+            );
+        }
+        other => panic!("预取消应回 cancelled，得到 {other:?}"),
+    }
+    assert_eq!(
+        registry::session_count("s_start_precancel"),
+        0,
+        "一行未跑：不应留下任何服务条目"
+    );
+}
+
+
 /// 用户点输入框的「停止」（会话级取消）必须**立刻**结束 `get` 的等待窗口。
 ///
 /// 引擎是直接 `await` 工具 future 的（`tool_executor`），工具内部的等待不接取消 token，run 就会挂到

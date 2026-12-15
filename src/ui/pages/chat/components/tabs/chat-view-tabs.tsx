@@ -20,6 +20,8 @@ export interface ChatViewTabsProps {
   onChange: (next: ChatViewTab) => void
   /** 有没有选中会话：新对话页没有轨迹可看，那一枚 tab 不出现 */
   showTrajectory?: boolean
+  /** 有没有后台服务：一条都没有时那一枚 tab 不出现（空视图不必留入口） */
+  showServices?: boolean
   /** 运行中的后台服务数量（「后台服务」上的小徽标；0 = 不显示） */
   serviceRunning?: number
 }
@@ -35,11 +37,16 @@ export function ChatViewTabs({
   value,
   onChange,
   showTrajectory = true,
+  showServices = true,
   serviceRunning = 0,
 }: ChatViewTabsProps) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const tabRefs = useRef(new Map<ChatViewTab, HTMLButtonElement>())
-  const tabs = TABS.filter((tab) => tab.id !== 'trajectory' || showTrajectory)
+  const tabs = TABS.filter(
+    (tab) =>
+      (tab.id !== 'trajectory' || showTrajectory) &&
+      (tab.id !== 'services' || showServices),
+  )
 
   /** 把选中 tab 的位置 / 宽度同步给下划线；用 rect 而不是 offsetLeft，
    *  避免 offsetParent 的 border / padding 基准差一截 */

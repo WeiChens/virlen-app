@@ -20,7 +20,8 @@ mod sandbox;
 mod tests;
 
 // 后台服务（`native_tools/service`）复用同一份沙盒会话准备（算可写根 → 应用 ACL → 建受限令牌）。
-pub(crate) use sandbox::prepare_sandbox_session;
+// 这里只导出 owned 入参那一份：`prepare_sandbox_session`（async 门面）只在 execute 内部按路径用。
+pub(crate) use sandbox::{prepare_sandbox_session_blocking, SandboxPrepareInputs};
 
 /// 判定「超时前全程几乎无输出」的输出上限（trim 后字符数）：低于此值即认为命令卡在等输入
 /// （密码 / `y/n` / REPL），在结果里显式引导模型。

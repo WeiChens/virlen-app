@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent::native_tools::execute::common::{
-    kill_process_tree, prepare_sandbox_session, register_running_command, sandbox_mode,
-    unregister_running_command, LiveOutput, SandboxBypass, SandboxMode, TerminalDecoder,
-    Terminator,
+    kill_process_tree, prepare_sandbox_session_blocking, register_running_command, sandbox_mode,
+    unregister_running_command, LiveOutput, SandboxBypass, SandboxMode, SandboxPrepareInputs,
+    TerminalDecoder, Terminator,
 };
 
 use super::super::{NativeToolCtx, NativeToolOutcome};
@@ -53,26 +53,84 @@ pub(super) struct Spawned {
     pub(super) console: Option<Arc<ServicePty>>,
 }
 
-/// 启动一个后台服务进程（平台分发）。
+/// spawn 需要从 `ctx` 取的**全部输入**（owned 快照）。
+///
+/// 为什么要快照：spawn 要挪到阻塞线程上跑（见 [`spawn_service_cancellable`]），而 `NativeToolCtx`
+/// 里全是借用，过不了 `spawn_blocking` 的 `'static` 门槛。
+struct SpawnInputs {
+    cmd: String,
+    bypass: SandboxBypass,
+    workspace: String,
+    skills_dir: Option<String>,
+    mode: SandboxMode,
+    sandbox: SandboxPrepareInputs,
+}
+
+impl SpawnInputs {
+    fn from_ctx(ctx: &NativeToolCtx<'_>, cmd: &str, bypass: SandboxBypass) -> Self {
+        Self {
+            cmd: cmd.to_string(),
+            bypass,
+            workspace: ctx.security.workspace.clone(),
+            skills_dir: ctx.security.skills_dir.clone(),
+            mode: sandbox_mode(ctx),
+            sandbox: SandboxPrepareInputs::from_ctx(ctx),
+        }
+    }
+}
+
+/// spawn 的结局（三态分开：**取消**不是失败 —— 调用方回自己的取消口径，不把「用户停止」
+/// 记成 spawn 失败）。
+pub(super) enum SpawnOutcome {
+    Spawned(Spawned),
+    Failed(String),
+    Cancelled,
+}
+
+/// 启动后台服务进程 —— **可取消**。
+///
+/// ⚠️ spawn 本身是同步重活（沙盒 prepare = ACL + 受限令牌、ConPTY 创建、CreateProcess）：写在
+/// `async fn` 里既占住 tokio worker，又**全程看不到 `ctx.cancel`** —— 启动一旦卡住（或只是慢），
+/// 用户点输入框的「停止」没有任何人接（§11.51 同一类缺陷）。故整段挪到阻塞线程跑，外层
+/// `select!` 盯取消令牌：取消时**立刻**返回 `Cancelled`（已开跑的那次 spawn 不可强杀，与
+/// `heavy.rs` 同一取舍 —— 它的产物 `Spawned` 被丢弃时会连带杀掉刚起的进程）。
+pub(super) async fn spawn_service_cancellable(
+    ctx: &NativeToolCtx<'_>,
+    cmd_str: &str,
+    bypass: SandboxBypass,
+) -> SpawnOutcome {
+    if ctx.cancel.is_cancelled() {
+        return SpawnOutcome::Cancelled;
+    }
+    let inputs = SpawnInputs::from_ctx(ctx, cmd_str, bypass);
+    let handle = tokio::task::spawn_blocking(move || spawn_service_blocking(&inputs));
+    tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => SpawnOutcome::Cancelled,
+        r = handle => match r {
+            Ok(Ok(spawned)) => SpawnOutcome::Spawned(spawned),
+            Ok(Err(e)) => SpawnOutcome::Failed(e),
+            Err(e) => SpawnOutcome::Failed(format!("spawn task failed: {e}")),
+        },
+    }
+}
+
+/// 启动一个后台服务进程（平台分发，**同步** —— 只由 [`spawn_service_cancellable`] 的阻塞线程调用）。
 ///
 /// - **Windows**：优先伪控制台路径（[`spawn_service_pty`]，服务可交互）；伪控制台建不起来 /
 ///   spawn 失败 → 降级回匿名管道（与命令路径同一条降级策略：语义不丢，只是不能交互）；
 /// - **其他平台**：匿名管道。
 ///
 /// 两条路径的沙盒策略完全一致（同一个设置项、同一份实现、同一套降级），见 [`spawn_service_pipes`]。
-pub(super) async fn spawn_service(
-    ctx: &NativeToolCtx<'_>,
-    cmd_str: &str,
-    bypass: SandboxBypass,
-) -> Result<Spawned, String> {
+fn spawn_service_blocking(inputs: &SpawnInputs) -> Result<Spawned, String> {
     #[cfg(target_os = "windows")]
     {
-        match spawn_service_pty(ctx, cmd_str, bypass).await {
+        match spawn_service_pty(inputs) {
             Ok(spawned) => return Ok(spawned),
             Err(e) => eprintln!("[pty] service degraded to pipes: {e}"),
         }
     }
-    spawn_service_pipes(ctx, cmd_str, bypass).await
+    spawn_service_pipes(inputs)
 }
 
 /// 管道路径（非 Windows 的唯一路径；Windows 上作为伪控制台不可用时的降级）。
@@ -82,15 +140,11 @@ pub(super) async fn spawn_service(
 /// 2. 沙盒模式 `off` → 裸跑（`no_sandbox_disabled`）；
 /// 3. 其余 → 沙盒（受限令牌 + 写隔离；`readonly` 则完全不可写）；
 /// 4. 沙盒 prepare / spawn 失败 → 降级裸跑（`no_sandbox_degraded`，与命令路径同策略）。
-async fn spawn_service_pipes(
-    ctx: &NativeToolCtx<'_>,
-    cmd_str: &str,
-    bypass: SandboxBypass,
-) -> Result<Spawned, String> {
-    let bypass_sandbox = bypass.is_bypass();
+fn spawn_service_pipes(inputs: &SpawnInputs) -> Result<Spawned, String> {
+    let bypass_sandbox = inputs.bypass.is_bypass();
     let mut sandbox_degraded = false;
-    if !bypass_sandbox && sandbox_mode(ctx) != SandboxMode::Off {
-        match spawn_sandboxed(ctx, cmd_str).await {
+    if !bypass_sandbox && inputs.mode != SandboxMode::Off {
+        match spawn_sandboxed(inputs) {
             Ok(spawned) => return Ok(spawned),
             Err(e) => {
                 // 与命令路径同一条降级策略：沙盒不可用时裸跑，并把「已降级」如实写进结果。
@@ -99,12 +153,13 @@ async fn spawn_service_pipes(
             }
         }
     }
-    spawn_bare(ctx, cmd_str, bypass, sandbox_degraded)
+    spawn_bare(inputs, sandbox_degraded)
 }
 
 /// 沙盒路径（受限令牌 + 写隔离）。
-async fn spawn_sandboxed(ctx: &NativeToolCtx<'_>, cmd_str: &str) -> Result<Spawned, String> {
-    let readonly_mode = sandbox_mode(ctx) == SandboxMode::Readonly;
+fn spawn_sandboxed(inputs: &SpawnInputs) -> Result<Spawned, String> {
+    let cmd_str = inputs.cmd.as_str();
+    let readonly_mode = inputs.mode == SandboxMode::Readonly;
     // ⚠️ Windows 沙盒进程跑在受限令牌下，PowerShell 进入约束语言模式（CLM）：
     // `[Console]::OutputEncoding = ...` 会被拒绝，故这里**不加** UTF-8 前缀
     //（与 `run_command_sandboxed` 一字不差；中文靠解码器的 GBK 兜底）。
@@ -118,11 +173,11 @@ async fn spawn_sandboxed(ctx: &NativeToolCtx<'_>, cmd_str: &str) -> Result<Spawn
     #[cfg(target_os = "linux")]
     let (shell, args): (&str, Vec<String>) = ("sh", vec!["-c".into(), cmd_str.to_string()]);
 
-    let session = prepare_sandbox_session(ctx).await?;
+    let session = prepare_sandbox_session_blocking(&inputs.sandbox)?;
     let argv: Vec<String> = std::iter::once(shell.to_string())
         .chain(args.iter().cloned())
         .collect();
-    let env_extra = service_env_extra(ctx);
+    let env_extra = service_env_extra(inputs);
     let mut child = session
         .spawn(&argv, None, &env_extra)
         .map_err(|e| format!("sandbox spawn failed: {e}"))?;
@@ -143,7 +198,7 @@ async fn spawn_sandboxed(ctx: &NativeToolCtx<'_>, cmd_str: &str) -> Result<Spawn
     } else {
         "write_isolation"
     };
-    let env_note = env_note(ctx, shell, sandbox);
+    let env_note = env_note(&inputs.workspace, shell, sandbox);
     Ok(Spawned {
         pid,
         sandbox,
@@ -158,21 +213,20 @@ async fn spawn_sandboxed(ctx: &NativeToolCtx<'_>, cmd_str: &str) -> Result<Spawn
 
 /// 裸跑路径（无沙盒）。
 fn spawn_bare(
-    ctx: &NativeToolCtx<'_>,
-    cmd_str: &str,
-    bypass: SandboxBypass,
+    inputs: &SpawnInputs,
     sandbox_degraded: bool,
 ) -> Result<Spawned, String> {
-    let bypass_sandbox = bypass.is_bypass();
+    let cmd_str = inputs.cmd.as_str();
+    let bypass_sandbox = inputs.bypass.is_bypass();
     let platform = std::env::consts::OS;
     // ⚠️ 与裸跑命令路径同源同序（改一处要改两处：`runner/pipes.rs` 的 `sandbox_kind` 判定）
     let sandbox = if bypass_sandbox {
-        if matches!(bypass, SandboxBypass::Rule) {
+        if matches!(inputs.bypass, SandboxBypass::Rule) {
             "no_sandbox_rule"
         } else {
             "no_sandbox_bypass"
         }
-    } else if sandbox_mode(ctx) == SandboxMode::Off {
+    } else if inputs.mode == SandboxMode::Off {
         "no_sandbox_disabled"
     } else if sandbox_degraded {
         "no_sandbox_degraded"
@@ -210,10 +264,10 @@ fn spawn_bare(
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
-    if !ctx.security.workspace.is_empty() {
-        cmd.current_dir(&ctx.security.workspace);
+    if !inputs.workspace.is_empty() {
+        cmd.current_dir(&inputs.workspace);
     }
-    for (k, v) in service_env_extra(ctx) {
+    for (k, v) in service_env_extra(inputs) {
         cmd.env(k, v);
     }
 
@@ -240,7 +294,7 @@ fn spawn_bare(
         child.wait().ok().and_then(|s| s.code())
     });
 
-    let env_note = env_note(ctx, shell, sandbox);
+    let env_note = env_note(&inputs.workspace, shell, sandbox);
 
     Ok(Spawned {
         pid,
@@ -258,16 +312,16 @@ fn spawn_bare(
 ///
 /// 与命令路径（`execute/common/runner`）的措辞只差沙盒分支里的 `(background service)` 标注：
 /// 服务是常驻的，模型需要知道「这条命令不会自己结束」。
-fn env_note(ctx: &NativeToolCtx<'_>, shell: &str, sandbox: &str) -> String {
+fn env_note(workspace: &str, shell: &str, sandbox: &str) -> String {
     match sandbox {
         "readonly" => format!("Terminal environment: {shell} · read-only (no writes)"),
         "write_isolation" => {
-            if ctx.security.workspace.is_empty() {
+            if workspace.is_empty() {
                 format!("Terminal environment: {shell} · write isolation (background service)")
             } else {
                 format!(
                     "Terminal environment: {shell} · write isolation (writable roots: {}; writes outside are rejected)",
-                    ctx.security.workspace
+                    workspace
                 )
             }
         }
@@ -294,17 +348,14 @@ fn env_note(ctx: &NativeToolCtx<'_>, shell: &str, sandbox: &str) -> String {
 /// 交给注册表长期持有 —— `ClosePseudoConsole` 会终止仍附着的进程树，
 /// 所以它**绝不能**在工具返回时被顺手 drop（见 `pty.rs` 的三条约束）。
 #[cfg(target_os = "windows")]
-async fn spawn_service_pty(
-    ctx: &NativeToolCtx<'_>,
-    cmd_str: &str,
-    bypass: SandboxBypass,
-) -> Result<Spawned, String> {
+fn spawn_service_pty(inputs: &SpawnInputs) -> Result<Spawned, String> {
     use crate::sandbox::pty::{
         create_bare_process_pty, current_env, PseudoConsole, DEFAULT_COLS, DEFAULT_ROWS,
         INTERACTIVE_DESKTOP,
     };
 
-    let bypass_sandbox = bypass.is_bypass();
+    let cmd_str = inputs.cmd.as_str();
+    let bypass_sandbox = inputs.bypass.is_bypass();
     // 1) 伪控制台。初始尺寸用默认值（240×50）：服务启动时还没有终端在看它，默认值足以减少硬换行；
     //    用户打开弹窗后前端会改到真实尺寸（`ServicePty` 的尺寸去重保证同尺寸不重绘）。
     let mut pty = PseudoConsole::create(DEFAULT_COLS, DEFAULT_ROWS)
@@ -312,8 +363,8 @@ async fn spawn_service_pty(
 
     // 2) 沙盒优先（prepare 失败 → 降级裸跑，与管道 / 命令路径同一条规则）
     let mut sandbox_degraded = false;
-    let mut session = if !bypass_sandbox && sandbox_mode(ctx) != SandboxMode::Off {
-        match prepare_sandbox_session(ctx).await {
+    let mut session = if !bypass_sandbox && inputs.mode != SandboxMode::Off {
+        match prepare_sandbox_session_blocking(&inputs.sandbox) {
             Ok(s) => Some(s),
             Err(e) => {
                 eprintln!("[sandbox] service degraded to bare run: {e}");
@@ -324,10 +375,10 @@ async fn spawn_service_pty(
     } else {
         None
     };
-    let readonly_mode = sandbox_mode(ctx) == SandboxMode::Readonly;
+    let readonly_mode = inputs.mode == SandboxMode::Readonly;
 
     let shell = "powershell".to_string();
-    let env_extra = service_env_extra(ctx);
+    let env_extra = service_env_extra(inputs);
     // 3) spawn（沙盒优先；沙盒 spawn 失败 → 释放会话，按裸跑重试）
     let mut child = None;
     if let Some(sess) = session.as_ref() {
@@ -362,10 +413,10 @@ async fn spawn_service_pty(
             "-Command".to_string(),
             prefixed,
         ];
-        let cwd = if ctx.security.workspace.is_empty() {
+        let cwd = if inputs.workspace.is_empty() {
             std::env::current_dir().map_err(|e| format!("[{shell} error] {e}"))?
         } else {
-            std::path::PathBuf::from(&ctx.security.workspace)
+            std::path::PathBuf::from(&inputs.workspace)
         };
         let mut env = current_env();
         for (k, v) in &env_extra {
@@ -427,12 +478,12 @@ async fn spawn_service_pty(
     } else if sandbox_degraded {
         "no_sandbox_degraded"
     } else if bypass_sandbox {
-        if matches!(bypass, SandboxBypass::Rule) {
+        if matches!(inputs.bypass, SandboxBypass::Rule) {
             "no_sandbox_rule"
         } else {
             "no_sandbox_bypass"
         }
-    } else if sandbox_mode(ctx) == SandboxMode::Off {
+    } else if inputs.mode == SandboxMode::Off {
         "no_sandbox_disabled"
     } else {
         "no_sandbox"
@@ -440,7 +491,7 @@ async fn spawn_service_pty(
     // 交互终端的额外说明：模型要如实知道「输出是合并流」且「用户能往里敲键盘」（P3）
     let env_note = format!(
         "{} · interactive terminal (stdout/stderr merged; the user can type into it)",
-        env_note(ctx, &shell, sandbox)
+        env_note(&inputs.workspace, &shell, sandbox)
     );
 
     Ok(Spawned {
@@ -456,10 +507,10 @@ async fn spawn_service_pty(
 }
 
 /// 服务子进程的环境变量（与命令路径一致：Python 输出编码 + SKILL_ROOT）。
-fn service_env_extra(ctx: &NativeToolCtx<'_>) -> BTreeMap<String, String> {
+fn service_env_extra(inputs: &SpawnInputs) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     env.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
-    if let Some(skills_dir) = &ctx.security.skills_dir {
+    if let Some(skills_dir) = &inputs.skills_dir {
         env.insert("SKILL_ROOT".to_string(), skills_dir.clone());
     }
     env
@@ -617,6 +668,19 @@ pub(super) fn failed_outcome(name: &str, cmd: &str, error: &str) -> NativeToolOu
             "status": status::FAILED,
             "error": error,
             "errorKind": "spawn_failed",
+        }),
+    )
+}
+
+/// 组装「用户点了停止（尚未 spawn 完就被取消）」结果：一行未跑（或刚起就被丢弃），无 pid。
+pub(super) fn cancelled_outcome(name: &str, cmd: &str) -> NativeToolOutcome {
+    NativeToolOutcome::error_with_ui(
+        format!("[User cancelled] Background service \"{name}\" was cancelled before it started.\nCommand: {cmd}"),
+        serde_json::json!({
+            "name": name,
+            "cmd": cmd,
+            "status": status::FAILED,
+            "errorKind": "cancelled",
         }),
     )
 }

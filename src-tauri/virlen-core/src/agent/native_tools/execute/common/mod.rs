@@ -33,7 +33,9 @@ pub(crate) use decode::TerminalDecoder;
 pub(crate) use registry::{
     kill_process_tree, register_running_command, unregister_running_command, Terminator,
 };
-pub(crate) use runner::{emit_sandbox_env, prepare_sandbox_session};
+pub(crate) use runner::{
+    emit_sandbox_env, prepare_sandbox_session_blocking, SandboxPrepareInputs,
+};
 // 实时输出（`agent:tool-output`）的唯一出口：后台服务的启动窗口也走它
 pub(crate) use runner::LiveOutput;
 pub(crate) use terminal::process_terminal_output;

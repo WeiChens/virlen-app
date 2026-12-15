@@ -254,9 +254,15 @@ pub(crate) async fn start_background_service_tool(
     }
 
     // ===== spawn =====
-    let spawned = match runner::spawn_service(ctx, &cmd, bypass).await {
-        Ok(s) => s,
-        Err(e) => return Ok(runner::failed_outcome(&name, &cmd, &e)),
+    // ⚠️ spawn 阶段（沙盒 prepare + ConPTY/进程创建）是同步重活，必须走可取消封装：
+    // 直接 await 的话这一段全程不接 `ctx.cancel` —— 启动一旦卡住（或只是慢），用户点输入框的
+    // 「停止」没人接（§11.51 同一类缺陷，见 `runner::spawn_service_cancellable`）。
+    let spawned = match runner::spawn_service_cancellable(ctx, &cmd, bypass).await {
+        runner::SpawnOutcome::Spawned(s) => s,
+        runner::SpawnOutcome::Failed(e) => return Ok(runner::failed_outcome(&name, &cmd, &e)),
+        // 取消：服务未起（若刚起了一半，`Spawned` 被丢弃时 Job/伪控制台会连带收掉），
+        // 走失败通道（与服务已在等待窗口内被终止同口径：模型不能以为它在跑）。
+        runner::SpawnOutcome::Cancelled => return Ok(runner::cancelled_outcome(&name, &cmd)),
     };
     let now = crate::telemetry::now_ms();
     let state = Arc::new(ServiceState::new());

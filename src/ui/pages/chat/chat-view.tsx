@@ -178,12 +178,21 @@ function ChatView() {
     rawView === 'services',
   )
   /**
-   * 新对话页的 tab 条只在「有后台服务」时出现（服务是活进程，切到新对话页也不能找不到它，P4）；
+   * 有没有后台服务条目（含已结束但仍在表里的）：一条都没有时「后台服务」tab 不出现
+   *（新对话页与已选会话同一口径 —— 没东西可看就不留空入口）。
+   */
+  const hasServices = serviceList.length > 0
+  /**
+   * tab 条显不显示：新对话页只在有后台服务时出现（服务是活进程，切到新对话页也不能找不到它，P4）；
    * 没有任何服务时保持原来的欢迎页（不多一条空 tab 条）。
    */
-  const showTabs = Boolean(currentSessionId) || serviceList.length > 0
-  /** 当前视图：tab 条不显示时（新对话页且无服务）恒为「对话」 */
-  const activeView: ChatViewTab = showTabs ? rawView : 'chat'
+  const showTabs = Boolean(currentSessionId) || hasServices
+  /**
+   * 当前视图：tab 条不显示时恒为「对话」；服务 tab 不显示时也不能停在它上面
+   *（仅推导、不回写 `viewBySession` —— 切会话首帧服务列表还没握到手，写回会把记住的视图抹掉）。
+   */
+  const activeView: ChatViewTab =
+    showTabs && (rawView !== 'services' || hasServices) ? rawView : 'chat'
   /** tab 上那颗「运行中」徽标（已结束的不算） */
   const serviceRunning = serviceList.filter((s) => s.status === 'running').length
   /** tab 点击：只改本会话那一条（同一 tab 再点一次不产生新对象，避免无意义重渲染） */
@@ -1791,12 +1800,13 @@ function ChatView() {
               )}
             </div>
           </div>
-          {/* 对话 / 轨迹 / 后台服务：header 正下方一条 tab；新对话页只在有后台服务时出现 */}
+          {/* 对话 / 轨迹 / 后台服务：header 正下方一条 tab；没有后台服务时那一枚不出现 */}
           {showTabs && (
             <ChatViewTabs
               value={activeView}
               onChange={selectView}
               showTrajectory={Boolean(chatState.value.currentSessionId)}
+              showServices={hasServices}
               serviceRunning={serviceRunning}
             />
           )}

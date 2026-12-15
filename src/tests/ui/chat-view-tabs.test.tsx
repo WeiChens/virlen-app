@@ -3,6 +3,7 @@
  *
  * 钉这些容易回归的点：
  * 1. 有会话时三枚 tab，顺序固定为「对话」→「轨迹」→「后台服务」；新对话页没有轨迹那枚；
+ *    没有后台服务时「后台服务」那枚不出现（showServices=false）；
  * 2. 选中态走 `aria-selected` + `.is-active`（下划线由 CSS 的 ::after 画），默认是「对话」；
  * 3. 点击只上报目标视图，不自己改状态（状态归 ChatView 持有，按会话记）；
  * 4. 「后台服务」上的运行中数量徽标：0 不显示，> 99 收敛成 `99+`。
@@ -59,6 +60,11 @@ describe('对话 / 轨迹 / 后台服务 tab', () => {
   it('新对话页（showTrajectory=false）：没有轨迹那枚，只剩对话 + 后台服务', () => {
     const el = render({ value: 'chat', showTrajectory: false })
     expect(tabs(el).map((tab) => tab.textContent)).toEqual(['对话', '后台服务'])
+  })
+
+  it('没有后台服务（showServices=false）：「后台服务」那枚不出现，只剩对话 + 轨迹', () => {
+    const el = render({ value: 'chat', showServices: false })
+    expect(tabs(el).map((tab) => tab.textContent)).toEqual(['对话', '轨迹'])
   })
 
   it('默认选中「对话」：aria-selected 与 is-active 只落在它身上', () => {

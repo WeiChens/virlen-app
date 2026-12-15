@@ -84,24 +84,50 @@ pub(super) fn collect_extra_roots(
     extra_roots
 }
 
+/// `prepare_sandbox_session` 的**全部输入**（owned）。
+///
+/// 为什么要单独一份：spawn（沙盒 prepare 是其中一段）要挪到阻塞线程上跑（见
+/// `service/runner.rs::spawn_service_cancellable` —— 在 `async fn` 里同步做 ACL/建令牌会把
+/// tokio worker 占住、且全程看不到取消令牌，用户点「停止」没反应），而 `NativeToolCtx` 里
+/// 全是借用，过不了 `spawn_blocking` 的 `'static` 门槛。
+pub(crate) struct SandboxPrepareInputs {
+    pub workspace: String,
+    pub whitelist: Vec<String>,
+    pub skills_dir: Option<String>,
+    pub readonly: bool,
+}
+
+impl SandboxPrepareInputs {
+    pub(crate) fn from_ctx(ctx: &NativeToolCtx<'_>) -> Self {
+        Self {
+            workspace: ctx.security.workspace.clone(),
+            whitelist: ctx.security.whitelist.clone(),
+            skills_dir: ctx.security.skills_dir.clone(),
+            readonly: sandbox_mode(ctx) == SandboxMode::Readonly,
+        }
+    }
+}
+
 /// 准备沙盒会话：算可写根 → 应用 ACL → 建受限令牌。
 ///
 /// 与「怎么跑」解耦，便于 PTY 路径（`run_command_native_pty`）与管道路径
 /// （`run_command_sandboxed`）共用：两条路径的 spawn 方式不同，prepare 完全一致。
-pub(crate) async fn prepare_sandbox_session(
-    ctx: &NativeToolCtx<'_>,
+///
+/// ⚠️ 这是**唯一实现**（同步体）；`prepare_sandbox_session` 只是它在工具侧的 async 门面。
+pub(crate) fn prepare_sandbox_session_blocking(
+    inputs: &SandboxPrepareInputs,
 ) -> Result<crate::sandbox::SandboxSession, String> {
     // 写根 = workspace + whitelist 中「存在且是目录」的可写目录（排除 skills_dir）；
     // 保护 = skills_dir（deny-write）；.git/.hg/.svn/.codex/.agents 由 prepare 默认保护。
     // whitelist 可能含 %VAR% 占位符或已失效路径，逐条展开并过滤，避免单条失败导致整体降级。
-    let readonly_mode = sandbox_mode(ctx) == SandboxMode::Readonly;
-    let skills_dir = ctx.security.skills_dir.clone();
+    let readonly_mode = inputs.readonly;
+    let skills_dir = inputs.skills_dir.clone();
     let extra_roots = if readonly_mode {
         // readonly 模式不授予任何写根（whitelist 也不映射为可写根），否则 prepare 会因
         // 「readonly + extra_roots」冲突而失败 → 静默降级裸跑，丧失只读保护。
         Vec::new()
     } else {
-        collect_extra_roots(&ctx.security.whitelist, &ctx.security.workspace, skills_dir.as_deref())
+        collect_extra_roots(&inputs.whitelist, &inputs.workspace, skills_dir.as_deref())
     };
     // 注：沙盒可写根 = workspace + whitelist + **平台临时目录**（后者由各平台 prepare
     // 恒定授予，见 `sandbox::temp_write_roots`，不经过这里）。需要让其它区外目录
@@ -115,7 +141,7 @@ pub(crate) async fn prepare_sandbox_session(
     }
 
     let req = crate::sandbox::SandboxRequest {
-        cwd: PathBuf::from(&ctx.security.workspace),
+        cwd: PathBuf::from(&inputs.workspace),
         extra_roots,
         protect,
         readonly: readonly_mode,
@@ -125,6 +151,12 @@ pub(crate) async fn prepare_sandbox_session(
     let session = crate::sandbox::SandboxSession::prepare(&req, &state)
         .map_err(|e| format!("sandbox prepare failed: {e}"))?;
     Ok(session)
+}
+
+pub(crate) async fn prepare_sandbox_session(
+    ctx: &NativeToolCtx<'_>,
+) -> Result<crate::sandbox::SandboxSession, String> {
+    prepare_sandbox_session_blocking(&SandboxPrepareInputs::from_ctx(ctx))
 }
 
 pub(super) async fn run_command_sandboxed(
