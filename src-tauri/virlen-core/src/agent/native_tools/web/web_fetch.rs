@@ -45,6 +45,24 @@ struct WebFetchData {
     truncated: bool,
     /// 模型侧正文（截断时已带提示）
     body: String,
+    /// 正文投影：`Markdown`（HTML 已转换）/ `Text`（未转换的 JSON / 纯文本等）
+    format: WebFetchFormat,
+}
+
+/// 正文的呈现格式（界面据此决定渲染 Markdown 还是等宽原文）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebFetchFormat {
+    Markdown,
+    Text,
+}
+
+impl WebFetchFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            WebFetchFormat::Markdown => "markdown",
+            WebFetchFormat::Text => "text",
+        }
+    }
 }
 
 impl ToolSpec for WebFetch {
@@ -53,15 +71,17 @@ impl ToolSpec for WebFetch {
     fn present(data: &WebFetchData) -> Presenter {
         Presenter {
             text: data.body.clone(),
-            // 正文只进模型侧（`uiData` 会落库，20k 字的网页不能整份存）；
-            // 但「被截断了」这个事实必须两边都说
+            // 正文与元信息同时给界面（界面卡片直接展示抓到的内容）；
+            // 「被截断了」两侧都说（`content` 里是带截断提示的全文）
             ui_data: Some(json!({
                 "url": data.url,
                 "method": data.method,
                 "status": data.status,
                 "contentType": data.content_type,
+                "format": data.format.as_str(),
                 "totalChars": data.total_chars,
                 "truncated": data.truncated,
+                "body": data.body,
             })),
         }
     }
@@ -178,10 +198,14 @@ async fn execute(ctx: &NativeToolCtx<'_>, args: &Value) -> ToolOutcome<WebFetchD
     };
 
     // ---- 4. HTML → Markdown（最耗时的一步）----
+    let mut format = WebFetchFormat::Text;
     if html_to_md && is_html(&result, &content_type) {
         let html = std::mem::take(&mut result);
         match tokio::task::spawn_blocking(move || convert_html_to_markdown(&html)).await {
-            Ok(md) => result = md,
+            Ok(md) => {
+                result = md;
+                format = WebFetchFormat::Markdown;
+            }
             Err(e) => {
                 return ToolOutcome::Fail(ToolFailure::new(
                     "convert_failed",
@@ -211,6 +235,7 @@ async fn execute(ctx: &NativeToolCtx<'_>, args: &Value) -> ToolOutcome<WebFetchD
         total_chars: total,
         truncated,
         body: result,
+        format,
     })
 }
 
@@ -353,5 +378,40 @@ mod tests {
         // 未闭合 → 正则不匹配 → 原样保留
         let unclosed = "<p>a</p><script>oops";
         assert_eq!(strip_invisible_blocks(unclosed), unclosed);
+    }
+
+    /// 两套投影同源：`uiData` 带正文 + 格式，界面才能直接展示抓到的内容
+    #[test]
+    fn present_carries_body_and_format_for_ui() {
+        let data = WebFetchData {
+            url: "https://example.com".into(),
+            method: "GET".into(),
+            status: 200,
+            content_type: "text/html; charset=utf-8".into(),
+            total_chars: 9,
+            truncated: false,
+            body: "# Title\n\nHi".into(),
+            format: WebFetchFormat::Markdown,
+        };
+        let p = WebFetch::present(&data);
+        assert_eq!(p.text, "# Title\n\nHi");
+        let ui = p.ui_data.expect("成功应带 uiData");
+        assert_eq!(ui["url"], json!("https://example.com"));
+        assert_eq!(ui["status"], json!(200));
+        assert_eq!(ui["contentType"], json!("text/html; charset=utf-8"));
+        assert_eq!(ui["format"], json!("markdown"));
+        assert_eq!(ui["body"], json!("# Title\n\nHi"));
+        assert_eq!(ui["truncated"], json!(false));
+        assert_eq!(ui["totalChars"], json!(9));
+
+        // 非 HTML（JSON / 纯文本）→ 格式为 text，正文原样给界面
+        let raw = WebFetchData {
+            format: WebFetchFormat::Text,
+            body: "{\"ok\":true}".into(),
+            ..data
+        };
+        let ui = WebFetch::present(&raw).ui_data.unwrap();
+        assert_eq!(ui["format"], json!("text"));
+        assert_eq!(ui["body"], json!("{\"ok\":true}"));
     }
 }

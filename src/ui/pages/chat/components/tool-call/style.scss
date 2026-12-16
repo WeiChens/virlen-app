@@ -1051,19 +1051,158 @@
   }
 }
 
-// ==================== web_fetch（网络请求） ====================
-/* 可点链接（受控拉起外部浏览器，见 WebFetchMessage）+ 请求体标题 */
-.web-fetch-link {
-  cursor: pointer;
-  color: var(--accent-color);
-  text-decoration: underline;
-  overflow-wrap: anywhere;
-}
+// ==================== web_fetch（网页抓取卡片） ====================
+/* 与 read_skill_source / parse_document 同一条卡片边距语系：一张卡 = 头部条 + 元信息徽标 + 正文；
+   整张卡只留**一个**纵向滚动区（max-height 70vh），不在卡内再套第二层滚动。 */
+.web-fetch-view {
+  margin: 4px 20px 20px 28px;
+  width: min(880px, 92%);
+  max-height: 70vh;
+  overflow-y: auto;
+  text-align: left;
+  border: 1px solid var(--border-color, #e5e5e5);
+  border-radius: 8px;
+  background: var(--bg-primary, #fff);
+  font-size: var(--font-size-sm);
 
-.web-fetch-body-title {
-  margin-bottom: 8px;
-  font-weight: 500;
-  color: var(--accent-color);
+  .web-fetch-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--bg-secondary, #f9fafb);
+    border-bottom: 1px solid var(--border-color, #e5e5e5);
+  }
+
+  /* 请求方法徽标：等宽 + 固定宽度不挤地址 */
+  .web-fetch-method {
+    flex-shrink: 0;
+    padding: 0 0.5em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--text-secondary, #666);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+      line-height: 1.55;
+    }
+
+    /* 图标按钮（复制正文）：与 doc-icon-btn / skill-source-icon-btn 同款 */
+  .web-fetch-url {
+    flex: 1;
+    min-width: 0;
+    color: var(--accent-color, #4f46e5);
+    font-weight: 500;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  .web-fetch-head-actions {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* 图标按钮（复制正文）：与 doc-icon-btn / skill-source-icon-btn 同款 */
+  .web-fetch-icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary, #888);
+    cursor: pointer;
+
+    svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    &:hover {
+      background: var(--hover-bg, #f0f0f0);
+      color: var(--accent-color, #4f46e5);
+    }
+  }
+
+  /* 元信息徽标行：状态码 / 类型 / 字符数 / 截断；比正文弱一档 */
+  .web-fetch-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px 0;
+  }
+
+  .web-fetch-badge {
+    padding: 0 0.55em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--text-secondary, #666);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+
+    &.is-warn {
+      background: var(--color-warning-bg);
+      color: var(--color-warning-text);
+    }
+  }
+
+  /* 状态码语义色（2xx 绿 / 3xx 用中性灰 / 4xx·5xx 红） */
+  .web-fetch-status {
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-weight: 600;
+
+    &.is-ok {
+      background: var(--color-success-bg);
+      color: var(--color-success-text);
+    }
+
+    &.is-error {
+      background: var(--color-error-bg);
+      color: var(--color-error-text);
+    }
+  }
+
+  /* Markdown 正文（HTML → Markdown）：与聊天同一套 markdown-renderer 排版，
+     高度不限死：整张卡 max-height 70vh + 自身滚动，滚轮只有一个归属。 */
+  .web-fetch-md {
+    padding: 8px 12px 12px;
+    min-width: 0;
+  }
+
+  /* 纯文本正文（JSON / 纯文本 / htmlToMd=false）：等宽 + 保留换行与原空格 */
+  .web-fetch-text {
+    margin: 0;
+    padding: 10px;
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    color: var(--text-primary, #1a1a1a);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+
+  .web-fetch-empty,
+  .web-fetch-pending {
+    padding: 10px;
+    font-size: var(--font-size-xs);
+    color: var(--text-tertiary, #999);
+  }
 }
 
 // ==================== Knowledge Base Tool Results ====================
