@@ -4,7 +4,9 @@
 //! `uiData` 额外带 `truncated` / `remainingLines`：模型侧那句「还有 N 行未显示」必须同样能被界面
 //! 读到，而 `uiData` 会落库，所以只放**窗口正文 + 统计**，不塞整份文件。
 
-use crate::agent::native_tools::common::{arg_i64, arg_str, arg_str_array, resolve_safe_path};
+use crate::agent::native_tools::common::{
+    arg_bool, arg_i64, arg_str, arg_str_array, resolve_safe_path,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -18,6 +20,8 @@ use super::common::format_size;
 struct ReadWindow {
     max_lines: usize,
     start_line: usize,
+    /// `show_line_numbers: true` 时给模型的正文每行前缀 `{行号}:`（`uiData` 里的 `content` 保持原文）
+    show_line_numbers: bool,
 }
 
 /// 一个文件的读取结果 — 窗口正文 + 截断参数 + 全量统计，足够重建两个投影。
@@ -37,6 +41,8 @@ struct ReadFileEntry {
     end_line: usize,
     truncated: bool,
     remaining_lines: usize,
+    /// 模型侧正文是否带 `{行号}:` 前缀（界面读 `uiData.content`，保持原始行）
+    show_line_numbers: bool,
 }
 
 impl ReadFileEntry {
@@ -76,7 +82,20 @@ impl ReadFileEntry {
                 self.end_line + 1
             ));
         }
-        format!("{}\n\n{}", header.join("\n"), self.content)
+        format!("{}\n\n{}", header.join("\n"), self.render_body())
+    }
+
+    /// 给模型的正文：`show_line_numbers` 开启时每行前加 `{行号}:`（行号是全文件行号，不是窗口内序号）
+    fn render_body(&self) -> String {
+        if !self.show_line_numbers || self.content.is_empty() {
+            return self.content.clone();
+        }
+        self.content
+            .split('\n')
+            .enumerate()
+            .map(|(i, line)| format!("{}:{}", self.start_line + i, line))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -187,6 +206,7 @@ async fn read_single_file(
         end_line,
         truncated: end_line < total_lines,
         remaining_lines: total_lines - end_idx,
+        show_line_numbers: window.show_line_numbers,
     })
 }
 
@@ -199,6 +219,8 @@ fn window_from(args: &Value) -> ReadWindow {
     ReadWindow {
         max_lines,
         start_line: arg_i64(args, "start_line").unwrap_or(1).max(1) as usize,
+        // 缺省关闭；只有显式 `show_line_numbers: true` 才给模型加 `{行号}:` 前缀
+        show_line_numbers: arg_bool(args, "show_line_numbers").unwrap_or(false),
     }
 }
 
@@ -366,6 +388,112 @@ mod tests {
         let failed = ui["failed"].as_array().expect("应带 failed");
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0]["path"], json!(missing.to_string_lossy()));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `show_line_numbers: true` → 给模型的正文每行前加 `{行号}:`（行号是全文件行号），
+    /// `uiData.content` 保持原始行（界面不重复行号）
+    #[tokio::test]
+    async fn show_line_numbers_prefixes_lines_with_absolute_numbers() {
+        let dir = tmp_dir("numbered");
+        let file = dir.join("five.txt");
+        std::fs::write(&file, "l1\nl2\nl3\nl4\nl5").unwrap();
+
+        let (text, ui) = value_of(
+            run(
+                &dir,
+                json!({
+                    "path": file.to_string_lossy(),
+                    "start_line": 3,
+                    "max_lines": 2,
+                    "show_line_numbers": true
+                }),
+            )
+            .await,
+        );
+
+        assert!(text.ends_with("\n\n3:l3\n4:l4"), "text: {text}");
+        // 界面读的 content 不被行号污染
+        assert_eq!(ui["content"], json!("l3\nl4"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 缺省（不传 / false）不带行号前缀
+    #[tokio::test]
+    async fn line_numbers_are_off_by_default() {
+        let dir = tmp_dir("plain");
+        let file = dir.join("two.txt");
+        std::fs::write(&file, "a\nb").unwrap();
+
+        let (text, _) = value_of(
+            run(
+                &dir,
+                json!({ "path": file.to_string_lossy(), "show_line_numbers": false }),
+            )
+            .await,
+        );
+        assert!(text.ends_with("\n\na\nb"), "text: {text}");
+        assert!(!text.contains("1:a"), "text: {text}");
+
+        let (text2, _) = value_of(run(&dir, json!({ "path": file.to_string_lossy() })).await);
+        assert!(text2.ends_with("\n\na\nb"), "text: {text2}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `paths` 批量时每个文件各自按自己的 `start_line` 算行号
+    #[tokio::test]
+    async fn show_line_numbers_applies_to_each_batched_file() {
+        let dir = tmp_dir("numbered_batch");
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        std::fs::write(&a, "a1\na2").unwrap();
+        std::fs::write(&b, "b1\nb2\nb3").unwrap();
+
+        let (text, ui) = value_of(
+            run(
+                &dir,
+                json!({
+                    "paths": [a.to_string_lossy(), b.to_string_lossy()],
+                    "start_line": 2,
+                    "show_line_numbers": true
+                }),
+            )
+            .await,
+        );
+
+        assert!(text.contains("2:a2"), "text: {text}");
+        assert!(text.contains("2:b2\n3:b3"), "text: {text}");
+        let files = ui["files"].as_array().expect("批量应带 files");
+        assert_eq!(files[0]["content"], json!("a2"));
+        assert_eq!(files[1]["content"], json!("b2\nb3"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 窗口落在 EOF 之后（空正文）时不能凭空多出一行 `N:`
+    #[tokio::test]
+    async fn show_line_numbers_does_not_invent_lines_for_empty_window() {
+        let dir = tmp_dir("numbered_empty");
+        let file = dir.join("one.txt");
+        std::fs::write(&file, "only").unwrap();
+
+        let (text, ui) = value_of(
+            run(
+                &dir,
+                json!({
+                    "path": file.to_string_lossy(),
+                    "start_line": 99,
+                    "show_line_numbers": true
+                }),
+            )
+            .await,
+        );
+
+        assert_eq!(ui["content"], json!(""));
+        assert!(text.ends_with("\n\n"), "text: {text}");
 
         std::fs::remove_dir_all(&dir).ok();
     }

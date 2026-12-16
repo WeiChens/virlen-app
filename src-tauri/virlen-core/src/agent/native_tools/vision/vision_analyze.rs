@@ -4,8 +4,10 @@
 //! `error: …` 并丢掉整份 `uiData`）：缺 `path` → `invalid_argument`；路径越权 → `path_not_allowed`；
 //! 路径不存在 → `not_found`（文本仍是 `Error: source path does not exist — <p>`，以前它是「成功 + Error 开头
 //! 的正文」，界面标绿）；模型目录缺失 / 推理失败 → `Vision Error: <msg>`（`models_missing` / `analyze_failed`）。
-//! UI 直接渲染 `content`（tree text 语言无关）故不下发 uiData；推理是秒级同步调用，必须 `spawn_blocking`，
-//! 且**必须可取消**（用户点「停止」要立刻有反馈；两层取消的说明见 `vision_analyze_tool` 内注释）。
+//! UI 侧靠 `uiData` 展示：本地模式（`type = vision_local`）带原图路径与尺寸，卡片展开时用
+//! `LocalImage` 读盘把被分析的那张图渲染出来，下接 tree text；模型模式见下。推理是秒级同步
+//! 调用，必须 `spawn_blocking`，且**必须可取消**（用户点「停止」要立刻有反馈；两层取消的说明
+//! 见 `vision_analyze_tool` 内注释）。
 //!
 //! ## 关闭「本地图片伪视觉分析」时（`app_settings.imageVisionAnalyzeOptimize = false`）
 //! 不再跑端侧模型：工具结果只回一段「图片事实」信封，图片本体另交一条 `role = vision_image`
@@ -136,10 +138,21 @@ pub(crate) async fn vision_analyze_tool(
     };
 
     match result {
-        Ok(r) => Ok(NativeToolOutcome::Value {
-            content: r.combined_text,
-            ui_data: None,
-        }),
+        Ok(r) => {
+            // 界面要给用户看「分析的到底是哪张图」：`uiData` 带原图路径 + 尺寸（语言无关），
+            // 前端用 `LocalImage` 读盘渲染（webview 加载不了 `file:`），与模型分析模式的
+            // `vision_image_sent` 卡片同款观感；`content` 仍是 tree text（模型侧消费）。
+            let (w, h) = r.image_size;
+            Ok(NativeToolOutcome::Value {
+                content: r.combined_text,
+                ui_data: Some(json!({
+                    "type": "vision_local",
+                    "path": source_path,
+                    "width": w,
+                    "height": h,
+                })),
+            })
+        }
         // 阻塞线程内的检查点先命中：沿用取消文案，不要退化成 `Vision Error: …`
         Err(e) if e == vision::CANCELLED_MSG => cancelled(&source_path),
         Err(e) => Ok(fail(

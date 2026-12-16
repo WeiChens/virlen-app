@@ -30,6 +30,15 @@ import { chatState, sessionStore } from '@/ui/store'
 import { DEFAULT_SESSION_PARAMS } from '@/types'
 import type { Message, Session } from '@/types'
 
+const { loadMock } = vi.hoisted(() => ({ loadMock: vi.fn() }))
+vi.mock('@/services/local-image-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/local-image-service')>()
+  return {
+    ...actual,
+    loadLocalImage: loadMock,
+  }
+})
+
 ;(globalThis as never as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const HASH = 'a'.repeat(64)
@@ -205,5 +214,44 @@ describe('vision_analyze 展开视图（本地伪视觉分析模式）', () => {
 
     expect(host.querySelector('pre')!.textContent).toBe('[body] car [95%]')
     expect(img()).toBeNull()
+  })
+
+  it('`uiData.type = vision_local` → 渲染被分析的原图、路径 + 事实行，tree text 在下方', async () => {
+    seed([])
+    // LocalImage 延迟一拍读盘，mock 返回预置的 blob URL
+    loadMock.mockResolvedValue({
+      url: 'blob:mock/shot',
+      mime: 'image/png',
+      name: 'shot.png',
+      absolutePath: '/w/shot.png',
+    })
+    mount(
+      toolResult({
+        content: '[body] car [95%]',
+        uiData: {
+          type: 'vision_local',
+          path: '/w/shot.png',
+          width: 640,
+          height: 480,
+        },
+      }),
+    )
+    // 等 LocalImage 的 `LOAD_DELAY_MS`（80ms）与 mock 微任务跑完
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 140))
+    })
+
+    //注：seed 设了 currentSessionId，所以 LocalImage 把会话 id 一并传给读盘
+    expect(loadMock).toHaveBeenCalledWith('/w/shot.png', expect.any(String))
+    const localImg = host.querySelector('.vision-local-image .md-image') as HTMLImageElement | null
+    expect(localImg?.getAttribute('src')).toBe('blob:mock/shot')
+
+    const facts = host.querySelector('.vision-image-sent-facts')!.textContent ?? ''
+    expect(facts).toContain('分析的图片')
+    expect(facts).toContain('shot.png')
+    expect(facts).toContain('640×480 px')
+
+    // tree text 仍在下方（模型侧正文）
+    expect(host.querySelector('.vision-local-tree')?.textContent).toBe('[body] car [95%]')
   })
 })

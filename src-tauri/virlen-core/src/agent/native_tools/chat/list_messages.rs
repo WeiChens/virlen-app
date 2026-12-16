@@ -112,6 +112,9 @@ pub(crate) async fn list_messages_tool(
                 "mode": "list",
                 "status": "empty",
                 "total": page.total,
+                // 界面要显示「搜了什么关键词 / 可查询区间到哪」，不能只靠模型侧那句英文
+                "keyword": keyword,
+                "boundarySeq": page.boundary_seq,
             })),
         });
     }
@@ -297,5 +300,9 @@ mod tests {
             "No queryable message matches \"不存在的词\". Queryable range: #1..#4."
         );
         assert_eq!(ui_of(&outcome)["status"], "empty");
+        // 界面靠这两个字段显示「搜了什么 / 可查询区间」
+        let ui = ui_of(&outcome);
+        assert_eq!(ui["keyword"], "不存在的词");
+        assert_eq!(ui["boundarySeq"], 5);
     }
 }

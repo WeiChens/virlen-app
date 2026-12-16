@@ -207,30 +207,44 @@ pub async fn run_recall(deps: &MemoryToolDeps<'_>, memory_id: &str) -> Result<Me
 
     let link = detail_link(&record);
     let has_detail = link.is_some();
+    // 界面要看到「实际正文」与详情读不读得到（`content` 里是英文句式，界面不能靠解析它）
+    let mut detail_text: Option<String> = None;
+    let mut detail_error_kind: Option<&'static str> = None;
+    let mut detail_error: Option<String> = None;
     let (body, detail_read) = match (link, deps.rag) {
         (Some((kb_id, doc_id)), Some(rag)) => match kb::read_detail(rag, kb_id, doc_id).await {
-            Ok(text) => (
+            Ok(text) => {
+                detail_text = Some(text.clone());
+                (
+                    format!(
+                        "Detail of memory {} (kind: {}, level: {}):\n\n{}",
+                        record.id, record.kind, record.level, text
+                    ),
+                    true,
+                )
+            }
+            Err(e) => {
+                detail_error_kind = Some("read_failed");
+                detail_error = Some(e.clone());
+                (
+                    format!(
+                        "Memory {} has a stored detail, but it could not be read ({}). Its summary is:\n\n{}",
+                        record.id, e, record.summary
+                    ),
+                    false,
+                )
+            }
+        },
+        (Some(_), None) => {
+            detail_error_kind = Some("kb_unavailable");
+            (
                 format!(
-                    "Detail of memory {} (kind: {}, level: {}):\n\n{}",
-                    record.id, record.kind, record.level, text
-                ),
-                true,
-            ),
-            Err(e) => (
-                format!(
-                    "Memory {} has a stored detail, but it could not be read ({}). Its summary is:\n\n{}",
-                    record.id, e, record.summary
+                    "Memory {} has a stored detail, but the knowledge base is unavailable in this environment. Its summary is:\n\n{}",
+                    record.id, record.summary
                 ),
                 false,
-            ),
-        },
-        (Some(_), None) => (
-            format!(
-                "Memory {} has a stored detail, but the knowledge base is unavailable in this environment. Its summary is:\n\n{}",
-                record.id, record.summary
-            ),
-            false,
-        ),
+            )
+        }
         (None, _) => (
             format!(
                 "Memory {} has no stored detail — the summary is the whole content:\n\n{}",
@@ -253,6 +267,10 @@ pub async fn run_recall(deps: &MemoryToolDeps<'_>, memory_id: &str) -> Result<Me
         eprintln!("[memory] 记录召回失败（只丢统计）: {}", e);
     }
 
+    // 界面展示用：详情读到了就展示详情正文，否则退回摘要（不解析 `content` 里的英文句式）
+    let display_text = detail_text.unwrap_or_else(|| record.summary.clone());
+    let display_chars = display_text.chars().count();
+
     Ok(MemoryToolOutput {
         ui_data: json!({
             "mode": "recall",
@@ -260,8 +278,14 @@ pub async fn run_recall(deps: &MemoryToolDeps<'_>, memory_id: &str) -> Result<Me
             "found": true,
             "level": record.level,
             "kind": record.kind,
+            "summary": record.summary,
+            "body": display_text,
+            "bodyChars": display_chars,
             "hasDetail": has_detail,
             "detailRead": detail_read,
+            "detailErrorKind": detail_error_kind,
+            "detailError": detail_error,
+            "disabled": record.disabled,
             "chars": content.chars().count(),
         }),
         content,
@@ -458,6 +482,12 @@ pub async fn run_write(
         WriteDecision::Supersede { old, similarity } => (Some(old.id.clone()), Some(*similarity)),
         _ => (None, None),
     };
+    // 界面要能区分「与永久记忆冲突」与普通新建：把冲突对象的 id 一并给出去
+    let conflict_id = match &decision {
+        WriteDecision::KeepPermanent { existing } => Some(existing.id.clone()),
+        _ => None,
+    };
+    let summary_chars = record.summary.chars().count();
 
     Ok(MemoryToolOutput {
         ui_data: json!({
@@ -466,13 +496,16 @@ pub async fn run_write(
             "level": record.level,
             "kind": record.kind,
             "projectPath": record.project_path,
+            // 界面要显示「实际存了什么」（截断 / 归一化后的摘要），不靠入参猜
+            "summary": record.summary,
             "hasDetail": record.detail_doc_id.is_some(),
             "truncated": raw_len > MEMORY_SUMMARY_MAX_CHARS,
-            "chars": record.summary.chars().count(),
+            "chars": summary_chars,
             // 查重结论：界面上「这次是不是真新建了一条」不该靠猜
             "deduped": false,
             "replaces": replaces,
             "similarity": similarity,
+            "conflictMemoryId": conflict_id,
         }),
         content,
     })
@@ -556,6 +589,7 @@ async fn merge_into_existing(
         ));
     }
 
+    let summary_chars = merged.summary.chars().count();
     MemoryToolOutput {
         ui_data: json!({
             "mode": "write",
@@ -563,12 +597,14 @@ async fn merge_into_existing(
             "level": merged.level,
             "kind": merged.kind,
             "projectPath": merged.project_path,
+            "summary": merged.summary,
             "hasDetail": merged.detail_doc_id.is_some(),
             "truncated": raw_len > MEMORY_SUMMARY_MAX_CHARS,
-            "chars": merged.summary.chars().count(),
+            "chars": summary_chars,
             "deduped": true,
             "replaces": null,
             "similarity": null,
+            "conflictMemoryId": null,
         }),
         content,
     }
@@ -690,7 +726,13 @@ fn invalid_param(name: &str, value: &str, allowed: &str) -> MemoryToolOutput {
             "Invalid \"{}\": \"{}\". Allowed values: {}.",
             name, value, allowed
         ),
-        ui_data: json!({ "mode": "error", "error": "invalid_param", "param": name }),
+        ui_data: json!({
+            "mode": "error",
+            "error": "invalid_param",
+            "param": name,
+            "value": value,
+            "allowed": allowed,
+        }),
     }
 }
 
@@ -995,6 +1037,11 @@ mod tests {
         assert!(out.content.contains("用户偏好中文回复"));
         assert_eq!(out.ui_data["hasDetail"], false);
         assert_eq!(out.ui_data["detailRead"], false);
+        // 界面靠 `body` 显示正文（不解析 content 的英文句式）
+        assert_eq!(out.ui_data["body"], "用户偏好中文回复");
+        assert_eq!(out.ui_data["summary"], "用户偏好中文回复");
+        assert_eq!(out.ui_data["disabled"], false);
+        assert!(out.ui_data["detailErrorKind"].is_null());
         assert_eq!(repo.touched.lock().unwrap().as_slice(), ["m_a1".to_string()]);
     }
 
@@ -1007,6 +1054,9 @@ mod tests {
         assert!(out.content.contains("knowledge base is unavailable"), "{}", out.content);
         assert_eq!(out.ui_data["hasDetail"], true);
         assert_eq!(out.ui_data["detailRead"], false);
+        // 读不到详情时：原因给枚举（界面本地化），正文退回摘要
+        assert_eq!(out.ui_data["detailErrorKind"], "kb_unavailable");
+        assert_eq!(out.ui_data["body"], "摘要");
     }
 
     #[tokio::test]
@@ -1031,6 +1081,7 @@ mod tests {
         let settings = NoopSettingsRepo;
         let out = run_recall(&deps(&repo, &settings), "m_a1").await.unwrap();
         assert!(out.content.starts_with("(This memory is disabled"));
+        assert_eq!(out.ui_data["disabled"], true);
     }
 
     // ── write ──
@@ -1079,6 +1130,9 @@ mod tests {
         assert_eq!(stored[0].origin, "model");
         assert_eq!(stored[0].source_session_id.as_deref(), Some("s1"));
         assert_eq!(stored[0].summary, "用户偏好中文回复");
+        // 界面显示实际存下的摘要（不是入参原文）
+        assert_eq!(ok.ui_data["summary"], "用户偏好中文回复");
+        assert_eq!(ok.ui_data["chars"], "用户偏好中文回复".chars().count());
     }
 
     #[tokio::test]
@@ -1239,12 +1293,13 @@ mod tests {
         let settings = NoopSettingsRepo;
         let d = deps(&repo, &settings);
 
-        run_write(
+        let first = run_write(
             &d,
             WriteRequest { summary: "项目用 pnpm 构建", kind: "fact", level: Some(PERM), detail: None, project_path: None },
         )
         .await
         .unwrap();
+        let first_id = first.ui_data["memoryId"].as_str().unwrap().to_string();
         let out = run_write(
             &d,
             WriteRequest { summary: "项目用 npm 构建", kind: "fact", level: None, detail: None, project_path: None },
@@ -1253,6 +1308,8 @@ mod tests {
         .unwrap();
 
         assert!(out.content.contains("PERMANENT memory"), "{}", out.content);
+        // 界面要看得出「这是与哪条永久记忆冲突」，不能当成普通新建
+        assert_eq!(out.ui_data["conflictMemoryId"], first_id.as_str());
         let items = repo.items.lock().unwrap().clone();
         assert_eq!(items.len(), 2);
         assert!(

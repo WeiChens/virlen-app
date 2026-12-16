@@ -218,6 +218,52 @@
   }
 }
 
+/* 本地伪视觉分析：原图（LocalImage 读盘渲染）+ 事实 + tree text。
+   与 `.vision-image-sent` 同一条卡内排版语系；tree text 是模型侧正文，等宽保留换行。 */
+.vision-local {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+
+  .vision-local-image {
+    max-width: 100%;
+
+    img {
+      display: block;
+      max-width: 100%;
+      max-height: 300px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      border-radius: 4px;
+      background: var(--bg-primary);
+      cursor: zoom-in;
+    }
+  }
+
+  .vision-local-path {
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .vision-local-tree {
+    margin: 0;
+    padding: 10px;
+    border-radius: 6px;
+    background: var(--bg-secondary, #f9fafb);
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    color: var(--text-primary, #1a1a1a);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+}
+
 /* `present`（交付物）：文件条横排换行，一排能放下几个就看几个；点一下在右侧面板打开 */
 .present-files {
   display: flex;
@@ -2360,5 +2406,662 @@
   /* 横幅里的原因不用再描一遍红（左边那道竖线已经说明是失败） */
   .tool-failure .tool-failure-reason {
     color: inherit;
+  }
+}
+
+// ==================== 搜索结果（search_files_by_name / search_text_in_files） ====================
+/* 两张卡片共用同一套骨架：头部（工具名 / 根目录 / 关键词 / 总数 / 复制）+ 命中列表 + 截断提示。
+   与 web_fetch 卡片同一条边距语系（左缘对齐消息列 28px），但只包住结果本身，不设固定宽度。 */
+.tool-search-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 20px 12px 28px;
+  padding: 8px 10px;
+  max-width: 92%;
+  border: 1px solid var(--border-color, #e5e5e5);
+  border-radius: 8px;
+  background: var(--bg-primary, #fff);
+  font-size: var(--font-size-sm);
+  text-align: left;
+
+  .tool-search-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .tool-search-title {
+    flex-shrink: 0;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  /* 根目录：弱化，超长截断（完整路径在 title 里） */
+  .tool-search-root {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+
+  /* 关键词：强调色，等宽，长串可折行 */
+  .tool-search-query {
+    min-width: 0;
+    padding: 0 0.4em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--accent-color);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .tool-search-summary {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+  }
+
+  .tool-search-actions {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .tool-search-action {
+    padding: 0 0.5em;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--accent-color);
+      border-color: var(--accent-color);
+    }
+  }
+
+  /* 文件命中列表（search_files_by_name） */
+  .tool-search-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 420px;
+    overflow-y: auto;
+  }
+
+  /* 命中行：整行可点（右侧面板打开），看起来是路径而不是链接（hover 变色 + 下划线） */
+  .tool-search-hit {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    padding: 2px 4px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--hover-bg, #f5f5f5);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent-color);
+      outline-offset: -2px;
+    }
+  }
+
+  .tool-search-hit-path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    color: var(--accent-color);
+    text-decoration: none;
+  }
+
+  .tool-search-hit:hover .tool-search-hit-path {
+    text-decoration: underline;
+  }
+
+  /* 行号徽标：等宽右对齐，宽度随位数（3 位数字也放得下） */
+  .tool-search-line {
+    flex-shrink: 0;
+    min-width: 2.5em;
+    text-align: right;
+    color: var(--text-tertiary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+  }
+
+  .tool-search-hit-code {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+
+  .tool-search-hit-text {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+
+    &.is-empty {
+      color: var(--text-tertiary);
+      font-style: italic;
+    }
+  }
+
+  /* 按文件分组（search_text_in_files）：一个路径抬头 + 该文件的命中行 */
+  .tool-search-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 420px;
+    overflow-y: auto;
+  }
+
+  .tool-search-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .tool-search-group-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+  }
+
+  .tool-search-group .tool-search-list {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .tool-search-empty {
+    color: var(--text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+
+  /* 截断提示（`truncated`）：警示色，不当正文读 */
+  .tool-search-note {
+    color: var(--color-warning-text, #b45309);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+  }
+
+  /* 旧消息（无 items）回落模型侧原文：保留换行，超高自滚 */
+  .tool-search-fallback {
+    max-height: 400px;
+    overflow-y: auto;
+  }
+}
+
+// ==================== 历史消息查询（list_messages / read_messages） ====================
+/* 与搜索卡片同一套骨架：头部（标题 / 关键词 / 区间 / 总数）+ 消息卡列表 + 底部提示；
+   整张卡只有 `tool-msg-list` 一个纵向滚动区。 */
+.tool-msg-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 20px 12px 28px;
+  padding: 8px 10px;
+  max-width: 92%;
+  border: 1px solid var(--border-color, #e5e5e5);
+  border-radius: 8px;
+  background: var(--bg-primary, #fff);
+  font-size: var(--font-size-sm);
+  text-align: left;
+
+  .tool-msg-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .tool-msg-title {
+    flex-shrink: 0;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  /* 关键词：强调色 + 等宽（长串可折行） */
+  .tool-msg-keyword {
+    min-width: 0;
+    padding: 0 0.4em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--accent-color);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
+
+  /* 区间 / 锚点 / 总数：弱化的元信息小片 */
+  .tool-msg-chip {
+    flex-shrink: 0;
+    padding: 0 0.4em;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+
+  .tool-msg-summary {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+  }
+
+  .tool-msg-actions {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .tool-msg-action {
+    padding: 0 0.5em;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--accent-color);
+      border-color: var(--accent-color);
+    }
+  }
+
+  /* 消息卡列表：唯一的纵向滚动区 */
+  .tool-msg-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 460px;
+    overflow-y: auto;
+  }
+
+  .tool-msg-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 6px;
+    background: var(--bg-secondary, #f9fafb);
+  }
+
+  .tool-msg-item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  /* 时序号：等宽强调（#12） */
+  .tool-msg-seq {
+    flex-shrink: 0;
+    color: var(--accent-color);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+  }
+
+  .tool-msg-role {
+    flex-shrink: 0;
+    color: var(--text-primary);
+    font-size: var(--font-size-xs);
+  }
+
+  .tool-msg-time {
+    flex-shrink: 0;
+    color: var(--text-tertiary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+  }
+
+  /* 消息 id：点一下复制；平时弱化，hover 才像可点的 */
+  .tool-msg-id {
+    margin-left: auto;
+    flex-shrink: 0;
+    max-width: 100%;
+    padding: 0 0.35em;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--hover-bg, #f5f5f5);
+      color: var(--accent-color);
+    }
+  }
+
+  /* 调用的工具名小片 */
+  .tool-msg-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .tool-msg-tool {
+    padding: 0 0.4em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--text-secondary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+
+  /* 摘要（list 模式）：保留原文，长串就地折行 */
+  .tool-msg-preview {
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  /* 元信息行（工具调用 / toolCallId / 附件提示） */
+  .tool-msg-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+
+    &.tool-msg-muted {
+      color: var(--text-tertiary);
+    }
+  }
+
+  .tool-msg-call-name {
+    flex-shrink: 0;
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-weight: 600;
+  }
+
+  .tool-msg-call-input {
+    min-width: 0;
+    color: var(--text-secondary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    overflow-wrap: anywhere;
+  }
+
+  /* 失败标记（工具结果 isError） */
+  .tool-msg-flag.is-error {
+    flex-shrink: 0;
+    color: var(--color-danger);
+  }
+
+  /* 正文（window 模式）：等宽 + 保留换行与缩进 */
+  .tool-msg-text {
+    margin: 0;
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .tool-msg-note {
+    color: var(--color-warning-text, #b45309);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+  }
+
+  .tool-msg-empty {
+    color: var(--text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+
+  .tool-msg-status {
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+  }
+
+  .tool-msg-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+}
+
+// ==================== 长期记忆（memory_search / memory_recall / memory_write） ====================
+/* 与搜索 / 历史消息卡片同一套骨架：头部（标题 / 分类 / 级别 / 元信息）+ 内容 + 提示行。 */
+.tool-mem-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 20px 12px 28px;
+  padding: 8px 10px;
+  max-width: 92%;
+  border: 1px solid var(--border-color, #e5e5e5);
+  border-radius: 8px;
+  background: var(--bg-primary, #fff);
+  font-size: var(--font-size-sm);
+  text-align: left;
+
+  .tool-mem-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .tool-mem-title {
+    flex-shrink: 0;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  /* 检索词：强调色 + 等宽（长串可折行） */
+  .tool-mem-keyword {
+    min-width: 0;
+    padding: 0 0.4em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--accent-color);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .tool-mem-summary {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+  }
+
+  /* 状态 / 来源日等弱化小片 */
+  .tool-mem-chip {
+    flex-shrink: 0;
+    padding: 0 0.4em;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+
+  .tool-mem-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  /* 分类（与「设置 → 记忆」同一套词汇） */
+  .tool-mem-kind {
+    flex-shrink: 0;
+    padding: 0 0.4em;
+    border-radius: 4px;
+    background: var(--tag-bg, #e8e8ed);
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+
+  /* 级别：普通默认色，永久用强调色（永久记忆每次都全量注入，值得一眼看出） */
+  .tool-mem-level {
+    flex-shrink: 0;
+    padding: 0 0.4em;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+
+    &.is-permanent {
+      border-color: var(--accent-color);
+      color: var(--accent-color);
+    }
+  }
+
+  /* 命中条目清单：单层纵向滚动 */
+  .tool-mem-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 460px;
+    overflow-y: auto;
+  }
+
+  .tool-mem-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 6px;
+    background: var(--bg-secondary, #f9fafb);
+  }
+
+  .tool-mem-item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  /* 记忆摘要（用户内容，原样展示） */
+  .tool-mem-text {
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .tool-mem-muted {
+    min-width: 0;
+    color: var(--text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .tool-mem-empty {
+    color: var(--text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+
+  /* 提示行：查重结论 / 作用域 / 冲突（冲突与停用走 is-error） */
+  .tool-mem-note {
+    min-width: 0;
+    color: var(--color-warning-text, #b45309);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+
+    &.is-error {
+      color: var(--color-danger);
+    }
+  }
+
+  /* recall 的详情正文：等宽 + 保留换行，超高自滚（只有这一处独立滚动） */
+  .tool-mem-body {
+    margin: 0;
+    max-height: 360px;
+    overflow-y: auto;
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* 记忆 id：点一下复制；平时弱化 */
+  .tool-mem-id {
+    margin-left: auto;
+    flex-shrink: 0;
+    max-width: 100%;
+    padding: 0 0.35em;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: var(--font-size-xs);
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--hover-bg, #f5f5f5);
+      color: var(--accent-color);
+    }
   }
 }

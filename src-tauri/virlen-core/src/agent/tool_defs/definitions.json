@@ -5,7 +5,7 @@
     "windows": [
       {
         "name": "read_file",
-        "description": "Read a file's content. Returns content, line count, size, and hash10 (short fingerprint) (for edit_file conflict detection). Pass \"paths\" (array) to read multiple files in one call — avoids N round-trips for N files.",
+        "description": "Read a file's content. Returns content, line count, size, and hash10 (short fingerprint) (for edit_file conflict detection). Pass \"show_line_numbers\": true to prefix every returned line with its 1-based line number as \"{line}:{content}\". Pass \"paths\" (array) to read multiple files in one call — avoids N round-trips for N files.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -34,6 +34,11 @@
               "type": "number",
               "description": "Max characters per line. Default is 1600. Prevents token explosion from single very long lines (minified JS/CSS, long JSON/base64, etc.). Lines longer than this are truncated with a marker so the AI knows content is incomplete.",
               "default": 1600
+            },
+            "show_line_numbers": {
+              "type": "boolean",
+              "description": "Show line numbers. When true, every returned line is prefixed with its 1-based line number in the file as \"{line}:{content}\". Default: false.",
+              "default": false
             }
           },
           "oneOf": [
@@ -74,7 +79,7 @@
       },
       {
         "name": "edit_file",
-        "description": "Replace exact text in a file. Requires expected_hash10 from read_file (conflict detection). Prefer for partial edits over write_file. Use the \"edits\" array to apply one or more edits in a single call — each edit is { old_string, new_string, replace_count }.",
+        "description": "Replace exact text in a file. Requires expected_hash10 from read_file (conflict detection). Prefer for partial edits over write_file. Use \"edits\" to apply one or more edits in a single call (an array, or a single edit object when changing only one place) — each edit is { old_string, new_string, replace_count }.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -83,30 +88,56 @@
               "description": "File path (relative to workspace or absolute)."
             },
             "edits": {
-              "type": "array",
-              "description": "Array of edits to apply sequentially in one file. Each item: { old_string, new_string, replace_count }. All edits share the same expected_hash10 and are applied in order on the same content. Use this instead of multiple edit_file calls to avoid hash conflicts between edits.",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "old_string": {
-                    "type": "string",
-                    "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
-                  },
-                  "new_string": {
-                    "type": "string",
-                    "description": "The new text to insert in place of old_string."
-                  },
-                  "replace_count": {
-                    "type": "number",
-                    "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
-                    "default": 1
+              "description": "Edits to apply sequentially in one file: pass an array of edits, or a single edit object when changing only one place. Each edit is { old_string, new_string, replace_count }. All edits share the same expected_hash10 and are applied in order on the same content. Use this instead of multiple edit_file calls to avoid hash conflicts between edits.",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "old_string": {
+                        "type": "string",
+                        "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
+                      },
+                      "new_string": {
+                        "type": "string",
+                        "description": "The new text to insert in place of old_string."
+                      },
+                      "replace_count": {
+                        "type": "number",
+                        "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
+                        "default": 1
+                      }
+                    },
+                    "required": [
+                      "old_string",
+                      "new_string"
+                    ]
                   }
                 },
-                "required": [
-                  "old_string",
-                  "new_string"
-                ]
-              }
+                {
+                  "type": "object",
+                  "properties": {
+                    "old_string": {
+                      "type": "string",
+                      "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
+                    },
+                    "new_string": {
+                      "type": "string",
+                      "description": "The new text to insert in place of old_string."
+                    },
+                    "replace_count": {
+                      "type": "number",
+                      "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
+                      "default": 1
+                    }
+                  },
+                  "required": [
+                    "old_string",
+                    "new_string"
+                  ]
+                }
+              ]
             },
             "expected_hash": {
               "type": "string",
@@ -1115,7 +1146,7 @@
     "macos": [
       {
         "name": "read_file",
-        "description": "Read a file's content. Returns content, line count, size, and hash10 (short fingerprint) (for edit_file conflict detection). Pass \"paths\" (array) to read multiple files in one call — avoids N round-trips for N files.",
+        "description": "Read a file's content. Returns content, line count, size, and hash10 (short fingerprint) (for edit_file conflict detection). Pass \"show_line_numbers\": true to prefix every returned line with its 1-based line number as \"{line}:{content}\". Pass \"paths\" (array) to read multiple files in one call — avoids N round-trips for N files.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1144,6 +1175,11 @@
               "type": "number",
               "description": "Max characters per line. Default is 1600. Prevents token explosion from single very long lines (minified JS/CSS, long JSON/base64, etc.). Lines longer than this are truncated with a marker so the AI knows content is incomplete.",
               "default": 1600
+            },
+            "show_line_numbers": {
+              "type": "boolean",
+              "description": "Show line numbers. When true, every returned line is prefixed with its 1-based line number in the file as \"{line}:{content}\". Default: false.",
+              "default": false
             }
           },
           "oneOf": [
@@ -1184,7 +1220,7 @@
       },
       {
         "name": "edit_file",
-        "description": "Replace exact text in a file. Requires expected_hash10 from read_file (conflict detection). Prefer for partial edits over write_file. Use the \"edits\" array to apply one or more edits in a single call — each edit is { old_string, new_string, replace_count }.",
+        "description": "Replace exact text in a file. Requires expected_hash10 from read_file (conflict detection). Prefer for partial edits over write_file. Use \"edits\" to apply one or more edits in a single call (an array, or a single edit object when changing only one place) — each edit is { old_string, new_string, replace_count }.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1193,30 +1229,56 @@
               "description": "File path (relative to workspace or absolute)."
             },
             "edits": {
-              "type": "array",
-              "description": "Array of edits to apply sequentially in one file. Each item: { old_string, new_string, replace_count }. All edits share the same expected_hash10 and are applied in order on the same content. Use this instead of multiple edit_file calls to avoid hash conflicts between edits.",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "old_string": {
-                    "type": "string",
-                    "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
-                  },
-                  "new_string": {
-                    "type": "string",
-                    "description": "The new text to insert in place of old_string."
-                  },
-                  "replace_count": {
-                    "type": "number",
-                    "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
-                    "default": 1
+              "description": "Edits to apply sequentially in one file: pass an array of edits, or a single edit object when changing only one place. Each edit is { old_string, new_string, replace_count }. All edits share the same expected_hash10 and are applied in order on the same content. Use this instead of multiple edit_file calls to avoid hash conflicts between edits.",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "old_string": {
+                        "type": "string",
+                        "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
+                      },
+                      "new_string": {
+                        "type": "string",
+                        "description": "The new text to insert in place of old_string."
+                      },
+                      "replace_count": {
+                        "type": "number",
+                        "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
+                        "default": 1
+                      }
+                    },
+                    "required": [
+                      "old_string",
+                      "new_string"
+                    ]
                   }
                 },
-                "required": [
-                  "old_string",
-                  "new_string"
-                ]
-              }
+                {
+                  "type": "object",
+                  "properties": {
+                    "old_string": {
+                      "type": "string",
+                      "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
+                    },
+                    "new_string": {
+                      "type": "string",
+                      "description": "The new text to insert in place of old_string."
+                    },
+                    "replace_count": {
+                      "type": "number",
+                      "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
+                      "default": 1
+                    }
+                  },
+                  "required": [
+                    "old_string",
+                    "new_string"
+                  ]
+                }
+              ]
             },
             "expected_hash": {
               "type": "string",
@@ -2225,7 +2287,7 @@
     "linux": [
       {
         "name": "read_file",
-        "description": "Read a file's content. Returns content, line count, size, and hash10 (short fingerprint) (for edit_file conflict detection). Pass \"paths\" (array) to read multiple files in one call — avoids N round-trips for N files.",
+        "description": "Read a file's content. Returns content, line count, size, and hash10 (short fingerprint) (for edit_file conflict detection). Pass \"show_line_numbers\": true to prefix every returned line with its 1-based line number as \"{line}:{content}\". Pass \"paths\" (array) to read multiple files in one call — avoids N round-trips for N files.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -2254,6 +2316,11 @@
               "type": "number",
               "description": "Max characters per line. Default is 1600. Prevents token explosion from single very long lines (minified JS/CSS, long JSON/base64, etc.). Lines longer than this are truncated with a marker so the AI knows content is incomplete.",
               "default": 1600
+            },
+            "show_line_numbers": {
+              "type": "boolean",
+              "description": "Show line numbers. When true, every returned line is prefixed with its 1-based line number in the file as \"{line}:{content}\". Default: false.",
+              "default": false
             }
           },
           "oneOf": [
@@ -2294,7 +2361,7 @@
       },
       {
         "name": "edit_file",
-        "description": "Replace exact text in a file. Requires expected_hash10 from read_file (conflict detection). Prefer for partial edits over write_file. Use the \"edits\" array to apply one or more edits in a single call — each edit is { old_string, new_string, replace_count }.",
+        "description": "Replace exact text in a file. Requires expected_hash10 from read_file (conflict detection). Prefer for partial edits over write_file. Use \"edits\" to apply one or more edits in a single call (an array, or a single edit object when changing only one place) — each edit is { old_string, new_string, replace_count }.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -2303,30 +2370,56 @@
               "description": "File path (relative to workspace or absolute)."
             },
             "edits": {
-              "type": "array",
-              "description": "Array of edits to apply sequentially in one file. Each item: { old_string, new_string, replace_count }. All edits share the same expected_hash10 and are applied in order on the same content. Use this instead of multiple edit_file calls to avoid hash conflicts between edits.",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "old_string": {
-                    "type": "string",
-                    "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
-                  },
-                  "new_string": {
-                    "type": "string",
-                    "description": "The new text to insert in place of old_string."
-                  },
-                  "replace_count": {
-                    "type": "number",
-                    "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
-                    "default": 1
+              "description": "Edits to apply sequentially in one file: pass an array of edits, or a single edit object when changing only one place. Each edit is { old_string, new_string, replace_count }. All edits share the same expected_hash10 and are applied in order on the same content. Use this instead of multiple edit_file calls to avoid hash conflicts between edits.",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "old_string": {
+                        "type": "string",
+                        "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
+                      },
+                      "new_string": {
+                        "type": "string",
+                        "description": "The new text to insert in place of old_string."
+                      },
+                      "replace_count": {
+                        "type": "number",
+                        "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
+                        "default": 1
+                      }
+                    },
+                    "required": [
+                      "old_string",
+                      "new_string"
+                    ]
                   }
                 },
-                "required": [
-                  "old_string",
-                  "new_string"
-                ]
-              }
+                {
+                  "type": "object",
+                  "properties": {
+                    "old_string": {
+                      "type": "string",
+                      "description": "The exact existing text to replace. Include enough surrounding context for a unique match."
+                    },
+                    "new_string": {
+                      "type": "string",
+                      "description": "The new text to insert in place of old_string."
+                    },
+                    "replace_count": {
+                      "type": "number",
+                      "description": "How many occurrences of old_string to replace. Default: 1. Set to 0 to replace all.",
+                      "default": 1
+                    }
+                  },
+                  "required": [
+                    "old_string",
+                    "new_string"
+                  ]
+                }
+              ]
             },
             "expected_hash": {
               "type": "string",

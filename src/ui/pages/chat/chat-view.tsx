@@ -128,6 +128,7 @@ import { getDefaultAgent } from '@/services/agent-service'
 import { repairSessionIfNeeded } from '@/services/chat-service'
 import { setPresentRevealHandler } from '@/services/present-service'
 import { setSidePanelBrowserHandler } from '@/services/browser-open-service'
+import { setToolFileOpenHandler } from '@/services/tool-file-open-service'
 import { vision } from '@/infrastructure/vision'
 import type { VisionAnalyzeResult } from '@/infrastructure/vision/types'
 import { buildUserContent } from '@/utils/messageContent'
@@ -821,6 +822,12 @@ function ChatView() {
     () => setSidePanelBrowserHandler((url) => handleOpenBrowser(true, url)),
     [handleOpenBrowser],
   )
+
+  /**
+   * 工具结果卡片（搜索命中行）点开 → 右侧面板文件标签（`services/tool-file-open-service`）。
+   * `handleOpenFile` 已是「有同路径标签就切过去，否则占预览位」，和文件树双击同一条链路。
+   */
+  useEffect(() => setToolFileOpenHandler(handleOpenFile), [handleOpenFile])
 
   /**
    * 交付物（`present` 工具）→ 右侧面板：登记**唯一入口**（`services/present-service`）。
