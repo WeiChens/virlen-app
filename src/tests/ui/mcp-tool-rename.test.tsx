@@ -26,7 +26,7 @@ vi.mock('@/ui/components/shared/MessageBox', () => ({
 import McpSettings from '@/ui/pages/Settings/mcp-settings'
 import { migrateAgentToolNames } from '@/services/agent-service'
 import { showToast } from '@/ui/components/shared/Toast'
-import type { McpServerConfig, McpServerStatus } from '@/domain/mcp'
+import type { McpConflict, McpServerConfig, McpServerStatus } from '@/domain/mcp'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -60,14 +60,17 @@ function statusNamed(toolName: string): McpServerStatus {
 
 /** Rust 侧「当前快照」：upsert 之后换成改名生效的样子（公开名变了） */
 let snapshot: { config: McpServerConfig; toolName: string }
+/** 本世代同名冲突名单（`cmd_mcp_list.conflicts`） */
+let conflicts: McpConflict[]
 /** 收到的 upsert 载荷 */
 let upserts: McpServerConfig[]
 
-function seed(toolAliases?: Record<string, string>) {
+function seed(toolAliases?: Record<string, string>, nextConflicts: McpConflict[] = []) {
   snapshot = {
     config: { ...CONFIG, toolAliases },
     toolName: toolAliases?.look ?? 'look',
   }
+  conflicts = nextConflicts
   upserts = []
 }
 
@@ -79,7 +82,7 @@ async function installInvoke() {
       return {
         configs: [snapshot.config],
         statuses: [statusNamed(snapshot.toolName)],
-        conflicts: [] as McpServerStatus[],
+        conflicts,
         epoch: 1,
       }
     }
@@ -172,6 +175,27 @@ it('工具行显示公开名；改名后 upsert 带 toolAliases，并迁移 Agen
   expect(vi.mocked(migrateAgentToolNames).mock.calls[0][0]).toEqual([
     { from: 'look', to: 'blender_look' },
   ])
+  await unmount()
+})
+
+it('旧名正处于同名冲突（未下发）：改完名不迁白名单（内置 read_file 不被禁用）', async () => {
+  // 内置优先：MCP 的 read_file 被扣下；白名单里的 read_file 指向内置工具，
+  // 改名（read_file → fs_read_file）解决冲突时不能把白名单里的内置条目迁走
+  snapshot = { config: { ...CONFIG }, toolName: 'read_file' }
+  conflicts = [{ name: 'read_file', kind: 'builtin', servers: ['blender'] }]
+  upserts = []
+  await installInvoke()
+  const { host, unmount } = await render()
+
+  expect(host.querySelector('.mcp-tool-list li code')?.textContent).toBe('read_file')
+
+  await act(async () => renameButtonOf(host).click())
+  await type(aliasInput(), 'fs_read_file')
+  await act(async () => modalSave().click())
+
+  expect(upserts).toHaveLength(1)
+  expect(upserts[0].toolAliases).toEqual({ look: 'fs_read_file' })
+  expect(vi.mocked(migrateAgentToolNames)).not.toHaveBeenCalled()
   await unmount()
 })
 

@@ -177,6 +177,11 @@ function McpSettings() {
 
     const nextAliases = withToolAlias(config.toolAliases, tool.rawName, value)
 
+    // 旧公开名若正在同名冲突里（内置优先 / 跨服务器全扣），它从未下发过 —— 白名单里的
+    // 同名条目只能是指向内置工具或另一台服务器，不能跟着改名迁走：否则会禁用内置工具
+    //（如 read_file）并把改名后的 MCP 工具自动勾进 Agent。改完名冲突解开后另一边恢复。
+    const wasConflict = mcpStore.conflicts.some((item) => item.name === tool.name)
+
     const ok = await run(config.id, () =>
       mcpRepo.upsert({ ...config, toolAliases: nextAliases }),
     )
@@ -187,7 +192,7 @@ function McpSettings() {
         .statusOf(config.id)
         ?.tools.find((item) => item.rawName === tool.rawName)?.name ??
       (value || tool.rawName)
-    if (migrateAgentToolNames([{ from: tool.name, to: renamed }]) > 0) {
+    if (!wasConflict && migrateAgentToolNames([{ from: tool.name, to: renamed }]) > 0) {
       agentStore.reload()
     }
     setRenaming(null)

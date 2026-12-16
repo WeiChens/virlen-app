@@ -53,10 +53,11 @@ function approvalLabel(value: McpApproval): string {
 }
 
 /**
- * 候选清单 → 初始勾选。
+ * 候选清单 → 初始勾选（**编辑已有服务器**的存量回填口径）。
  *
- * 存量白名单存在就按它勾（逐字对应服务器自己的 rawName），没有就全选 —— 新增服务器
- * 永远是「全部交给模型」，想收窄再逐个取消（白名单是穷举的，少勾一个等于少给一个工具）。
+ * 存量白名单存在就按它勾（逐字对应服务器自己的 rawName）；`undefined` = 当时存的是「不限制」，
+ * 回填为全选。⚠️ **新增服务器不走这里**：默认一个都不勾（添加 MCP ≠ 授权把工具交给模型，
+ * 必须由用户手动勾选要启用的工具）。
  */
 function initialToolSelection(tools: McpToolInfo[], whitelist?: string[]): string[] {
   const names = tools.map((tool) => tool.rawName)
@@ -77,13 +78,15 @@ function knownToolsOf(id: string): McpToolInfo[] | null {
 
 /**
  * 勾选 → 落库白名单：**全选写 `undefined`**（Rust 语义「不限制」，新增工具自动包含），
- * 全部取消写 `[]`（一个都不暴露，空数组不等于「全部」）。
+ * 全部取消 / 空清单写 `[]`（一个都不暴露，空数组不等于「全部」）。
  */
 function selectionToWhitelist(
   tools: McpToolInfo[],
   selected: string[],
 ): string[] | undefined {
   const names = tools.map((tool) => tool.rawName)
+  // 空清单不能写成 `undefined`（那会让服务器以后新增的工具自动暴露）
+  if (names.length === 0) return []
   if (names.every((name) => selected.includes(name))) return undefined
   return names.filter((name) => selected.includes(name))
 }
@@ -243,10 +246,12 @@ export default function McpEditModal({
         setToolList(result.tools)
         setSelectedTools((current) => {
           const names = result.tools.map((tool) => tool.rawName)
-          // 首次获取：有存量白名单就按它勾，没有就全选；重获取则保留用户手改过的勾选
-          return current === null
+          if (current !== null) return names.filter((name) => current.includes(name))
+          // 首次拿到清单：新增服务器默认一个都不勾（手动选择启用的工具）；
+          // 编辑已有服务器按存量白名单回填（`undefined` = 全选）
+          return isEdit
             ? initialToolSelection(result.tools, initialConfig?.enabledTools)
-            : names.filter((name) => current.includes(name))
+            : []
         })
       }
     } catch (e: any) {
@@ -499,7 +504,8 @@ export default function McpEditModal({
           </div>
         </div>
 
-        {/* 工具清单：连上才知道服务器有哪些工具，勾选决定交给模型哪些（默认全选）。
+        {/* 工具清单：连上才知道服务器有哪些工具，勾选决定交给模型哪些。
+            新增服务器默认一个都不勾（手动勾选启用）；编辑已有服务器按存量白名单回填。
             清单要么已经跟着服务器跑着（`allTools`），要么点「获取工具列表」现取 ——
             白名单是穷举的，所以没有清单时不让保存。 */}
         <div className="form-section">

@@ -5,7 +5,9 @@
  *  ① 编辑一台**已经连上**的服务器：打开弹窗就有工具清单（Rust 的 `allTools`，不受白名单裁剪），
  *     勾选按已保存的白名单回填，**不必**重新连一次；
  *  ② 被排除过的工具也必须列出来（否则一旦取消勾选就再也勾不回来）；
- *  ③ 新增服务器没有清单：保存被挡，点「获取工具列表」才现取。
+ *  ③ 新增服务器没有清单：保存被挡，点「获取工具列表」才现取；
+ *  ④ 新增服务器默认**一个都不勾**（添加 MCP 不等于授权把工具交给模型，手动勾选启用）；
+ *     全选才写成 `undefined`（不限制）。
  *
  * 环境走**模拟 Tauri**（`invoke` 在 `src/tests/setup.ts` 里 mock）：`mcpRepo` / `mcpStore` 都用真的，
  * 只有 IPC 是假的 —— 换 mock 仓储会绕开 `available` 与刷新链路。
@@ -191,12 +193,59 @@ it('新增服务器：没有清单时保存被挡，点「获取工具列表」�
   // 探测请求**不带**旧白名单（否则 Rust 会按它裁剪清单）
   expect(probes[0].enabledTools).toBeUndefined()
   expect(pickerItems().length).toBe(2)
-  // 新增服务器默认全选
-  expect(checkedNames()).toEqual(['a_tool', 'c_tool'])
+  // 新增服务器默认一个都不勾（手动配置启用）
+  expect(checkedNames()).toEqual([])
 
   await act(async () => footerButton('保存').click())
   expect(upserts).toHaveLength(1)
-  // 全选 = 不限制（undefined），不是空数组
+  // 一个都不勾 = 空数组（不是「全部」）
+  expect(upserts[0].enabledTools).toEqual([])
+  await unmount()
+})
+
+it('新增服务器：手动勾选的工具才启用（勾一个只写那一个）', async () => {
+  const { host, unmount } = await render()
+
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('.mcp-header-actions .btn-primary')!.click()
+  })
+
+  await type(document.querySelector<HTMLInputElement>('#mcp-name')!, 'fs')
+  await type(document.querySelector<HTMLInputElement>('#mcp-command')!, 'npx')
+  await act(async () => footerButton('获取工具列表').click())
+
+  expect(checkedNames()).toEqual([])
+
+  // 手动勾上第一个工具
+  await act(async () => {
+    document
+      .querySelectorAll<HTMLInputElement>('.mcp-tool-picker li input')[0]
+      .click()
+  })
+  expect(checkedNames()).toEqual(['a_tool'])
+
+  await act(async () => footerButton('保存').click())
+  expect(upserts[0].enabledTools).toEqual(['a_tool'])
+  await unmount()
+})
+
+it('新增服务器：手动点「全选」后才写 undefined（不限制）', async () => {
+  const { host, unmount } = await render()
+
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('.mcp-header-actions .btn-primary')!.click()
+  })
+
+  await type(document.querySelector<HTMLInputElement>('#mcp-name')!, 'fs')
+  await type(document.querySelector<HTMLInputElement>('#mcp-command')!, 'npx')
+  await act(async () => footerButton('获取工具列表').click())
+
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.tools-bar .link-btn')!.click()
+  })
+  expect(checkedNames()).toEqual(['a_tool', 'c_tool'])
+
+  await act(async () => footerButton('保存').click())
   expect(upserts[0].enabledTools).toBeUndefined()
   await unmount()
 })

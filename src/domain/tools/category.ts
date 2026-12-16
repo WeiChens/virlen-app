@@ -145,6 +145,16 @@ export function getCategoryId(toolName: string): string | undefined {
   return toolToCategoryMap.get(toolName)
 }
 
+/**
+ * 是不是内置工具名（静态分类表里的 39 个 —— 动态 MCP 工具不在表里，它们是运行期定义）。
+ *
+ * 用途：MCP 工具改名迁移白名单时绝不能改写内置名字（同名 MCP 工具会被冲突判定扣下，
+ * 白名单里的同名条目只能是指向内置工具）。
+ */
+export function isBuiltinToolName(name: string): boolean {
+  return toolToCategoryMap.has(name)
+}
+
 /** 获取工具名所属的分类 */
 export function getCategoryByToolName(toolName: string): ToolCategory | undefined {
   const catId = toolToCategoryMap.get(toolName)

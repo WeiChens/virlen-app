@@ -15,6 +15,7 @@ import { listRegisteredSkills } from '@/skill'
 import { DEFAULT_AGENT_ID } from '@/ui/constants'
 import { appName } from '@/ui/constants'
 import { toolRegistry } from '@/domain/tools'
+import { isBuiltinToolName } from '@/domain/tools/category'
 import { filterAllowedToolDefs } from '@/domain/tools/allowed'
 import { composeSystemPrompt } from '@/domain/agent/compose-prompt'
 import type { SkillMetaLike } from '@/domain/agent/compose-prompt'
@@ -148,11 +149,21 @@ export interface ToolRename {
  * 却因为名字对不上被 `filterAllowedToolDefs` 求交掉（§11.69 的事故就是这么来的）。
  * 历史会话里的旧卡片不在此列（消息已落库，只能按旧名展示或退回通用卡片）。
  *
+ * ⚠️ **内置工具名不参与迁移**（`from` / `to` 两侧都算）：与内置重名的 MCP 工具本来就被
+ * 冲突判定扣下（`registry::classify`，内置优先，从未下发），白名单里的同名条目只能是指向
+ * 内置工具 —— 跟着改名迁走等于把内置工具（如 `read_file`）禁用，顺带把 MCP 工具自动塞进
+ * 白名单；反过来把 MCP 工具改成内置名也会凭空给 Agent 勾上那个内置工具。
+ *
  * 幂等：换完再调一次没有任何匹配，不写库、不刷 `updatedAt`。
  */
 export function migrateAgentToolNames(renames: readonly ToolRename[]): number {
   const mapping = new Map(
-    renames.filter((item) => item.from !== item.to).map((item) => [item.from, item.to]),
+    renames
+      .filter((item) => item.from !== item.to)
+      .filter(
+        (item) => !isBuiltinToolName(item.from) && !isBuiltinToolName(item.to),
+      )
+      .map((item) => [item.from, item.to]),
   )
   if (mapping.size === 0) return 0
   const data = agentRepo.load()

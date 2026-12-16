@@ -1209,6 +1209,9 @@ call_with_approval(tool_name, args, ctx)
   界面横幅）。拦在这里会让「以后新增一个同名内置工具」把整份配置卡成存不进去；
 - **改名后跑一次白名单迁移**（`agent-service.ts::migrateAgentToolNames`）：`allowTools` 存的是公开名，
   不迁就留下一批指向旧名的幽灵条目（§11.69 同款事故）。历史消息里的旧名字不迁（已落库）。
+- **内置工具名 / 冲突旧名不迁**（2026-12-16，§11.136）：与内置同名的 MCP 工具本就被冲突扣下（内置优先），
+  白名单里的同名条目只能指向内置工具；`isBuiltinToolName` 过滤 `from` / `to` 两侧，
+  `handleRenameSave` 对旧名在 `conflicts` 里的改名直接跳过迁移（不误禁内置工具、也不自动勾上 MCP 工具）。
 
 ⚠️ 改一处别名会让整台服务器重连一次：`McpManager::reload` 以「配置完全一致」判断能否原地保留，
 别名在配置里 → 运行时重建。要改成「只 request_sync」得让 `ServerRuntime` 支持热换配置，暂不做。
@@ -1234,5 +1237,8 @@ call_with_approval(tool_name, args, ctx)
 - **门禁改成「有没有清单」**：有清单就按勾选写回，连接参数一改才清（那是真的过期了）；失败提示与清单可同时显示；
 - **新建草稿审批默认 `allow`**（`createMcpServerDraft` 与 `McpApproval::default` 同改）：与内置工具缺省放行同口径；
   ⚠️ `import` 例外 —— `mcp/import.rs` 显式写 `ask`，粘贴来的第三方配置不能变成「导入即直接执行」。
+- **新增服务器默认不勾选任何工具**（2026-12-16，§11.136）：添加 MCP 不等于授权，拿到工具清单后
+  默认一个都不勾，由用户手动勾选启用；编辑已有服务器仍按存量 `enabledTools` 回填（`undefined` = 全选）。
+  落库口径不变：全选写 `undefined`、全不选 / 空清单写 `[]`。
 
 细节见 `agents/06-pitfalls-toolchain.md` §11.74。

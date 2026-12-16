@@ -110,4 +110,24 @@ describe('migrateAgentToolNames · 改名的白名单迁移', () => {
     expect(migrateAgentToolNames([{ from: 'look', to: 'look' }])).toBe(0)
     expect(read()[0].allowTools).toEqual(['look'])
   })
+
+  it('内置工具名不参与迁移：同名 MCP 工具改名不会禁用内置 read_file', () => {
+    // 白名单里的 read_file 指向内置工具（同名 MCP 工具被冲突判定扣下）——
+    // 跟着 MCP 改名迁走等于禁用内置工具，还把改名后的 MCP 工具自动勾进 Agent
+    seed([agent('a', ['read_file', 'stat'], 1)])
+
+    const migrated = migrateAgentToolNames([{ from: 'read_file', to: 'fs_read_file' }])
+
+    expect(migrated).toBe(0)
+    expect(read()[0]).toEqual(agent('a', ['read_file', 'stat'], 1))
+  })
+
+  it('改成内置工具名也不迁移：不会凭空把内置工具勾进 Agent', () => {
+    seed([agent('a', ['look', 'stat'], 1)])
+
+    const migrated = migrateAgentToolNames([{ from: 'look', to: 'read_file' }])
+
+    expect(migrated).toBe(0)
+    expect(read()[0].allowTools).toEqual(['look', 'stat'])
+  })
 })
