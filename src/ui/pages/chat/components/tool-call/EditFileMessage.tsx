@@ -30,6 +30,25 @@ type EditUiRecord = {
   insCount?: number
 }
 
+/** input.edits 里单项的形状（单个对象时是它，数组时是元素） */
+type EditInputEntry = {
+  old_string?: string
+  new_string?: string
+  replace_count?: number
+}
+
+/**
+ * 归一 `input.edits` —— 后端（Rust `edit_file.rs`）接受两种形态：
+ *  - 数组：`[{ old_string, new_string }, ...]`
+ *  - 只改一项时允许直接给单个对象：`{ old_string, new_string }`
+ * 界面一律按数组处理；非数组 / 空值返回空数组（老版本 input 只有 `old_string` 走旧分支）。
+ */
+function normalizeInputEdits(edits: unknown): EditInputEntry[] {
+  if (Array.isArray(edits)) return edits as EditInputEntry[]
+  if (edits && typeof edits === 'object') return [edits as EditInputEntry]
+  return []
+}
+
 /** 汇总多个编辑的新增/减少行数 */
 function sumEditStats(
   edits?: EditUiRecord[],
@@ -193,8 +212,9 @@ class EditFileMessage implements IToolCallMessage {
         settingsState.value.defaultWorkspace
       const shortPath = toShortPath(input.path || '', workspace)
 
-      // 多编辑模式：优先用工具结果里的精确统计，未完成时用输入粗略估算
-      if (Array.isArray(input.edits) && input.edits.length > 0) {
+      // 多编辑模式（数组或单个对象都归一到数组）：优先用工具结果里的精确统计，未完成时用输入粗略估算
+      const inputEdits = normalizeInputEdits(input.edits)
+      if (inputEdits.length > 0) {
         const uiEdits = (props.message?.uiData as
           | { edits?: EditUiRecord[] }
           | undefined)?.edits
@@ -205,7 +225,7 @@ class EditFileMessage implements IToolCallMessage {
           delCount = s?.delCount ?? 0
           insCount = s?.insCount ?? 0
         } else {
-          for (const e of input.edits) {
+          for (const e of inputEdits) {
             const oldText = String(e.old_string ?? '')
             const newText = String(e.new_string ?? '')
             if (oldText) delCount += oldText.split('\n').length
@@ -253,9 +273,9 @@ class EditFileMessage implements IToolCallMessage {
         return `${shortPath} ${parts.join(',')}`
       }
 
-      // 降级：无 uiData 时用旧方法（纯行数统计）
-      const newRowlen = new_string.split('\n').length
-      const oldRowlen = old_string.split('\n').length
+      // 降级：无 uiData 时用旧方法（纯行数统计）；老数据/缺字段时不让 split 抛错
+      const newRowlen = String(new_string ?? '').split('\n').length
+      const oldRowlen = String(old_string ?? '').split('\n').length
       return (
         tpl('减少 $__old__行,新增 $__new__行', {
           old: oldRowlen,
