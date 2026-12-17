@@ -622,6 +622,7 @@ function summaryCard(message: Message, ctx: RenderContext): string {
   const parts: string[] = []
   if (mode === 'raw') parts.push(t('正文压缩'))
   else if (mode === 'ai') parts.push(t('AI 摘要'))
+  else if (mode === 'prune') parts.push(t('工具剪枝'))
   const tokens = message.uiData?.contextTokens
   if (typeof tokens === 'number' && tokens > 0) {
     parts.push(tpl('压缩后约 $__n__ tokens', { n: formatTokens(tokens) }))

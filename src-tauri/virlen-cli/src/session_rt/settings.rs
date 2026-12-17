@@ -110,8 +110,12 @@ pub(crate) const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "contextCompressMode",
         label: "默认压缩方式",
-        desc: "压缩方式面板预选哪一种（ai 摘要会调一次模型；raw 正文压缩零消耗）",
-        kind: SettingKind::Enum(&[choice("ai", "ai 摘要"), choice("raw", "raw 正文压缩")]),
+        desc: "压缩方式面板预选哪一种（ai 摘要会调一次模型；raw 正文压缩零消耗；prune 工具剪枝清工具调用与返回、保留思考与正文）",
+        kind: SettingKind::Enum(&[
+            choice("ai", "ai 摘要"),
+            choice("raw", "raw 正文压缩"),
+            choice("prune", "prune 工具剪枝"),
+        ]),
         default: SettingDefault::Text("ai"),
         scope: SettingScope::Now,
     },

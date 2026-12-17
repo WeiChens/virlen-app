@@ -338,3 +338,64 @@ async fn replace_keeps_compaction_when_endpoints_are_gone() {
     assert_eq!(masks.len(), 1, "端点消失是正常现象，遮罩不能因此被清");
     assert_eq!(masks[0].summary_message_id, "sum1");
 }
+
+/// 压缩结果落库（`agent::compress::persist::persist_result`，GUI 命令与 CLI 共用的入口）：
+/// 整批替换为「原历史 + summary」，并把本次压缩区间（与 `compress_slice` 同源）写成遮罩。
+#[tokio::test]
+async fn persist_result_writes_history_plus_summary_and_mask() {
+    let repo = open_tmp();
+    let history = vec![
+        user_msg("m1", "一"),
+        user_msg("m2", "二"),
+        user_msg("m3", "三"),
+    ];
+    seed(&repo, &history).await;
+
+    crate::agent::compress::persist::persist_result(
+        &repo,
+        "s1",
+        &history,
+        &summary_message("sum1"),
+    )
+    .await
+    .unwrap();
+
+    let ids: Vec<String> = repo
+        .get_messages("s1")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, vec!["m1", "m2", "m3", "sum1"]);
+    let masks = repo.list_compactions("s1").await.unwrap();
+    assert_eq!(masks.len(), 1);
+    assert_eq!(masks[0].start_message_id, "m1");
+    assert_eq!(masks[0].end_message_id, "m3");
+    assert_eq!(masks[0].summary_message_id, "sum1");
+
+    // 第二次压缩（输入 = 上次落库的整份历史 + 新消息）：区间从上次的 summary 起算，旧遮罩保留
+    let mut after = repo.get_messages("s1").await.unwrap();
+    after.push(user_msg("m4", "四"));
+    crate::agent::compress::persist::persist_result(
+        &repo,
+        "s1",
+        &after,
+        &summary_message("sum2"),
+    )
+    .await
+    .unwrap();
+    let ids: Vec<String> = repo
+        .get_messages("s1")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, vec!["m1", "m2", "m3", "sum1", "m4", "sum2"]);
+    let masks = repo.list_compactions("s1").await.unwrap();
+    assert_eq!(masks.len(), 2);
+    assert_eq!(masks[1].start_message_id, "sum1");
+    assert_eq!(masks[1].end_message_id, "m4");
+    assert_eq!(masks[1].summary_message_id, "sum2");
+}

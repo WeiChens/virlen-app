@@ -4,7 +4,7 @@ import type { AgentEventCallback, ToolUseContent } from '@/types'
 import type { ToolExecutorResponse } from '@/domain/tools/types'
 
 /** 上下文压缩方式 —— 与 Rust `CompressMode` 及 `app_settings.contextCompressMode` 同值。 */
-export type CompressMode = 'ai' | 'raw'
+export type CompressMode = 'ai' | 'raw' | 'prune'
 
 /** 发送一次消息（一个 run）的入参 —— `AgentEnginePort.sendMessage` 的选项 */
 export interface SendMessageOptions {

@@ -158,6 +158,10 @@ async fn raw_compress_appends_summary_and_refreshes_snapshot() {
         .await
         .unwrap();
 
+    // 模拟「以尾部窗口启的会话」：留一个旧 rowid 游标（整批替换会重写 rowid，必须作废）
+    rt.history_cursor = Some(1);
+    rt.history_more = true;
+
     let report = compress_session(&mut rt, CompressMode::Raw, &no_cancel())
         .await
         .expect("有历史且占用够高 → 应压缩成功");
@@ -172,7 +176,7 @@ async fn raw_compress_appends_summary_and_refreshes_snapshot() {
         "结果行要写明方式"
     );
 
-    // 落库：只**追加**一条 summary（旧消息留在库里，供模型侧查询工具检索「已压缩区间」）
+    // 落库：旧消息留在库里 + 末尾一条 summary（`persist_result` 整批替换，与 GUI 同一条实现）
     let stored = rt.db.repo.get_messages(&sid).await.unwrap();
     assert_eq!(stored.len(), 4);
     let last = stored.last().unwrap();
@@ -186,11 +190,20 @@ async fn raw_compress_appends_summary_and_refreshes_snapshot() {
         last.content.as_str().unwrap().contains("第一个问题"),
         "正文压缩的产物必须自包含（模型只看到 summary）"
     );
+    // 遮罩也由 persist_result 写（区间与压缩算法同源）
+    let masks = rt.db.repo.list_compactions(&sid).await.unwrap();
+    assert_eq!(masks.len(), 1, "与 GUI 同一份落库实现会写压缩遮罩");
+    assert_eq!(masks[0].summary_message_id, last.id);
+    assert_eq!(masks[0].end_message_id, "a2");
 
     // 快照 + 占用口径：summary 的 contextTokens **优先于**它自己那条的 usage
     assert_eq!(rt.messages.len(), 4);
     assert!(rt.messages.last().unwrap().role == "summary");
     assert_eq!(current_context_tokens(&rt).await, Some(report.after));
+    // rowid 已被整批替换重写 → 旧游标作废；快照已是全量历史 → 没有更早的页可补
+    assert!(rt.history_cursor.is_none(), "旧 rowid 游标必须清掉");
+    assert!(!rt.history_more);
+    assert_eq!(rt.messages_total, 4, "状态行条数要跟上");
 
     // 再压一次：此时占用已很低 → 被 40% 闸门拦下（是 Skipped，不是 Failed）
     match compress_session(&mut rt, CompressMode::Raw, &no_cancel()).await {

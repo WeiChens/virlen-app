@@ -5,8 +5,10 @@
 //! 判定 / 口径 / 渲染都不在这里（全在 `virlen_core::agent::compress`），本模块只负责按 CLI 的约定把那一
 //! 刻接起来。
 //!
-//! ⚠️ 落库是追加一条 summary，不是替换整表：请求组装时引擎会丢掉最后一个 summary 之前的全部消息，因此
-//! 旧消息留在库里不影响下一轮请求，而且模型侧查询工具正是靠它们检索「已压缩区间」。
+//! ⚠️ 落库走 core 的唯一实现 `agent::compress::persist::persist_result`（整批替换为「原历史 + summary」
+//! 并写遮罩，与 GUI 命令同一份）—— 不要再在这里自己 append + record_compaction。
+//! 旧消息仍留在库里（它们本就在原历史里）：请求组装时引擎会丢掉最后一个 summary 之前的全部消息，
+//! 模型侧查询工具靠它们检索「已压缩区间」。
 
 use virlen_core::agent::cancellation::CancellationToken;
 use virlen_core::agent::compress as agent_compress;
@@ -137,7 +139,7 @@ pub(crate) async fn compress_session(
             ));
             Some(p)
         }
-        CompressMode::Raw => None,
+        CompressMode::Raw | CompressMode::Prune => None,
     };
 
     // 图片引用还原（**只对这次发给模型的那份副本**）：库里只存 `attachment://<sha256>.<ext>`
@@ -174,7 +176,7 @@ pub(crate) async fn compress_session(
                 CompressMode::Ai => {
                     virlen_core::hooks::ProviderFacts::safe(&rt.resources.provider)
                 }
-                CompressMode::Raw => Default::default(),
+                CompressMode::Raw | CompressMode::Prune => Default::default(),
             },
         },
         cancel,
@@ -186,25 +188,15 @@ pub(crate) async fn compress_session(
     let request_metrics = provider.as_ref().and_then(|p| p.take_request_metrics());
 
     // 落库（先落库，再让界面报成功 —— 与引擎「先落库再 emit」同一条口径）
-    rt.db
-        .repo
-        .append_messages(&rt.session.id, std::slice::from_ref(&out.message))
-        .await
-        .map_err(|e| CompressError::Failed(format!("压缩结果落库失败: {}", e)))?;
-
-    // 遮罩记录（P0-3）：把「这次压缩盖掉了哪一段」落成显式事实
-    // （区间与压缩算法同源：`compress_slice`）。写失败不影响本次压缩（下次按旧规则切片）。
-    let slice = agent_compress::compress_slice(&messages);
-    if let (Some(first), Some(last)) = (slice.first(), slice.last()) {
-        if let Err(e) = rt
-            .db
-            .repo
-            .record_compaction(&rt.session.id, &first.id, &last.id, &out.message.id)
-            .await
-        {
-            eprintln!("[session_db] 写入压缩记录失败（按旧规则切片）: {}", e);
-        }
-    }
+    // 与 GUI 共用 core 的唯一实现：整批替换为「原历史 + summary」并写遮罩（`persist_result`）。
+    agent_compress::persist::persist_result(
+        rt.db.repo.as_ref(),
+        &rt.session.id,
+        &messages,
+        &out.message,
+    )
+    .await
+    .map_err(CompressError::Failed)?;
 
     // 记账：AI 摘要是一次真实消费（与 TS `recordUsage({kind:'compress'})` 对称）；
     // 正文压缩没有模型调用 → 不记账。
@@ -229,6 +221,11 @@ pub(crate) async fn compress_session(
     // 快照同步：库里那份才是权威历史 → 压缩后 = 原历史 + summary
     rt.messages = messages;
     rt.messages.push(out.message);
+    // 整批替换会重写 rowid → 旧分页游标作废；且此刻快照已是全量历史（没有更早的页可回补）——
+    // 游标 / has_more / 总数三项必须一并跟上，否则向上回补会按失效游标空转、状态行条数也错
+    rt.history_cursor = None;
+    rt.history_more = false;
+    rt.messages_total = rt.messages.len();
 
     Ok(CompressReport {
         mode,

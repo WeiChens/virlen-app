@@ -358,8 +358,9 @@ pub struct CompressLlmDto {
 }
 
 /// 上下文压缩（GUI）—— 与 CLI 走同一份实现。
-/// raw 模式纯本地渲染；ai 模式用 DefaultProviderFactory（有 JS 宿主）。
-/// 落库由前端完成，记账在此完成（与 CLI 同一入口，kind = compress）。
+/// raw / prune 模式纯本地渲染；ai 模式用 DefaultProviderFactory（有 JS 宿主）。
+/// 落库（`compress::persist_result` = 整批替换 + 遮罩）与记账（kind = compress）都在此完成 ——
+/// 前端只需把结果应用到内存 store。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn cmd_compress_context(
@@ -368,7 +369,7 @@ pub async fn cmd_compress_context(
     bridge: tauri::State<'_, Arc<AgentBridgeState>>,
     repo: tauri::State<'_, Arc<dyn SessionRepo>>,
     session: types::Session,
-    mut messages: Vec<types::Message>,
+    messages: Vec<types::Message>,
     tool_defs: Vec<types::ToolDefinition>,
     mode: String,
     provider: Option<types::ProviderConnection>,
@@ -392,19 +393,29 @@ pub async fn cmd_compress_context(
     // AI 摘要那次 provider 请求的 `select!` 立即返回（raw 模式纯本地，本来就不会卡）。
     let slot = engine.begin_compress(&session.id)?;
     let cancel = slot.token();
-    // 图片引用还原：库里只存 `attachment://<sha256>.<ext>`（见 `virlen_core::attachment`），
-    // 而压缩入参是**前端 store 直传的历史**，里面仍是引用 —— 上游拿到这个私有协议只会
-    // 400 `Unsupported image_url format`。与引擎组装聊天请求同口径（`AgentEngine::run` 亦调
-    // `resolve_messages`）。`raw` 模式纯本地渲染、不发给模型，故不还原（省一次读盘 + base64）。
-    if mode == compress::CompressMode::Ai {
+    // 图片引用还原（**只对发给模型的副本**）：库里只存 `attachment://<sha256>.<ext>`（见
+    // `virlen_core::attachment`），而压缩入参是**前端 store 直传的历史**，里面仍是引用 ——
+    // 上游拿到这个私有协议只会 400 `Unsupported image_url format`。与引擎组装聊天请求同口径
+    //（`AgentEngine::run` 亦调 `resolve_messages`）。`raw` / `prune` 模式纯本地渲染、不发给模型，故不还原。
+    // ⚠️ 不能原地改 `messages`：压缩成功后要把它原样回写数据库（`persist_result`），
+    // 还原后的 base64 data URL 写进库会让历史膨胀几 MB（与 CLI `session_rt/compress.rs` 同一条约束）。
+    let resolved: Option<Vec<types::Message>> = if mode == compress::CompressMode::Ai {
         match virlen_core::attachment::global() {
             Some(store) => {
-                store.resolve_messages(&mut messages);
+                let mut copy = messages.clone();
+                store.resolve_messages(&mut copy);
+                Some(copy)
             }
             // 未初始化时不阻断：与「失败只降级、不阻断」的约定一致，只是上游可能仍报 400
-            None => eprintln!("[compress] 附件存储未初始化，图片引用无法还原"),
+            None => {
+                eprintln!("[compress] 附件存储未初始化，图片引用无法还原");
+                None
+            }
         }
-    }
+    } else {
+        None
+    };
+    let compress_messages: &[types::Message] = resolved.as_deref().unwrap_or(&messages);
     let provider_obj: Option<Box<dyn provider::Provider>> = match mode {
         compress::CompressMode::Ai => {
             let conn = provider.as_ref().ok_or_else(|| {
@@ -424,13 +435,13 @@ pub async fn cmd_compress_context(
             .await;
             Some(provider_obj)
         }
-        compress::CompressMode::Raw => None,
+        compress::CompressMode::Raw | compress::CompressMode::Prune => None,
     };
     let out = match compress::compress(
         compress::CompressInput {
             mode,
             session: &session,
-            messages: &messages,
+            messages: compress_messages,
             tool_defs: &tool_defs,
             provider: provider_obj.as_deref(),
             // 插件需要知道「这次压缩发到哪个端点」（不含 apiKey —— 见 `ProviderFacts::safe`）
@@ -451,19 +462,8 @@ pub async fn cmd_compress_context(
         }
         Err(e) => return Err(e),
     };
-    // 遮罩记录（P0-3）：区间 = 本次压缩实际覆盖的切片（与 `compress` 内部同源）。
-    // 落库失败不影响本次压缩：下次请求会回退到旧的「最后一条 summary」位置切片。
-    let slice = compress::compress_slice(&messages);
-    if let (Some(first), Some(last)) = (slice.first(), slice.last()) {
-        if let Err(e) = repo
-            .inner()
-            .record_compaction(&session.id, &first.id, &last.id, &out.message.id)
-            .await
-        {
-            eprintln!("[session_db] 写入压缩记录失败（按旧规则切片）: {}", e);
-        }
-    }
-    // 记账：AI 摘要是一次真实消费；raw 没有模型调用 → 不记账
+    // 记账：AI 摘要是一次真实消费；raw 没有模型调用 → 不记账。
+    // 放在落库**之前**：落库失败会以 Err 返回，但那次 AI 调用的 token 已经花掉了，账本照记。
     if let Some(llm) = &out.llm {
         // AI 摘要那次请求的传输侧事实（raw / 桥接协议拿不到 → 落 0）
         let request_metrics = provider_obj.as_ref().and_then(|p| p.take_request_metrics());
@@ -487,6 +487,10 @@ pub async fn cmd_compress_context(
         )
         .await;
     }
+    // 落库（`persist_result` = 整批替换为「原历史 + summary」并写遮罩，core 的唯一实现）：
+    // 先落库、再回成功。失败必须回 Err —— 否则界面会把内存换成压缩后而库里还是旧历史。
+    compress::persist::persist_result(repo.inner().as_ref(), &session.id, &messages, &out.message)
+        .await?;
     Ok(CompressResultDto {
         mode: out.mode.as_str().to_string(),
         summary: out.summary,

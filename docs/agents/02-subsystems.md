@@ -14,7 +14,7 @@
 | 触发 | 恒为它（前端 `services/chat/common.ts::getEngine()` 直接返回 `services/rust-engine.ts` 适配器） |
 | 接口 | `AgentEnginePort`：`sendMessage / getRunSnapshot / clearRunSnapshot / cancel / compressContext / generateTitle` |
 | 循环编排 | `llm_loop.rs` / `llm_round.rs` / `tool_executor.rs` / `iteration.rs` / `verifier.rs` / `storm_breaker.rs` |
-| 压缩 / 标题 | `compress/`（`ai` / `raw`）+ `title.rs` —— GUI 与 CLI 共用（命令 `cmd_compress_context` / `cmd_generate_title`） |
+| 压缩 / 标题 | `compress/`（`ai` / `raw` / `prune`）+ `title.rs` —— GUI 与 CLI 共用（命令 `cmd_compress_context` / `cmd_generate_title`） |
 | 持久化 | 引擎内直落 SQLite（`session_db/`，先落库再 emit） |
 
 **Rust 桥协议**（与 `src-tauri/virlen-core/src/agent/bridge.rs` 严格对应）：

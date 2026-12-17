@@ -28,11 +28,12 @@ export function summaryText(message: Message): string {
     .join('')
 }
 
-/** 压缩方式名（两种都没有时为空串：老数据 / 手工写入的 summary 没有这个字段） */
+/** 压缩方式名（未识别的值 / 老数据 → 空串：手工写入的 summary 没有这个字段） */
 export function summaryModeLabel(message: Message): string {
   const mode = message.uiData?.compressMode
   if (mode === 'raw') return t('正文压缩')
   if (mode === 'ai') return t('AI 摘要')
+  if (mode === 'prune') return t('工具剪枝')
   return ''
 }
 

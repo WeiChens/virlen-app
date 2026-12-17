@@ -1,7 +1,8 @@
 //! `agent::compress` 单测
 //!
 //! 覆盖三块：**口径**（[`context_tokens`] 与比例 / 文案）、**切片**（[`compress_slice`]）、
-//! **压缩产物**（两种模式的 summary 消息形状）。`raw` 的渲染细节在同目录 `raw.rs` 里单测。
+//! **压缩产物**（三种模式的 summary 消息形状）。`raw` / `prune` 的渲染细节在同目录
+//! 各自文件里单测。
 
 use super::*;
 use crate::agent::cancellation::CancellationToken;
@@ -385,6 +386,97 @@ async fn raw_mode_produces_self_contained_summary_message() {
     assert!(out.context_tokens > 0);
 }
 
+// ==================== 工具剪枝（prune）====================
+
+#[tokio::test]
+async fn prune_mode_keeps_reasoning_and_drops_tools() {
+    let s = session();
+    let mut assistant = msg("assistant", "我先看一下文件");
+    assistant.reasoning_content = Some("需要先读 a.ts 确认接口".into());
+    assistant.tool_calls = Some(vec![ToolUseContent {
+        type_: "tool_use".into(),
+        id: "c1".into(),
+        name: "read_file".into(),
+        input: json!({ "path": "a.ts" }),
+    }]);
+    let mut tool = msg("tool", "export function hello() {}");
+    tool.tool_call_id = Some("c1".into());
+    let msgs = vec![msg("user", "把 a.ts 改一下"), assistant, tool];
+
+    let out = compress(CompressInput {
+        mode: CompressMode::Prune,
+        session: &s,
+        messages: &msgs,
+        tool_defs: &[],
+        hook_provider: Default::default(),
+        provider: None, // prune 不需要 provider（同 raw）
+    }, &ctx_and_cancel())
+    .await
+    .unwrap();
+
+    assert_eq!(out.mode, CompressMode::Prune);
+    assert_eq!(out.message.role, "summary");
+    assert_eq!(out.message.ui_data.as_ref().unwrap()["compressMode"], json!("prune"));
+    assert_eq!(out.message.usage.as_ref().unwrap().total_tokens, out.context_tokens);
+    assert!(out.llm.is_none(), "prune 模式不发请求、不记账");
+    // 保留：用户消息 / 助手正文 / 思考
+    assert!(out.summary.contains("把 a.ts 改一下"));
+    assert!(out.summary.contains("需要先读 a.ts 确认接口"));
+    assert!(out.summary.contains("我先看一下文件"));
+    assert!(out.summary.contains("### Thinking"));
+    // 清除：工具调用与工具返回
+    assert!(!out.summary.contains("read_file"));
+    assert!(!out.summary.contains("export function hello"));
+    assert!(out.omitted_chars > 0);
+}
+
+#[tokio::test]
+async fn prune_mode_rejects_when_nothing_kept() {
+    let s = session();
+    let mut t1 = msg("tool", "结果一");
+    t1.tool_call_id = Some("c1".into());
+    let mut t2 = msg("tool", "结果二");
+    t2.tool_call_id = Some("c2".into());
+    let err = compress(CompressInput {
+        mode: CompressMode::Prune,
+        session: &s,
+        messages: &[t1, t2],
+        tool_defs: &[],
+        hook_provider: Default::default(),
+        provider: None,
+    }, &ctx_and_cancel())
+    .await
+    .unwrap_err();
+    assert!(err.contains("没有可压缩的消息"), "实际: {err}");
+}
+
+#[tokio::test]
+async fn prune_mode_stacks_on_previous_summary_and_keeps_todo() {
+    // 二次压缩叠加：旧摘要进新摘要；被清掉清单快照由 `todo_recap` 保活
+    let s = session();
+    let prev = msg("summary", "第一轮历史的摘要");
+    let msgs = vec![
+        prev,
+        msg("user", "继续"),
+        todo_msg(json!([{ "id": "1", "content": "写工具", "status": "in_progress" }])),
+        msg("assistant", "好的"),
+    ];
+    let out = compress(CompressInput {
+        mode: CompressMode::Prune,
+        session: &s,
+        messages: &msgs,
+        tool_defs: &[],
+        hook_provider: Default::default(),
+        provider: None,
+    }, &ctx_and_cancel())
+    .await
+    .unwrap();
+    assert!(out.summary.contains("## Earlier summary\n第一轮历史的摘要"));
+    assert!(out.summary.contains("继续"));
+    assert!(out.summary.contains("[Todo list updated]"), "summary: {}", out.summary);
+    assert!(out.summary.contains("写工具"));
+}
+
 // ==================== 清单保活 ====================
 
 #[test]
@@ -592,12 +684,18 @@ async fn raw_mode_stacks_on_previous_summary() {
 async fn compress_mode_parse_and_labels() {
     assert_eq!(CompressMode::parse("AI"), Some(CompressMode::Ai));
     assert_eq!(CompressMode::parse(" raw "), Some(CompressMode::Raw));
+    assert_eq!(CompressMode::parse("PRUNE"), Some(CompressMode::Prune));
     assert_eq!(CompressMode::parse("正文"), None);
     assert_eq!(CompressMode::Ai.as_str(), "ai");
     assert_eq!(CompressMode::Raw.as_str(), "raw");
+    assert_eq!(CompressMode::Prune.as_str(), "prune");
     assert_eq!(CompressMode::Ai.label(), "AI 摘要");
     assert_eq!(CompressMode::Raw.label(), "正文压缩");
-    assert_eq!(CompressMode::ALL, [CompressMode::Ai, CompressMode::Raw]);
+    assert_eq!(CompressMode::Prune.label(), "工具剪枝");
+    assert_eq!(
+        CompressMode::ALL,
+        [CompressMode::Ai, CompressMode::Raw, CompressMode::Prune]
+    );
     // 工具调用参数（`tool_use` 块里带 input）里的 input 是 Value，不是 ToolUseContent
     let tc = ToolUseContent {
         type_: "tool_use".into(),

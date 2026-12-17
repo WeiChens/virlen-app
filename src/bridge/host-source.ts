@@ -73,6 +73,19 @@ import { track } from '@/utils/telemetry'
 import type { InteractionRegistry } from './interaction-registry'
 import { DEFAULT_DEVICE_NAME, normalizeDeviceName, type PairingStore } from './pairing'
 import type { SubscriptionRegistry } from './subscription'
+import type { CompressMode } from '@/domain/ports'
+
+/**
+ * 电脑侧解析手机传来的压缩方式。
+ *
+ * ⚠️ 取值域的唯一源是共享包 `virlen-remote`（`compressModeOf`），但当前安装的 0.8.0 只收录了
+ * `ai | raw`；桌面端新增的 `prune`（工具剪枝）要等共享包升级后手机端才选得到。这里先放行，
+ * 否则升级后的手机端发 `prune` 会被 400 拒；共享包收录后删掉这段兜底。
+ */
+function hostCompressModeOf(value: unknown): CompressMode | null {
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'prune') return 'prune'
+  return compressModeOf(value)
+}
 
 /** 一次 host.hello 的结论，链路级的授权事实：ok 之前 host.* 一律拒。 */
 export type HelloOutcome =
@@ -710,7 +723,8 @@ export function createDesktopHostSource(deps: DesktopHostSourceDeps): DesktopHos
         throw new BridgeError('E_CONFIRM_REQUIRED', '压缩上下文需二次确认（confirm:true）')
       }
       /* 不传 mode（旧手机端）= 沿用桌面设置；传了则独立校验取值。 */
-      const mode = params.mode == null ? undefined : compressModeOf(params.mode)
+      const mode: CompressMode | undefined =
+        params.mode == null ? undefined : (hostCompressModeOf(params.mode) ?? undefined)
       if (params.mode != null && !mode) {
         throw new BridgeError('E_BAD_REQUEST', `未知的压缩方式：${String(params.mode)}`)
       }

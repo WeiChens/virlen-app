@@ -812,10 +812,10 @@ export async function getRunSnapshot(sessionId: string) {
  * @param thresholdTokens 自动压缩的**阈值线**（token = 窗口 × 阈值百分比，仅自动压缩传）。
  *        Rust 侧据此预判「压缩后的理论下限已超线」→ 直接回「收益不足」而非白烧一次 AI 调用；
  *        手动压缩不传：用户明确按下的动作不替他判断有没有用。
- * @returns `done` = 拿到并应用了摘要（落库失败也算：内存已是压缩后的样子，错误条已单独留）·
+ * @returns `done` = 拿到并应用了摘要（Rust 侧已完成落库）·
  *          `cancelled` = 用户取消（调用方给瞬时提示即可）·
  *          `skipped` = 收益不足、Rust 侧提前收工（无 AI 调用，调用方给一次轻提示）·
- *          `failed` = 失败（错误条已写）
+ *          `failed` = 失败（含落库失败；错误条已写）
  */
 export type CompressOutcome = 'done' | 'cancelled' | 'skipped' | 'failed'
 
@@ -851,7 +851,9 @@ export async function compressContext(
       0,
     )
     const compressStart = Date.now()
-    // Tauri 下走 Rust（与 CLI 同一份实现）；非 Tauri 回退 TS 实现
+    // 压缩由 Rust 命令完成（`cmd_compress_context` → core `agent::compress`）：算法、记账与
+    // 落库（整批替换 + 遮罩，`compress::persist_result`）都在那一次调用里 —— 成功返回即已入库，
+    // 这里只把结果应用到内存 store（落库失败会以 Err 返回，同样走下面的 catch 出口）。
     const result = await getCompressEngine().compressContext(
       session,
       allMessages,
@@ -871,29 +873,6 @@ export async function compressContext(
       duration_ms: Date.now() - compressStart,
       status: 'success',
     })
-    // 压缩会整体替换消息列表，需同步落库（Tauri 走 Rust SQLite；非 Tauri invoke 抛错，忽略）
-    try {
-      await invoke('cmd_replace_session_messages', {
-        sessionId,
-        messages: safeMessages,
-      })
-    } catch (err) {
-      // 不能空 catch：内存已是压缩后而 DB 还是旧的，两边会不一致
-      console.error('[chat] 压缩结果落库失败:', err)
-      // 数据侧事实与「界面那条」分开记（同 `chat.context.compress` 的口径）：
-      // 留 session.save.error 供存储侧对账，展示/错误命中一律走 reportChatError
-      trackError('session.save.error', err, {
-        props: { session_id: hashText(sessionId), op: 'compress.persist' },
-      })
-      const display = reportChatError(sessionId, err, 'compress', {
-        props: { status: 'persist_fail', mode },
-      })
-      publishChatError(
-        sessionId,
-        tpl('压缩结果保存失败：$__err__', { err: display }),
-      )
-    }
-    // 结论仍是「压缩成功」：内存里已经是压缩后的样子，落库失败已单独出了错误条
     return 'done'
   } catch (e: any) {
     const raw = typeof e === 'string' ? e : e?.message || String(e ?? '')

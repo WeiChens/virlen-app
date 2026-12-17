@@ -548,7 +548,8 @@ export const rustEngine: AgentEnginePort = {
     mode?: CompressMode,
     thresholdTokens?: number,
   ): Promise<{ summary?: string; messages: Message[] }> {
-    // 统一到 core：与 CLI 共用 compress。记账在后端，落库（cmd_replace_session_messages）由 chat-service 负责。
+    // 统一到 core：与 CLI 共用 compress。记账与落库（`persist_result`：整批替换 + 遮罩）都在命令层完成，
+    // 这里只把「原历史 + summary」交回内存 store。
     // thresholdTokens 只由自动压缩传：命令层据此在「压了也超阈值」时提前收工（不调模型）。
     const result = await invoke<{ summary: string; message: Message }>(
       'cmd_compress_context',

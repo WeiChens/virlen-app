@@ -42,7 +42,7 @@ fn omit_mark(chars: usize) -> String {
 }
 
 /// 角色标题（模型可读）—— 与 TS `ROLE_HEADERS` 逐字一致
-fn role_header(role: &str) -> String {
+pub(super) fn role_header(role: &str) -> String {
     match role {
         "user" => "## User".to_string(),
         "assistant" => "## Assistant".to_string(),
@@ -96,8 +96,8 @@ fn truncate_middle(text: &str, max: usize, head: usize, tail: usize) -> (String,
     )
 }
 
-/// 参数对象 → JSON 字符串（非序列化值兜底，**不能**因压缩失败而中断）
-fn safe_stringify(input: Option<&Value>) -> String {
+/// 参数对象 → JSON 字符串（非序列化值兜底，**不能**因压缩失败而中断）—— raw / prune 共用
+pub(super) fn safe_stringify(input: Option<&Value>) -> String {
     match input {
         None | Some(Value::Null) => "{}".to_string(),
         Some(v) => serde_json::to_string(v).unwrap_or_else(|_| v.to_string()),
@@ -113,7 +113,10 @@ fn block_text(block: &Value) -> Option<&str> {
 ///
 /// 正文（text 块）一字不删；file / quote / skill 块复用协议层共用的降级函数，
 /// 保证「压缩后的历史」与「消息直接发给模型时」看到同一套文本形式。
-fn content_to_text(msg: &Message) -> String {
+///
+/// `skip_tool_blocks`：`tool_use` / `tool_result` 块是否跳过 —— `raw` 模式为 `false`（按现有
+/// 口径带出），`prune`（工具剪枝）为 `true`（工具调用与结果整段清除）。
+pub(super) fn content_to_text_filtered(msg: &Message, skip_tool_blocks: bool) -> String {
     let parts: Vec<String> = match &msg.content {
         Value::String(s) => return s.clone(),
         Value::Array(blocks) => {
@@ -128,15 +131,21 @@ fn content_to_text(msg: &Message) -> String {
                     Some("quote") => parts.push(quote_block_to_text(block)),
                     Some("skill") => parts.push(skill_block_to_text(block)),
                     Some("tool_result") => {
-                        parts.push(block.get("content").and_then(Value::as_str).unwrap_or("").to_string())
+                        if !skip_tool_blocks {
+                            parts.push(
+                                block.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
+                            );
+                        }
                     }
                     Some("tool_use") => {
-                        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
-                        parts.push(format!(
-                            "- [tool call] {}: {}",
-                            name,
-                            safe_stringify(block.get("input"))
-                        ));
+                        if !skip_tool_blocks {
+                            let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                            parts.push(format!(
+                                "- [tool call] {}: {}",
+                                name,
+                                safe_stringify(block.get("input"))
+                            ));
+                        }
                     }
                     Some("image_url") => {
                         if !vision_text.is_empty() && !vision_used {
@@ -161,8 +170,13 @@ fn content_to_text(msg: &Message) -> String {
         .join("\n")
 }
 
+/// `raw` 模式的消息正文（工具块按现有口径带出）
+fn content_to_text(msg: &Message) -> String {
+    content_to_text_filtered(msg, false)
+}
+
 /// 是否有图片块（决定要不要加占位说明）
-fn has_image_block(messages: &[Message]) -> bool {
+pub(super) fn has_image_block(messages: &[Message]) -> bool {
     messages.iter().any(|m| match &m.content {
         Value::Array(blocks) => blocks
             .iter()
@@ -187,6 +201,18 @@ fn collect_tool_names(messages: &[Message]) -> HashMap<String, String> {
     map
 }
 
+/// 头部说明的统一格式（`# Conversation history` + 若干 `> note`）—— raw / prune 共用
+pub(super) fn preamble(notes: &[String]) -> String {
+    format!(
+        "# Conversation history\n\n{}",
+        notes
+            .iter()
+            .map(|n| format!("> {}", n))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
 /// 头部说明：告诉模型这段历史被怎么处理过（省略量显式写出）—— 与 TS `buildPreamble` 逐字一致
 fn build_preamble(has_image: bool, omitted_chars: usize) -> String {
     let mut notes = vec![
@@ -198,14 +224,7 @@ fn build_preamble(has_image: bool, omitted_chars: usize) -> String {
     if omitted_chars > 0 {
         notes.push(format!("Truncated {} characters in total.", omitted_chars));
     }
-    format!(
-        "# Conversation history\n\n{}",
-        notes
-            .iter()
-            .map(|n| format!("> {}", n))
-            .collect::<Vec<_>>()
-            .join("\n")
-    )
+    preamble(&notes)
 }
 
 /// 把历史消息渲染成一段自包含的纯文本（正文压缩的核心）

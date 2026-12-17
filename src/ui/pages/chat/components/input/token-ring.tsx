@@ -38,8 +38,8 @@ const RING_GRAD_ID = 'token-ring-grad'
 const RING_WARN_RATIO = 0.6
 const RING_CRITICAL_RATIO = 0.8
 
-/** 右键菜单里的两种压缩方式（顺序即展示顺序，与设置页一致） */
-const MENU_MODES: CompressMode[] = ['ai', 'raw']
+/** 右键菜单里的三种压缩方式（顺序即展示顺序，与设置页一致） */
+const MENU_MODES: CompressMode[] = ['ai', 'raw', 'prune']
 
 /** 用量越高越警示 */
 function ringColor(ratio: number) {
@@ -57,7 +57,9 @@ function formatTokens(tokens: number) {
 
 /** 压缩方式名（中文即 i18n key，与设置页同一批词条） */
 function modeLabel(mode: CompressMode) {
-  return mode === 'ai' ? t('AI 摘要') : t('正文压缩')
+  if (mode === 'ai') return t('AI 摘要')
+  if (mode === 'raw') return t('正文压缩')
+  return t('工具剪枝')
 }
 
 /** 当前上下文占用（口径见 @/domain/usage/context-occupancy） */

@@ -952,7 +952,7 @@ fn compress_without_mode_opens_picker_and_produces_no_action() {
     keys(&mut st, "/compress");
     assert_eq!(st.apply_key(Key::Enter), None, "不带参数不得直接开压");
     let p = st.picker().expect("应打开选择面板");
-    assert_eq!(p.list.items().len(), 2);
+    assert_eq!(p.list.items().len(), 3, "ai / raw / prune 三种方式");
     assert_eq!(p.list.index(), Some(1), "初始高亮 = 设置里的默认方式");
     // 命令回显进了 transcript
     assert!(st.transcript().iter().any(|l| l.text == "/compress"));
@@ -967,15 +967,17 @@ fn picker_moves_and_confirms_a_mode() {
     assert_eq!(st.picker().unwrap().list.index(), Some(0), "没配默认时高亮第一项");
     assert_eq!(st.apply_key(Key::Down), None);
     assert_eq!(st.picker().unwrap().list.index(), Some(1));
+    assert_eq!(st.apply_key(Key::Down), None);
+    assert_eq!(st.picker().unwrap().list.index(), Some(2));
     st.apply_key(Key::Down);
-    assert_eq!(st.picker().unwrap().list.index(), Some(1), "到了底就停住");
+    assert_eq!(st.picker().unwrap().list.index(), Some(2), "到了底就停住");
     assert_eq!(
         st.apply_key(Key::Enter),
-        Some(Action::Compress(CompressMode::Raw))
+        Some(Action::Compress(CompressMode::Prune))
     );
     assert!(st.picker().is_none(), "确认后面板关闭");
     // 结果回显在 transcript 里：用户看得见自己选了什么
-    assert!(st.transcript().iter().any(|l| l.text.contains("正文压缩")));
+    assert!(st.transcript().iter().any(|l| l.text.contains("工具剪枝")));
 }
 
 /// 面板开着时**普通字符不参与**（与授权面板同一条 fail-closed 口径）：

@@ -1384,6 +1384,8 @@
   "点击 token 环压缩上下文时使用的方式\nAI 摘要更省 token，但需要一次模型调用；正文压缩本地完成、毫秒级，正文不删，只去掉思考过程并省略超长工具输出": "Method used when clicking the token ring to compress context\nAI summary saves more tokens but costs one model call; Text compression runs locally in milliseconds, keeps all message text, and only drops reasoning and oversized tool output",
   "AI 摘要": "AI summary",
   "正文压缩": "Text compression",
+  "工具剪枝": "Tool pruning",
+  "本地处理，不产生费用；清除工具调用与工具返回，保留用户消息、AI 思考与正文回复": "Handled locally at no cost; removes tool calls and tool results, keeps user messages, assistant reasoning and replies",
   "让 AI 把前面的对话总结成一段，最省 token，但要额外调一次模型（慢、要花钱）": "Has the AI summarize the earlier conversation — cheapest in tokens, but costs one extra model call (slower, paid)",
   "标题生成": "Title generation",
   "结果校验": "Result verification",

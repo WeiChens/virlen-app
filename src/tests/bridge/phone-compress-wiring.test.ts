@@ -236,6 +236,21 @@ describe('host.session.compress —— 压缩方式（§22）', () => {
     h.dispose()
   })
 
+  it('prune（桌面端新增的第三种方式）：共享包 0.8.0 尚未收录，电脑侧先放行并原样下发', async () => {
+    mockedMessages.mockReturnValue([usageMessage(DEFAULT_WINDOW * 0.9)])
+    const h = setup()
+    await expect(
+      h.caller.call('host.session.compress', {
+        sessionId: 's-c',
+        confirm: true,
+        mode: 'prune' as never,
+      }),
+    ).resolves.toEqual({ ok: true })
+    expect(mockedCompress).toHaveBeenCalledWith('s-c', undefined, 'prune')
+    expect(h.bridge.audit.list()[0]!.detail).toContain('mode=prune')
+    h.dispose()
+  })
+
   it('不传 mode → 沿用电脑侧设置，留痕写明来源（旧手机端的行为一字不变）', async () => {
     mockedMessages.mockReturnValue([usageMessage(DEFAULT_WINDOW * 0.9)])
     const h = setup()

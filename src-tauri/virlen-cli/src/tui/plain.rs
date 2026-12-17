@@ -127,14 +127,14 @@ pub(crate) async fn run_plain(
                     // 设置里也没配就**不猜**，直接告诉用户要写明
                     CompressArg::Ask => default_compress_mode(&rt.settings),
                     CompressArg::Invalid(name) => {
-                        let _ = writeln!(err, "[chat] 未知压缩方式: {}（可用：ai / raw）", name);
+                        let _ = writeln!(err, "[chat] 未知压缩方式: {}（可用：ai / raw / prune）", name);
                         continue;
                     }
                 };
                 let Some(mode) = mode else {
                     let _ = writeln!(
                         err,
-                        "[chat] 顺序输出模式没有选择面板，请指定方式：/compress ai 或 /compress raw"
+                        "[chat] 顺序输出模式没有选择面板，请指定方式：/compress ai 或 /compress raw 或 /compress prune"
                     );
                     continue;
                 };

@@ -125,18 +125,15 @@ describe('compressContext —— 失败必须落到错误条', () => {
     expect(chatState.value.error).toBeNull()
   })
 
-  it('压缩成功但落库失败 → 错误条换成「压缩结果保存失败」，内存已是压缩后', async () => {
-    const summary = msg('sum-1', 'summary', '摘要正文')
-    engine.compressContext.mockResolvedValue({ messages: [summary] })
-    invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === 'cmd_replace_session_messages') throw new Error('磁盘已满')
-      return undefined
-    })
+  it('落库失败（Rust 命令返回 Err）→ 与压缩失败同一条出口，内存历史保持原样', async () => {
+    // 落库已挪进 `cmd_compress_context`（core `compress::persist_result`）：
+    // 命令回 Err 时内存不应被应用 —— 不再有「内存已压缩、库里还是旧的」的分裂态
+    engine.compressContext.mockRejectedValue(new Error('压缩结果落库失败: 磁盘已满'))
 
-    await compress()
+    await expect(compress()).resolves.toBe('failed')
 
-    expect(chatState.value.error).toContain('压缩结果保存失败：')
-    expect(chatState.value.error).toContain('磁盘已满')
-    expect(sessionStore.getSession(SID)?.messages).toEqual([summary])
+    expect(chatState.value.error).toContain('压缩失败：')
+    expect(chatState.value.error).toContain('压缩结果落库失败: 磁盘已满')
+    expect(sessionStore.getSession(SID)?.messages).toHaveLength(2)
   })
 })

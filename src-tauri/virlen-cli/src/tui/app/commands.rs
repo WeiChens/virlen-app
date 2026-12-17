@@ -33,9 +33,9 @@ impl Chat {
                 // 不会绕到这里（`submit_input`）。留着它不影响正确性，也避免将来多一个
                 // 生产者时静默丢动作。
                 CompressArg::Mode(m) => self.compress(m).await,
-                CompressArg::Ask => self.note("用法: /compress [ai|raw]（不带参数会弹出选择面板）"),
+                CompressArg::Ask => self.note("用法: /compress [ai|raw|prune]（不带参数会弹出选择面板）"),
                 CompressArg::Invalid(name) => self.note(format!(
-                    "未知压缩方式: {}（可用：ai = AI 摘要 / raw = 正文压缩）",
+                    "未知压缩方式: {}（可用：ai = AI 摘要 / raw = 正文压缩 / prune = 工具剪枝）",
                     name
                 )),
             },

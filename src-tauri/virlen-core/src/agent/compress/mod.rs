@@ -1,9 +1,11 @@
 //! 上下文压缩 —— 把早期对话历史替换成一条 `summary` 消息（本模块是唯一实现）。
 //!
-//! ## 两种模式
+//! ## 三种模式
 //! - `Ai`：一次非流式模型调用，最省 token 但慢且要花钱。⚠️ 请求须与聊天请求**同构**（`tool_choice=auto` +
 //!   同样下发 `tools`），否则前缀缓存接不上；模型违约（工具调用 / 空正文）时回退 `Raw`。
 //! - `Raw`：纯本地渲染，毫秒级零消耗；正文一字不删，只丢深度思考并省略超长工具输出。
+//! - `Prune`：工具剪枝（本地渲染，毫秒级零消耗）；**清除工具调用与工具返回**，保留用户消息、
+//!   助手正文与思考（渲染细节见 `prune.rs`）。
 //!
 //! 产物只有一条 `role="summary"` 消息，追加到会话末尾；生效机制不在本模块：请求组装时
 //! `provider::blocks::slice_messages` 会丢掉最后一个 summary 之前的全部消息，故 summary 正文必须自包含。
@@ -26,6 +28,8 @@
 //!   调用**照常记账**（钱已花掉，`llm` 因此非空而 `mode` 报 `raw`）。
 
 pub mod ai;
+pub mod persist;
+pub mod prune;
 pub mod raw;
 #[cfg(test)]
 mod tests;
@@ -80,24 +84,27 @@ pub const DEFAULT_SUMMARY_MAX_TOKENS: i64 = 4096;
 
 // ==================== 压缩方式 ====================
 
-/// 压缩方式 —— 与 TS `CompressMode`（`'ai' | 'raw'`）取值一致
+/// 压缩方式 —— 与 TS `CompressMode`（`'ai' | 'raw' | 'prune'`）取值一致
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressMode {
     /// LLM 摘要（省 token，但需一次模型调用）
     Ai,
     /// 正文压缩（本地渲染，毫秒级）
     Raw,
+    /// 工具剪枝：清掉工具调用与工具返回，保留用户消息 / 助手正文 / 思考（本地渲染）
+    Prune,
 }
 
 impl CompressMode {
     /// 全量模式（面板 / 帮助文本的展示顺序即它）
-    pub const ALL: [CompressMode; 2] = [CompressMode::Ai, CompressMode::Raw];
+    pub const ALL: [CompressMode; 3] = [CompressMode::Ai, CompressMode::Raw, CompressMode::Prune];
 
     /// 落库 / `ui_data` 里的取值（与 TS 字符串一致）
     pub fn as_str(self) -> &'static str {
         match self {
             CompressMode::Ai => "ai",
             CompressMode::Raw => "raw",
+            CompressMode::Prune => "prune",
         }
     }
 
@@ -106,15 +113,17 @@ impl CompressMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "ai" => Some(CompressMode::Ai),
             "raw" => Some(CompressMode::Raw),
+            "prune" => Some(CompressMode::Prune),
             _ => None,
         }
     }
 
-    /// 用户可见的名字（与 GUI 同一批文案：i18n 的「AI 摘要」/「正文压缩」）
+    /// 用户可见的名字（与 GUI 同一批文案：i18n 的「AI 摘要」/「正文压缩」/「工具剪枝」）
     pub fn label(self) -> &'static str {
         match self {
             CompressMode::Ai => "AI 摘要",
             CompressMode::Raw => "正文压缩",
+            CompressMode::Prune => "工具剪枝",
         }
     }
 }
@@ -319,7 +328,7 @@ pub struct CompressOutput {
     pub summary: String,
     /// 待**追加**到会话末尾的 summary 消息（含 `usage` / `ui_data`）
     pub message: Message,
-    /// `raw` 模式省略的字符数（`ai` 模式恒为 0）
+    /// `raw` / `prune` 模式省略（或清除）的字符数（`ai` 模式恒为 0）
     pub omitted_chars: usize,
     /// 压缩后的上下文占用（本地估算）—— 与 `message.uiData.contextTokens` 同值
     pub context_tokens: i64,
@@ -355,7 +364,7 @@ pub fn post_compress_floor_tokens(session: &Session, tool_defs: &[ToolDefinition
 /// 压缩会话上下文（按 `mode` 分派）。
 ///
 /// 只做「算出那条 summary 消息」这一件事 —— **不落库、不记账**（那是调用方的职责：
-/// 落库 = `repo.append_messages(session_id, &[out.message])`，
+/// 落库 = [`persist::persist_result`]（整批替换 + 遮罩），
 /// 记账 = `agent::usage::record_usage(..., kind = "compress", usage = out.llm.usage, ...)`）。
 /// 这样本模块保持无 I/O，单测可以直接跑。
 pub async fn compress(
@@ -394,6 +403,29 @@ pub async fn compress(
                 omitted_chars,
                 context_tokens: ctx,
                 // 纯本地渲染：不校验 provider、不发请求、不记账（与 TS 一致）
+                llm: None,
+            })
+        }
+        CompressMode::Prune => {
+            let prune::PruneCompressResult {
+                summary,
+                omitted_chars,
+                kept_blocks,
+            } = prune::build_prune_summary(slice);
+            // 没有任何可保留内容（切片里全是工具消息）：不能产出只剩 preamble 的 summary ——
+            // 那等于把历史清空（与 ai 模式的空正文护栏同一条道理）
+            if kept_blocks == 0 {
+                return Err("没有可压缩的消息（工具剪枝后没有可保留的对话内容）".to_string());
+            }
+            let summary = with_recap(summary);
+            let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);
+            Ok(CompressOutput {
+                mode: CompressMode::Prune,
+                message: summary_message(CompressMode::Prune, &summary, raw_usage(ctx), ctx),
+                summary,
+                omitted_chars,
+                context_tokens: ctx,
+                // 纯本地渲染：不校验 provider、不发请求、不记账（与 raw 一致）
                 llm: None,
             })
         }
@@ -477,7 +509,7 @@ fn raw_usage(context_tokens: i64) -> TokenUsage {
     }
 }
 
-/// 组装 summary 消息（两种模式同构，只有 `usage` / `ui_data` 的取值来源不同）
+/// 组装 summary 消息（三种模式同构，只有 `usage` / `ui_data` 的取值来源不同）
 fn summary_message(mode: CompressMode, content: &str, usage: TokenUsage, ctx: i64) -> Message {
     Message {
         id: uuid::Uuid::new_v4().to_string(),

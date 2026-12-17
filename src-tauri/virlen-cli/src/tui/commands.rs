@@ -274,7 +274,7 @@ impl CopyArg {
 /// `/compress` 的参数
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CompressArg {
-    /// 不带参数 → 弹选择面板（用户显式选「AI 摘要 / 正文压缩」）
+    /// 不带参数 → 弹出选择面板（用户显式选三种方式之一）
     Ask,
     /// 直接指定方式
     Mode(CompressMode),
@@ -318,7 +318,7 @@ pub(crate) const COMPLETIONS: &[Completion] = &[
     Completion {
         name: "compress",
         aliases: &["compact"],
-        desc: "压缩上下文（ai 摘要 / raw 正文压缩）",
+        desc: "压缩上下文（ai 摘要 / raw / prune）",
     },
     Completion {
         name: "copy",
@@ -601,7 +601,7 @@ pub(crate) fn parse_slash(input: &str) -> Option<Slash> {
         "new" => Slash::New,
         // `/sessions`（清单 / 面板）/ `/sessions <id>`（直接切）
         "sessions" | "session" | "resume" => Slash::Sessions(parse_session_arg(arg)),
-        // `/compress`（弹面板）/ `/compress ai|raw`（直接指定）
+        // `/compress`（弹面板）/ `/compress ai|raw|prune`（直接指定）
         "compress" | "compact" => Slash::Compress(parse_compress_arg(arg)),
         // `/model`（TUI 弹面板 / 顺序模式列清单）/ `/model <id>`（切换）
         "model" => Slash::Model(parse_model_arg(arg)),
@@ -997,7 +997,7 @@ pub(crate) fn help_text() -> String {
   /effort [档位]   查看 / 切换推理强度（TUI 里也可直接点输入块元信息行的「强度」）
   /think on|off    显示 / 隐藏思考区（纯界面开关，不落库；`/think high` 仍等于切换推理强度）
   /find [关键字]   会话内搜索（不区分大小写；↑↓ / Enter 在上一条 / 下一条之间跳，Esc 退出）
-  /compress [ai|raw]  压缩上下文（不带参数则弹出模式选择面板）
+  /compress [ai|raw|prune]  压缩上下文（不带参数则弹出模式选择面板）
   /usage [all]     用量账本（默认只看本会话；带 all = 全部会话最近 14 天按天）
   /copy [last|id|all]  复制到系统剪贴板（最后回复 / 会话id / 本次对话全文）
   /retry           重发上一条用户消息（不清空现有对话）
@@ -1024,6 +1024,7 @@ pub(crate) fn help_text() -> String {
   状态行里的百分比 = 当前上下文占用 / 上下文窗口（100% 对应多少，在桌面端设置里修改；口径与桌面端 token 环一致）
   ai  = AI 摘要：一次模型调用，把历史总结成很短的一段（最省 token，但慢、要花钱）
   raw = 正文压缩：本地渲染，毫秒级零消耗；正文一字不删，只丢思考过程与超长工具输出
+  prune = 工具剪枝：本地渲染，毫秒级零消耗；清掉工具调用与工具返回，保留用户消息、思考与正文
   占用 < 40% 时不做（与桌面端同一条闸）——上下文充裕时压缩只会白花钱
 
 按键:
@@ -1201,8 +1202,8 @@ mod tests {
         ] {
             assert!(h.contains(c), "帮助里缺少 {c}");
         }
-        // 面板键位与两种模式都必须写在帮助里（用户不看源码也知道怎么用）
-        for s in ["AI 摘要", "正文压缩", "Enter", "Esc", "切换会话"] {
+        // 面板键位与三种模式都必须写在帮助里（用户不看源码也知道怎么用）
+        for s in ["AI 摘要", "正文压缩", "工具剪枝", "Enter", "Esc", "切换会话"] {
             assert!(h.contains(s), "帮助里缺少 {s}");
         }
         // 本轮新增行为的说明不能漏（否则用户以为 Ctrl+C 只会退出 / 以为忙时输入被丢了）
