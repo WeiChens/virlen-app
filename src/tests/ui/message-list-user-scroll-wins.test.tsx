@@ -316,4 +316,55 @@ describe('消息列表：用户上滚之后位置不能被抢回去', () => {
     expect(samples.filter((top) => Math.abs(top - bottomTarget) < 1)).toEqual([])
     expect(list.scrollTop).toBe(reading)
   })
+
+  /**
+   * 切会话后的「贴底稳定」轮询（`settleToBottom`：50ms × N）在用户上滚时必须收手。
+   *
+   * 它到稳定会再 `scrollToIndex(末行, align:'end')` 写一次底部；`cancel`（wheel / pointerdown /
+   * keydown）以前只停了复位窗口与待追目标，**没停这个定时器** —— 用户在它跑的 ~150ms–1s 窗口里
+   * 上滚，就被一把拉回最底部。这里连 wheel 都不发（拖滚动条）：判据只能来自 scroll 事件本身。
+   */
+  it('切会话的贴底轮询还在跑时上滚：轮询被停掉，不被拽回底部', async () => {
+    // 空闲会话：settleToBottom 会走 50ms 轮询（流式会直接显示）
+    updateSessionRuntime(SESSION, { working: false, paused: false })
+    const { list, total } = mount()
+    contentHeight = total
+    await nextFrames(1) // 首帧：settle 已启动
+
+    const reading = Math.max(0, total - VIEWPORT - 1500)
+    scrollToEl(list, reading)
+    // 等轮询本应跑到「稳定 → scrollToEnd」的时长（50ms × 3 + 余量）
+    await nextFrames(16)
+    expect(list.scrollTop).toBe(reading)
+  })
+
+  /**
+   * 复位窗口（`restoreLostPosition` 的 rAF 循环）进行中，用户拖滚动条上滚。
+   *
+   * 窗口期 `restoringRef` 为 true（意图冻结），以前 `userTookOverScroll` 遇到它直接 return；
+   * 拖滚动条又没有 wheel / pointerdown / keydown 信号 → `cancel` 不跑 → 窗口下一帧
+   * `applyRestoreTarget` 照旧把人写回底部（“抽搐”）。现在窗口期也认「位置离目标超过一屏」这条证据。
+   */
+  it('复位窗口进行中拖滚动条上滚（无动手信号）：窗口收手，不被写回底部', async () => {
+    const { list, total } = mount()
+    contentHeight = total
+    await nextFrames(1)
+    scrollToEl(list, total - VIEWPORT)
+
+    // 最小化期间内容塌掉 → 位置被浏览器夹到 0（意图仍是「贴底」）
+    contentHeight = 40
+    list.scrollTop = 0
+    // 恢复：内容长回来但位置还在 0 → focus 触发复位窗口（第一帧已写下贴底）
+    contentHeight = total
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+
+    // 窗口还在跑：用户拖滚动条上滚（只有 scroll 事件，不发 wheel / pointerdown）
+    const reading = 200
+    scrollToEl(list, reading)
+    // 等窗口本应跑完的帧数（MIN_RESTORE_FRAMES ≈ 12 帧）
+    await nextFrames(16)
+    expect(list.scrollTop).toBe(reading)
+  })
 })

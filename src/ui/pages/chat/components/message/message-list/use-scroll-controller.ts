@@ -174,12 +174,16 @@ export function useScrollController({
   const restoreRafRef = useRef<number | null>(null)
   const restoreGenRef = useRef(0)
   /**
-   * 这一拍 `scrollTop` 是我们自己（或库）写的，不是用户挪的。
+   * 我们最近一次写给 `scrollTop` 的值（`applyOlderAnchor` / `applyRestoreTarget` 都会写）。
    *
-   * 复位窗口 / 回补锚点校正 / 贴底跟随都会写 `scrollTop`，写之前打上标记，把**读回的那次
-   * scroll 事件**排除在「用户接管」之外 —— 见 `userTookOverScroll`。
+   * 复位窗口 / 回补锚点校正 / 贴底跟随都会写 `scrollTop`，浏览器会把这一笔异步读回成一次
+   * scroll 事件。判「是不是我们自己写的」**只认这个值**（读回的值必然等于写下时的 `el.scrollTop`，
+   * 写入是同步夹过的）：
+   * - 不能用一次性的布尔标记 —— 同值写入不触发事件、读回事件被合并或晚到一拍，标记会残留，
+   *   把**下一条用户滚动**吃掉（正是「往上滚偶尔抽回底部」的路径）。
+   * - 也不能拿「此刻的目标」判：收敛期间行高从估算换成实测，目标会一路变，见 `userTookOverScroll`。
    */
-  const programmaticWriteRef = useRef(false)
+  const lastProgrammaticTopRef = useRef<number | null>(null)
 
   const loadOlder = useCallback(async () => {
     const sid = chatState.value.currentSessionId
@@ -251,8 +255,8 @@ export function useScrollController({
       if (start === undefined) return
       const target = Math.max(0, start + anchor.offset)
       if (Math.abs(el.scrollTop - target) <= 1) return
-      programmaticWriteRef.current = true
       el.scrollTop = target
+      lastProgrammaticTopRef.current = el.scrollTop
       // 库内部偏移跟着走：否则下一帧会按旧偏移算渲染范围（视口空一块 / 渲染错行）
       rowVirtualizer.scrollOffset = el.scrollTop
     },
@@ -267,6 +271,19 @@ export function useScrollController({
     restoringRef.current = false
   }, [])
 
+  /**
+   * 收手：停掉「切会话贴底稳定」轮询 + 把列表显示出来。
+   *
+   * 轮询到稳定还会 `scrollToIndex(..., { align: 'end' })` 再写一次底部 —— 用户在它跑的
+   * 窗口（切会话后的 ~150ms–1s）里上滚，若不收掉，就是「往上滚，忽然一下抽到最底部」。
+   * 必须同时 `setHide(false)`：否则 hide 停在 true（opacity:0），看起来像列表是空的。
+   */
+  const stopSettle = useCallback(() => {
+    if (settleTimerRef.current) clearInterval(settleTimerRef.current)
+    settleTimerRef.current = null
+    setHide(false)
+  }, [settleTimerRef, setHide])
+
   /** 按意图写一次位置；写了返回 true（`false` = 已经在位 / 现在没法判断） */
   const applyRestoreTarget = useCallback(
     (el: HTMLDivElement): boolean => {
@@ -278,11 +295,11 @@ export function useScrollController({
       if (target === null) return false
       // 贴底也直接写 scrollTop：`scrollToIndex` 会留下一个「追到底部」的库内目标
       // （见 `abandonPendingScroll`），用户切回窗口后一上翻就被拽回去。
-      programmaticWriteRef.current = true
       el.scrollTop =
         target === 'end'
           ? Math.max(0, el.scrollHeight - el.clientHeight)
           : target
+      lastProgrammaticTopRef.current = el.scrollTop
       // 库内部偏移跟着走：否则下一帧会按旧偏移算渲染范围（视口空一块 / 渲染错行）
       rowVirtualizer.scrollOffset = el.scrollTop
       return true
@@ -371,8 +388,8 @@ export function useScrollController({
    *
    * 接管证据 = 位置**不是**我们写的，且**偏离目标**超过一屏：
    * - 自己写的（复位 / 回补锚点校正 / 行尺寸补偿）视为「位置没被用户动过」——
-   *   库的补偿就是贴着目标在走，容差内。`programmaticWriteRef` 托标记，
-   *   读回的**第一次** scroll 排掉；库自己写的那几拍（含被浏览器夹到最大偏移）
+   *   库的补偿就是贴着目标在走，容差内。读回**只认写下去的值**（`lastProgrammaticTopRef`）：
+   *   等于那个值就不是用户；库自己写的那几拍（含被浏览器夹到最大偏移）
    *   靠「位置 == `lastTargetOffset`（上一次写下去的目标）」排掉 ——
    *   ⚠️ 不能拿「此刻的目标」判这一拍：收敛期间行高从估算换成实测，目标会一路变大，
    *   而位置还是上一拍写的那个，看着就像「用户跑远了」（§11.132）。
@@ -387,13 +404,54 @@ export function useScrollController({
    */
   const userTookOverScroll = useCallback(
     (el: HTMLDivElement, scrollTop: number) => {
-      if (programmaticWriteRef.current) {
-        programmaticWriteRef.current = false
+      // 上次自己写下去的值 → 这一拍是读回（或浏览器夹到同一个值），不是用户
+      if (
+        lastProgrammaticTopRef.current !== null &&
+        Math.abs(scrollTop - lastProgrammaticTopRef.current) <= 1
+      ) {
         return
       }
-      if (restoringRef.current) return
+      if (restoringRef.current) {
+        /*
+         * 复位窗口期间也不能全靠「动手信号」：拖滚动条只有 scroll 事件（无 wheel / pointerdown /
+         * keydown）。若直接 return，窗口里的 applyRestoreTarget 会在下一帧把人拽回复位目标
+         * —— 症状就是「往上滚，忽然一下抽到最底部」。
+         * 这里用与平时同一条证据判「这一拍是用户挪的」：位置离**要去的目标**超过一屏
+         *（窗口期目标由 intent 给出：贴底 / 某行某处）。命中就收手并把意图改写成用户停下的位置。
+         */
+        const target = restoreTargetOf(
+          intentRef.current,
+          viewOf(el),
+          (index) => rowVirtualizer.measurementsCache[index]?.start,
+        )
+        if (target === null) return
+        const targetTop =
+          target === 'end'
+            ? Math.max(0, el.scrollHeight - el.clientHeight)
+            : target
+        if (Math.abs(targetTop - scrollTop) <= Math.max(el.clientHeight, 200)) return
+        // 用户接管：收窗口 + 把意图改写为用户停下的位置（否则下一次 restore 又把人拽回去）
+        stopRestoreHold()
+        intentRef.current = nextIntent(
+          intentRef.current,
+          { scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight },
+          anchorAt(rowVirtualizer.measurementsCache, scrollTop),
+        )
+        abandonPendingScroll(rowVirtualizer)
+        return
+      }
       const state = pendingScrollOf(rowVirtualizer)
-      if (!state) return
+      if (!state) {
+        // 没有库内待追目标，但「切会话贴底稳定」的轮询还在跑：用户上滚了也要收手
+        // （否则 50ms 后它到稳定又 scrollToIndex(末行) 把人拉回底部）
+        if (
+          settleTimerRef.current !== null &&
+          el.scrollHeight - el.clientHeight - scrollTop > Math.max(el.clientHeight, 200)
+        ) {
+          stopSettle()
+        }
+        return
+      }
       // 平滑滚动进行中：位置逐帧在动（都是这条命令自己发起的）→ 不判（库也是这么做的）
       if (state.phase === 'smooth' || state.phase === 'smoothFinishing') return
       const tolerance = Math.max(el.clientHeight, 200)
@@ -408,8 +466,10 @@ export function useScrollController({
       if (target === null) return
       if (Math.abs(target - scrollTop) <= tolerance) return
       abandonPendingScroll(rowVirtualizer)
+      // 贴底轮询（settleToBottom）还活着时也要一并停掉
+      if (settleTimerRef.current !== null) stopSettle()
     },
-    [rowVirtualizer],
+    [rowVirtualizer, stopRestoreHold, stopSettle, settleTimerRef],
   )
 
   /**
@@ -458,6 +518,7 @@ export function useScrollController({
 useEffect(() => {
     const cancel = () => {
       stopRestoreHold()
+      stopSettle()
       abandonPendingScroll(rowVirtualizer)
     }
     const el = containerRef.current
@@ -472,7 +533,7 @@ useEffect(() => {
       el?.removeEventListener('pointerdown', cancel)
       window.removeEventListener('keydown', cancel)
     }
-  }, [stopRestoreHold, rowVirtualizer])
+  }, [stopRestoreHold, stopSettle, rowVirtualizer])
 
   // 卸载时把复位窗口停掉（否则帧回调会在组件没了之后继续写 DOM）
   useEffect(() => stopRestoreHold, [stopRestoreHold])
