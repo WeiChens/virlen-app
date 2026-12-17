@@ -57,6 +57,9 @@ const RETRY_DELAYS_MS: [u64; 4] = [20, 80, 180, 450];
 static MAIN_WEBVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// 主窗口的顶层 HWND（0 = 还没记到）。盯梢线程每拍都要用，不能每拍去查 Tauri 的窗口表。
+/// ⚠️ 打上 `cfg(target_os = "windows")`：只有 Windows 的 `init` / `watch_loop` 用它，
+///    不加的话 Linux 上（CI 的 clippy 跑在 ubuntu）就是 `dead_code` + `-D warnings` 直接失败。
+#[cfg(target_os = "windows")]
 static MAIN_TOP_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// 「高频盯梢」的截止时刻（epoch 毫秒，0 = 没在盯）。
@@ -64,6 +67,8 @@ static MAIN_TOP_HWND: AtomicIsize = AtomicIsize::new(0);
 static WATCH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 /// 上次动手的时刻（epoch 毫秒）：盯梢是 20ms 一拍，不能每拍都投一次 `SetFocus`
+/// （只有 Windows 的 `watch_loop` 用 → 同 `MAIN_TOP_HWND` 一样按平台收窄）
+#[cfg(target_os = "windows")]
 static LAST_APPLY_MS: AtomicU64 = AtomicU64::new(0);
 
 /// 当前时间（epoch 毫秒）；取不到就 0（只会让盯梢变保守，不会乱动焦点）
@@ -126,6 +131,11 @@ fn should_refocus(window_focused: bool, focus_lost: bool) -> bool {
 ///   别的进程 / 线程（我们的窗口还没真正成为前台），这时前端 `hasFocus()` 与 Chromium
 ///   都以为一切正常，可按键其实是打给别人的；
 /// - 其余（焦点在 webview 子窗口链里）→ 没丢。
+///
+/// ⚠️ 打 `cfg(any(target_os = "windows", test))`：生产代码里只有 Windows 的 `probe_focus` 用它；
+/// 但 `tests` 在所有平台都要跑这条纯判定，所以 test 构建里保留（Linux 非 test 构建下没有
+/// 调用方，不加这个 cfg 就是 `dead_code`，CI 上 `-D warnings` 直接失败）。
+#[cfg(any(target_os = "windows", test))]
 fn focus_lost_from(focus_is_null: bool, focus_is_top: bool, focus_root_is_us: bool) -> bool {
     focus_is_null || focus_is_top || !focus_root_is_us
 }

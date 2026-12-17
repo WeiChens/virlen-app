@@ -868,377 +868,50 @@ cargo test --workspace         # ⚠️ 必须 --workspace
 
 ### P0（协议层）—— ✅ 已完成（2026-10）
 
-| 文件 | 内容 |
-|---|---|
-| `src-tauri/virlen-core/src/mcp/mod.rs` | 对外出口（三条不变量写在文件头） |
-| `…/mcp/naming.rs` + `naming_fixtures.json` | 公开名算法 + **跨语言黄金值**（Rust 与将来的 TS 测试读同一份） |
-| `…/mcp/config.rs` | `McpServerConfig` / 校验 / 环境清洗 / 重连退避 / Windows 启动解析 |
-| `…/mcp/schema.rs` | `$ref` 内联 / `required` 清洗 / 降级 |
-| `…/mcp/jsonrpc.rs` | 消息编解码 + 行帧（半包 / 多包 / 超长行 / CRLF） |
-| `…/mcp/transport/{mod,stdio,http}.rs` | 共用 `Core`（id 关联 / 事件队列 / 关闭信号）+ stdio + Streamable HTTP（含 SSE 解码） |
-| `…/mcp/client.rs` | 握手（版本降级）/ `tools/list` 分页 / `call_tool` / 通知与反向请求 |
-| `src-tauri/virlen-core/src/bin/mcp_fixture.rs` | 测试夹具服务器（**只用于测试**，不随应用打包） |
-| `src-tauri/virlen-core/tests/mcp_stdio.rs` | 真子进程端到端（握手 / 分页 / isError / stderr / 断链 / 启动失败） |
+- 落点（`src-tauri/virlen-core/src/mcp/`）：`mod.rs`（对外出口，三条不变量写在文件头）· `naming.rs` + `naming_fixtures.json`（公开名算法 + **跨语言黄金值**）· `config.rs`（`McpServerConfig` / 校验 / 环境清洗 / 重连退避 / Windows 启动解析）· `schema.rs`（`$ref` 内联 / `required` 清洗 / 降级）· `jsonrpc.rs`（编解码 + 行帧：半包 / 多包 / 超长行 / CRLF）· `transport/{mod,stdio,http}.rs`（共用 `Core` + stdio + Streamable HTTP 含 SSE 解码）· `client.rs`（握手版本降级 / `tools/list` 分页 / `call_tool` / 通知与反向请求）。
+- 测试：`virlen-core/src/bin/mcp_fixture.rs`（夹具服务器，**只用于测试**，不随应用打包）+ `virlen-core/tests/mcp_stdio.rs`（真子进程端到端）。
+- 验证：`clippy -p virlen-core --all-targets -- -D warnings` 零告警；`mcp` 相关 **68 用例全绿**（库内 64 + 集成 4）。⚠️ `cargo test -p virlen-core` 全量有 12 个**既有环境限制失败**（`git::tests` 需真 bash 管道、`sandbox::windows::tests` 需 `WRITE_DAC`），与 MCP 无关（§11.2）。
 
-验证基线：`cargo clippy -p virlen-core --all-targets -- -D warnings` 零告警；`mcp` 相关 **68 个用例全绿**（库内 64 + 集成 4）。
-
-⚠️ `cargo test -p virlen-core` 全量跑时有 12 个**既有环境限制失败**（`git::tests` 需要真 bash 管道、`sandbox::windows::tests` 需要 `WRITE_DAC` 权限），与 MCP 无关，属 §11.2 记录的「本机沙盒未复现」。
-
-### 落地时发现的三处偏差（已按实际修正）
-
-1. **`.cmd` 即使带绝对路径也必须走 `cmd /C`**：`CreateProcess` 根本不能执行批处理 —— 原来只在「裸命令」时包 shell 是错的。
-2. **裸命令要先自己找一遍 PATH**：`cmd` 对不存在的命令**总是启动成功**（报错发生在 cmd 运行时），调用方只会看到「连上了又立刻断开」。现在 Windows 裸命令先按 `PATH` + `PATHEXT` 探测，找不到直接给「找不到命令 X」。
-3. **只在没进 Job Object 时才 `taskkill`**：`taskkill` 找不到已终止的 pid 会往控制台喷「错误: 拒绝访问」，而 CLI 的 stderr 是用户可见输出。Windows 上 Job 分配成功就不必再兜底。
-
-### 下一步（P2 入口）
-
-审批通道 + 工具卡片 + Agent 编辑器动态分组（见 §13 的 P2）。—— ✅ 已完成，见文末「P2（审批 + 卡片 + 白名单）」；P3（资源 / 指令 / 观测）—— ✅ 已完成，见文末「P3（资源 / 指令 / 观测）」。
-
----
+**落地时的三处偏差（已修正）**：① `.cmd` 即使带绝对路径也必须走 `cmd /C`（`CreateProcess` 根本不能执行批处理）；② 裸命令要先自己按 `PATH` + `PATHEXT` 找一遍（`cmd` 对不存在的命令**总是启动成功**，调用方只看到「连上又立刻断开」）；③ 只在**没进 Job Object** 时才 `taskkill`（找不到 pid 会往控制台喷「拒绝访问」，而 CLI 的 stderr 是用户可见输出）。
 
 ### P1（引擎接入 + 配置 UI）—— ✅ 已完成（2026-10）
 
-#### Rust（`virlen-core`）
+- Rust：`mcp/host.rs`（`McpHost` trait + 全局 `attach`/`host()` + `NoopMcpHost`）· `connection.rs`（单服务器监督器：连接 → `tools/list` 世代发布 → `list_changed` 重同步 → 退避重连 / 预算耗尽 / 诊断尾部）· `results.rs`（`tools/call` 结果投影 + 60 KB 上限）· `registry.rs`（`McpManager` = `McpHost` 实现：快照 / 世代 / 差量 `reload` / 配置读写 / `probe` / `start_from_settings`）· `import.rs`（Claude Desktop `mcpServers` 导入）· `agent/types.rs`（`ToolParameters` 加 `#[serde(flatten)] extra`，否则 `additionalProperties` / `$defs` 序列化时静默丢失）· `agent/tool_executor.rs`（`exec_path = "mcp"` 前缀分发）· `transport/mod.rs::stderr_tail()`。
+- GUI 壳：`commands/mcp.rs`（9 条命令 list / upsert / remove / set_enabled / reload / tool_definitions / status / test / import + `TauriMcpSink`（`mcp:changed` / `mcp:status`）+ `init_mcp`）· `lib.rs`（注册 + `RunEvent::Exit` 里 `shutdown_all()`）· `commands/agent.rs`（`init_agent_engine` 末尾挂 `init_mcp`）。
+- CLI：`SessionRuntime::bootstrap` 读同一份 `app_settings.mcpServers` 并 `start_from_settings`（**等服务器有结论**）；定义拼接 `mcp::definitions()`；新增 `--no-mcp`；`lib.rs::run` 收尾 `mcp::host().kill_all()`。
+- 前端：`domain/mcp/{types,naming,config,index}.ts` · `infrastructure/mcp/repo.ts` · `services/mcp.ts`（`mcp:changed` → 失效定义缓存 + 补默认 Agent 白名单；`mcp:status` → `mcpStore`）· `ui/store/mcpStore.ts` · `Settings/mcp-settings.tsx` · `Settings/mcp-edit-modal.tsx` · `infrastructure/tools/definitions-source.ts` · `domain/tools/index.ts`（`listDefinitions()` 放行 `mcp__*`，`missingExecutorNames()` 排除）· `main.ts` 阶段 2 的 `mcp` step（启动补偿：Rust 可能在前端挂监听前就连好了）· i18n 45 条。
+- 验证：三个包 clippy 零告警；`--lib mcp` **99 passed**（连跑 4 次无抖动）、`--test mcp_stdio` 4、`--test mcp_manager` 3、CLI **235 passed**、`tsc --noEmit` 通过、`vitest domain/mcp-{naming,config}` 19 passed。
 
-| 文件 | 内容 |
-|---|---|
-| `…/mcp/host.rs` | `McpHost` trait（定义 / 状态 / 世代 / call / kill_all）+ 全局 `attach`/`host()` + `NoopMcpHost` |
-| `…/mcp/connection.rs` | 单服务器监督器：连接 → `tools/list` 世代发布 → `list_changed` 重同步 → 退避重连 / 预算耗尽 / 诊断尾部 |
-| `…/mcp/results.rs` | `tools/call` 结果投影（text / image / audio / resource_link / resource / structured）+ 60 KB 上限 |
-| `…/mcp/registry.rs` | `McpManager`（实现 `McpHost`）：快照 + 世代 + 差量 `reload` + 配置读写 + `probe` + `start_from_settings` |
-| `…/mcp/import.rs` | Claude Desktop 风格 `mcpServers` JSON 导入（逐条跳过并给原因） |
-| `…/agent/types.rs` | `ToolParameters` 加 `#[serde(flatten)] extra`（不然 MCP 的 `additionalProperties` / `$defs` 在序列化时静默丢失） |
-| `…/agent/tool_executor.rs` | `exec_path = "mcp"` + 前缀分发到 `mcp::call_tool`（不看 `security`） |
-| `…/mcp/transport/mod.rs` | `Transport::stderr_tail()` 默认实现（stdio 覆写，HTTP 无） |
-
-#### GUI 壳（`virlen-app`）
-
-| 文件 | 内容 |
-|---|---|
-| `src-tauri/src/commands/mcp.rs` | 9 条命令（list / upsert / remove / set_enabled / reload / tool_definitions / status / test / import）+ `TauriMcpSink`（`mcp:changed` / `mcp:status`）+ `init_mcp` |
-| `src-tauri/src/lib.rs` | 命令注册（铁律 4）+ `RunEvent::Exit` 里 `shutdown_all()` |
-| `src-tauri/src/commands/agent.rs` | `init_agent_engine` 末尾挂 `init_mcp`（先挂空管理器，再异步读配置） |
-
-#### CLI（`virlen-cli`）
-
-- `SessionRuntime::bootstrap` 里读同一份 `app_settings.mcpServers` 并 `start_from_settings`（**等服务器有结论**，否则一次性命令永远拿不到工具）；
-- 工具定义拼接 `mcp::definitions()`；新增 `--no-mcp`（`run` / `chat` 同义）；
-- `lib.rs::run` 收尾 `mcp::host().kill_all().await`。
-
-#### 前端（`src`）
-
-| 文件 | 内容 |
-|---|---|
-| `domain/mcp/{types,naming,config,index}.ts` | 数据契约 / 公开名**解析** / 校验与文本框互转 / 默认值 |
-| `infrastructure/mcp/repo.ts` | 9 条命令的 `invoke` 封装（非 Tauri → Noop） |
-| `services/mcp.ts` | `mcp:changed` → 失效定义缓存 + 补默认 Agent 白名单；`mcp:status` → `mcpStore` |
-| `ui/store/mcpStore.ts` | 界面状态（configs / statuses / epoch / loading / error） |
-| `ui/pages/Settings/mcp-settings.tsx` | 服务器列表（状态胶囊 / 工具数 / 审批档 / 重连 / 删除 / 展开详情）+ JSON 导入弹窗 |
-| `ui/pages/Settings/mcp-edit-modal.tsx` | 增改弹窗（stdio / HTTP 字段、审批三态、超时、工具白名单、测试连接） |
-| `infrastructure/tools/definitions-source.ts` | 内置契约之后拼接 `cmd_mcp_tool_definitions`（失败降级空数组） |
-| `domain/tools/index.ts` | `listDefinitions()` 放行 `mcp__*`（它们由 Rust 执行，不需要 JS 执行器）；`missingExecutorNames()` 排除 |
-| `main.ts` | 阶段 2 新增 `mcp` step（启动补偿：Rust 可能在前端挂监听前就连好了） |
-| `ui/i18n/lang/en-US.json` | 45 条 MCP 文案 |
-
-#### 验证基线
-
-| 项 | 结果 |
-|---|---|
-| `cargo clippy -p virlen-core --all-targets -- -D warnings` | 零告警 |
-| `cargo clippy -p virlen-app / -p virlen-cli --all-targets` | 零告警 |
-| `cargo test -p virlen-core --lib mcp` | **99 passed**（连跑 4 次无抖动） |
-| `cargo test -p virlen-core --test mcp_stdio` | 4 passed |
-| `cargo test -p virlen-core --test mcp_manager` | 3 passed（真子进程：快照 / 调用投影 / 探针 / 拆除） |
-| `cargo test -p virlen-cli` | 235 passed |
-| `npx tsc --noEmit` | 通过 |
-| `npx vitest run src/tests/domain/mcp-{naming,config}.test.ts` | 19 passed |
-
-#### 落地时又发现的七处偏差（已按实际修正）
-
-1. **MCP 配置不经过 `SettingsStore`**：`cmd_mcp_*` 直接读写 `app_settings.mcpServers`（Rust 是唯一写者）。若同时塞进 `SettingsStore`，它的 debounce 落库会**整键覆盖** Rust 刚写的内容 —— 同一个键不能有两个写者。因此前端没有 `mcpServers` 字段，也不需要迁移分支。
-2. **前端只解析公开名，不生成**：生成需要 SHA-256 + 「逐字符替换 → 截断 → 加哈希」三段规则，两侧各写一遍必然漂移（名字一不一致，会话历史里的工具名就指向另一个工具）。`naming_fixtures.json` 仍被前端测试使用，但断言的是「Rust 生成的名字能被正确拆回」。
-3. **`exec_path = "mcp"` 不看 `is_ready()`**：只要名字带 `mcp__` 前缀就走 MCP 分支。否则断链期间模型调用历史里的 MCP 工具会被判成 JS 桥工具 —— 那里永远没有执行器，用户只会看到「工具不存在」。
-4. **`failed` 不是死任务**：预算耗尽后监督任务仍存活，等 `Reconnect` 指令；否则用户点「重连」毫无反应（只有删除才救得回来）。
-5. **默认 Agent 白名单要被主动补**：`allowedTools` 是穷举名单，新连上的 MCP 工具不会自动出现。`mcp:changed` → `toolRegistry.invalidateDefinitions()` + `initDefaultAgent()`（只补默认 Agent，不动用户自定义的）。启动时还要补偿一次：Rust 可能在前端挂监听之前就连好了。
-6. **图片块暂不落附件**：`results.rs` 只给诊断文本 + `ui.blocks[image]`（`mimeType` / `bytes`），`role=vision_image` 的注入队列留到 P2 —— 它需要会话附件库落盘，写进 P1 会把「工具桥」变成「附件流水线」。
-7. **CLI 必须等服务器「有结论」**：`start_from_settings` 最多等「各服务器启动超时的最大值 + 2s」，`backoff` / `failed` 也算有结论（它们本来就不可能在本轮提供工具）。不等的话一次性命令永远拿不到 MCP 工具（`npx` 冷启动 3–10 秒）。
-
----
+**落地时又发现的七处偏差（已修正）**：① **MCP 配置不经过 `SettingsStore`** —— `cmd_mcp_*` 直读 `app_settings.mcpServers`（Rust 是唯一写者）；同时塞进 `SettingsStore`，它的 debounce 落库会**整键覆盖** Rust 刚写的内容（同一个键不能有两个写者）。② **前端只解析公开名、不生成**（生成要 SHA-256 三段规则，两侧各写必漂移）—— `naming_fixtures.json` 仍被前端测试用，但断言的是「Rust 生成的名字能被正确拆回」。③ `exec_path = "mcp"` **不看 `is_ready()`**（只看 `mcp__` 前缀，否则断链期间历史里的 MCP 调用会被判成 JS 桥工具）。④ **`failed` 不是死任务**：预算耗尽后监督任务仍存活等 `Reconnect`（否则点「重连」毫无反应）。⑤ **默认 Agent 白名单要被主动补**（`allowedTools` 是穷举名单）：`mcp:changed` → `toolRegistry.invalidateDefinitions()` + `initDefaultAgent()`，启动再补偿一次。—— 此条后于 2026-10-29 反转为「只建不补」，见文末。⑥ **图片块暂不落附件**：`results.rs` 只给诊断文本 + `ui.blocks[image]`，`role=vision_image` 注入留到后续（要会话附件库落盘）。⑦ **CLI 必须等服务器「有结论」**：`start_from_settings` 最多等「各服务器启动超时最大值 + 2s」，`backoff` / `failed` 也算有结论。
 
 ### P2（审批 + 卡片 + 白名单）—— ✅ 已完成（2026-10）
 
-#### 2.1 审批闸门（Rust `mcp/bridge.rs`）
-
-```
-call_with_approval(tool_name, args, ctx)
-  ├─ 名字残缺（拆不出 server/raw）→ 不问人，直调（管理器会回「不可用」）
-  ├─ approval_for(server) = None      → 直调（服务器已被删掉，弹了也白弹）
-  ├─               = Allow  → 直调
-  ├─               = Deny   → 立刻拒（配置刚改成 deny 的兜底）
-  └─               = Ask    → confirm_mcp_call 交互 → 允许才真调
-```
-
-| 落点 | 内容 |
-|---|---|
-| `mcp/host.rs` | `McpHost::approval_for(server) -> Option<McpApproval>`（默认 `None`）+ `mcp::call_with_approval` / `McpApprovalCtx` / `McpGatedCall` 导出 |
-| `mcp/registry.rs` | `McpManager::approval_for` 读 `configs`（**不是**服务器列表：刚改 deny 时监督任务可能还在收尾，审批判定不该跟着抖） |
-| `mcp/bridge.rs`（新） | 审批闸门：载荷构造 / 回执解析 / 埋点 `mcp.tool.approval`（只记 server·tool·action·耗时） |
-| `agent/tool_executor.rs` | MCP 分发改走 `call_with_approval`；`McpGatedCall::Shelved` → 既有的 `__SHELVED__`（run 暂停并保存快照） |
-| `virlen-cli/run/ask.rs` | `confirm_command_native` 与 `confirm_mcp_call` 同一个问法（`y` → `approved`；非 TTY 一律拒） |
-| `virlen-cli/tui/state` | `is_confirm()` 收纳 `confirm_mcp_call`（否则 TUI 里 MCP 调用会挂到运行结束） |
-
-载荷（**与命令审批同一套字段**，手机端零改动即可审批）：
-
-```json
-{
-  "permName": "mcp.<server>.call",
-  "title": "MCP 工具调用",
-  "subTitle": "<server> · <rawName>",
-  "desc": "<美化后的参数 JSON，超 4 KB 按字符截断>",
-  "hint": "该调用会交给外部 MCP 服务器执行，可能读写文件或访问网络",
-  "risk": "dangerous",
-  "toolCallId": "<id>",
-  "serverName": "<server>",
-  "toolName": "<rawName>"
-}
-```
-
-三种结局各自可辨（方案 §7.2 的表已落地）：
-
-| 情形 | 结果 |
-|---|---|
-| 配置 `deny` | 工具根本不下发（模型看不到）；竞态下走到闸门 → `Operation denied by the MCP server approval settings` |
-| 用户点「拒绝」/ Esc | `McpCallOutcome::cancelled()` = `[User cancelled]`，卡片红（与 `execute_command` 逐字一致） |
-| 用户点「暂存」 | `McpGatedCall::Shelved` → `__SHELVED__` → run 暂停（不是失败） |
-| 本次运行被取消（点停止） | `[User cancelled]`（`request_user_interaction` 的取消分支） |
-
-#### 2.2 前端授权（`services/tool-service/mcp_confirm.ts`）
-
-- 结构照抄 `command_confirm.ts` 的多槽 `PendingSlots`，但**不执行任何东西**：允许只回 `'approved'`，真正的 `tools/call` 在 Rust；
-- 复用通用的 `commandResolve` / `commandReject` 事件 → 桌面弹窗、会话内卡片、手机端（`interaction-source.ts` 的 `allowAuthorization`）**三端同一套**，手机端代码零改动；
-- `title` / `hint` 由 Rust 下发中文 key，这一层过一遍 `t()`：手机与桌面都按界面语言显示；
-- 埋点 `interaction.mcp.confirm.show|result`（参数字符数只记长度，正文一个字不记）。
-
-#### 2.3 工具卡片（`ui/.../tool-call/McpToolMessage.tsx`）
-
-- `getToolCallMessage()` 对 `mcp__*` **前缀兜底**（运行期才知道的工具名不可能逐个注册），其余仍精确匹配；
-- 收起态 = 首个文本块的首个非空行（80 字符截断）；无结果时退回参数摘要；
-- 展开态按 `uiData.blocks[]` 渲染：`text` / `image`（**只报类型与大小，绝不出现 base64**）/ `resource` / `resource_link` / `json`（收在 `<details>` 里）/ `unsupported`；`truncated` 有说明；
-- `isError` 走红色通道。
-
-#### 2.4 白名单可见性
-
-| 位置 | 做法 |
-|---|---|
-| `domain/tools/grouping.ts`（新） | `groupToolsForEditor()` 纯函数：静态分类 → **MCP 按服务器动态分组**（`MCP · <server>`，按服务器名排序）→ 「其他」。MCP 工具**不进「其他」** |
-| `agent-edit-modal.tsx` | 改用上面的纯函数（可单测），标签走 `tpl('MCP · $__server__')` |
-| `mcp-settings.tsx` | 每台服务器显示「已被 N 个 Agent 启用」；`ready` 但 0 时给橙色提示（去 Agent 编辑器勾选） |
-
-`TOOL_CATEGORIES` **仍不加** `mcp` 静态项：那张表与 `definitions.json` 一一对应且有契约测试守条数，而 MCP 服务器是用户在设置页随时增删的运行期事实。
-
-#### 2.5 验证基线
-
-| 项 | 结果 |
-|---|---|
-| `cargo clippy -p virlen-core -p virlen-app -p virlen-cli --all-targets -- -D warnings` | 零告警 |
-| `cargo test -p virlen-core --lib` | 1089 passed（含 `mcp::bridge` 9 条） |
-| `cargo test -p virlen-core --test mcp_stdio / --test mcp_manager` | 4 / 3 passed |
-| `cargo test -p virlen-cli` | 236 passed |
-| `npx tsc --noEmit` | 通过 |
-| `npx vitest run` | 294 文件 / 3286 passed |
-
-新增前端用例：`tests/ui/mcp-tool-card.test.tsx`（9）、`tests/domain/tool-grouping.test.ts`（6）、`tests/services/mcp-confirm.test.ts`（6）。
-
-#### 落地时发现的六处偏差（已按实际修正）
-
-1. **服务器不存在时不弹窗**：`approval_for` 返回 `None` 说明服务器已被删掉（工具还能被调用只因快照残留），先弹一次审批再报「工具不可用」是纯骚扰 —— 直接调下去让管理器给如实错误（方案 §14 风险 5 的本意）。
-2. **`Deny` 仍要留分支**：正常路径下 deny 的服务器连都不连、工具不下发，但「运行中把配置改成 deny」会让已下发的工具撞上闸门 —— 给一条明确拒绝，而不是放行。
-3. **TUI 同样是审批端**：`is_confirm()` 只认 `confirm_command_native` 时，TUI 里 MCP 调用会走「未知类型」分支被默默拒掉（不是崩溃，是「怎么点都没反应」）。已并入同一种面板。
-4. **`McpGatedCall` 必须独立于 `McpCallOutcome`**：暂存不是失败也不是成功，塞进 `content` 用魔法字符串表达会让 `tool_executor` 的状态判定变脆（红色卡片 / 暂停两种 UI 表现完全不同）。
-5. **图片块仍不落附件**：P2 的「图片展开」= 报告类型与大小；落盘 + `role=vision_image` 注入（真让视觉模型看图）需要会话附件库，留给后续（与 P1 的同一条记录合并）。
-6. **MCP 卡片测试要绕开 Monaco**：`IToolCallMessage.ts` 会把所有卡片拉进来（`EditFileMessage` → `MonacoDiffView` → `setupMonaco` → `@mono-codicon/codicon.css`），happy-dom 里无法解析。测试里 `vi.mock('@/monaco/setupMonaco')` 即可（不必逐个 mock 卡片）。
-
-#### 2.6 手工验收（P2 出口，§12.4 的 1–9 条中与审批/卡片相关的部分）
-
-1. `ask` 档调一次 → 桌面弹窗显示 `MCP 工具调用` + `server · tool` + 参数 JSON + 危险提示；
-2. 允许 → 结果回填卡片；拒绝 → 卡片红、模型收到 `[User cancelled]`；暂存 → run 暂停、可从上次位置恢复；
-3. 手机侧：同一张卡片出现在待应答列表（`permName = mcp.<server>.call` 未登记 → 判 high，批准前有一次二次确认）；
-4. Agent 编辑器「工具」页出现 `MCP · <server>` 分组，可整组勾选；设置页显示「已被 N 个 Agent 启用」；
-5. CLI：`virlen-cli run "..."` 遇到 `ask` 档会在终端问 `[confirm] MCP 工具调用（权限: dangerous）`。
+- **审批闸门**（`mcp/bridge.rs`，新）：`call_with_approval(tool_name, args, ctx)` —— 名字残缺 → 直调（管理器会回「不可用」）；`approval_for(server) = None`（服务器已删）→ 直调；`Allow` → 直调；`Deny` → 立刻拒；`Ask` → `confirm_mcp_call` 交互，允许才真调。落点：`mcp/host.rs`（`McpHost::approval_for` 默认 `None` + `McpApprovalCtx` / `McpGatedCall`）、`registry.rs::approval_for` 读 `configs`（**不是**服务器列表：刚改 deny 时监督任务可能还在收尾）、`agent/tool_executor.rs`（MCP 分发改走 `call_with_approval`；`Shelved` → 既有 `__SHELVED__`）、`virlen-cli/run/ask.rs` + `tui/state` 的 `is_confirm()`（收 `confirm_mcp_call`，否则 TUI 里 MCP 调用会「怎么点都没反应」）。埋点 `mcp.tool.approval`（只记 server · tool · action · 耗时）。
+- 审批载荷**与命令审批同一套字段**（手机端零改动即可审批）：`permName = mcp.<server>.call` / `title` / `subTitle = <server> · <rawName>` / `desc`（美化后的参数 JSON，超 4 KB 按字符截断）/ `hint` / `risk: dangerous` / `toolCallId` / `serverName` / `toolName`。
+- 各种结局可辨：`deny` → 工具根本不下来；竞态下走到闸门 → `Operation denied by the MCP server approval settings`；用户拒绝 / Esc → `McpCallOutcome::cancelled()` = `[User cancelled]`（卡片红，与 `execute_command` 逐字一致）；用户点「暂存」→ `McpGatedCall::Shelved` → run 暂停（不是失败）；本次运行被取消 → `[User cancelled]`。
+- **前端授权**（`services/tool-service/mcp_confirm.ts`）：照抄 `command_confirm.ts` 的多槽 `PendingSlots`，但**不执行任何东西**（允许只回 `'approved'`，真正的 `tools/call` 在 Rust）；复用 `commandResolve` / `commandReject` → 桌面弹窗 / 会话内卡片 / 手机端**三端同一套**；`title` / `hint` 是 Rust 下发的中文 key，过一遍 `t()`；埋点 `interaction.mcp.confirm.show|result`（参数只记长度，正文不记）。
+- **工具卡片** `tool-call/McpToolMessage.tsx`：`getToolCallMessage()` 对 `mcp__*` **前缀兜底**，其余仍精确匹配；收起态 = 首个文本块首个非空行（80 字符截断）；展开态按 `uiData.blocks[]` 渲染 `text` / `image`（**只报类型与大小，绝不出现 base64**）/ `resource` / `resource_link` / `json`（`<details>`）/ `unsupported`；`isError` 走红色通道。
+- **白名单可见性**：`domain/tools/grouping.ts`（新）`groupToolsForEditor()` 纯函数 —— 静态分类 → **MCP 按服务器动态分组**（`MCP · <server>`，按服务器名排序）→ 「其他」，MCP 工具**不进「其他」**；`agent-edit-modal.tsx` 改用该纯函数；`mcp-settings.tsx` 显示「已被 N 个 Agent 启用」（`ready` 但 0 → 橙色提示）。`TOOL_CATEGORIES` **仍不加** `mcp` 静态项（那张表与 `definitions.json` 一一对应且有契约测试守条数，而 MCP 服务器是运行期事实）。
+- 验证：三包 clippy 零告警；`--lib` **1089 passed**（含 `mcp::bridge` 9）；`mcp_stdio` / `mcp_manager` 4 / 3；CLI **236 passed**；`tsc` 通过；`vitest` 294 文件 / **3286 passed**（新增 `mcp-tool-card` 9、`tool-grouping` 6、`mcp-confirm` 6）。
+- **落地时的六处偏差**：① 服务器不存在时不弹窗（`approval_for` 返回 `None` = 已删，先弹一次再报「不可用」是纯骚扰）；② `Deny` 仍要留分支（运行中改成 deny 会让已下发的工具撞上闸门，要给明确拒绝而非放行）；③ TUI 同样是审批端；④ `McpGatedCall` 必须独立于 `McpCallOutcome`（暂存既非失败也非成功，塞 `content` 用魔法字符串会让状态判定变脆）；⑤ 图片块仍不落附件（只报类型与大小）；⑥ MCP 卡片测试要 `vi.mock('@/monaco/setupMonaco')`（`IToolCallMessage` 会把 `EditFileMessage` → `MonacoDiffView` 一起拉进来，happy-dom 解析不了 codicon.css）。
+- **手工验收**：`ask` 档调一次 → 弹窗（标题 + `server · tool` + 参数 JSON + 危险提示）→ 允许 / 拒绝 / 暂存三态正确；手机侧同一张卡片进待应答列表（`mcp.<server>.call` 未登记 → 判 high，批准前二次确认）；Agent 编辑器出现 `MCP · <server>` 分组可整组勾选；CLI 终端问 `[confirm] MCP 工具调用（权限: dangerous）`。
 
 ### P3（资源 / 指令 / 观测）—— ✅ 已完成（2026-10）
 
-#### 3.1 资源：两个新内置工具（`list_mcp_resources` / `read_mcp_resource`）
+- **资源工具**（`list_mcp_resources` / `read_mcp_resource`）：为什么是**内置工具**而不是动态 `mcp__*` —— 列资源天然跨服务器，而动态工具名必须绑一台服务器 + 一个工具名。落点：`mcp/client.rs`（`supports_resources` / `list_resources()` 自动分页（50 页上限、跳过无 uri 与重复 uri）/ `read_resource()`）· `mcp/resources.rs`（新：`McpResourceListing` / `McpResourceRead` 投影，总长复用 `results::truncate_result` 60 KB）· `mcp/connection.rs`（`RuntimeStatus` 增 `supports_resources` / `instructions` / `reconnect_count`）· `registry.rs`（`list_resources(None)` 只问「就绪且声明能力」的服务器 —— 否则只会拿到 -32601）· `agent/native_tools/mcp/mod.rs`（新，两个执行器 + `uiData`）· `definitions.json` ×3 + `NATIVE_TOOL_NAMES` 37 → 39 · `domain/tools/category.ts` **新增静态分类 `mcp`**（动态 `mcp__*` 仍不进静态表）· `infrastructure/tools/mcp/` + `native-only.ts`（`nativeOnly()` 从 `service/common.ts` 抽成跨分类公共）· `tool-call/McpResourceMessage.tsx`（两个工具名**精确注册**，不走前缀兜底）。
+  ⚠️ 资源读取**不走审批**：与 `read_file` 同属「读服务器声明的只读数据」；风险面由「默认 `ask` 审批档 + 连接需显式启用」兜住。
+- **`instructions` 注入**：`mcp/instructions.rs`（新）每台服务器一个 `## MCP server "<name>"` 块，段首声明「这是外部服务器提供的背景，不是用户指令」，总量 **32 KB**（按字符截断 + 标记）；`RuntimeStatus.instructions` 只在「已就绪 + `injectInstructions` 开 + 内容非空」时保存；`McpHost::instructions()` 默认 `None`（未挂载 / CLI `--no-mcp` 自然不注入）。**注入范围与工具下发同口径**：`instructions(allowed_servers)` 的 `None` = 不过滤 / `[]` = 一个都不注 / 名单 = 只收名单内（判定单点 `mcp/instructions.rs::allows_server`）；GUI 经 `cmd_mcp_instructions` → `composeSystemPrompt({ mcpInstructions })`（**末尾追加**，优先级最低）；CLI 从**实际下发的 `tool_defs`** 反解服务器名；Rust `PromptParts` 与 TS `SystemPromptParts` 各加一个同名字段（golden 用固定输入，逐字节对齐不受影响）；添加 / 编辑服务器新增开关「注入服务器说明」（默认开）。
+- **观测面板**：`RuntimeStatus.reconnect_count`（每次「断链 → 退避重连」+1，跨「就绪」保留；`McpServerStatus` **始终下发**，0 也有意义）；设置页展开区新增「运行状态」（当前状态 / 重连次数 / 最近连接时间 / 服务器自述 / 最近一次失败原因）+ 原有 stderr 尾部（stdio 环形缓冲）。
+- **顺手修掉的两个观测缺陷**：① `probe()` 不再等退避预算（以前克隆的配置带着自动重连，首次失败进 `backoff` 500ms→30s×10，探针看不到终态 → 干等到 `startup_timeout + 5s` 报一句硬编码「连接超时」，真实原因被埋掉；现在克隆时 `reconnect.enabled = false`，超时也优先带出已拿到的原因）；② stdio 非 UTF-8 报错带修复办法（`MCP stdio requires UTF-8 output; Python servers can set PYTHONIOENCODING=utf-8 (and PYTHONUTF8=1)` —— Windows 上 Python 默认按 cp936 写 stdout）。
+- 验证：三包 clippy 零告警；`cargo test --workspace` 1106 + 236 + 39 + 3 + 5 passed（`mcp::*` +17）；`tsc` 通过；`vitest` 295 文件 / **3296 passed**（`mcp-resource-card` 9）。
+- **落地时的三处偏差**：① `edit_file` 的 `replace_count` 不是「按出现次数」而是**在同一处连续替换**（`replace_count: 3` 把 windows 变体改了 3 遍、macos/linux 各 0 份）—— 多份相同片段要**用唯一锚点逐个改**；② `TOOL_CATEGORIES` 现在**要**加 `mcp` 静态分类（P3 的两个是静态内置工具，与「动态 `mcp__*` 不进静态表」并存）；③ 资源工具失败语义分两种：指名某台服务器失败 → 红色 Error（否则模型以为「这台没资源」）；列全部时某台失败 → 清单里一行带 `error`。
+- **手工验收**：接一台支持资源的服务器（如 filesystem）→ 列资源 / 读 `file://` 资源（正文上屏）/ 读二进制资源（只显示「N KB，未显示」）/ 指名不存在的服务器（卡片红且文案可行动）/ 设置页看到「运行状态」与 stderr 尾部 / 关掉「注入服务器说明」后新会话的系统提示词里不再出现 `# MCP Server Instructions`。
 
-为什么是**内置工具**而不是动态 `mcp__*`：列资源天然是「跨服务器」的动作，而动态工具名必须绑定
-一台服务器 + 一个工具名。两个工具走完整「新增工具」清单：
+### 后续四次收尾（2026-10-29 ~ 10-30）
 
-| 位置 | 改动 |
-|---|---|
-| `mcp/client.rs` | `InitializeResult.supports_resources`（读 `capabilities.resources`）；`list_resources()` 自动分页（50 页上限、无 uri 与重复 uri 跳过）；`read_resource()` → `ReadResourceResult { contents[] }` |
-| `mcp/resources.rs`（新） | `McpResourceListing` / `McpResourceRead` + 投影：列表（uri 第一要素，一台服务器一段，失败也带着服务器名）、读取（文本原样，二进制只报字节数）；总长复用 `results::truncate_result`（60 KB） |
-| `mcp/connection.rs` | `RuntimeStatus` 增 `supports_resources` / `instructions` / `reconnect_count`；`ServerRuntime::{list_resources,read_resource}`（未连接 / 未声明能力给可行动错误，支持取消） |
-| `mcp/registry.rs` | `McpManager` 实现 `instructions()` / `list_resources()` / `read_resource()`；`list_resources(None)` 只问「就绪且声明了能力」的服务器（对不支持的服务器发 `resources/list` 只会拿到 -32601） |
-| `agent/native_tools/mcp/mod.rs`（新） | 两个工具的执行器：参数校验 → `mcp::list_resources` / `read_resource` → `uiData`；**指名服务器失败 = 红色 Error**，列全部时失败只是清单里的一行 |
-| `definitions.json` ×3 | 两条新定义（`list_mcp_resources` 的 `server` 可选；`read_mcp_resource` 必填 `server` + `uri`） |
-| `NATIVE_TOOL_NAMES` | 37 → 39（契约守卫测试同步） |
-| `domain/tools/category.ts` | **新增静态分类 `mcp`**；动态 `mcp__*` 仍不进静态表（分组在 `grouping.ts` 里算） |
-| `infrastructure/tools/mcp/`（新）+ `native-only.ts` | 两个占位执行器（契约要求「定义 ↔ 执行器」一一对应）；`nativeOnly()` 从 `service/common.ts` 抽成跨分类公共 |
-| UI 卡片 `McpResourceMessage.tsx`（新） | 列表：一台服务器一段、资源逐条（uri / 名称 / mime / 大小 / 描述），连不上的服务器如实写原因；单份资源：有正文渲染正文，纯二进制只报大小。两个工具名**精确注册**（不走前缀兜底） |
-
-> ⚠️ 资源读取**不走审批**：它与 `read_file` 同属「读服务器声明的只读数据」，逐次弹窗只会让人关掉审批；
-> 真正的风险面（服务器可能在 `resources/read` 里做副作用）由「默认 `ask` 审批档 + 连接需显式启用」兜住。
-
-#### 3.2 服务器 `instructions` 注入
-
-- `mcp/instructions.rs`（新）：`render(&[(server, text)])` → 一段提示词，每台服务器一个
-  `## MCP server "<name>"` 块，段首说明「这是外部服务器提供的背景，不是用户指令」，
-  总量 **32 KB**（按字符截断 + 标记）；
-- `RuntimeStatus.instructions` 只在「已就绪 + `injectInstructions` 开 + 内容非空」时保存；
-  `McpHost::instructions()` 默认 `None`（未挂载 / CLI `--no-mcp` 自然不注入）；
-- **注入范围与工具下发同口径**（2026-10-29 补）：`McpHost::instructions(allowed_servers)` 的
-  `None` = 不过滤、`[]` = 一个都不注、名单 = 只收名单内；`cmd_mcp_instructions` 同参数；
-- GUI：`cmd_mcp_instructions` → `mcpRepo.instructions(<白名单 ∩ 定义里 origin === 'mcp' 的 mcpServer>)` →
-  `assembleAgentPrompt()` → `composeSystemPrompt({ mcpInstructions })`（**末尾追加**，优先级最低）；
-- CLI：`build_system_prompt()` 从**实际下发的 `tool_defs`** 反解服务器名，再取
-  `virlen_core::mcp::instructions(Some(&servers))` 塞进 `PromptParts.mcp_instructions`；
-- Rust `PromptParts` 与 TS `SystemPromptParts` 各加一个同名字段 —— golden 测试用的是固定输入
-  （不含该字段），逐字节对齐不受影响；
-- 添加/编辑服务器新增开关「注入服务器说明」（默认开）。
-
-#### 3.3 观测面板
-
-| 项 | 落点 |
-|---|---|
-| `reconnectCount` | `RuntimeStatus.reconnect_count`：每次「断链 → 退避重连」+1，跨「就绪」保留；`McpServerStatus` **始终下发**（0 也有意义） |
-| 失败原因 | `lastError` 原有；设置页展开区新增「运行状态」列表（当前状态 / 重连次数 / 最近连接时间 / 服务器自述 / 最近一次失败原因） |
-| stderr 尾部 | 原有（stdio 环形缓冲），现在与上面几项并列在同一块「运行状态」面板下 |
-
-#### 3.4 顺手修掉的两个「观测」缺陷（P0/P1 遗留）
-
-1. **`probe()` 不再等退避预算**：以前「测试连接」克隆的配置**带着自动重连**，首次失败进入 `backoff`
-   （500ms→30s × 10 次），探针看不到终态 → 干等到 `startup_timeout + 5s` 后显示一句硬编码的
-   「连接超时」，真实原因（进程起不来 / 协议不对 / stdout 不是 UTF-8）被完全埋掉。现在克隆时
-   `reconnect.enabled = false`，失败即落 `failed` 并返回 `last_error`；真超时也优先带出已拿到的原因。
-2. **stdio 非 UTF-8 报错带修复办法**：`line is not UTF-8: …` 后面补一句
-   「MCP stdio requires UTF-8 output; Python servers can set PYTHONIOENCODING=utf-8 (and PYTHONUTF8=1)」
-   —— 实测踩出来的：Windows 上 Python 服务端默认按 cp936 写 stdout，`ensure_ascii=False` 的中文 / 破折号直接非法。
-
-#### 3.5 验证基线
-
-| 项 | 结果 |
-|---|---|
-| `cargo clippy -p virlen-core -p virlen-app -p virlen-cli --all-targets -- -D warnings` | 零告警 |
-| `cargo test --workspace` | 1106 + 236 + 39 + 3 + 5 passed（`mcp::*` 新增 17 条单测，`tests/mcp_stdio.rs` 新增 1 条真子进程资源用例） |
-| `npx tsc --noEmit` | 通过 |
-| `npx vitest run` | 295 文件 / 3296 passed（新增 `tests/ui/mcp-resource-card.test.tsx` 9 条；`tools-category` +1） |
-
-#### 3.6 落地时发现的三处偏差
-
-1. **`edit_file` 的 `replace_count` 不是「按出现次数替换」**：`replace_count: 3` 在**同一处**连续替换了三次
-   （替换文本自身仍包含被替换片段），结果 windows 变体多了 3 份、macos/linux 各 0 份。已用
-   JSON 往返（先验证 `JSON.stringify(parse(x), null, 2)` + CRLF 与原文件**逐字节相同**）的脚本修好。
-   教训：多份相同片段要**用唯一锚点逐个改**，或先确认工具语义。
-2. **`TOOL_CATEGORIES` 现在要加 `mcp` 静态分类**：P2 的结论（动态 `mcp__*` 不进静态表）仍然成立，
-   但 P3 的两个工具是**静态内置工具**，必须有自己的分类目录（`infrastructure/tools/mcp/`）与契约条目。
-3. **资源工具的失败语义分两种**：指名某台服务器却失败 → 红色 Error（否则模型会以为「这台服务器没有资源」）；
-   列全部时某台失败 → 只是清单里的一行带 `error`（部分成功不该整条变红）。
-
-#### 3.7 手工验收（P3 出口）
-
-1. 接一台支持资源的服务器（如 filesystem）→ 让模型「列出可用资源」→ 卡片显示每台服务器一段、资源逐条；
-2. 让模型读一个 `file://` 资源 → 正文上屏；读一个二进制资源 → 只显示「N KB，未显示」；
-3. 指名一台不存在的服务器 → `list_mcp_resources` 卡片变红且文案可行动；
-4. 设置页展开某台服务器 → 看到「运行状态」（状态 / 重连次数 / 连接时间 / 上次失败原因）与 stderr 尾部；
-5. 关掉「注入服务器说明」→ 新建会话的系统提示词里不再出现 `# MCP Server Instructions`。
-
-### 白名单幽灵名（2026-10-29，§8.6 白名单的收尾）
-
-`allowTools` 是**穷举白名单**，工具名一旦对不上就静默失效，而界面却按 `allowTools.length` 报「已选 N」
-（用户报过：48 行一个都没勾、写着已选 35）。三条落地：
-
-- **计数改口径**：`agent-edit-modal` 只数「当前列表里被勾上的」，幽灵另起一行
-  「N 项已失效（对应工具已不存在或已停用）」+ 显式「清理」（只改表单状态，保存才落库）；
-- **保存不裁剪**：MCP 服务器离线时它的工具本来就不在列表里，按列表裁掉等于永久丢勾选；
-- **旧名一次性迁移**：`agent-service.ts::migrateLegacyMcpToolNames` 在启动时把 `mcp__<server>__<raw>`
-  剥成裸工具名（§11.71 之后工具名与服务器无关，所以这一步就是全部迁移）。
-
-细节、边界与守卫单测见 `agents/06-pitfalls-toolchain.md` §11.69。
-
-### 公开名改为服务器自己的工具名（2026-10-29）
-
-公开名从 `mcp__<server>__<raw>` 改为**服务器自己的工具名**（`get_scene_info` / `look`）：名字里带服务器名
-的代价是「改一次配置名 = 所有历史会话与白名单失效」，而它唯一的好处（区分同名工具）本就该由冲突判定做。
-
-- **生成**：`public_tool_name(raw)`（`mcp/naming.rs`）；字符替换 / 空名 / 超 64 字符 → 追加 12 位
-  SHA-256(raw)，以 `mcp__` 开头的先换成 `mcp_tool_`（否则会被旧数据当成旧版名）；
-- **归属随定义下发**：`cmd_mcp_tool_definitions` 每条带 `mcpServer` / `rawName`，前端写进名称目录
-  （`domain/mcp/naming.ts::setMcpToolCatalog`），卡片标题 / 编辑器分组 / 说明书折算都查它；
-- **分发**：`McpHost::owns(name)` / `route(name)`（快照路由表），不再看前缀；路由表保留历史名字，
-  服务器退避时能报「不可用」而不是「不认识这个工具」；
-- **同名冲突 fail-closed**：跨服务器同名 → 两边都不下发；与内置 39 个重名 → 内置优先。
-  两类都进 `McpHost::conflicts()` → `cmd_mcp_list.conflicts`，Agent 编辑器与 MCP 设置页各报一行；
-- **删掉的**：`domain/mcp/rename.ts` 与 `migrateAgentToolNames`（改名不再影响工具名）。
-
-细节与守卫单测见 `agents/06-pitfalls-toolchain.md` §11.71。
-
-### 说明书注入与工具下发同口径（2026-10-29）
-
-默认 Agent 一个 MCP 工具都没勾时，系统提示词里仍整段注入服务器说明书 —— 因为「发不发给模型」按
-`filterAllowedToolDefs` 过滤，而「注不注说明书」只看 `ready` + `injectInstructions`，两套判定互不相干。
-
-- `cmd_mcp_instructions(allowedServers)` / `McpHost::instructions(allowed_servers)`：`null` = 不过滤、
-  `[]` = 一个都不注、名单 = 只收名单内（判定单点在 `mcp/instructions.rs::allows_server`）；
-- GUI 传「白名单 ∩ 实际定义里的 MCP 工具」折算出的服务器名（`filterAllowedToolDefs` + `origin === 'mcp'`）；
-  CLI 从**实际下发的 `tool_defs`** 反解服务器名（`--no-tools` / `--no-mcp` 时自然为空）；
-- 定义里认不出归属的名字 → Rust 不认 → 不注（fail-closed，与工具侧等价）。
-
-细节与守卫单测见 `agents/06-pitfalls-toolchain.md` §11.70。
-
-### 工具公开名可自定义（2026-10-29）
-
-公开名默认就是服务器自己的工具名，但用户可以**逐个改**（真实需求：两台服务器都叫 `look`、或者想让模型
-更认得出用途）。落点：`McpServerConfig::tool_aliases`（`rawName → 模型可见名`，落 `app_settings.mcpServers`）。
-
-- **只改「模型看到的名字」**：`tools/call` 永远发 `rawName`；白名单（`enabledTools`）也按 `rawName` 存，
-  所以改名不动白名单口径，只动公开名；
-- **只校验、不纠正**（`mcp::naming::validate_tool_alias`）：字符集 `[A-Za-z0-9_-]`、≤ 64、非空、
-  不占历史前缀 `mcp__`；同一服务器内别名不得重名。默认名允许「归一化 + 加指纹」，别名**不允许** ——
-  界面上看到的名字必须就是下发的名字；
-- **与内置 / 另一台服务器重名不在保存时拦**：那是发布期判定（`registry::classify`，fail-closed +
-  界面横幅）。拦在这里会让「以后新增一个同名内置工具」把整份配置卡成存不进去；
-- **改名后跑一次白名单迁移**（`agent-service.ts::migrateAgentToolNames`）：`allowTools` 存的是公开名，
-  不迁就留下一批指向旧名的幽灵条目（§11.69 同款事故）。历史消息里的旧名字不迁（已落库）。
-- **内置工具名 / 冲突旧名不迁**（2026-12-16，§11.136）：与内置同名的 MCP 工具本就被冲突扣下（内置优先），
-  白名单里的同名条目只能指向内置工具；`isBuiltinToolName` 过滤 `from` / `to` 两侧，
-  `handleRenameSave` 对旧名在 `conflicts` 里的改名直接跳过迁移（不误禁内置工具、也不自动勾上 MCP 工具）。
-
-⚠️ 改一处别名会让整台服务器重连一次：`McpManager::reload` 以「配置完全一致」判断能否原地保留，
-别名在配置里 → 运行时重建。要改成「只 request_sync」得让 `ServerRuntime` 支持热换配置，暂不做。
-
-### 默认 Agent 不再自动补工具（2026-10-29）
-
-`initDefaultAgent` 以前是「只补不删」：启动 + 每次 `mcp:changed` 都把缺失的工具名补回默认 Agent 白名单。
-名字与服务器解耦之后这一步真的会生效，于是**用户在默认 Agent 里取消勾选的 MCP 工具会被反复加回来**。
-
-- 现在：**只建不补**（默认 Agent 不存在时按当时可用的工具建一份快照，已存在则一个字都不动）；
-- `services/mcp.ts::handleMcpChanged` 只失效定义缓存 + 刷新状态/冲突名单，不碰 Agent；
-- 白名单此后**只由用户在编辑器里决定**（新增内置工具也不再自动补 —— 想给就勾）。
-
-细节见 `agents/06-pitfalls-toolchain.md` §11.72。
-
-### 编辑服务器不再重取工具清单 + 审批默认直接执行（2026-10-30）
-
-旧行为：每次打开编辑弹窗，工具选择都是空的，必须先点「测试连接」才能保存 —— 改一个审批方式也得重连一次。
-
-- **清单来源分级**：已连上的服务器直接读新字段 `McpServerStatus::all_tools`（**完整**清单，不受 `enabledTools`
-  裁剪）；新增 / 从未连上才需要点「获取工具列表」（命令仍是 `cmd_mcp_test`，只改了界面文案）；
-- **不能拿 `status.tools` 当候选**：它已按白名单裁过，回填后只能看到已勾过的工具，被排除的再也勾不回来；
-- **门禁改成「有没有清单」**：有清单就按勾选写回，连接参数一改才清（那是真的过期了）；失败提示与清单可同时显示；
-- **新建草稿审批默认 `allow`**（`createMcpServerDraft` 与 `McpApproval::default` 同改）：与内置工具缺省放行同口径；
-  ⚠️ `import` 例外 —— `mcp/import.rs` 显式写 `ask`，粘贴来的第三方配置不能变成「导入即直接执行」。
-- **新增服务器默认不勾选任何工具**（2026-12-16，§11.136）：添加 MCP 不等于授权，拿到工具清单后
-  默认一个都不勾，由用户手动勾选启用；编辑已有服务器仍按存量 `enabledTools` 回填（`undefined` = 全选）。
-  落库口径不变：全选写 `undefined`、全不选 / 空清单写 `[]`。
-
-细节见 `agents/06-pitfalls-toolchain.md` §11.74。
+- **白名单幽灵名**（细节 §11.69）：`allowTools` 是**穷举白名单**，名字对不上就静默失效，而界面按 `allowTools.length` 报「已选 N」。三条落地：计数改口径（只数当前列表里被勾上的，幽灵另起一行「N 项已失效（对应工具已不存在或已停用）」+ 显式「清理」，只改表单状态）；保存**不裁剪**（服务器离线时按列表裁 = 永久丢勾选）；`agent-service.ts::migrateLegacyMcpToolNames` 启动时把 `mcp__<server>__<raw>` 剥成裸工具名。
+- **公开名改为服务器自己的工具名**（细节 §11.71）：`public_tool_name(raw)`（`mcp/naming.rs`；字符替换 / 空名 / 超 64 → 追加 12 位 SHA-256，以 `mcp__` 开头的先换成 `mcp_tool_`）；归属随定义下发（`cmd_mcp_tool_definitions` 每条带 `mcpServer` / `rawName` → 前端 `setMcpToolCatalog`）；分发改 `McpHost::owns(name)` / `route(name)`（路由表保留历史名字，退避时能报「不可用」）；**同名冲突 fail-closed**（跨服务器同名 → 两边都不下发；与内置 39 重名 → 内置优先），两类都进 `McpHost::conflicts()` → `cmd_mcp_list.conflicts`；删掉 `domain/mcp/rename.ts` 与 `migrateAgentToolNames`。
+- **说明书注入与工具下发同口径**（细节 §11.70）：见上；认不出归属的名字 Rust 不认 → 不注（fail-closed，与工具侧等价）。
+- **工具公开名可自定义**（2026-10-29）：`McpServerConfig::tool_aliases`（`rawName → 模型可见名`，落 `app_settings.mcpServers`）。只改「模型看到的名字」（`tools/call` 永远发 `rawName`，白名单 `enabledTools` 按 `rawName` 存）；`validate_tool_alias` **只校验不纠正**（`[A-Za-z0-9_-]`、≤64、非空、不占 `mcp__` 前缀、同服务器内不重名）；与内置 / 另一台服务器重名不在保存时拦（那是发布期 `registry::classify` fail-closed + 界面横幅）；改名后跑 `agent-service.ts::migrateAgentToolNames`（只迁 `allowTools`，历史消息不迁）。**内置工具名 / 冲突旧名不迁**（2026-12-16，§11.136）：`isBuiltinToolName` 过滤 `from` / `to` 两侧，`handleRenameSave` 对旧名在 `conflicts` 里的改名跳过迁移。⚠️ 改一处别名会让整台服务器重连一次（`reload` 以「配置完全一致」判断能否原地保留）。
+- **默认 Agent 不再自动补工具**（细节 §11.72）：`initDefaultAgent` 改为**只建不补**（不存在时按当时可用工具建一份快照，已存在一个字不动）；`services/mcp.ts::handleMcpChanged` 只失效定义缓存 + 刷新状态 / 冲突名单，不碰 Agent。
+- **编辑服务器不再重取工具清单 + 审批默认直接执行**（2026-10-30，细节 §11.74）：旧行为「每次打开弹窗工具选择都是空的，改个审批方式也得先点测试连接」。清单来源分级 —— 已连上的读新字段 `McpServerStatus::all_tools`（**完整**清单，不受 `enabledTools` 裁剪）；新增 / 从未连上才点「获取工具列表」（命令仍是 `cmd_mcp_test`）；**不能拿 `status.tools` 当候选**（已按白名单裁过，被排除的再也勾不回来）；门禁改成「有没有清单」（有清单就按勾选写回，连接参数一改才清）；新建草稿审批默认 `allow`（与内置工具缺省放行同口径），⚠️ `import` 例外（`mcp/import.rs` 显式写 `ask`）；**新增服务器默认不勾选任何工具**（2026-12-16，§11.136；编辑仍按存量 `enabledTools` 回填。落库口径：全选写 `undefined`、全不选 / 空清单写 `[]`）。

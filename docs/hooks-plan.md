@@ -572,154 +572,73 @@ TS 侧 `gemini.ts::headersFor` 同口径）：
 
 ## 8. 实施记录：踩到的坑
 
-1. **`hirofa_utils` 顺带开了 tokio 的 `rt-multi-thread`**：移除 `quickjs_runtime` 后 `virlen-core` 立刻出现 7 个编译错误（测试里 `tokio::runtime::Runtime::new()`）。
-   依赖自己的 feature 必须自己声明 —— 已在 `virlen-core/Cargo.toml` 显式加上并留注释。这条坑对所有「删依赖」的改动都成立：**被删的依赖可能正替某个 crate 提供 feature**。
-2. **`bindgen` 随 `quickjs_runtime` 一起消失**：`src-tauri/Cargo.toml` 里「async-trait 不能升到 0.1.92（bindgen 要 syn 2）」的理由已失效。升级属独立变更（要重跑全量构建），本次未动。
-3. **桥接 provider（gemini）是第二份 headers 实现**：Rust 侧过滤规则与 TS 侧必须逐字同口径，否则 gemini 走桥接时能绕过保留头拦截。两处都已写 ⚠️ 注释互指。
-4. **插件 `return req` 不再危险**：快照不含 messages，返回值体积与历史长度无关（曾因带整份历史而必撞 256 KB 上限）。
-5. **入参里不给对话正文**：`input.rs` 只给 `messageCount`（条数）。要消息级处理请另开挂载点，只带最新一条。
-6. **QuickJS runtime 不是 `Send`**：求值必须在 `spawn_blocking` 里完成并即用即毁，跨 await 持有 `Ctx` 一旦写出来就是随机崩溃。
-7. **P2 漏了 GUI 装配点**：`LocalHookHost` 写完了、`llm_round` 也调了 `hooks::host()`，但 `init_agent_engine` 里**没人 `attach`** —— 引擎拿到的一直是 `NoopHookHost`。这种漏洞完全静默（插件配置好好的、一次也不跑），只有把「attach 在哪」当成改动的一部分才不会漏。已补在 `init_agent_engine`（与 `mcp::init_mcp` 同级），并把 `TauriHost` / `SettingsRepo` 改成 `Arc` 克隆后再传。
-9. **领域层不能返回拼好的句子**：`validate` 一开始直接返回中文字符串，英文界面就会跳出中文。改成返回「i18n 键 + 占位符变量」，由 UI 走 `t` / `tpl`。
-10. **编辑器里的 `onError` 必须能一键对**：屏蔽词插件的致命错误就是把「出错放行」当成默认值用 —— 脚本写错了就整段静默失效。所以示例模板自带建议的 `onError`（安全型模板带 `block`），插入时同步覆盖。
-11. **`btn-primary` / `btn-secondary` / `icon-btn` 不是全局类**：仓库里它们只存在于**分页作用域**（`mcp-settings.scss` / `setupFlow/style.scss`），本页当初直接写了类名却没带样式，结果「刷新 / 新建插件 / 编辑 / 删除」全部退化成无边框的原生 button。已在本页 scss 里补上（`.hooks-settings, .hook-editor` 共用一段），并加了一条读 scss 的守卫用例。**新增页面时先查要用的类有没有全局定义。**
-12. **精简 Monaco 的补全不是「打开选项就有」**：`quickSuggestions` 只是开关，面板本身是 contrib（`editor.api.js` 一个都不带）。两道「必须早」的门槛都得迱：① `SuggestController` 从 DI 取 `ISuggestMemories`，该单例由 `suggest/suggestMemory.js` 注册，而 `StandaloneServices` **只在首次初始化时**读一遍注册表（`setupMonaco` 的 `defineTheme` 就会把它初始化掉）—— 所以那行 import 必须在 `setupMonaco` 顶部；② `registerEditorContribution` 在编辑器构造时读，所以注册 provider 的模块要在编辑器创建前求值（页面顶层 import，不要挂载后再 `import()`）。第一版只做了 ②，结果为：面板永远不弹，控制台里只有一句异步的 `[createInstance] SuggestController depends on UNKNOWN service ISuggestMemories`。已补 `src/tests/ui/monaco-suggest-widget.test.tsx`（jsdom 里真建编辑器 + 真触发 `editor.action.triggerSuggest`），这类「静默不生效」以后能被自动抓住。
-13. **「一个插件 = 一个挂载点」是错的结构**：第一版清单是 `hook: string`，脚本文件名还能自定义（`entry`）。结果是「一个插件同时要管请求头和工具审计」得拆成两条清单、两份脚本，同一段逻辑复制两遍；而 `entry` 只贡献一类新的失效面（清单指向一个用户改了名的文件）。现改为 `hooks: string[]`（一个插件多点）+ 文件名固定 `<id>.js` + 按点分派入口函数（`request.before` → `onRequest`）。**旧清单靠反序列化自动迁移**（`hook` 单值 → `hooks` 数组），`entry` 遗留值直接忽略。教训：插件与挂载点的关系要按「1:N」建模，别在数据形状里提前锁死。
-14. **`session.before` 必须在 `upsert_session` 之后、写用户消息之前**：`session` 是局部拷贝，插件追加的系统提示词只作用于本轮。先 hook 再 upsert 就会把追加段写进库，下一次发送再追加一遍 → 系统提示词无限膨胀；反过来拦在写用户消息之后，库里就留下一条「用户说了话但永远没回复」的记录。
-15. **`tool.*` 的钩子要包壳，不能往 core 里插**：`execute_step_core` 有 MCP / 原生 / fail-closed 三条 return，还有交互挂起。每个 return 前各插一段是必漏的写法，所以改成 `execute_single_step`（壳）包 `execute_step_core`（真执行）：入口一次、出口一次。`__SHELVED__` 是「暂停」不是结果，不能当结果改写。
-16. **`tool.after` 的「半截结果」不能用来替换真结果**：结果超 32K 字时快照只给开头，插件若 `return { result: 我拿到的 }`，文件就被截断了。所以 `truncated = true` 时引擎**忽略**改写 —— 宁可这一项不生效，也不能悄悄毁数据。
-17. **泛化执行链只能有一份**：六个挂载点的「按 id 排序 / 拦截即停 / onError 策略 / 埋点」一模一样，第二份必然漂移。抽 `HookPatch` + `run_point<T>` 之后，新增挂载点只要写「快照 + 补丁 + 在哪儿调」三件事，循环一行不用碰。
-18. **补全的 `qualifier` 必须支持数组**：`sessionId` 在 `req.` / `msg.` / `call.` / `res.` / `sess.` 上同义，按参数名抄五遍就会漂移成五种文案（改一处忘四处）。
-19. **设置页只有 ~452px 可用宽**：`.settings-panel` 680 − 侧栏 180 − 本页 padding 48。旧版把「名字 + id + 每个挂载点一枚 badge + 出错策略 + 超时」全塞进标题行，两个挂载点就开始换行错位 —— 超时那格还带 `margin-left:auto`，被顶到右上方、与标题不在同一条基线上。后来改成「三段式」（标题 / 挂载点与元信息 / 警告）仍然太吵：一行卡片里 90% 的字在讲「怎么跑」，而扫列表时只想知道「装了哪些、跑没跑、它干什么」。
-    最终形态是**两栏卡片**：左 `hooks-card-text`（名称 + 介绍，介绍 `-webkit-line-clamp: 2` 两行封顶），右 `hooks-card-side`（编辑 / 删除 + 启停开关；开关贴右边缘，`align-items: flex-start` 让开关中心线正好落在名称行中心）。挂载点 / 出错策略 / 超时全部下移到编辑器 —— 它们是实现细节。同时按启停**分组**（组头带绿点 + 计数）：一条平铺列表只能靠透明度暗示「装了没跑」，插件一多就看不出来。
-20. **弹窗是一列堆叠，比窗口还高**：6 个挂载点各占 ~80px，加上表单 / 开关 / 脚本，内容总高 ~1000px —— `.modal-content` 的 `max-height: 90vh` 一压，底部「取消 / 保存」就被顶出可视区。改成**两栏**（左 320px：基本信息 / 挂载点两列网格 / 启用；右自适应：模板 + 脚本）后总高降到 ~705px。宽度用 `min(960px, calc(100vw - 48px))`，`@media (max-width: 860px)` 降回一列。
-    塞进「介绍」输入框后左列又高了 ~60px（三段分别是 391 / 217 / 69px）：1000px 高的窗口里 `.modal-body` 只滚 16px，900px 高滚 ~106px。
-    页脚「取消 / 保存」是 Modal 自己的一行、始终在视口内，所以这里选择让它滚，而不是继续压表单。
-21. **设置页可以不开应用就看到**：本页所有数据都来自 `cmd_hooks_list`，浏览器里跑只会显示「当前环境不支持」。用一个临时 Vite 预览台（`.tmp/preview/`：`resolve.alias` 把 `@/infrastructure/hooks/repo`、`CodeEditor`、`hook-completions` 换成桩，套上真的 `.settings-panel` 外壳）+ `chrome --headless --screenshot`，就能截出亮/暗、宽窄四张图逐张对比。**注意 `file://` 下 ES module 会被 CORS 拦掉（页面空白），必须起个 http 静态服务**；`--screenshot` 用 `--headless`（旧模式）+ `cmd /c` 重定向才稳定拿到文件。
-22. **「介绍」是清单字段，不是脚本注释**：列表要显示一句话说明；如果它躺在脚本正文里，列表就得为每条插件读一次文件（几十个插件 = 几十次 IO），而这条文案恰好是用户决定「要不要启用它」时最想看的。所以 `HookManifest` 新增 `description`（Rust `#[serde(default)]` + TS 同名字段）：老清单缺这个键读成空串、下次保存写回；引擎不读它，也不参与校验（`validate` 只看 id / 挂载点 / 超时）。前端 `maxLength=120`、保存时 `trim()`，空串时卡片不渲染介绍行。
-
-23. **补全的「排序」和「成员归属」是两件独立的事**：Monaco 在没有 `sortText` 时按 label 字母序排 —— 面板打开第一屏是 `args` / `block` / `headers`，入口函数被埋在中段；而 `qualifier` 只按最后一段匹配时，`call.tool.` 与 `foo.tool.` 会同时命中，`res.response.usage.` 这种两级以上根本表达不了。两条都在 `monaco/completions.ts` 收口（`priority` → `sortText` 前缀；`qualifier` 后缀匹配整条访问链），业务表里**不要**用 `insertText: 'req.sessionId'` 自救 —— 成员位置的前缀已经敲过了，那样会插成 `req.req.sessionId`。
-24. **全屏必须是「同一实例换定位」**：另开一个全屏编辑器共享 `value` 会丢掉撤销栈与光标位置（受控 `value` 回写是一次整篇替换）。CSS 侧两个让位：`top` 要给自绘标题栏（否则全屏时拖不动窗口、点不到关闭按钮），`z-index` 夹在 `.modal-overlay`（1300）与 Toast（3012）之间。键盘侧最关键：**Esc 必须在原生捕获阶段拦** —— Modal 的「Esc 关闭」是 `document.addEventListener('keydown')`（冒泡），React 合成的 `stopPropagation` 拦不住，不拦就是「按一次 Esc 整个弹窗被关掉、脚本一起没」；补全面板 / 查找框开着时再把这一次 Esc 让给 Monaco。
-25. **`String.raw` 模板里的裸反引号会把整个文件写坏**：`HOOK_SCRIPT_DTS` 里注释写了 `Rust \`hooks/config.rs\``，那个反引号**提前关闭了模板**，后面全成了不对的代码 —— `tsc` 报的是 `Unterminated template literal`（在第 272 行，离真正出错处 13 行）。`String.raw` 只保住反斜杠，**不保反引号与 `${`**。防复发：注入的声明段一律不写 Markdown 反引号，并且 `hook-script-types.test.ts` 留一条断言 `expect(HOOK_SCRIPT_DTS).not.toContain('`')`。
-26. **`declare function` 会关掉返回值检查**：本来想给六个入口加全局声明让用户直接调用，实测适得其反 —— ① 把它当**重载**后，实现侧不写返回类型时 TS 不校验返回值形状（`return { ok: 'yes' }` 零诊断，而那正是该报的错）；② 两个脚本模型同时存在时 `onRequest` 变成重复标识符。所以声明里**故意不写入口函数**，改用模板/snippet 把参数与返回值写全。教训：「让代码更方便」的声明可能顺手拆掉真正在干活的那道检查。
-27. **TS 2322（类型不匹配）的文案不带字段名**：`return { systemPrompt: 1 }` 只报 `Type 'number' is not assignable to type 'string'`。一开始的用例断言文案里包含 `systemPrompt`，看起来「没生效」。实际字段名在**诊断定位**里（span 恰好覆盖 `systemPrompt`），编辑器画的红线是准的。所以用例改成断言行列（`2:12`）。写这类断言前先打印真实输出，不要假设 TS 会报什么。
-28. **默认 lib 已经带 DOM**：Monaco 的 TS 默认 lib 是 `lib.esXXXX.full.d.ts`（含 esnext / dom / webworker / scripthost）。再 `declare` 一次 `console` / `fetch` 就是 `Duplicate identifier`。代价很实在：`document` / `window` / `setTimeout` 在类型上**存在**而运行时没有 —— 用户照着类型写 `setTimeout` 会得到运行时错误。所以在脚本类型里**不**开 `types: ['dom']` 额外集（它本来就有），而是在模板注释与编辑器 hint 里明说「运行环境是进程内 QuickJS，没有 DOM / 定时器」。
-29. **仓库里的 `typescript` 不能用来测声明**：`package.json` 是 `~7.0.2`（Go 重写版），没有 `createProgram` / `sys`。要验证「注入的声明真能过类型检查」只能用 Monaco 自带的那份（`node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/typescriptServices.js`，TS 5.9.3）—— 它也是编辑器运行时真正用的编译器，结论与用户看到的一致。另外那份的导出是小写 `typescript`，且 `createCompilerHost` 依赖不可用的 `ts.sys` → 必须**手写 CompilerHost** + 从 `lib.js` 的 `libFileMap` 取 lib。
-30. **重 12 MB 的 worker 不能因为「打开了任意 .js」而被拉起**：TS 语言服务默认接管 `javascript` **与** `typescript` 两个语言。仓库里其它编辑器（安全 → 忽略沙盒命令的 JS 规则）用的是 `javascript`，不管就白付 12 MB。所以 `JS_MODE_OFF` 把 `javascriptDefaults` 的一整套 provider / 诊断全关，只给 `typescript` 开。
-31. **oxc 在非模块源类型下不报 `import` / `export`**：`SourceType::ts()`（非 `tsx` / 非 `module`）实测既不报错，codegen 也照写 `import` —— 而脚本环境没有模块系统，那些语句会在 rquickjs 里直接炸。所以多了 `collect_module_syntax`：用 `oxc_ast::ast::Statement` 的 `ImportDeclaration` / `ExportNamedDeclaration` / `ExportDefaultDeclaration` / `ExportAllDeclaration` 显式检出，给一句中文提示（「插件脚本没有模块系统…」）。教训：静态分析器的「没报错」不等于「允许」—— 要检查的语法必须自己枚举。
-32. **不要采信 `SemanticBuilder` 的 errors**：剥类型时 `semantic.errors` 会对大量合法 TS（尤其泛型 / `as` / `satisfies`）误报，拿它当诊断会给用户一屏假红线。`ts.rs` 只取 **parser 的** errors（真语法错），semantic 只用来给 transformer 提供 scoping。
-33. **`reqwest::blocking` 不能放在 tokio 的 `spawn_blocking` 里 `block_on`**：它自建 runtime，嵌套会 panic（`Cannot start a runtime from within a runtime`）—— 而我们的求值恰好已经在 `spawn_blocking` 里。所以 `http_request` 自己开一个**独立线程** + `mpsc::recv_timeout` 做超时；这样「插件超时」与「HTTP 超时」两个时钟互不干扰。
-34. **原生接口的 JS 薄包装要统一信封**：Rust 侧一律返回 `{ ok, text }` / `{ ok, error }`，JS 侧 `unwrap()` 统一抛真 `Error`。这里踩过一个很安静的坑：`base64.encode` 忘了 `unwrap`（直接把信封对象返回给用户），于是 `virlen.base64.decode(virlen.base64.encode('你好'))` 报 `Invalid symbol 125`（125 是 `}`）—— 错在 encode，报在 decode。枚举型接口（encode/decode、readText/fetch）的包装一定要逐个过一遍测试，不能只测一个。
-35. **⚠️ 懒加载语言服务时，`languages.onLanguage` 永远不会触发**（这条让「补全完全没有了」）：
-    `register.js` 里只有一处调 `tsMode.setupTypeScript` —— `languages.onLanguage('typescript', …)`。
-    而 `onLanguage` 的实现是「**一辈子只触发一次**」：
-    `languageService.onDidRequestRichLanguageFeatures(...)` 回调里先 `disposable.dispose()` 再执行；
-    而 `LanguageService.requestRichLanguageFeatures` 有一道 `if (!this._requestedRichLanguages.has(id))`
-    （那个 Set **永不清空**）。
-
-    于是时序就成了死局：`tsService.ts` 为了省 12 MB 是 `import()` 懒加载的，而 `CodeEditor`
-    建 typescript 模型在前 —— 那一步已把 `typescript` 标记成「富特性已请求」。等到 `register.js`
-    终于求值、把监听器挂上去时，事件**再也不会来**。
-
-    后果：`setupTypeScript` 从不执行 → `setupMode` 里的 `registerProviders()` 一个都没跑 →
-    **补全不弹、悬浮无内容、一条红线也没有**，而控制台**一句错都不报**、也不抛异常。
-    更阴的是：手写补全表还在（它注册在 `typescript` 语言上、一直有效），所以只有当 `yieldTo`
-    生效后「两边一起失效」才看得出问题 —— 而当时我把 `yieldTo` 当成优化写的，它反而是放大器。
-
-    修法：拿到 `register.js` 后**显式调一次** `tsMode.setupTypeScript(typescriptDefaults)`
-    （`settleTypeScriptMode()`，自己保证只跑一次，否则每挂一次编辑器就多注册一整套 provider）。
-    ⚠️ 但**顺序不能是「先 setup 再体检」**：见第 36 条。
-
-    验法（也算一个可观测判据）：`tsMode.getTypeScriptWorker()` 在 `setupMode` 没跑过时
-    直接 reject `"TypeScript not registered!"`；跑过了就 resolve。已固化成
-    `tests/ui/ts-service-providers.test.ts` —— 现在断言的是**反向**那条（jsdom 里 worker
-    一定起不来 → 体检不过 → 不 setup → worker 拿不到），因为「体检不过就不注册」正是
-    「面板一定有建议」的保证（第 36 条）。
-
-    **教训**：懒加载第三方子模块时，先确认它的初始化是否挂在「只触发一次的全局事件」上；
-    这类漏接线不会报错，只会「功能静默失效」，而单元测试（只断言声明字符串 / 只用手写表）
-    全绿也发现不了。
-36. **⚠️ TS 的补全 provider 一旦注册、worker 又永不回话，会把自有补全表一起拖死**（用户报的
-    第二次「面板不弹」）：`editor/contrib/suggest/browser/suggest.js` 聚合 provider 的写法是
-    `for (const providerGroup of registry.orderedGroups(model)) { await Promise.all(group.map(…try/catch…)); if (didAddResult) break }`。
-    两个致命细节：① 同一语言上注册的 provider **score 全是 10**
-    （`languageSelector.js`：只有 `exclusive` 能突破），所以 TS 的 `SuggestAdapter` 与自有补全表
-    **必然同组**，靠优先级排不开；② `Promise.all` 只在**抛错**时被兜住 —— **永不 resolve 的
-    Promise 会把整组吊死**，自有表已经算好的建议也拿不回来，且控制台**一句错都没有**。
-    而 worker 真的会永不回话：`editorWorkerService.js` 的 `await proxy.$ping()` **没有超时**，
-    worker 脚本 404 / 被拦 / 起不来时既不 resolve 也不 reject。
-
-    所以「先 setup 注册 TS provider，再用 `yieldTo` 兜底」这个组合是错的：TS 一挂，兜底表跟着交白卷。
-    修法：**把注册本身做成有条件的** —— 用临时的 `tsMode.WorkerManager` 自己起一次 worker 体检
-    （6s 死线、最多试 2 次、通过才是 `'ok'`），过了才 `setupTypeScript` + 预热；不过就
-    **一个 provider 都不注册**，面板只剩自有补全表（同步、永远算得出来）。
-    另：`health` 必须等**注册完成之后**才置 `ok`，否则会出现「探针看到 ok → 立刻弹 → TS 还没注册、
-    自有表已让位」的空面板竞态。
-
-    验法：`.tmp/preview` 预览台 + 无头 Chrome（真浏览器，jsdom 测不到 worker）。
-    `?hang=1` 把 TS worker 换成「能收消息、永不回话」的假 worker 复现故障：
-    修前 `rows=0`（widget 可见但是空列表，控制台干净），修后 `rows=10`（自有表 154ms 给项）；
-    不带参数则是健康路径，`rows=10` 且带 `HookRequestInput.x: T` 详情（说明是 TS 在给）。
-
-    **教训**：给异步 API 加「兜底」之前，先确认调用方是**并发聚合**还是**串行取首个** ——
-    同一组里有一个永挂的同伴，兜底等于没写；能让对方「不注册」比「注册后再让位」可靠得多。
+1. **删依赖会连带改掉 feature**：移除 `quickjs_runtime` 后 `virlen-core` 立刻 7 个编译错误（`hirofa_utils` 顺带开了 tokio 的 `rt-multi-thread`）→ 已在 `virlen-core/Cargo.toml` 显式声明并留注释。对「删依赖」类改动一律成立。
+2. **`bindgen` 随 `quickjs_runtime` 一起消失**：`src-tauri/Cargo.toml` 里「async-trait 不能升 0.1.92（bindgen 要 syn 2）」的理由已失效（升级属独立变更，未动）。
+3. **桥接 provider（gemini）是第二份 headers 实现**：Rust 侧过滤规则必须与 TS 逐字同口径，否则 gemini 走桥接能绕过保留头拦截（两处已写 ⚠️ 互指）。
+4. **插件 `return req` 不再危险**：快照不含 messages，返回值体积与历史长度无关（曾因带整份历史必撞 256 KB 上限）。
+5. **入参不给对话正文**：`input.rs` 只给 `messageCount`；要消息级处理请另开挂载点，只带最新一条。
+6. **QuickJS runtime 不是 `Send`**：求值必须在 `spawn_blocking` 里即用即毁，跨 await 持 `Ctx` = 随机崩溃。
+7. **P2 漏了 GUI 装配点**：`LocalHookHost` 写完、`llm_round` 也调了 `hooks::host()`，但 `init_agent_engine` 里**没人 `attach`** → 引擎拿的一直是 `NoopHookHost`（完全静默：插件配置好好的、一次也不跑）。已补在 `init_agent_engine`（与 `mcp::init_mcp` 同级），`TauriHost` / `SettingsRepo` 改 `Arc` 克隆后再传。
+9. **领域层不能返回拼好的句子**：`validate` 返回「i18n 键 + 占位符变量」，由 UI 走 `t` / `tpl`（否则英文界面蹦中文）。
+10. **编辑器里的 `onError` 必须能一键对**：示例模板自带建议的 `onError`（安全型带 `block`），插入时同步覆盖 —— 否则脚本写错就整段静默失效。
+11. **`btn-primary` / `btn-secondary` / `icon-btn` 不是全局类**：仓库里只存在于**分页作用域**（`mcp-settings.scss` / `setupFlow/style.scss`），本页当初写了类名却没样式 → 四个按钮退化成原生 button。已在本页 scss 补（`.hooks-settings, .hook-editor` 共用）+ 读 scss 的守卫用例。**新增页面先查要用的类有没有全局定义。**
+12. **精简 Monaco 的补全不是「打开选项就有」**：`quickSuggestions` 只是开关，面板本身是 contrib（`editor.api.js` 一个都不带）。两道「必须早」：① `SuggestController` 从 DI 取 `ISuggestMemories`（由 `suggest/suggestMemory.js` 注册），而 `StandaloneServices` **只在首次初始化时**读一遍注册表（`setupMonaco` 的 `defineTheme` 就会初始化掉）→ 那行 import 必须在 `setupMonaco` 顶部；② `registerEditorContribution` 在编辑器构造时读 → 注册 provider 的模块要在创建前求值（页面顶层 import，别挂载后再 `import()`）。第一版只做了 ②，结果面板永不弹，控制台只有一句 `[createInstance] SuggestController depends on UNKNOWN service ISuggestMemories`。已补 `src/tests/ui/monaco-suggest-widget.test.tsx`（jsdom 真建编辑器 + 真触发 `editor.action.triggerSuggest`）。
+13. **「一个插件 = 一个挂载点」是错的结构**：改成 `hooks: string[]`（一个插件多点）+ 文件名固定 `<id>.js` + 按点分派入口函数（`request.before` → `onRequest`）；旧清单靠反序列化自动迁移（`hook` 单值 → `hooks` 数组），`entry` 遗留值直接忽略。教训：插件与挂载点是 **1:N**，别在数据形状里提前锁死。
+14. **`session.before` 必须在 `upsert_session` 之后、写用户消息之前**：`session` 是局部拷贝，插件追加的系统提示词只作用于本轮 —— 先 hook 再 upsert 会把追加段写进库、每轮再追加（无限膨胀）；拦在写用户消息之后则留下「用户说了话但永远没回复」的记录。
+15. **`tool.*` 的钩子要包壳**：`execute_step_core` 有 MCP / 原生 / fail-closed 三条 return 还有交互挂起 → 改成 `execute_single_step`（壳）包 `execute_step_core`（入口一次、出口一次）。`__SHELVED__` 是「暂停」，不能当结果改写。
+16. **`tool.after` 的「半截结果」不能用来替换真结果**：结果超 32K 字时快照只给开头 → `truncated = true` 时引擎**忽略**改写（宁可这一项不生效，也不悄悄毁数据）。
+17. **泛化执行链只能有一份**：六个挂载点的「按 id 排序 / 拦截即停 / onError 策略 / 埋点」一模一样 → 抽 `HookPatch` + `run_point<T>`，新增挂载点只写「快照 + 补丁 + 在哪儿调」。
+18. **补全的 `qualifier` 必须支持数组**：`sessionId` 在 `req.` / `msg.` / `call.` / `res.` / `sess.` 上同义，抄五遍必漂移成五种文案。
+19. **设置页只有 ~452px 可用宽**（`.settings-panel` 680 − 侧栏 180 − padding 48）：最终形态是**两栏卡片** —— 左 `hooks-card-text`（名称 + 介绍两行封顶），右 `hooks-card-side`（编辑 / 删除 + 启停开关贴右边缘）；挂载点 / 出错策略 / 超时全下移到编辑器（它们是实现细节）；并按启停**分组**（组头绿点 + 计数）。
+20. **弹窗一列堆叠比窗口还高**（~1000px，`.modal-content` 的 `max-height: 90vh` 会把「取消 / 保存」顶出可视区）→ 改**两栏**（左 320px / 右自适应）总高 ~705px；宽 `min(960px, calc(100vw - 48px))`，`@media (max-width: 860px)` 降回一列。页脚是 Modal 自己的一行、始终在视口内，所以这里让 `.modal-body` 滚。
+21. **设置页可以不开应用就看到**：数据全来自 `cmd_hooks_list` → 临时 Vite 预览台（`.tmp/preview/`，`resolve.alias` 换桩 + 真 `.settings-panel` 外壳）+ `chrome --headless --screenshot` 出亮 / 暗、宽窄四张图。⚠️ `file://` 下 ES module 被 CORS 拦（页面空白），必须起 http 静态服务；`--screenshot` 用 `--headless`（旧模式）+ `cmd /c` 重定向才稳定出文件。
+22. **「介绍」是清单字段，不是脚本注释**：`HookManifest.description`（Rust `#[serde(default)]` + TS 同名字段；老清单读成空串、下次保存写回；引擎不读、不参与校验），前端 `maxLength=120`、保存 `trim()`，空串时卡片不渲染介绍行 —— 否则列表要为每条插件读一次文件。
+23. **补全的「排序」和「成员归属」是两件独立的事**：没有 `sortText` 时 Monaco 按 label 字母序（第一屏是 `args` / `block` / `headers`）；`qualifier` 只按最后一段匹配时 `call.tool.` 与 `foo.tool.` 会同时命中、`res.response.usage.` 根本表达不了。两条都在 `monaco/completions.ts` 收口（`priority` → `sortText` 前缀；`qualifier` 后缀匹配整条访问链）；业务表里**不要**用 `insertText: 'req.sessionId'` 自救（会插成 `req.req.sessionId`）。
+24. **全屏必须是「同一实例换定位」**：另开一个共享 `value` 的编辑器会丢撤销栈与光标（受控回写是整篇替换）。CSS 两处让位：`top` 让开自绘标题栏、`z-index` 夹在 `.modal-overlay`（1300）与 Toast（3012）之间；**Esc 必须在原生捕获阶段拦**（Modal 的 Esc 是冒泡），补全面板 / 查找框开着时把这一次 Esc 让给 Monaco。
+25. **`String.raw` 模板里的裸反引号会把整个文件写坏**：`HOOK_SCRIPT_DTS` 注释里写了 `Rust \`hooks/config.rs\``，反引号提前关闭了模板 → `tsc` 报 `Unterminated template literal`（在第 272 行，离真正出错处 13 行）。`String.raw` 只保反斜杠、**不保反引号与 `${`**。防复发：注入的声明段一律不写 Markdown 反引号 + `hook-script-types.test.ts` 断言 `expect(HOOK_SCRIPT_DTS).not.toContain('\`')`。
+26. **`declare function` 会关掉返回值检查**：① 当**重载**后，实现侧不写返回类型时 TS 不校验返回值形状（`return { ok: 'yes' }` 零诊断，而那正是该报的错）；② 两个脚本模型同时存在时 `onRequest` 变成重复标识符。所以声明里**故意不写入口函数**，改用模板 / snippet 把参数与返回值写全。
+27. **TS 2322（类型不匹配）的文案不带字段名**：`return { systemPrompt: 1 }` 只报 `Type 'number' is not assignable to type 'string'`，字段名在**诊断定位**里（span 恰好覆盖 `systemPrompt`，编辑器画的红线是准的）→ 用例改断言行列（`2:12`）。写这类断言前先打印真实输出。
+28. **默认 lib 已带 DOM**：Monaco 的 TS 默认 lib 是 `lib.esXXXX.full.d.ts`（含 esnext / dom / webworker / scripthost），再 `declare` `console` / `fetch` 即 `Duplicate identifier`。代价很实在：`document` / `window` / `setTimeout` 类型上**存在**而运行时没有 → 不额外开 `types: ['dom']`，而在模板注释与编辑器 hint 里明说「进程内 QuickJS，没有 DOM / 定时器」。
+29. **仓库里的 `typescript` 不能用来测声明**：`package.json` 是 `~7.0.2`（Go 重写版），没有 `createProgram` / `sys` → 只能手写 CompilerHost 驱动 Monaco 自带的那份（`node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/typescriptServices.js`，TS 5.9.3，导出是小写 `typescript`，`createCompilerHost` 依赖不可用的 `ts.sys`），lib 从 `lib.js` 的 `libFileMap` 取 —— 它也是编辑器运行时真正用的编译器。
+30. **重 12 MB 的 worker 不能因为「打开了任意 .js」被拉起**：TS 语言服务默认同时接管 `javascript` 与 `typescript` → `JS_MODE_OFF` 把 `javascriptDefaults` 的一整套 provider / 诊断全关，只给 `typescript` 开。
+31. **oxc 在非模块源类型下不报 `import` / `export`**：`SourceType::ts()` 既不报错、codegen 还照写，而脚本环境没有模块系统（会在 rquickjs 里直接炸）→ 加 `collect_module_syntax`（`ImportDeclaration` / `ExportNamedDeclaration` / `ExportDefaultDeclaration` / `ExportAllDeclaration` 显式检出 + 中文提示）。教训：静态分析器的「没报错」≠「允许」。
+32. **不要采信 `SemanticBuilder` 的 errors**：剥类型时 `semantic.errors` 对大量合法 TS（泛型 / `as` / `satisfies`）误报 → `ts.rs` 只取 **parser 的** errors（真语法错），semantic 只用来给 transformer 提供 scoping。
+33. **`reqwest::blocking` 不能在 tokio 的 `spawn_blocking` 里 `block_on`**（自建 runtime，嵌套 panic）—— 我们求值恰好已在 `spawn_blocking` 里 → `http_request` 自开独立线程 + `mpsc::recv_timeout` 做超时，两个时钟互不干扰。
+34. **原生接口的 JS 薄包装要统一信封**：Rust 一律 `{ ok, text }` / `{ ok, error }`，JS `unwrap()` 统一抛真 `Error`。踩过的静默坑：`base64.encode` 忘了 `unwrap` → `decode(encode('你好'))` 报 `Invalid symbol 125`（错在 encode，报在 decode）。枚举型接口要逐个过测试，不能只测一个。
+35. **⚠️ 懒加载语言服务时 `languages.onLanguage` 永远不会触发**（这条让「补全完全没有了」）：`register.js` 只有一处调 `tsMode.setupTypeScript` —— `languages.onLanguage('typescript', …)`，而它**一辈子只触发一次**（`onDidRequestRichLanguageFeatures` 回调里先 `dispose()`；`requestRichLanguageFeatures` 的 `if (!this._requestedRichLanguages.has(id))` 那个 Set **永不清空**）。时序死局：`tsService.ts` 为省 12 MB 是 `import()` 懒加载，而 `CodeEditor` 建 typescript 模型在前、已把 `typescript` 标记成「富特性已请求」→ 等 `register.js` 求值挂监听时事件再也不会来。后果：`setupTypeScript` 从不执行 → `registerProviders()` 一个没跑 → **补全不弹 / 悬浮无内容 / 无红线**，且控制台**一句错都不报**。更阴的是手写补全表还在（一直有效），只有 `yieldTo` 生效后「两边一起失效」才看得出。修法：拿到 `register.js` 后**显式调一次** `tsMode.setupTypeScript(typescriptDefaults)`（`settleTypeScriptMode()` 自己保证只跑一次）。⚠️ 但顺序不能是「先 setup 再体检」（第 36 条）。判据：`tsMode.getTypeScriptWorker()` 在 `setupMode` 没跑过时直接 reject `"TypeScript not registered!"`；已固化成 `tests/ui/ts-service-providers.test.ts`（现在断言的是**反向**那条：jsdom 里 worker 起不来 → 体检不过 → 不 setup）。教训：懒加载第三方子模块前先确认它的初始化是否挂在「只触发一次的全局事件」上。
+36. **⚠️ TS 的补全 provider 一旦注册、worker 又永不回话，会把自有补全表一起拖死**（用户报的第二次「面板不弹」）：`suggest.js` 是 `for (const group of registry.orderedGroups(model)) { await Promise.all(group.map(…try/catch…)); if (didAddResult) break }`。两个致命细节：① 同一语言上注册的 provider **score 全是 10**（只有 `exclusive` 能突破）→ TS 的 `SuggestAdapter` 与自有补全表**必然同组**；② `Promise.all` 只在**抛错**时兜住 → **永不 resolve 的 Promise 把整组吊死**，控制台**一句错都没有**。而 worker 真会永不回话（`editorWorkerService.js` 的 `await proxy.$ping()` **没有超时**）。所以「先 setup 注册 TS provider，再用 `yieldTo` 兜底」是错的：TS 一挂，兜底表一起交白卷。修法：**把注册本身做成有条件的** —— 用临时 `tsMode.WorkerManager` 自起 worker 体检（6s 死线、最多试 2 次、通过才是 `'ok'`），过了才 `setupTypeScript` + 预热；不过就**一个 provider 都不注册**（面板只剩自有补全表，同步、永远算得出来）。另：`health` 必须等**注册完成之后**才置 `ok`（否则空面板竞态）。验法：`.tmp/preview` + 无头 Chrome（jsdom 测不到 worker）；`?hang=1` 把 TS worker 换成「能收消息、永不回话」的假 worker —— 修前 `rows=0`，修后 `rows=10`（自有表 154ms 给项）。教训：加「兜底」前先确认调用方是**并发聚合**还是**串行取首个**；能让对方「不注册」比「注册后再让位」可靠得多。
 
 ---
 
 ## 9. 验收
 
-自動（`cargo test -p virlen-core --lib -- hooks:: provider::`）：**全绿**，覆盖
-
-- 清单校验（路径穿越 / 空挂载点 / 未登记挂载点 / 同点多挂 / 超时上下界 / 保守默认值 / 旧 `hook` 单值迁移 / `entry` 遗留值忽略 / 六个点的入口函数名互不重复）
-- 求值沙盒（死循环中断 / 内存上限 / 输出上限 / 零 host / 中文与转义注入 / 跨请求零状态）
-- 原生接口（`native.rs` 8 项：真实 TCP HTTP 服务器 / 请求超时 / 路径越界与符号链接 / 解码失败抛错 / JS 层端到端）
-- 编译（`ts.rs` 10 项：剥类型 / 泛型与 `as`、`satisfies`、非空断言 / enum→对象 / 纯 JS 仍可编译 / 空脚本 / 语法错误行列 / 中文列按**字符** / `import` 拒绝并带提示 / 诊断上限 / 4 KB 编译 < 50 ms）
-- 异步入口（`async` 入口被 await / rejection 报错 / 永不 resolve 的 await 立即报错 / `virlen.readText` 目录内可用越界报错）
-- 白名单（`require` / `process` / `module` / `setTimeout` / `setInterval` / `XMLHttpRequest` / `window` / `Deno` / `__TAURI__` 全 undefined；`virlen.*` 全 function）
-- 入口分派（每个挂载点调自己的入口；同脚本里的其它入口不会被误调；没定义入口不报错；非标识符入口名在求值前拒绝）
-- 返回值语义（各点的补丁字段 / `args` 只收对象 / `result` 只收字符串 / `systemPromptAppend` 按顺序拼接 / 无拦截位的点忽略 `block` 与 `onError: block`）
-- 快照（形状 / 不泄露 apiKey / `message.before` 只带一条 / 参数过大不给内容 / 结果过长只给开头 / 内联图片瘦身）
-- 脚本文件操作（写 / 读 / 删都在 `hooks/` 内；超大脚本被拒；路径穿越任一步都被挡住；`.ts` 真编译 / 只有 `.js` 能跑 / 两者并存 `.ts` 优先 / 编译错误带行号且走 `block` 策略）
-- 端到端（加头 / 关键字拦截 / 只改最新一条消息 / 拦消息 / 改工具参数 / 拦工具调用 / 改工具结果 / 改写最终回复 / 追加系统提示词 / `onError` 两种策略 / 禁用不执行 / 非法清单跳过 / 同一点重复登记只跑一次）
-
-请求头红线（`provider::tests::extra_headers_never_override_reserved_ones` + `check_extra_header_classifies_rejections`）：
-鉴权头不被覆盖、CRLF 值被拒、拒绝理由分类正确。
+自动（`cargo test -p virlen-core --lib -- hooks:: provider::`）**全绿**，覆盖：清单校验（路径穿越 / 空挂载点 / 未登记挂载点 / 同点多挂 / 超时上下界 / 保守默认值 / 旧 `hook` 单值迁移 / `entry` 遗留值忽略 / 六个点入口函数名互不重复）· 求值沙盒（死循环中断 / 内存与输出上限 / 零 host / 中文与转义注入 / 跨请求零状态）· 原生接口（`native.rs` 8 项：真实 TCP HTTP / 请求超时 / 路径越界与符号链接 / 解码失败抛错 / JS 端到端）· 编译（`ts.rs` 10 项：剥类型 / 泛型与 `as`·`satisfies`·非空断言 / enum→对象 / 纯 JS / 空脚本 / 语法错误行列 / 中文列按**字符** / `import` 拒绝并带提示 / 诊断上限 / 4 KB 编译 < 50 ms）· 异步入口（`async` 被 await / rejection 报错 / 永不 resolve 的 await 立即报错 / `virlen.readText` 越界报错）· 白名单（`require` / `process` / `module` / `setTimeout` / `setInterval` / `XMLHttpRequest` / `window` / `Deno` / `__TAURI__` 全 undefined；`virlen.*` 全 function）· 入口分派（各点调自己的入口 / 同脚本其它入口不被误调 / 没定义入口不报错 / 非标识符入口名求值前拒绝）· 返回值语义（补丁字段 / `args` 只收对象 / `result` 只收字符串 / `systemPromptAppend` 按顺序拼接 / 无拦截位的点忽略 `block` 与 `onError: block`）· 快照（形状 / 不泄露 apiKey / `message.before` 只带一条 / 参数过大不给内容 / 结果过长只给开头 / 内联图片瘦身）· 脚本文件操作（写 / 读 / 删都在 `hooks/` 内 / 超大脚本被拒 / 路径穿越任一步被挡 / `.ts` 真编译 / 只有 `.js` 能跑 / 两者并存 `.ts` 优先 / 编译错误带行号且走 `block` 策略）· 端到端（加头 / 关键字拦截 / 只改最新一条消息 / 拦消息 / 改工具参数 / 拦工具调用 / 改工具结果 / 改写最终回复 / 追加系统提示词 / `onError` 两策略 / 禁用不执行 / 非法清单跳过 / 同点重复登记只跑一次）。
+请求头红线（`provider::tests::extra_headers_never_override_reserved_ones` + `check_extra_header_classifies_rejections`）：鉴权头不被覆盖、CRLF 值被拒、拒绝理由分类正确。
 
 前端（`npx vitest run`，320 文件 / 3626 项全绿）：
 
-- `ui/ts-service-providers.test.ts`（1 项，重）：**先建 typescript 模型、再 `acquireTsTypeCheck()`，
-  然后断言 `tsMode.getTypeScriptWorker()` 能 resolve** —— 守住 §8-35（懒加载晚于语言激活 =
-  provider 一个没注册，而且不报错）。去掉 `settleTypeScriptMode()` 那一行立刻变红
-  （`TypeScript not registered!`）。
-
-- `ui/hook-script-types.test.ts`（6 项，重）：用 **Monaco 自带的 TS** 真编译「注入的声明 + 模板 / 骨架」：
-  声明本身语法合法且**不含残留反引号**（§8-25）；每份示例模板零诊断；`req.sesionId` 报错；
-  多余字段报错且点名（TS 2561）；**类型不对按行列定位**（TS 2322 不带字段名，§8-27）；
-  `virlen.fetch` 的返回形状与泛型 `res.json<T>()` 可用。
-
-- `ui/hook-completions.test.ts`（13 项）：注册到 `javascript`；默认只列补丁字段 + 六个入口；**排序：入口函数（010）在补丁字段（020）之前**；`req.` 之后只列成员且只插裸名；`req .`（空格）同义；**多级成员：`req.provider.` / `res.response.`（含 `text`）/ `res.response.usage.` / `call.tool.` 各列自己的字段**；环境内建（`JSON.` / `Object.` / `Array.`）；认不得的对象（`foo.` / `console.`）一项都不列；**注释 / 字符串里不弹，但光标出了闭合引号照常弹**；snippet 与普通插入分开；插入范围 = 光标前单词；表里没有「同归属同名」的重复项。
-- `ui/hook-edit-modal.test.tsx`（12 项）：脚本区是代码编辑器且 `suggest` 打开；出错策略走公共 `Select`（没有原生 `<select>`）；启用走公共 `Toggle`；弹窗页脚用 Modal 自己的 `btn-cancel` / `btn-confirm`；**挂载点是复选列表且显示后端下发的入口函数名**；**没有「脚本文件」输入框、没有试跑面板（文件名跟着 id 走）**；插入模板同时把 `onError` 和**它对应的挂载点**设好；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`（防「按钮没样式」复发）；**介绍字段是 120 字上限的文本框，保存时随清单一起提交（两端空白已去掉）**；**段头「全屏」按钮双向切换 `fullscreen`**；**全屏工具条的保存与页脚走同一条链路（校验 → 清单 → 正文）**。
-- `ui/hooks-settings.test.tsx`（6 项）：按启停分组且计数正确（已启用在前）；卡片只讲「名称 + 介绍」（挂载点 chip / 策略胶囊 / 超时都不再出现）；启停开关在右侧，点击就用新状态调 `setEnabled`；没填介绍不渲染介绍行，名字为空时退回 id 且只出现一次；停用卡片带 `is-off` 且两类警告各占一行；空列表只给空状态、不渲染空分组。
-- `domain/hooks-domain.test.ts`（11 项）：id 字符集 / 空挂载点 / 未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 每个模板都写对了自己那个点的入口函数 / **六个点每个都有模板** / 模板的 `onError` 与脚本内容。
-- `ui/monaco-suggest-widget.test.tsx`（3 项，重）：jsdom 里真建 Monaco 实例：`req.` 之后弹出成员且不列 `onRequest`（守着 §8-12 的 DI 单例坑）；**`res.response.` 之后能补到 `text`**；**注释里唤补全一项都不弹**（真 Monarch 分词，不是测试桩）。
-- `ui/code-editor-fullscreen.test.tsx`（8 项）：默认不铺满、无工具条；全屏时容器 `is-fullscreen` / 编辑器高度 100% / 有「退出全屏」；`onSave` 传了才出现「保存」；**Esc 先退全屏且不冒泡到 document**；**补全面板开着时 Esc 让给 Monaco**；非全屏时 Esc 不管；切回普通态高度还原。
+- `ui/ts-service-providers.test.ts`（1 项，重）：先建 typescript 模型、再 `acquireTsTypeCheck()`，断言 `tsMode.getTypeScriptWorker()` 能 resolve —— 去掉 `settleTypeScriptMode()` 那一行立刻变红（`TypeScript not registered!`），守 §8-35。
+- `ui/hook-script-types.test.ts`（6 项，重）：用 **Monaco 自带的 TS** 真编译「声明 + 模板」：声明语法合法且**不含残留反引号**（§8-25）、模板零诊断、`req.sesionId` 报错、多余字段报错且点名（TS 2561）、**类型不对按行列定位**（TS 2322，§8-27）、`virlen.fetch` 返回形状与 `res.json<T>()` 可用。
+- `ui/hook-completions.test.ts`（13 项）：注册到 `javascript`；默认只列补丁字段 + 六个入口；**排序：入口函数（010）在补丁字段（020）之前**；`req.` 只列成员且只插裸名；多级成员 `req.provider.` / `res.response.`（含 `text`）/ `res.response.usage.` / `call.tool.` 各列自己的字段；环境内建 `JSON.` / `Object.` / `Array.`；`foo.` / `console.` 一项不列；**注释 / 字符串里不弹，光标出闭合引号照常弹**；snippet 与普通插入分开；插入范围 = 光标前单词；表里没有「同归属同名」重复项。
+- `ui/hook-edit-modal.test.tsx`（12 项）：脚本区是代码编辑器且 `suggest` 开；出错策略走公共 `Select`；启用走公共 `Toggle`；页脚用 Modal 的 `btn-cancel` / `btn-confirm`；挂载点是复选列表且显示后端下发的入口函数名；没有「脚本文件」输入框、没有试跑面板；插入模板同时设好 `onError` 与对应挂载点；本页 scss 自带 `btn-primary` / `btn-secondary` / `icon-btn` / `link-btn`；介绍字段 120 字上限、保存随清单提交（两端空白已去）；段头「全屏」双向切换；全屏工具条的保存与页脚走同一条链路。
+- `ui/hooks-settings.test.tsx`（6 项）：按启停分组且计数正确；卡片只讲「名称 + 介绍」（挂载点 chip / 策略胶囊 / 超时都不再出现）；启停开关在右侧、点击用新状态调 `setEnabled`；没填介绍不渲染该行；停用卡片带 `is-off`；空列表只给空状态。
+- `domain/hooks-domain.test.ts`（11 项）：id 字符集 / 空与未登记挂载点 / 多选与重复 / 超时上下界 / 默认关闭与默认挂载点 / 六个点每个都有模板 / 模板的 `onError` 与脚本内容。
+- `ui/monaco-suggest-widget.test.tsx`（3 项，重）：jsdom 里真建 Monaco 实例（守 §8-12 的 DI 单例坑），真 Monarch 分词。
+- `ui/code-editor-fullscreen.test.tsx`（8 项）：默认不铺满、无工具条；全屏样式；`onSave` 传了才出现「保存」；**Esc 先退全屏且不冒泡到 document**；**补全面板开着时 Esc 让给 Monaco**；非全屏时 Esc 不管。
 
 手工验证（设置 → Hook 插件）：
 
-1. 「新建插件」→ id `add-org` → 点「加请求头」模板 → 保存（挂载点段头应显示 `add-org.ts`，没有「脚本文件」输入框）。
-2. 启用开关打开 → 发一条消息：用第三方网关（可抓包）或看模型服务返回的报错里的 `x-org-id` 确认头已带上。
-3. 再建一个 `scrub`：点「屏蔽关键字」模板（`onError` 自动切成「拦截」）→ 启用后发「我的密码：123」：对话直接报错并显示原因（v1 拦截走既有错误通道，没有专门的 `hook_blocked` 事件）。
-4. 把 `scrub.ts` 改出一个语法错误（如 `return { headers: { 'X': '1' }` 少个括号）→ **保存就直接被拦下**：弹窗不关，编辑器下方列出「第 N 行第 M 列：…」，文件一个字节都没写。
-5. 在脚本里敲 `req.`：应立刻弹出成员补全（`sessionId` / `messageCount` …）；在空行按 Ctrl+Space 应弹出 `onRequest` 在最前、六个入口函数成一排（`onMessage` / `onToolBefore` …），再往下是 `headers` / `systemPrompt` / `block` / `reason`；在 `res.response.` 之后应弹出 `text` / `toolCallCount` / `usage`；在 `// req.` 注释里唤补全应什么都弹不出来。
-5a. 敲 `req.sesionId`（拼错）→ 应出现**红线**（这是 TS 语言服务在工作，不是补全表）；悬停看得到 `Property 'sesionId' does not exist on type 'HookRequestInput'`；改成 `sessionId` 后红线消失（延迟约 300 ms）。敲 `virlen.` → 应能用语言服务原生的成员补全（本页补全表此时主动让位）。
-5b. 点脚本段头的「全屏」：编辑器铺满窗口（标题栏还在，窗口仍可拖）→ 在工具条上点「保存」能保存 → 按 Esc 退回弹窗（**不能把整个弹窗关掉**）。
-6. 手改 `app_settings` 里的旧清单（`"hook": "request.before"`）后重启：插件应照常跑（反序列化自动迁成 `hooks`）。
-7. 新建 `mask` → 点「敏感信息脱敏」模板（挂载点应自动勾上 `message.before`）→ 发「我的手机号 13800138000」：界面仍显示原号码（插件只改发给模型的那一份），但让模型复述时它看到的是 `[手机号]`。
-8. 新建 `audit` → 先点「归一化工具参数」再插入「工具结果脱敏」（两个模板共用一个脚本文件，挂载点应累加成 `tool.before` + `tool.after`）→ 让它读一个含密钥的文件：工具结果里的密钥应被替换成 `[API Key]`。
-9. 新建 `rules` → 点「新会话注入约定」模板 → 开一个新会话问一句：模型应遵守追加的约定；**同一会话第二轮不应再叠一遍**（叠了就是 §8-14 那个坑）。
-10. 把 `mask.ts` 里的 `msg.message.text` 改成 `msg.message.txt`（不存在的字段）→ 编辑器当场红线（不等发消息）；再把它改成 `return { text: 1 }` → 也红线（但文案是 `Type 'number' is not assignable to type 'string'`，字段名靠**定位**看）。
+1. 「新建插件」→ id `add-org` → 点「加请求头」模板 → 保存（段头显示 `add-org.ts`，没有「脚本文件」输入框）。
+2. 启用 → 发一条消息：抓包或看报错里的 `x-org-id` 确认头已带上。
+3. 建 `scrub` → 「屏蔽关键字」模板（`onError` 自动切「拦截」）→ 启用后发「我的密码：123」→ 对话报错并显示原因（v1 拦截走既有错误通道，没有专门的 `hook_blocked` 事件）。
+4. 把 `scrub.ts` 改出语法错误 → **保存就被拦下**：弹窗不关，编辑器下方列「第 N 行第 M 列：…」，文件一个字节没写。
+5. 敲 `req.` 立刻弹成员补全；空行 Ctrl+Space 弹 `onRequest` 在最前、六个入口成一排；`res.response.` 弹 `text` / `toolCallCount` / `usage`；`// req.` 注释里什么都弹不出来。
+5a. `req.sesionId`（拼错）→ 出现**红线**（TS 语言服务在工作，不是补全表），悬停见 `Property 'sesionId' does not exist on type 'HookRequestInput'`，改对后红线消失（约 300 ms）；敲 `virlen.` 用语言服务原生成员补全（本页补全表让位）。
+5b. 点段头「全屏」：编辑器铺满（标题栏还在、窗口仍可拖）→ 工具条「保存」能存 → Esc 退回弹窗（**不能把整个弹窗关掉**）。
+6. 手改 `app_settings` 旧清单（`"hook": "request.before"`）后重启：插件照常跑（自动迁成 `hooks`）。
+7. 建 `mask` → 「敏感信息脱敏」模板（挂载点自动勾 `message.before`）→ 发「我的手机号 13800138000」：界面仍显示原号码，模型看到 `[手机号]`。
+8. 建 `audit` → 先点「归一化工具参数」再插「工具结果脱敏」（挂载点累加成 `tool.before` + `tool.after`）→ 读含密钥文件：结果里的密钥被换 `[API Key]`。
+9. 建 `rules` → 「新会话注入约定」模板 → 新会话遵守追加约定；**同一会话第二轮不应再叠一遍**（叠了就是 §8-14）。
+10. 把 `mask.ts` 的 `msg.message.text` 改成 `msg.message.txt` → 编辑器当场红线；再改成 `return { text: 1 }` → 也红线（文案是 `Type 'number' is not assignable to type 'string'`，字段名靠**定位**看）。
 
-> 基线（2026-12，本机沙盒终端）：`cargo test -p virlen-core --lib hooks::` = **103 passed / 0 failed**；
-> 全量 `cargo test -p virlen-core --lib` 里 `sandbox::windows::*`（10）与 `git::tests::remote_*`（2）在无沙盒终端下失败 ——
-> 是执行环境的限制，不是代码缺陷。前端 `browser-pane.test.tsx` 的帧预算用例在全量并
-> 发下会抖动（单独重跑必绿），与本次改动无关。
+> 基线（2026-12，本机沙盒终端）：`cargo test -p virlen-core --lib hooks::` = **103 passed / 0 failed**；全量 `--lib` 里 `sandbox::windows::*`（10）与 `git::tests::remote_*`（2）在无沙盒终端下失败 —— 执行环境限制，不是代码缺陷。前端 `browser-pane.test.tsx` 的帧预算用例在全量并发下会抖动（单独重跑必绿），与本次改动无关。
