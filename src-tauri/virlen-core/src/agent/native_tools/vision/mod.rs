@@ -14,3 +14,4 @@ pub use image_send::drop_session as drop_image_messages;
 #[cfg(test)]
 pub(crate) use image_send::queue as queue_image_message;
 pub(crate) use vision_analyze::vision_analyze_tool;
+pub(crate) use vision_analyze::VisionAnalyze;

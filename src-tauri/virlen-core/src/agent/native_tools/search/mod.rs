@@ -6,4 +6,6 @@ mod search_files_by_name;
 mod search_text_in_files;
 
 pub(crate) use search_files_by_name::search_files_by_name_tool;
+pub(crate) use search_files_by_name::SearchFilesByName;
 pub(crate) use search_text_in_files::search_text_in_files_tool;
+pub(crate) use search_text_in_files::SearchTextInFiles;

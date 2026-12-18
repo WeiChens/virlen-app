@@ -7,6 +7,7 @@ use crate::agent::native_tools::common::arg_str;
 use crate::agent::native_tools::{
     project, NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_i64};
 use serde_json::{json, Value};
 
 use super::common::rag_service;
@@ -14,7 +15,7 @@ use super::common::rag_service;
 /// 「缺少 knowledge_base_id」
 const MISSING_KB_MSG: &str = "Missing required parameter: \"knowledge_base_id\". Use list_knowledge_bases to discover available knowledge bases.";
 
-struct ListKnowledgeBaseDocuments;
+pub(crate) struct ListKnowledgeBaseDocuments;
 
 /// 一个文档在结果里的全部字段
 struct DocEntry {
@@ -27,7 +28,7 @@ struct DocEntry {
     error: Option<String>,
 }
 
-struct DocList {
+pub(crate) struct DocList {
     kb_id: String,
     documents: Vec<DocEntry>,
 }
@@ -91,6 +92,17 @@ impl ToolSpec for ListKnowledgeBaseDocuments {
                 "documents": ui_docs,
             })),
         }
+    }
+}
+
+impl ToolDigest for ListKnowledgeBaseDocuments {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let length = ui_i64(Some(ui), "length").unwrap_or(0);
+        Some(format!("{} docs", length))
     }
 }
 

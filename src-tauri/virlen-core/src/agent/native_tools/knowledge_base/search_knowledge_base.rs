@@ -8,6 +8,7 @@ use crate::agent::native_tools::common::{arg_i64, arg_str};
 use crate::agent::native_tools::{
     project, NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, input_str, ui_i64, ui_str};
 use crate::rag::vector_store::ChunkResult;
 use serde_json::{json, Value};
 
@@ -27,10 +28,10 @@ const MISSING_QUERY_MSG: &str =
 /// 「缺少 knowledge_base_id」
 const MISSING_KB_MSG: &str = "Missing required parameter: \"knowledge_base_id\". Use list_knowledge_bases to discover available knowledge bases and their IDs.";
 
-struct SearchKnowledgeBase;
+pub(crate) struct SearchKnowledgeBase;
 
 /// 一次检索的完整数据：查询条件 + 命中的块
-struct SearchHits {
+pub(crate) struct SearchHits {
     query: String,
     kb_id: String,
     top_k: usize,
@@ -76,6 +77,23 @@ impl ToolSpec for SearchKnowledgeBase {
                 "results": items,
             })),
         }
+    }
+}
+
+impl ToolDigest for SearchKnowledgeBase {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        if let Some(ui) = f.ui_data {
+            let query = ui_str(Some(ui), "query")?;
+            let kb = ui_str(Some(ui), "knowledge_base_id").unwrap_or("?");
+            let length = ui_i64(Some(ui), "length").unwrap_or(0);
+            return Some(format!("\"{}\" in {} ({} hits)", query, kb, length));
+        }
+        let query = input_str(f.input, "query")?;
+        let kb = input_str(f.input, "knowledge_base_id").unwrap_or("?");
+        Some(format!("\"{}\" in {}", query, kb))
     }
 }
 

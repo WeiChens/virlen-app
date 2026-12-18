@@ -18,6 +18,9 @@
 
 use crate::agent::native_tools::common::{arg_str, resolve_safe_path};
 use crate::agent::native_tools::heavy;
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, ui_i64, ui_str,
+};
 use crate::agent::native_tools::vision::encode::Plan;
 use crate::agent::native_tools::vision::image_send;
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
@@ -52,6 +55,29 @@ fn cancelled(source_path: &str) -> Result<NativeToolOutcome, String> {
         )
         .with_ui(json!({ "path": source_path })),
     ))
+}
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct VisionAnalyze;
+
+impl ToolDigest for VisionAnalyze {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data;
+        let path = ui_str(ui, "path").or_else(|| input_str(f.input, "path"))?;
+        let dims = match (ui_i64(ui, "width"), ui_i64(ui, "height")) {
+            (Some(w), Some(h)) => format!(" ({}×{})", w, h),
+            _ => String::new(),
+        };
+        Some(format!(
+            "{}{} → {} chars",
+            path,
+            dims,
+            f.content.chars().count()
+        ))
+    }
 }
 
 pub(crate) async fn vision_analyze_tool(

@@ -5,4 +5,6 @@ mod get_current_time;
 mod user_choice;
 
 pub(crate) use get_current_time::get_current_time_tool;
+pub(crate) use get_current_time::GetCurrentTime;
 pub(crate) use user_choice::user_choice_tool;
+pub(crate) use user_choice::UserChoice;

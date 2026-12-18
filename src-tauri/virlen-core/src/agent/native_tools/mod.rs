@@ -98,6 +98,9 @@ mod presenter;
 mod search;
 mod service;
 mod skill;
+// 工具调用摘要（`prune` 压缩用）：每个工具实现 `ToolDigest`，分派表与 `NATIVE_TOOL_NAMES` 同集合。
+// `pub(crate)`：`agent::compress::prune` 的摘要出口要调这里的 `digest`。
+pub(crate) mod summary;
 mod system;
 mod user_shell;
 mod vision;

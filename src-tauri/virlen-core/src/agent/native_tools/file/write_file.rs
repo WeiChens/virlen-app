@@ -4,6 +4,9 @@
 //! 界面不能靠解析英文句子判断这件事。
 
 use crate::agent::native_tools::common::{arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, path_failure, ui_bool, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -12,10 +15,10 @@ use serde_json::{json, Value};
 
 use super::common::format_size;
 
-struct WriteFile;
+pub(crate) struct WriteFile;
 
 /// 写入结果：全量统计 + 是否覆写
-struct WriteFileData {
+pub(crate) struct WriteFileData {
     full_path: String,
     hash10: String,
     line_count: usize,
@@ -48,6 +51,33 @@ impl ToolSpec for WriteFile {
                 "existed": data.existed,
             })),
         }
+    }
+}
+
+impl ToolDigest for WriteFile {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            let path = ui_str(ui, "fullPath")
+                .or_else(|| input_str(f.input, "path"))
+                .unwrap_or("?");
+            if f.failed {
+                let kind = ui_str(ui, "errorKind")?;
+                return Some(path_failure(f, path, kind));
+            }
+            let action = if ui_bool(ui, "existed").unwrap_or(false) {
+                "overwrote"
+            } else {
+                "created"
+            };
+            let lines = ui_i64(ui, "lineCount").unwrap_or(0);
+            let size = format_size(ui_i64(ui, "byteSize").unwrap_or(0).max(0) as usize);
+            return Some(format!("{} ({}, {} lines, {})", path, action, lines, size));
+        }
+        if f.failed {
+            return None;
+        }
+        input_str(f.input, "path").map(str::to_string)
     }
 }
 

@@ -7,6 +7,7 @@ use crate::agent::native_tools::common::arg_str;
 use crate::agent::native_tools::{
     project, NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, input_str, ui_i64, ui_str};
 use serde_json::{json, Value};
 
 use super::common::rag_service;
@@ -16,9 +17,9 @@ const MISSING_KB_MSG: &str = "Missing required parameter: \"knowledge_base_id\".
 /// 「缺少 document_id」
 const MISSING_DOC_MSG: &str = "Missing required parameter: \"document_id\". Use list_knowledge_base_documents to find document IDs.";
 
-struct GetKnowledgeBaseDocument;
+pub(crate) struct GetKnowledgeBaseDocument;
 
-struct DocumentBody {
+pub(crate) struct DocumentBody {
     kb_id: String,
     doc_id: String,
     content: String,
@@ -40,6 +41,21 @@ impl ToolSpec for GetKnowledgeBaseDocument {
                 "content_chars": data.content.chars().count(),
             })),
         }
+    }
+}
+
+impl ToolDigest for GetKnowledgeBaseDocument {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        if let Some(ui) = f.ui_data {
+            let id = ui_str(Some(ui), "document_id")?;
+            let chars = ui_i64(Some(ui), "content_chars").unwrap_or(0);
+            return Some(format!("doc {} ({} chars)", id, chars));
+        }
+        let id = input_str(f.input, "document_id")?;
+        Some(format!("doc {}", id))
     }
 }
 

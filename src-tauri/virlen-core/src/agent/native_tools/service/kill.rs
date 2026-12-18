@@ -5,6 +5,7 @@
 //! 对已结束的服务是幂等的：不杀，只把现状 + 未读输出回给模型。
 //! 会话隔离：只在本会话内按 id 查。无审批（回收自己的资源）。
 
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_bool, ui_i64, ui_str};
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
@@ -13,6 +14,25 @@ use super::common::{
     with_output, KILL_WAIT_MS,
 };
 use super::registry;
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct KillBackgroundService;
+
+impl ToolDigest for KillBackgroundService {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let id = ui_str(ui, "id")?;
+        let status = ui_str(ui, "status")?;
+        let mut detail = format!("{} → {}", id, status);
+        if let Some(code) = ui_i64(ui, "returnCode") {
+            detail.push_str(&format!(" (exit {})", code));
+        } else if ui_bool(ui, "killConfirmed") == Some(false) {
+            detail.push_str(" (not confirmed)");
+        }
+        Some(detail)
+    }
+}
 
 /// 终止某个后台服务。
 pub(crate) async fn kill_background_service_tool(

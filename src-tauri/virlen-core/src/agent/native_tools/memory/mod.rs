@@ -9,5 +9,8 @@ mod memory_search;
 mod memory_write;
 
 pub(crate) use memory_recall::memory_recall_tool;
+pub(crate) use memory_recall::MemoryRecall;
 pub(crate) use memory_search::memory_search_tool;
+pub(crate) use memory_search::MemorySearch;
 pub(crate) use memory_write::memory_write_tool;
+pub(crate) use memory_write::MemoryWrite;

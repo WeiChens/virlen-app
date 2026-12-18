@@ -5,6 +5,7 @@
 //! `{ timestamp, timezone }`（界面自己本地化，不需要模型那句英文）。时区用 `chrono-tz`
 //! （内置 IANA）—— 纯 Rust CLI 没有 `Intl`，写死偏移会在 DST 切换日出错。
 
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_i64, ui_str};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -14,10 +15,10 @@ use serde_json::{json, Value};
 use std::str::FromStr;
 
 /// 工具标记（无字段）：`present` 挂在它身上
-struct GetCurrentTime;
+pub(crate) struct GetCurrentTime;
 
 /// 结果数据：模型读 `formatted`，界面读 `timestamp_ms` + `timezone`
-struct CurrentTimeData {
+pub(crate) struct CurrentTimeData {
     formatted: String,
     timestamp_ms: i64,
     timezone: String,
@@ -34,6 +35,18 @@ impl ToolSpec for GetCurrentTime {
                 "timezone": data.timezone,
             })),
         }
+    }
+}
+
+impl ToolDigest for GetCurrentTime {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let ts = ui_i64(Some(ui), "timestamp")?;
+        let tz = ui_str(Some(ui), "timezone").unwrap_or("?");
+        Some(format!("{} ({})", ts, tz))
     }
 }
 

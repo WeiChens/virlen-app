@@ -6,9 +6,41 @@
 //! 空串再拼接（避免多出空行）。
 
 use super::common::{read_file_tree, render_file_tree, scan_skills};
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, input_str, ui_str};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ReadSkillSource;
+
+impl ToolDigest for ReadSkillSource {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let tree = ui_str(Some(ui), "tree").unwrap_or("");
+        let md = ui_str(Some(ui), "md").unwrap_or("");
+        let files = tree
+            .lines()
+            .skip(1)
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.ends_with('/')
+            })
+            .count();
+        let name = input_str(f.input, "name")
+            .or_else(|| tree.lines().next().map(|l| l.trim().trim_end_matches('/')))
+            .unwrap_or("?");
+        Some(format!(
+            "{}: tree {} files, md {} chars",
+            name,
+            files,
+            md.chars().count()
+        ))
+    }
+}
 
 fn error_result(content: String) -> NativeToolOutcome {
     // 失败走 `Error` 通道：以前是「内容是 Error 的成功」，界面上会画成绿色

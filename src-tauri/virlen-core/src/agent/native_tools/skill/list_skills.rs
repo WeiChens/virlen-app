@@ -4,8 +4,35 @@
 //! 技能」；技能目录不可用 → 视作「无技能」，不报错。
 
 use super::common::{SkillEntry, scan_skills};
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_arr, ui_str};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{Map, Value, json};
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ListSkills;
+
+impl ToolDigest for ListSkills {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let skills = ui_arr(Some(ui), "skills");
+        let names: Vec<&str> = skills
+            .iter()
+            .filter_map(|s| ui_str(Some(s), "name"))
+            .collect();
+        let mut detail = format!("{} skills", skills.len());
+        if !names.is_empty() {
+            detail.push_str(": ");
+            detail.push_str(&names.iter().take(3).copied().collect::<Vec<_>>().join(", "));
+            if names.len() > 3 {
+                detail.push_str(&format!(", +{} more", names.len() - 3));
+            }
+        }
+        Some(detail)
+    }
+}
 
 /// 单个技能交给 UI 的最小结构化信息（语言无关，供组件本地化渲染）
 fn skill_brief(entry: &SkillEntry) -> Value {

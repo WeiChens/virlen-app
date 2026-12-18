@@ -12,4 +12,6 @@ mod list_skills;
 mod read_skill_source;
 
 pub(crate) use list_skills::list_skills_tool;
+pub(crate) use list_skills::ListSkills;
 pub(crate) use read_skill_source::read_skill_source_tool;
+pub(crate) use read_skill_source::ReadSkillSource;

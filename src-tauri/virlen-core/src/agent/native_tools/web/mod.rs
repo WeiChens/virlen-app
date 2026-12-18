@@ -9,4 +9,6 @@ mod web_fetch;
 mod web_search;
 
 pub(crate) use web_fetch::web_fetch_tool;
+pub(crate) use web_fetch::WebFetch;
 pub(crate) use web_search::web_search_tool;
+pub(crate) use web_search::WebSearch;

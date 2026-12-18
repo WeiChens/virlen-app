@@ -11,6 +11,7 @@
 
 use serde_json::{json, Value};
 
+use super::summary::{ToolCallFacts, ToolDigest, input_str, ui_arr, ui_i64, ui_str};
 use super::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use crate::mcp::resources;
 
@@ -21,6 +22,59 @@ fn arg_string(args: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ListMcpResources;
+
+impl ToolDigest for ListMcpResources {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        let ui = f.ui_data?;
+        let servers = ui_arr(Some(ui), "servers");
+        if let Some(server) = input_str(f.input, "server") {
+            if let Some(item) = servers
+                .iter()
+                .find(|s| ui_str(Some(s), "server") == Some(server))
+            {
+                if let Some(err) = ui_str(Some(item), "error") {
+                    return Some(format!("{}: {}", server, err));
+                }
+                let n = ui_arr(Some(item), "resources").len();
+                return Some(format!("{}: {} resources", server, n));
+            }
+        }
+        let total: usize = servers
+            .iter()
+            .map(|s| ui_arr(Some(s), "resources").len())
+            .sum();
+        let errored = servers
+            .iter()
+            .filter(|s| ui_str(Some(s), "error").is_some())
+            .count();
+        let mut detail = format!("{} resources from {} servers", total, servers.len());
+        if errored > 0 {
+            detail.push_str(&format!(", {} failed", errored));
+        }
+        Some(detail)
+    }
+}
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ReadMcpResource;
+
+impl ToolDigest for ReadMcpResource {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let uri = ui_str(Some(ui), "uri").or_else(|| input_str(f.input, "uri"))?;
+        if let Some(text) = ui_str(Some(ui), "text") {
+            return Some(format!("{} ({} chars)", uri, text.chars().count()));
+        }
+        let bytes = ui_i64(Some(ui), "bytes").unwrap_or(0);
+        Some(format!("{} (binary, {} bytes)", uri, bytes))
+    }
 }
 
 pub(crate) async fn list_mcp_resources_tool(

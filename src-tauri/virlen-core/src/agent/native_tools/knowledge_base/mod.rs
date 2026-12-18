@@ -16,8 +16,14 @@ mod search_knowledge_base;
 mod write_to_knowledge_base;
 
 pub(crate) use delete_knowledge_base_document::delete_knowledge_base_document_tool;
+pub(crate) use delete_knowledge_base_document::DeleteKnowledgeBaseDocument;
 pub(crate) use get_knowledge_base_document::get_knowledge_base_document_tool;
+pub(crate) use get_knowledge_base_document::GetKnowledgeBaseDocument;
 pub(crate) use list_knowledge_base_documents::list_knowledge_base_documents_tool;
+pub(crate) use list_knowledge_base_documents::ListKnowledgeBaseDocuments;
 pub(crate) use list_knowledge_bases::list_knowledge_bases_tool;
+pub(crate) use list_knowledge_bases::ListKnowledgeBases;
 pub(crate) use search_knowledge_base::search_knowledge_base_tool;
+pub(crate) use search_knowledge_base::SearchKnowledgeBase;
 pub(crate) use write_to_knowledge_base::write_to_knowledge_base_tool;
+pub(crate) use write_to_knowledge_base::WriteToKnowledgeBase;

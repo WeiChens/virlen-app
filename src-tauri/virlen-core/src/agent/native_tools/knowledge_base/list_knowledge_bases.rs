@@ -8,6 +8,7 @@
 use crate::agent::native_tools::{
     project, NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_i64};
 use serde_json::{json, Value};
 
 use super::common::rag_service;
@@ -15,7 +16,7 @@ use super::common::rag_service;
 /// 每个库在文本与 `ui_data` 里各列多少个文档标题（两处同一预算，避免一边多一边少）
 const MAX_TITLES_PER_KB: usize = 20;
 
-struct ListKnowledgeBases;
+pub(crate) struct ListKnowledgeBases;
 
 /// 一个知识库在结果里的全部字段
 struct KbEntry {
@@ -31,7 +32,7 @@ struct KbEntry {
     titles_error: Option<String>,
 }
 
-struct KbList {
+pub(crate) struct KbList {
     knowledge_bases: Vec<KbEntry>,
 }
 
@@ -104,6 +105,17 @@ impl ToolSpec for ListKnowledgeBases {
                 "knowledgeBases": ui_kbs,
             })),
         }
+    }
+}
+
+impl ToolDigest for ListKnowledgeBases {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let length = ui_i64(Some(ui), "length").unwrap_or(0);
+        Some(format!("{} bases", length))
     }
 }
 

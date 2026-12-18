@@ -3,6 +3,9 @@
 //! 会话隔离：只在本会话内按 id 查；跨会话的 id 一律回「本会话没有该服务」（不泄露别处是否存在）。
 //! 无审批（只读自己的资源）。
 
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, error_kind, ui_i64, ui_str, with_terminal_output,
+};
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
@@ -15,6 +18,36 @@ use super::runner::STATUS_TICK;
 
 /// `waitMs` 上限（等构建完成 / 等服务退出都在这个窗口内）
 const MAX_GET_WAIT_MS: i64 = 60_000;
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct GetBackgroundService;
+
+impl ToolDigest for GetBackgroundService {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let id = ui_str(ui, "id")?;
+        let status = ui_str(ui, "status")?;
+        let mut inner: Vec<String> = Vec::new();
+        if f.failed {
+            if let Some(kind) = error_kind(f) {
+                inner.push(kind.to_string());
+            }
+        }
+        if let Some(code) = ui_i64(ui, "returnCode") {
+            inner.push(format!("exit {}", code));
+        }
+        if let Some(up) = ui_str(ui, "uptime") {
+            inner.push(up.to_string());
+        }
+        let head = if inner.is_empty() {
+            format!("{} {}", id, status)
+        } else {
+            format!("{} {} ({})", id, status, inner.join(", "))
+        };
+        Some(with_terminal_output(head, ui))
+    }
+}
 
 /// 读取某个后台服务的输出与状态。
 pub(crate) async fn get_background_service_tool(

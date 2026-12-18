@@ -9,8 +9,33 @@
 use crate::agent::native_tools::plan::common::{
     MAX_TODOS, check_todo_limit, compute_stats, render_todo_content, sanitize_todos, validate_todos,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_i64};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{json, Value};
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct TodoWrite;
+
+impl ToolDigest for TodoWrite {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        if let Some(ui) = f.ui_data {
+            let stats = ui.get("stats")?;
+            let total = ui_i64(Some(stats), "total").unwrap_or(0);
+            let completed = ui_i64(Some(stats), "completed").unwrap_or(0);
+            let in_progress = ui_i64(Some(stats), "inProgress").unwrap_or(0);
+            let pending = ui_i64(Some(stats), "pending").unwrap_or(0);
+            return Some(format!(
+                "{} tasks ({} done, {} in progress, {} pending)",
+                total, completed, in_progress, pending
+            ));
+        }
+        let todos = f.input.get("todos").and_then(Value::as_array)?;
+        Some(format!("{} tasks", todos.len()))
+    }
+}
 
 pub(crate) async fn todo_write_tool(
     ctx: &NativeToolCtx<'_>,

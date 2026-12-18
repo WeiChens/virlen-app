@@ -5,13 +5,16 @@
 //! `blockCount` / `replacedCount` / `lineCount`：界面不必去解析那句话，也不用自己再统计一遍。
 
 use crate::agent::native_tools::common::{arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, path_failure, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
 use crate::file_ops;
 use serde_json::{json, Value};
 
-struct EditFile;
+pub(crate) struct EditFile;
 
 /// 单块编辑的落地位置（1-based 行号 + 上下文，供界面做差异渲染）
 struct EditBlock {
@@ -37,7 +40,7 @@ impl EditBlock {
 }
 
 /// 编辑结果：文件级统计 + 每块的落地位置
-struct EditFileData {
+pub(crate) struct EditFileData {
     full_path: String,
     hash10: String,
     line_count: usize,
@@ -67,6 +70,57 @@ impl ToolSpec for EditFile {
                 "edits": data.edits.iter().map(EditBlock::to_ui).collect::<Vec<_>>(),
             })),
         }
+    }
+}
+
+/// `virlen-cli/src/diff.rs::count_lines` 同口径：按 `\n` 切行，末尾空行不算一行
+fn digest_line_count(s: &str) -> usize {
+    let s = s.trim_end_matches('\n');
+    if s.is_empty() {
+        0
+    } else {
+        s.split('\n').count()
+    }
+}
+
+fn digest_diff_counts(ui: Option<&Value>) -> (usize, usize) {
+    let Some(edits) = ui.and_then(|u| u.get("edits")).and_then(Value::as_array) else {
+        return (0, 0);
+    };
+    let added = edits
+        .iter()
+        .map(|e| digest_line_count(e.get("newString").and_then(Value::as_str).unwrap_or("")))
+        .sum();
+    let removed = edits
+        .iter()
+        .map(|e| digest_line_count(e.get("oldString").and_then(Value::as_str).unwrap_or("")))
+        .sum();
+    (added, removed)
+}
+
+impl ToolDigest for EditFile {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            let path = ui_str(ui, "fullPath")
+                .or_else(|| input_str(f.input, "path"))
+                .unwrap_or("?");
+            if f.failed {
+                let kind = ui_str(ui, "errorKind")?;
+                return Some(path_failure(f, path, kind));
+            }
+            let blocks = ui_i64(ui, "blockCount").unwrap_or(0);
+            let replaced = ui_i64(ui, "replacedCount").unwrap_or(0);
+            let (added, removed) = digest_diff_counts(ui);
+            return Some(format!(
+                "{} ({} blocks, {} replacements, +{}/-{})",
+                path, blocks, replaced, added, removed
+            ));
+        }
+        if f.failed {
+            return None;
+        }
+        input_str(f.input, "path").map(str::to_string)
     }
 }
 

@@ -8,6 +8,9 @@
 //! `tavily` / `bocha` / `deepseek`（`searxng` 适配器存在但工具未接入 → 视作「未配置搜索源」）。
 
 use crate::agent::cancellation::CancellationToken;
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, ui_arr, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -55,10 +58,39 @@ pub(crate) async fn web_search_tool(
     Ok(project::<WebSearch>(execute(ctx, args).await))
 }
 
-struct WebSearch;
+pub(crate) struct WebSearch;
+
+impl ToolDigest for WebSearch {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let query = ui_str(ui, "query")?;
+        let provider = ui_str(ui, "provider").unwrap_or("?");
+        let length = ui_i64(ui, "length").unwrap_or(0);
+        let items = ui_arr(ui, "items");
+        let mut detail = format!("\"{}\" via {} ({} results", query, provider, length);
+        let titles: Vec<&str> = items
+            .iter()
+            .take(3)
+            .filter_map(|it| ui_str(Some(it), "title"))
+            .collect();
+        if !titles.is_empty() {
+            detail.push_str(": ");
+            detail.push_str(&titles.join("; "));
+            if length > titles.len() as i64 {
+                detail.push_str(&format!(", +{} more", length - titles.len() as i64));
+            }
+        }
+        detail.push(')');
+        Some(detail)
+    }
+}
 
 /// 搜索结果：命中列表 + 展示所需的来源/耗时
-struct SearchData {
+pub(crate) struct SearchData {
     query: String,
     provider: String,
     items: Vec<SearchItem>,

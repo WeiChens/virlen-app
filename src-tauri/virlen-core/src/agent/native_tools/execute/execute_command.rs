@@ -4,6 +4,10 @@
 
 use crate::agent::bridge::BridgeInteractionResult;
 use crate::agent::native_tools::common::{arg_i64, arg_str};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, clip_head, format_terminal, input_str, terminal_output,
+    terminal_phrase, ui_str, TERMINAL_COMMAND_MAX_CHARS,
+};
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
@@ -13,6 +17,22 @@ use super::common::{
     run_command_or_fail, sandbox_mode, with_bypass_hint, with_rule_hint, PermissionDecision,
     SandboxBypass, SandboxMode, PERM_SANDBOX_COMMAND,
 };
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ExecuteCommand;
+
+impl ToolDigest for ExecuteCommand {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        // 无结构化结果（参数缺失 / 审批拒绝等）走通用失败摘要
+        let ui = Some(f.ui_data?);
+        let cmd = input_str(f.input, "command")
+            .or_else(|| ui_str(ui, "command"))
+            .unwrap_or("?");
+        let head = format!("`{}`", clip_head(cmd, TERMINAL_COMMAND_MAX_CHARS));
+        let phrase = terminal_phrase(f, ui, 30);
+        Some(format_terminal(head, phrase, terminal_output(ui)))
+    }
+}
 
 /// 执行 shell 命令（原生）
 pub(crate) async fn execute_command_tool(

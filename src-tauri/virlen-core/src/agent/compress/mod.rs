@@ -3,9 +3,11 @@
 //! ## 三种模式
 //! - `Ai`：一次非流式模型调用，最省 token 但慢且要花钱。⚠️ 请求须与聊天请求**同构**（`tool_choice=auto` +
 //!   同样下发 `tools`），否则前缀缓存接不上；模型违约（工具调用 / 空正文）时回退 `Raw`。
-//! - `Raw`：纯本地渲染，毫秒级零消耗；正文一字不删，只丢深度思考并省略超长工具输出。
-//! - `Prune`：工具剪枝（本地渲染，毫秒级零消耗）；**清除工具调用与工具返回**，保留用户消息、
-//!   助手正文与思考（渲染细节见 `prune.rs`）。
+//! - `Raw`：纯本地渲染，毫秒级零消耗；正文一字不删，只丢深度思考；工具调用与返回压成**每个工具
+//!   一行摘要**（与 `Prune` 共用 `condense.rs` 引擎，摘要行由 `native_tools::summary::ToolDigest`
+//!   生成）。
+//! - `Prune`：工具剪枝（本地渲染，毫秒级零消耗）；工具摘要行与 `Raw` **完全同一套**渲染，唯一区别是
+//!   保留深度思考（`reasoning_content`）。
 //!
 //! 产物只有一条 `role="summary"` 消息，追加到会话末尾；生效机制不在本模块：请求组装时
 //! `provider::blocks::slice_messages` 会丢掉最后一个 summary 之前的全部消息，故 summary 正文必须自包含。
@@ -28,6 +30,7 @@
 //!   调用**照常记账**（钱已花掉，`llm` 因此非空而 `mode` 报 `raw`）。
 
 pub mod ai;
+mod condense;
 pub mod persist;
 pub mod prune;
 pub mod raw;
@@ -89,9 +92,9 @@ pub const DEFAULT_SUMMARY_MAX_TOKENS: i64 = 4096;
 pub enum CompressMode {
     /// LLM 摘要（省 token，但需一次模型调用）
     Ai,
-    /// 正文压缩（本地渲染，毫秒级）
+    /// 正文压缩（本地渲染，毫秒级；丢思考，工具压成一行摘要）
     Raw,
-    /// 工具剪枝：清掉工具调用与工具返回，保留用户消息 / 助手正文 / 思考（本地渲染）
+    /// 工具剪枝：与正文压缩共用一套工具摘要行，但**保留**思考（本地渲染）
     Prune,
 }
 
@@ -328,7 +331,7 @@ pub struct CompressOutput {
     pub summary: String,
     /// 待**追加**到会话末尾的 summary 消息（含 `usage` / `ui_data`）
     pub message: Message,
-    /// `raw` / `prune` 模式省略（或清除）的字符数（`ai` 模式恒为 0）
+    /// `raw` / `prune` 模式节省的字符数（`ai` 模式恒为 0）
     pub omitted_chars: usize,
     /// 压缩后的上下文占用（本地估算）—— 与 `message.uiData.contextTokens` 同值
     pub context_tokens: i64,
@@ -392,7 +395,13 @@ pub async fn compress(
             let raw::RawCompressResult {
                 summary,
                 omitted_chars,
+                kept_blocks,
             } = raw::build_raw_summary(slice);
+            // 没有任何可保留内容（全是空消息）：不能产出只剩 preamble 的 summary ——
+            // 那等于把历史清空（与 prune 同一条护栏）
+            if kept_blocks == 0 {
+                return Err("没有可压缩的消息（正文压缩后没有可保留的对话内容）".to_string());
+            }
             // 摘要正文必须自包含：末尾补上当前清单（见 [`todo_recap`]）
             let summary = with_recap(summary);
             let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);
@@ -455,6 +464,7 @@ pub async fn compress(
                 let raw::RawCompressResult {
                     summary,
                     omitted_chars,
+                    ..
                 } = raw::build_raw_summary(slice);
                 let summary = with_recap(summary);
                 let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);

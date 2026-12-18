@@ -7,6 +7,7 @@ use crate::agent::native_tools::common::arg_str;
 use crate::agent::native_tools::{
     project, NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_i64, ui_str};
 use serde_json::{json, Value};
 
 use super::common::rag_service;
@@ -19,10 +20,10 @@ const MISSING_NAME_MSG: &str = "Missing required parameter: \"document_name\". P
 const MISSING_CONTENT_MSG: &str =
     "Missing required parameter: \"content\". Please provide the text content to save.";
 
-struct WriteToKnowledgeBase;
+pub(crate) struct WriteToKnowledgeBase;
 
 /// 写入结果：落到了哪个库的哪个文档、切了多少块
-struct WriteResult {
+pub(crate) struct WriteResult {
     kb_id: String,
     doc_id: String,
     doc_name: String,
@@ -45,6 +46,18 @@ impl ToolSpec for WriteToKnowledgeBase {
                 "chunk_count": data.chunk_count,
             })),
         }
+    }
+}
+
+impl ToolDigest for WriteToKnowledgeBase {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let name = ui_str(Some(ui), "document_name")?;
+        let chunks = ui_i64(Some(ui), "chunk_count").unwrap_or(0);
+        Some(format!("written {} ({} chunks)", name, chunks))
     }
 }
 

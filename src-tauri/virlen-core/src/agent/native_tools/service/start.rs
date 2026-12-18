@@ -13,6 +13,9 @@ use crate::agent::native_tools::execute::common::{
     permission_label, resolve_decision, risk_info, sandbox_mode, with_bypass_hint, with_rule_hint,
     PermissionDecision, SandboxBypass, SandboxMode, PERM_SANDBOX_COMMAND, PERM_TERMINAL_BACKGROUND,
 };
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, error_kind, ui_i64, ui_str, with_terminal_output,
+};
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Value};
 
@@ -25,6 +28,33 @@ use super::runner::{self, WaitOutcome};
 
 /// 服务名上限（超过就是 AI 在把描述当名字写：直接拒，不默默截断）
 const MAX_NAME_CHARS: usize = 80;
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct StartBackgroundService;
+
+impl ToolDigest for StartBackgroundService {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let id = ui_str(ui, "id")?;
+        let status = ui_str(ui, "status")?;
+        let name = ui_str(ui, "name").unwrap_or("?");
+        let pid = ui_i64(ui, "pid").unwrap_or(0);
+        let mut inner = format!("id {}, pid {}, {}", id, pid, status);
+        if status == "exited" {
+            if let Some(code) = ui_i64(ui, "returnCode") {
+                inner.push_str(&format!(", exit {}", code));
+            }
+        }
+        if f.failed {
+            if let Some(kind) = error_kind(f) {
+                inner.push_str(&format!(", {}", kind));
+            }
+        }
+        let head = format!("{} ({})", name, inner);
+        Some(with_terminal_output(head, ui))
+    }
+}
 
 /// 起一个后台服务。
 pub(crate) async fn start_background_service_tool(

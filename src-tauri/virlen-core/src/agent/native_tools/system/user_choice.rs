@@ -9,6 +9,9 @@
 //! 渲染不出来的弹窗，而这一轮会一直等用户回应 —— 所以缺参直接按工具级失败回报（`invalid_argument`），
 //! 让模型当场补齐，而不是把坏载荷交给界面。
 
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, clip_head, first_line, input_str, one_line,
+};
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use serde_json::{json, Map, Value};
 
@@ -17,6 +20,25 @@ const MISSING_QUESTION_MSG: &str =
     "Missing required parameter: \"question\". Please provide the question to ask the user.";
 /// 缺 `options`（空数组也算缺：没有可选项的弹窗无法作答）
 const MISSING_OPTIONS_MSG: &str = "Missing required parameter: \"options\". Please provide a non-empty array of strings for the user to choose from.";
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct UserChoice;
+
+impl ToolDigest for UserChoice {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let question = input_str(f.input, "question")?;
+        let q = clip_head(&one_line(question), 80);
+        let answer = first_line(f.content);
+        if answer.is_empty() {
+            Some(format!("\"{}\"", q))
+        } else {
+            Some(format!("\"{}\" → \"{}\"", q, clip_head(answer, 80)))
+        }
+    }
+}
 
 pub(crate) async fn user_choice_tool(
     _ctx: &NativeToolCtx<'_>,

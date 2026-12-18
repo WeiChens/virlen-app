@@ -4,6 +4,9 @@
 //! 这些信息在文本里都有，界面不该靠解析句子拿。
 
 use crate::agent::native_tools::common::{arg_bool, arg_i64, arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, path_failure, rel_path, ui_arr, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -13,10 +16,10 @@ use std::sync::Arc;
 
 use super::common::glob_to_regex;
 
-struct SearchFilesByName;
+pub(crate) struct SearchFilesByName;
 
 /// 结果：查询词 + 显示用的根目录 + 命中的绝对路径
-struct SearchFilesData {
+pub(crate) struct SearchFilesData {
     query: String,
     /// 文本里展示的根目录（模型传入的原样字符串，不是 canonicalize 之后的值）
     display_root: String,
@@ -53,6 +56,45 @@ impl ToolSpec for SearchFilesByName {
                 "items": data.results,
             })),
         }
+    }
+}
+
+impl ToolDigest for SearchFilesByName {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            if f.failed {
+                let kind = ui_str(ui, "errorKind")?;
+                let path = ui_str(ui, "path").unwrap_or("");
+                return Some(path_failure(f, path, kind));
+            }
+            let query = ui_str(ui, "query")?;
+            let root = ui_str(ui, "rootPath").unwrap_or(".");
+            let length = ui_i64(ui, "length").unwrap_or(0);
+            let items = ui_arr(ui, "items");
+            let mut detail = format!("\"{}\" in {} ({} files", query, root, length);
+            let names: Vec<String> = items
+                .iter()
+                .take(3)
+                .filter_map(Value::as_str)
+                .map(|p| rel_path(p, root))
+                .collect();
+            if !names.is_empty() {
+                detail.push_str(": ");
+                detail.push_str(&names.join(", "));
+                if length > names.len() as i64 {
+                    detail.push_str(&format!(", +{} more", length - names.len() as i64));
+                }
+            }
+            detail.push(')');
+            return Some(detail);
+        }
+        if f.failed {
+            return None;
+        }
+        let query = input_str(f.input, "query")?;
+        let root = input_str(f.input, "path").unwrap_or(".");
+        Some(format!("\"{}\" in {}", query, root))
     }
 }
 

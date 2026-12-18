@@ -7,6 +7,7 @@ use crate::agent::native_tools::common::arg_str;
 use crate::agent::native_tools::{
     project, NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_str};
 use serde_json::{json, Value};
 
 use super::common::rag_service;
@@ -16,10 +17,10 @@ const MISSING_KB_MSG: &str = "Missing required parameter: \"knowledge_base_id\".
 /// 「缺少 document_id」
 const MISSING_DOC_MSG: &str = "Missing required parameter: \"document_id\". Use search_knowledge_base to find document IDs within a knowledge base.";
 
-struct DeleteKnowledgeBaseDocument;
+pub(crate) struct DeleteKnowledgeBaseDocument;
 
 /// 删除的定位：哪个库里的哪个文档
-struct DocumentRef {
+pub(crate) struct DocumentRef {
     kb_id: String,
     doc_id: String,
 }
@@ -39,6 +40,17 @@ impl ToolSpec for DeleteKnowledgeBaseDocument {
                 "deleted": true,
             })),
         }
+    }
+}
+
+impl ToolDigest for DeleteKnowledgeBaseDocument {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let id = ui_str(Some(ui), "document_id")?;
+        Some(format!("deleted {}", id))
     }
 }
 

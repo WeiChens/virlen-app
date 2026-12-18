@@ -9,6 +9,9 @@ use super::common::{
     WINDOW_DEFAULT_SPAN, WINDOW_MAX_BACK, WINDOW_MAX_FWD, cap_output, consume_budget, format_window,
     number_of, to_positive_int, utf16_len,
 };
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, ui_arr, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{Value, json};
 
@@ -29,6 +32,31 @@ fn parse_window(raw: Option<&Value>) -> (usize, usize) {
         }
     }
     (WINDOW_DEFAULT_SPAN as usize, WINDOW_DEFAULT_SPAN as usize)
+}
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ReadMessages;
+
+impl ToolDigest for ReadMessages {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let mode = ui_str(ui, "mode").unwrap_or("window");
+        let status = ui_str(ui, "status").unwrap_or("");
+        if status != "success" {
+            return Some(format!("{} {}", mode, status));
+        }
+        let count = ui_arr(ui, "messages").len();
+        let chars = f.content.chars().count();
+        let seq = match (ui_i64(ui, "startSeq"), ui_i64(ui, "endSeq")) {
+            (Some(s), Some(e)) => format!(", seq {}-{}", s, e),
+            _ => String::new(),
+        };
+        Some(format!("{} {} msgs ({} chars{})", mode, count, chars, seq))
+    }
 }
 
 pub(crate) async fn read_messages_tool(

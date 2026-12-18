@@ -44,9 +44,13 @@ pub(crate) use pty::ServicePty;
 pub(crate) use registry::LogBuffer;
 
 pub(crate) use get::get_background_service_tool;
+pub(crate) use get::GetBackgroundService;
 pub(crate) use kill::kill_background_service_tool;
+pub(crate) use kill::KillBackgroundService;
 pub(crate) use list::list_background_services_tool;
+pub(crate) use list::ListBackgroundServices;
 pub(crate) use start::start_background_service_tool;
+pub(crate) use start::StartBackgroundService;
 
 // 「服务结束通知」的宿主出口 + 会话活跃标记（引擎 / 轮次边界用，见 `notice.rs`）。
 // `ack_service_notice`：前端确认已上屏并落库 → 队列里那条才出队（emit 成功不算送达）。

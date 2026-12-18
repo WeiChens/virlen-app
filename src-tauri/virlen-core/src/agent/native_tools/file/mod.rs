@@ -21,20 +21,30 @@ mod read_file;
 mod write_file;
 
 pub(crate) use copy_move_file::copy_move_file_tool;
+pub(crate) use copy_move_file::CopyMoveFile;
 pub(crate) use delete_file::delete_file_tool;
+pub(crate) use delete_file::DeleteFile;
 pub(crate) use edit_file::edit_file_tool;
+pub(crate) use edit_file::EditFile;
 pub(crate) use file_info::file_info_tool;
+pub(crate) use file_info::FileInfo;
 pub(crate) use list_files::list_files_tool;
+pub(crate) use list_files::ListFiles;
 pub(crate) use mkdir::mkdir_tool;
+pub(crate) use mkdir::Mkdir;
 // 文档解析：GUI 命令 `cmd_parse_document` 与原生工具共用同一个组装入口 + 默认值兜底
 // （见该文件模块头；`default_max_chars` / `ocr_options` 必须两边共用，否则默认预览长度 / OCR 三态语义会分叉）
 pub use parse_document::{
     default_max_chars, ocr_options, parse_targets, ParseAggregate, ParseTarget,
 };
 pub(crate) use parse_document::parse_document_tool;
+pub(crate) use parse_document::ParseDocument;
 pub(crate) use present::present_tool;
+pub(crate) use present::Present;
 pub(crate) use read_file::read_file_tool;
+pub(crate) use read_file::ReadFile;
 pub(crate) use write_file::write_file_tool;
+pub(crate) use write_file::WriteFile;
 
 #[cfg(test)]
 mod tests {

@@ -6,11 +6,43 @@
 //! 没有失败分支：文本与 `ui_data` 都从 `base_ui`（同一条目快照）投影 —— 状态 / 退出码 / pid /
 //! 运行时长 / 未读字数两边是同一批数字。新增字段时改 `common::base_ui`，不要在这里另算一份。
 
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_arr, ui_i64, ui_str};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{json, Value};
 
 use super::common::{base_ui, format_uptime, status};
 use super::registry;
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ListBackgroundServices;
+
+impl ToolDigest for ListBackgroundServices {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        let ui = f.ui_data?;
+        let services = ui_arr(Some(ui), "services");
+        let mut detail = format!("{} services", services.len());
+        if !services.is_empty() {
+            let listed: Vec<String> = services
+                .iter()
+                .take(3)
+                .map(|s| {
+                    let name = ui_str(Some(s), "name").unwrap_or("?");
+                    let st = ui_str(Some(s), "status").unwrap_or("?");
+                    match ui_i64(Some(s), "returnCode") {
+                        Some(code) if st == "exited" => format!("{}({} {})", name, st, code),
+                        _ => format!("{}({})", name, st),
+                    }
+                })
+                .collect();
+            detail.push_str(": ");
+            detail.push_str(&listed.join(", "));
+            if services.len() > 3 {
+                detail.push_str(&format!(", +{} more", services.len() - 3));
+            }
+        }
+        Some(detail)
+    }
+}
 
 /// 列出本会话的后台服务（含已结束但还能查看输出的那些）。
 pub(crate) async fn list_background_services_tool(

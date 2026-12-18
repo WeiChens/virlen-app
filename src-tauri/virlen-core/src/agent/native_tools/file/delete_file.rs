@@ -3,15 +3,18 @@
 //! 全部失败走 `Error` 通道（以前是「内容是 Error 的绿色成功」）：一个都没删掉，界面不能显示成功。
 
 use crate::agent::native_tools::common::{arg_str, arg_str_array, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_paths, ui_arr, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
 use serde_json::{json, Value};
 
-struct DeleteFile;
+pub(crate) struct DeleteFile;
 
 /// 删除结果：成功名单 + 失败原因（两者都要下发给界面，文本里已经同时说了）
-struct DeleteFileData {
+pub(crate) struct DeleteFileData {
     deleted: Vec<String>,
     errors: Vec<String>,
 }
@@ -58,6 +61,41 @@ impl ToolSpec for DeleteFile {
         Presenter {
             text: data.render_text(),
             ui_data: Some(json!({ "deleted": data.deleted, "errors": data.errors })),
+        }
+    }
+}
+
+impl ToolDigest for DeleteFile {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            let deleted: Vec<&str> = ui_arr(ui, "deleted").iter().filter_map(Value::as_str).collect();
+            let errors: Vec<&str> = ui_arr(ui, "errors").iter().filter_map(Value::as_str).collect();
+            let mut parts: Vec<String> = Vec::new();
+            if !deleted.is_empty() {
+                parts.push(format!("{} deleted: {}", deleted.len(), deleted.join(", ")));
+            }
+            if !errors.is_empty() {
+                if deleted.is_empty() && f.failed {
+                    if let Some(kind) = ui_str(ui, "errorKind") {
+                        return Some(format!("{}: {}", kind, errors.join("; ")));
+                    }
+                }
+                parts.push(format!("failed: {}", errors.join("; ")));
+            }
+            if !parts.is_empty() {
+                return Some(parts.join("; "));
+            }
+            return None;
+        }
+        if f.failed {
+            return None;
+        }
+        let paths = input_paths(f.input);
+        if paths.is_empty() {
+            None
+        } else {
+            Some(paths.join(", "))
         }
     }
 }

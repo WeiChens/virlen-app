@@ -7,6 +7,9 @@
 use crate::agent::native_tools::common::{
     arg_bool, arg_i64, arg_str, arg_str_array, resolve_safe_path,
 };
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_i64, input_paths, input_str, path_failure, ui_arr, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -55,6 +58,8 @@ impl ReadFileEntry {
             "fullPath": self.full_path,
             "startLine": self.start_line,
             "endLine": self.end_line,
+            // 与模型侧文本 `total N lines` 同口径（`line_count` 是 lines().count()，差 1）
+            "totalLines": self.total_lines,
             "truncated": self.truncated,
             "remainingLines": self.remaining_lines,
         })
@@ -105,7 +110,7 @@ struct ReadFileFailure {
     message: String,
 }
 
-struct ReadFileData {
+pub(crate) struct ReadFileData {
     files: Vec<ReadFileEntry>,
     failures: Vec<ReadFileFailure>,
 }
@@ -127,8 +132,8 @@ impl ReadFileData {
     }
 }
 
-/// 工具标记（无字段）：`present` 挂在它身上
-struct ReadFile;
+/// 工具标记（无字段）：`present` / `digest` 挂在它身上
+pub(crate) struct ReadFile;
 
 impl ToolSpec for ReadFile {
     type Data = ReadFileData;
@@ -171,6 +176,90 @@ impl ToolSpec for ReadFile {
             text: parts.join("\n"),
             ui_data: Some(ui_data),
         }
+    }
+}
+
+/// 每个文件一段：`{path} ({start}-{end}, all {total})`
+fn format_read_entry(v: &Value) -> String {
+    let path = v.get("fullPath").and_then(Value::as_str).unwrap_or("?");
+    let start = v.get("startLine").and_then(Value::as_i64);
+    let end = v.get("endLine").and_then(Value::as_i64);
+    let total = v
+        .get("totalLines")
+        .and_then(Value::as_i64)
+        .or_else(|| v.get("line_count").and_then(Value::as_i64));
+    match (start, end, total) {
+        (Some(s), Some(e), Some(t)) => format!("{} ({}-{}, all {})", path, s, e, t),
+        (Some(s), Some(e), None) => format!("{} ({}-{})", path, s, e),
+        _ => path.to_string(),
+    }
+}
+
+impl ToolDigest for ReadFile {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            if f.failed {
+                let kind = ui_str(ui, "errorKind").unwrap_or("read_failed");
+                let failed = ui_arr(ui, "failed");
+                if !failed.is_empty() {
+                    let mut parts: Vec<String> = Vec::new();
+                    if let Some(files) = ui.and_then(|u| u.get("files")).and_then(Value::as_array) {
+                        for file in files {
+                            parts.push(format_read_entry(file));
+                        }
+                    }
+                    for item in failed {
+                        let path = ui_str(Some(item), "path").unwrap_or("?");
+                        parts.push(format!("failed: {} ({})", path, kind));
+                    }
+                    return Some(parts.join("; "));
+                }
+                let path = ui_str(ui, "path")
+                    .or_else(|| ui_str(ui, "fullPath"))
+                    .or_else(|| input_str(f.input, "path"))
+                    .unwrap_or("?");
+                return Some(path_failure(f, path, kind));
+            }
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(files) = ui.and_then(|u| u.get("files")).and_then(Value::as_array) {
+                for file in files {
+                    parts.push(format_read_entry(file));
+                }
+            } else if let Some(entry) = ui.filter(|u| u.get("fullPath").is_some()) {
+                parts.push(format_read_entry(entry));
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            for item in ui_arr(ui, "failed") {
+                let path = ui_str(Some(item), "path").unwrap_or("?");
+                parts.push(format!("failed: {} (read_failed)", path));
+            }
+            return Some(parts.join("; "));
+        }
+        if f.failed {
+            return None;
+        }
+        // 老消息没有 ui_data：退到只用入参
+        let paths = input_paths(f.input);
+        if paths.is_empty() {
+            return None;
+        }
+        let has_range = f.input.get("start_line").is_some() || f.input.get("max_lines").is_some();
+        if !has_range {
+            return Some(paths.join("; "));
+        }
+        let start = input_i64(f.input, "start_line").unwrap_or(1).max(1);
+        let max_lines = input_i64(f.input, "max_lines").filter(|n| *n > 0).unwrap_or(2000);
+        let end = start + max_lines - 1;
+        Some(
+            paths
+                .iter()
+                .map(|p| format!("{} ({}-{})", p, start, end))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
     }
 }
 

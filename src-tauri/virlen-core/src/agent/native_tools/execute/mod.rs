@@ -20,6 +20,8 @@ pub(crate) use common::run_command_native;
 // `SandboxBypass`：GUI 命令入口 `run_command_for_ts_engine` 的入参，需跨 crate 可见。
 pub use common::SandboxBypass;
 pub(crate) use execute_command::execute_command_tool;
+pub(crate) use execute_command::ExecuteCommand;
 pub(crate) use execute_script::execute_script_tool;
+pub(crate) use execute_script::ExecuteScript;
 // PTY 会话交互入口（供 `agent/mod.rs` 的 `pty_write` / `pty_resize` / `pty_key` / `pty_set_held` Tauri 命令转调）
 pub use pty_session::{pty_key, pty_resize, pty_set_held, pty_write};

@@ -8,6 +8,9 @@
 //! `script/style/iframe/noscript/footer/header`；正则只能近似 DOM，边界（未闭合标签 / 注释伪标签）
 //! 保守放行，宁可多留不吞正文。转换是纯 CPU 工作，放 `spawn_blocking`。
 
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, ui_bool, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -32,10 +35,10 @@ const BINARY_CONTENT_TYPES: [&str; 10] = [
     "application/vnd",
 ];
 
-struct WebFetch;
+pub(crate) struct WebFetch;
 
 /// 抓取结果：正文（可能已截断）+ 元信息
-struct WebFetchData {
+pub(crate) struct WebFetchData {
     url: String,
     method: String,
     status: u16,
@@ -47,6 +50,25 @@ struct WebFetchData {
     body: String,
     /// 正文投影：`Markdown`（HTML 已转换）/ `Text`（未转换的 JSON / 纯文本等）
     format: WebFetchFormat,
+}
+
+impl ToolDigest for WebFetch {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let url = ui_str(ui, "url")?;
+        let status = ui_i64(ui, "status").unwrap_or(0);
+        let total = ui_i64(ui, "totalChars").unwrap_or(0);
+        let truncated = ui_bool(ui, "truncated").unwrap_or(false);
+        if truncated {
+            Some(format!("{} → HTTP {}, {} chars, truncated", url, status, total))
+        } else {
+            Some(format!("{} → HTTP {}, {} chars", url, status, total))
+        }
+    }
 }
 
 /// 正文的呈现格式（界面据此决定渲染 Markdown 还是等宽原文）

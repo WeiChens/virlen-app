@@ -5,6 +5,9 @@
 //! 它们以前是「内容是 Error 的成功」，界面会渲染成绿色。
 
 use crate::agent::native_tools::common::{arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, path_failure, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -12,10 +15,10 @@ use serde_json::{json, Value};
 
 use super::common::ensure_parent_dir;
 
-struct CopyMoveFile;
+pub(crate) struct CopyMoveFile;
 
 /// 结果：模式 + 两端路径 + 是否目录（文本的两处措辞都由这几个字段决定）
-struct CopyMoveData {
+pub(crate) struct CopyMoveData {
     mode: &'static str,
     source: String,
     destination: String,
@@ -44,6 +47,30 @@ impl ToolSpec for CopyMoveFile {
                 "isDirectory": data.is_directory,
             })),
         }
+    }
+}
+
+impl ToolDigest for CopyMoveFile {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            if f.failed {
+                let kind = ui_str(ui, "errorKind")?;
+                let path = ui_str(ui, "path").unwrap_or("");
+                return Some(path_failure(f, path, kind));
+            }
+            let mode = ui_str(ui, "mode").unwrap_or("move");
+            let source = ui_str(ui, "source").unwrap_or("?");
+            let dest = ui_str(ui, "destination").unwrap_or("?");
+            return Some(format!("{} {} → {}", mode, source, dest));
+        }
+        if f.failed {
+            return None;
+        }
+        let source = input_str(f.input, "source")?;
+        let dest = input_str(f.input, "destination")?;
+        let mode = input_str(f.input, "mode").unwrap_or("move");
+        Some(format!("{} {} → {}", mode, source, dest))
     }
 }
 

@@ -9,6 +9,7 @@ use super::common::{
     LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, cap_output, consume_budget, format_timeline,
     to_positive_int, utf16_len,
 };
+use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, ui_arr, ui_str};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use serde_json::{Value, json};
 
@@ -17,6 +18,27 @@ fn clamp_limit(raw: Option<&Value>) -> usize {
     match super::common::number_of(raw) {
         Some(n) => (n.floor().max(1.0).min(LIST_MAX_LIMIT as f64)) as usize,
         None => LIST_DEFAULT_LIMIT,
+    }
+}
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ListMessages;
+
+impl ToolDigest for ListMessages {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if f.failed {
+            return None;
+        }
+        let ui = f.ui_data?;
+        let ui = Some(ui);
+        let mode = ui_str(ui, "mode").unwrap_or("list");
+        let status = ui_str(ui, "status").unwrap_or("");
+        if status != "success" {
+            return Some(format!("{} {}", mode, status));
+        }
+        let count = ui_arr(ui, "items").len();
+        let chars = f.content.chars().count();
+        Some(format!("{} {} msgs ({} chars)", mode, count, chars))
     }
 }
 

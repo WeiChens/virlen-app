@@ -4,6 +4,9 @@
 //! 界面也不该把它画成绿色。
 
 use crate::agent::native_tools::common::{arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, path_failure, ui_bool, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -11,10 +14,10 @@ use serde_json::{json, Value};
 
 use super::common::{format_size, format_system_time};
 
-struct FileInfo;
+pub(crate) struct FileInfo;
 
 /// 结果：绝对路径 + 类型/大小/时间（文本用可读串，`uiData` 用毫秒时间戳）
-struct FileInfoData {
+pub(crate) struct FileInfoData {
     path: String,
     is_directory: bool,
     size: u64,
@@ -57,6 +60,44 @@ impl ToolSpec for FileInfo {
                 "mtimeMs": data.mtime_ms,
             })),
         }
+    }
+}
+
+/// 每个工具一个：`file_info` 摘要（`{path} ({dir|file}, {size}, mtime {date})`）
+impl ToolDigest for FileInfo {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            if f.failed {
+                let kind = ui_str(ui, "errorKind")?;
+                let path = ui_str(ui, "path")
+                    .or_else(|| input_str(f.input, "path"))
+                    .unwrap_or("");
+                return Some(path_failure(f, path, kind));
+            }
+            let path = ui_str(ui, "path")?;
+            let kind = if ui_bool(ui, "isDirectory").unwrap_or(false) {
+                "dir"
+            } else {
+                "file"
+            };
+            let size = format_size(ui_i64(ui, "sizeBytes").unwrap_or(0).max(0) as usize);
+            let mtime = ui_i64(ui, "mtimeMs")
+                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                });
+            return Some(match mtime {
+                Some(t) => format!("{} ({}, {}, mtime {})", path, kind, size, t),
+                None => format!("{} ({}, {})", path, kind, size),
+            });
+        }
+        if f.failed {
+            return None;
+        }
+        input_str(f.input, "path").map(str::to_string)
     }
 }
 

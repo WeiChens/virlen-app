@@ -6,6 +6,9 @@
 //! `count` / `totalItems` / `truncated` 也都是从这棵树数出来的，不再各写一遍。
 
 use crate::agent::native_tools::common::{arg_bool, arg_i64, arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_str, path_failure, ui_bool, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -164,10 +167,10 @@ fn tree_to_items(nodes: &[TreeNode], prefix: &str, budget: &mut usize, out: &mut
     }
 }
 
-struct ListFiles;
+pub(crate) struct ListFiles;
 
 /// 列举结果：一棵树 + 全量条目数 + 预算
-struct ListFilesData {
+pub(crate) struct ListFilesData {
     root_path: String,
     tree: Vec<TreeNode>,
     total_items: usize,
@@ -219,6 +222,35 @@ impl ToolSpec for ListFiles {
                 "truncated": data.truncated(),
             })),
         }
+    }
+}
+
+impl ToolDigest for ListFiles {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            if f.failed {
+                let kind = ui_str(ui, "errorKind")?;
+                let path = ui_str(ui, "path")
+                    .or_else(|| input_str(f.input, "path"))
+                    .unwrap_or("");
+                return Some(path_failure(f, path, kind));
+            }
+            let root = ui_str(ui, "rootPath")?;
+            let count = ui_i64(ui, "count").unwrap_or(0);
+            if ui_bool(ui, "truncated").unwrap_or(false) {
+                let total = ui_i64(ui, "totalItems").unwrap_or(count);
+                return Some(format!(
+                    "{} ({} items, truncated: {} of {})",
+                    root, count, count, total
+                ));
+            }
+            return Some(format!("{} ({} items)", root, count));
+        }
+        if f.failed {
+            return None;
+        }
+        input_str(f.input, "path").map(str::to_string)
     }
 }
 

@@ -17,6 +17,9 @@
 //! 跳过名单既进正文也进 `uiData.skipped`，界面才能说清「为什么一个都没打开」。
 
 use crate::agent::native_tools::common::{arg_str, arg_str_array, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_paths, ui_arr, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
@@ -113,10 +116,10 @@ impl PresentSkip {
     }
 }
 
-struct Present;
+pub(crate) struct Present;
 
 /// 一次声明的结果：能打开的（文件 / 网址）+ 没打开的（含理由）
-struct PresentData {
+pub(crate) struct PresentData {
     files: Vec<PresentFile>,
     links: Vec<PresentLink>,
     skipped: Vec<PresentSkip>,
@@ -178,6 +181,62 @@ impl ToolSpec for Present {
             // `type = "present"`：前端（事件处理器 / 工具卡片）据此认出「这些文件要上右侧面板」，
             // 与 `todo` 的 uiData.type 同一套约定
             ui_data: Some(deliverables_ui(data)),
+        }
+    }
+}
+
+impl ToolDigest for Present {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            let files = ui_arr(ui, "files");
+            let links = ui_arr(ui, "links");
+            let skipped = ui_arr(ui, "skipped");
+            let mut counts: Vec<String> = Vec::new();
+            if !files.is_empty() {
+                counts.push(format!("{} file(s)", files.len()));
+            }
+            if !links.is_empty() {
+                counts.push(format!("{} link(s)", links.len()));
+            }
+            if counts.is_empty() {
+                counts.push("0 deliverables".to_string());
+            }
+            let names: Vec<String> = files
+                .iter()
+                .filter_map(|v| {
+                    ui_str(Some(v), "name")
+                        .or_else(|| ui_str(Some(v), "path"))
+                        .map(String::from)
+                })
+                .chain(links.iter().filter_map(|v| {
+                    ui_str(Some(v), "name")
+                        .or_else(|| ui_str(Some(v), "url"))
+                        .map(String::from)
+                }))
+                .collect();
+            let mut detail = counts.join(", ");
+            if !names.is_empty() {
+                let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                detail.push_str(": ");
+                detail.push_str(&shown);
+                if names.len() > 3 {
+                    detail.push_str(&format!(", +{} more", names.len() - 3));
+                }
+            }
+            if !skipped.is_empty() {
+                detail.push_str(&format!("; skipped {}", skipped.len()));
+            }
+            return Some(detail);
+        }
+        if f.failed {
+            return None;
+        }
+        let paths = input_paths(f.input);
+        if paths.is_empty() {
+            None
+        } else {
+            Some(format!("{} file(s): {}", paths.len(), paths.join(", ")))
         }
     }
 }

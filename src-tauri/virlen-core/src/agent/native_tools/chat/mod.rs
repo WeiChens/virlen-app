@@ -6,4 +6,6 @@ mod list_messages;
 mod read_messages;
 
 pub(crate) use list_messages::list_messages_tool;
+pub(crate) use list_messages::ListMessages;
 pub(crate) use read_messages::read_messages_tool;
+pub(crate) use read_messages::ReadMessages;

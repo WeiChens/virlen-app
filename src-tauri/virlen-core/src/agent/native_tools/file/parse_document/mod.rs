@@ -34,6 +34,9 @@ use crate::agent::cancellation::CancellationToken;
 use crate::agent::host::HostEnv;
 use crate::agent::native_tools::common::{arg_bool, arg_i64, arg_str, arg_str_array, resolve_safe_path};
 use crate::agent::native_tools::heavy;
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_paths, ui_bool, ui_i64, ui_str,
+};
 use crate::agent::native_tools::{NativeToolCtx, NativeToolOutcome};
 use crate::doc_parse::{self, DocText, OcrOptions, OcrSummary, ParseError, ParseOptions};
 use serde_json::{json, Value};
@@ -360,6 +363,50 @@ async fn parse_one(
                 format!("{full_path} — {message}"),
                 error_ui_data(full_path, byte_size, &err),
             ))
+        }
+    }
+}
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ParseDocument;
+
+impl ToolDigest for ParseDocument {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let items: Vec<&Value> = match ui.get("files").and_then(Value::as_array) {
+                Some(arr) => arr.iter().collect(),
+                None => vec![ui],
+            };
+            let mut parts: Vec<String> = Vec::new();
+            for item in items {
+                let file = ui_str(Some(item), "file").unwrap_or("?");
+                let ok = ui_bool(Some(item), "ok").unwrap_or(!f.failed);
+                if ok {
+                    let ft = ui_str(Some(item), "fileType").unwrap_or("?");
+                    let chars = ui_i64(Some(item), "charCount").unwrap_or(0);
+                    if ui_bool(Some(item), "truncated").unwrap_or(false) {
+                        parts.push(format!("{} ({}, {} chars, truncated)", file, ft, chars));
+                    } else {
+                        parts.push(format!("{} ({}, {} chars)", file, ft, chars));
+                    }
+                } else {
+                    let kind = ui_str(Some(item), "errorKind").unwrap_or("failed");
+                    parts.push(format!("{} ({})", file, kind));
+                }
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            return Some(parts.join("; "));
+        }
+        if f.failed {
+            return None;
+        }
+        let paths = input_paths(f.input);
+        if paths.is_empty() {
+            None
+        } else {
+            Some(paths.join("; "))
         }
     }
 }

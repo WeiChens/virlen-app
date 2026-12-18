@@ -4,15 +4,18 @@
 //! 全部失败走 `Error` 通道。
 
 use crate::agent::native_tools::common::{arg_bool, arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, input_paths, ui_arr, ui_str,
+};
 use crate::agent::native_tools::{
     NativeToolCtx, NativeToolOutcome, Presenter, ToolFailure, ToolOutcome, ToolSpec, project,
 };
 use serde_json::{json, Value};
 
-struct Mkdir;
+pub(crate) struct Mkdir;
 
 /// 建目录结果：新建 / 已存在 / 失败原因
-struct MkdirData {
+pub(crate) struct MkdirData {
     created: Vec<String>,
     existed: Vec<String>,
     errors: Vec<String>,
@@ -73,6 +76,45 @@ impl ToolSpec for Mkdir {
                 "existed": data.existed,
                 "errors": data.errors,
             })),
+        }
+    }
+}
+
+impl ToolDigest for Mkdir {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        if let Some(ui) = f.ui_data {
+            let ui = Some(ui);
+            let created: Vec<&str> = ui_arr(ui, "created").iter().filter_map(Value::as_str).collect();
+            let existed: Vec<&str> = ui_arr(ui, "existed").iter().filter_map(Value::as_str).collect();
+            let errors: Vec<&str> = ui_arr(ui, "errors").iter().filter_map(Value::as_str).collect();
+            let mut parts: Vec<String> = Vec::new();
+            if !created.is_empty() {
+                parts.push(format!("created: {}", created.join(", ")));
+            }
+            if !existed.is_empty() {
+                parts.push(format!("existed: {}", existed.join(", ")));
+            }
+            if !errors.is_empty() {
+                if parts.is_empty() && f.failed {
+                    if let Some(kind) = ui_str(ui, "errorKind") {
+                        return Some(format!("{}: {}", kind, errors.join("; ")));
+                    }
+                }
+                parts.push(format!("failed: {}", errors.join("; ")));
+            }
+            if !parts.is_empty() {
+                return Some(parts.join("; "));
+            }
+            return None;
+        }
+        if f.failed {
+            return None;
+        }
+        let paths = input_paths(f.input);
+        if paths.is_empty() {
+            None
+        } else {
+            Some(format!("created: {}", paths.join(", ")))
         }
     }
 }

@@ -4,6 +4,10 @@
 
 use crate::agent::bridge::BridgeInteractionResult;
 use crate::agent::native_tools::common::{arg_bool, arg_i64, arg_str, resolve_safe_path};
+use crate::agent::native_tools::summary::{
+    ToolCallFacts, ToolDigest, clip_head, format_terminal, input_str, terminal_output,
+    terminal_phrase, ui_str, TERMINAL_COMMAND_MAX_CHARS,
+};
 use crate::agent::native_tools::{fail, NativeToolCtx, NativeToolOutcome, ToolFailure};
 use crate::file_ops;
 use serde_json::{json, Value};
@@ -14,6 +18,30 @@ use super::common::{
     with_bypass_hint, with_rule_hint, PermissionDecision, SandboxBypass, SandboxMode,
     PERM_SANDBOX_SCRIPT, PERM_SCRIPT,
 };
+
+/// 工具标记（无字段）：`digest` 挂在它身上
+pub(crate) struct ExecuteScript;
+
+impl ToolDigest for ExecuteScript {
+    fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
+        let ui = f.ui_data?;
+        let ui_opt = Some(ui);
+        let file_path = input_str(f.input, "file_path")
+            .or_else(|| ui_str(ui_opt, "file_path"))
+            .or_else(|| ui_str(ui_opt, "path"))
+            .unwrap_or("?");
+        let cmd = input_str(f.input, "command")
+            .or_else(|| ui_str(ui_opt, "command"))
+            .unwrap_or("?");
+        let head = format!(
+            "`{}` (`{}`)",
+            clip_head(file_path, TERMINAL_COMMAND_MAX_CHARS),
+            clip_head(cmd, TERMINAL_COMMAND_MAX_CHARS)
+        );
+        let phrase = terminal_phrase(f, ui_opt, 30);
+        Some(format_terminal(head, phrase, terminal_output(ui_opt)))
+    }
+}
 
 /// 创建脚本文件并执行，可选执行后立即删除。
 pub(crate) async fn execute_script_tool(

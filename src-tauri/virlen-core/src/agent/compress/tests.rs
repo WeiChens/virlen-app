@@ -386,10 +386,62 @@ async fn raw_mode_produces_self_contained_summary_message() {
     assert!(out.context_tokens > 0);
 }
 
+#[tokio::test]
+async fn raw_mode_condenses_tools_and_drops_reasoning() {
+    let s = session();
+    let mut assistant = msg("assistant", "我先看一下文件");
+    assistant.reasoning_content = Some("需要先读 a.ts 确认接口".into());
+    assistant.tool_calls = Some(vec![ToolUseContent {
+        type_: "tool_use".into(),
+        id: "c1".into(),
+        name: "read_file".into(),
+        input: json!({ "path": "a.ts" }),
+    }]);
+    let mut tool = msg("tool", "export function hello() {}");
+    tool.tool_call_id = Some("c1".into());
+    let msgs = vec![msg("user", "把 a.ts 改一下"), assistant, tool];
+
+    let out = compress(CompressInput {
+        mode: CompressMode::Raw,
+        session: &s,
+        messages: &msgs,
+        tool_defs: &[],
+        hook_provider: Default::default(),
+        provider: None,
+    }, &ctx_and_cancel())
+    .await
+    .unwrap();
+
+    assert_eq!(out.mode, CompressMode::Raw);
+    // 正文压缩同样把工具压成 `### Tools` 摘要行（与 prune 同一套），但思考整段丢弃
+    assert!(out.summary.contains("### Tools"), "{}", out.summary);
+    assert!(out.summary.contains("- read_file(ok), a.ts"), "{}", out.summary);
+    assert!(!out.summary.contains("export function hello"));
+    assert!(!out.summary.contains("需要先读 a.ts 确认接口"));
+    assert!(!out.summary.contains("### Thinking"));
+    assert!(out.omitted_chars > 0);
+}
+
+#[tokio::test]
+async fn raw_mode_rejects_when_nothing_kept() {
+    let s = session();
+    let err = compress(CompressInput {
+        mode: CompressMode::Raw,
+        session: &s,
+        messages: &[msg("user", ""), msg("user", "   ")],
+        tool_defs: &[],
+        hook_provider: Default::default(),
+        provider: None,
+    }, &ctx_and_cancel())
+    .await
+    .unwrap_err();
+    assert!(err.contains("没有可压缩的消息"), "实际: {err}");
+}
+
 // ==================== 工具剪枝（prune）====================
 
 #[tokio::test]
-async fn prune_mode_keeps_reasoning_and_drops_tools() {
+async fn prune_mode_keeps_reasoning_and_condenses_tools() {
     let s = session();
     let mut assistant = msg("assistant", "我先看一下文件");
     assistant.reasoning_content = Some("需要先读 a.ts 确认接口".into());
@@ -424,8 +476,9 @@ async fn prune_mode_keeps_reasoning_and_drops_tools() {
     assert!(out.summary.contains("需要先读 a.ts 确认接口"));
     assert!(out.summary.contains("我先看一下文件"));
     assert!(out.summary.contains("### Thinking"));
-    // 清除：工具调用与工具返回
-    assert!(!out.summary.contains("read_file"));
+    // 工具调用与结果压成一行摘要（完整原文不再出现）
+    assert!(out.summary.contains("### Tools"));
+    assert!(out.summary.contains("- read_file(ok), a.ts"), "{}", out.summary);
     assert!(!out.summary.contains("export function hello"));
     assert!(out.omitted_chars > 0);
 }
@@ -433,14 +486,10 @@ async fn prune_mode_keeps_reasoning_and_drops_tools() {
 #[tokio::test]
 async fn prune_mode_rejects_when_nothing_kept() {
     let s = session();
-    let mut t1 = msg("tool", "结果一");
-    t1.tool_call_id = Some("c1".into());
-    let mut t2 = msg("tool", "结果二");
-    t2.tool_call_id = Some("c2".into());
     let err = compress(CompressInput {
         mode: CompressMode::Prune,
         session: &s,
-        messages: &[t1, t2],
+        messages: &[msg("user", ""), msg("user", "   ")],
         tool_defs: &[],
         hook_provider: Default::default(),
         provider: None,
