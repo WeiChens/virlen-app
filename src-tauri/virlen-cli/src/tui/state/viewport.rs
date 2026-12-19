@@ -80,6 +80,10 @@ impl Selection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CopyOutcome {
     /// 系统剪贴板（Windows 原生 `CF_UNICODETEXT`）
+    ///
+    /// 非 Windows 平台没有构造点（`clipboard::copy` 只走 OSC52），但文案表与状态机
+    /// 仍要按同一份三档枚举匹配 —— 所以这里**保留**变体，只关掉那一侧的 dead_code 警告。
+    #[cfg_attr(not(windows), allow(dead_code))]
     Native,
     /// 已写出 OSC52（终端不支持时静默无效 —— 这也是它必须与 `Native` 分开报的原因）
     Osc52,
