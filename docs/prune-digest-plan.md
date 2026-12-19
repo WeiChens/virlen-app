@@ -132,7 +132,8 @@ impl ToolDigest for ReadFile {
 
 - 单条 detail 默认上限 **200 字符**（`DETAIL_MAX_CHARS`）。
 - 终端类（`execute_command` / `execute_script` / `start_background_service` / `get_background_service` / `kill_background_service`）：**输出正文截取 800 字符**（`TERMINAL_OUTPUT_MAX_CHARS`），命令截到 160 字符；整条 detail 上限 1000 字符。
-- 超长截断用**中间省略**：`头…(N characters omitted)…尾`（头 ≈ 60%、尾 ≈ 40% —— 编译错误 / 测试汇总都在尾部）；并写明原长 `(1532 chars total)`。
+- 超长截断用**中间省略**：`头…(N characters omitted)…尾`（头 ≈ 60%、尾 ≈ 40% —— 编译错误 / 测试汇总都在尾部）；并写明原长（`1532 chars:`，放在摘录之前，例见 §1）。
+- 摘录预算是**扣掉头部后剩下的**（`TERMINAL_DETAIL_MAX_CHARS` − 头部长度，且不超过 `TERMINAL_OUTPUT_MAX_CHARS`）—— 头部先占位，整条 detail 天然不超上限，外层不再二次截断（否则会出现两个省略标记）。
 - **终端输出保留换行**：不折成一行；嵌进 `### Tools` 的 `- ` 条目时，续行统一缩进 2 空格（仍属同一条目）。其余工具的 detail 仍单行化（`\s+` → 空格）。
 - **不设全局预算**（只有上述单条上限）。
 

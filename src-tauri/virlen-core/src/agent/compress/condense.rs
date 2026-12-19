@@ -12,6 +12,7 @@
 
 use crate::agent::compress::raw::{
     content_to_text_filtered, has_image_block, preamble, role_header, safe_stringify,
+    tool_result_text,
 };
 use crate::agent::native_tools::summary::{self, ToolCallFacts};
 use crate::agent::types::Message;
@@ -106,19 +107,6 @@ fn collect_assistant_calls(msg: &Message) -> Vec<(String, String, Value)> {
         }
     }
     out
-}
-
-/// content 数组里 `tool_result` 块的正文（字符串或 text 块数组）
-fn tool_result_text(block: &Value) -> String {
-    match block.get("content") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 fn ui_has_error_kind(ui: Option<&Value>) -> bool {
@@ -280,6 +268,11 @@ pub(super) fn condense(messages: &[Message], opts: &CondenseOptions) -> Condense
                             .unwrap_or("");
                         let content = tool_result_text(block);
                         original_chars += content.chars().count();
+                        // 同 `role="tool"`：`__SHELVED__` = 暂存（没真正执行）→ 不算有结果，
+                        // 末尾按「无结果」补 `name(error), no result recorded`
+                        if content.trim() == "__SHELVED__" {
+                            continue;
+                        }
                         let failed = block
                             .get("is_error")
                             .and_then(Value::as_bool)

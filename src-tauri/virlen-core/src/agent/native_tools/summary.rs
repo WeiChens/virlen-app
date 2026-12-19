@@ -177,10 +177,12 @@ fn generic_detail(f: &ToolCallFacts<'_>) -> Option<String> {
         });
     }
     let total = content.chars().count();
+    // ⚠️ 保留字数按**被截前的首行**算：`clip_head` 截断时会多带一个 `…`，
+    // 拿它的长度当分母会把省略字数少算 1（恰好 121 字符时甚至完全不显示 `(+N chars)`）
+    let kept = first.chars().count().min(120);
     let head = clip_head(first, 120);
-    let head_len = head.chars().count();
-    if total > head_len {
-        Some(format!("{} (+{} chars)", head, total - head_len))
+    if total > kept {
+        Some(format!("{} (+{} chars)", head, total - kept))
     } else {
         Some(head)
     }
@@ -401,12 +403,24 @@ pub(crate) fn terminal_phrase(f: &ToolCallFacts<'_>, ui: Option<&Value>, default
     }
 }
 
+/// 摘录预算 = 整条上限 − 头部长度（头部先占位，剩下的才给输出摘录）。
+///
+/// ⚠️ 必须先扣头部：内层已按预算截过一次，若整条再超 [`TERMINAL_DETAIL_MAX_CHARS`]，
+/// 外层 [`digest`] 的 `clip_middle` 会**二次**截断 —— 出现两个 `…(N characters omitted)…`
+/// 标记，甚至切进内层标记或命令头（`execute_script` 两个 160 字符字段 + 800 字符摘录就会触发）。
+fn excerpt_budget(prefix_chars: usize) -> usize {
+    TERMINAL_DETAIL_MAX_CHARS
+        .saturating_sub(prefix_chars)
+        .min(TERMINAL_OUTPUT_MAX_CHARS)
+}
+
 /// 终端类 detail：`{head} ({phrase}), {total} chars:\n{excerpt}`（无输出时省略输出段）
 pub(crate) fn format_terminal(head: String, phrase: String, output: Option<(usize, String)>) -> String {
     match output {
         Some((total, text)) if total > 0 => {
-            let excerpt = clip_middle(&text, TERMINAL_OUTPUT_MAX_CHARS, true);
-            format!("{} ({}), {} chars:\n{}", head, phrase, total, excerpt)
+            let prefix = format!("{} ({}), {} chars:\n", head, phrase, total);
+            let budget = excerpt_budget(prefix.chars().count());
+            format!("{}{}", prefix, clip_middle(&text, budget, true))
         }
         Some(_) => format!("{} ({}), 0 chars", head, phrase),
         None => format!("{} ({})", head, phrase),
@@ -414,11 +428,13 @@ pub(crate) fn format_terminal(head: String, phrase: String, output: Option<(usiz
 }
 
 /// 在已有 head 后追加输出摘录（后台服务用）：`{head}, {total} chars:\n{excerpt}`
+///（摘录预算同 [`format_terminal`]，从整条上限里扣掉 head 长度）
 pub(crate) fn with_terminal_output(head: String, ui: Option<&Value>) -> String {
     match terminal_output(ui) {
         Some((total, text)) if total > 0 => {
-            let excerpt = clip_middle(&text, TERMINAL_OUTPUT_MAX_CHARS, true);
-            format!("{}, {} chars:\n{}", head, total, excerpt)
+            let prefix = format!("{}, {} chars:\n", head, total);
+            let budget = excerpt_budget(prefix.chars().count());
+            format!("{}{}", prefix, clip_middle(&text, budget, true))
         }
         _ => head,
     }
@@ -527,5 +543,94 @@ mod tests {
         assert_eq!(rel_path("C:/w2/a.ts", "C:/w"), "C:/w2/a.ts");
         assert_eq!(rel_path("C:/other/a.ts", "C:/w"), "C:/other/a.ts");
         assert_eq!(rel_path("C:\\w\\src\\a.ts", "C:/w"), "src/a.ts");
+    }
+
+    /// `(+N chars)` 的 N 按被截前的首行算：`…` 占位的那 1 个字符不能把省略数吃成 0
+    #[test]
+    fn generic_summary_counts_omitted_chars_excluding_ellipsis() {
+        let input = json!({});
+        // 恰好 121 字符的单行：保留 120 + `…`，省略的是 1 字符
+        let content = "a".repeat(121);
+        let line = digest(&facts("mcp__srv__tool", &input, &content, None));
+        assert_eq!(
+            line,
+            format!("mcp__srv__tool(ok), {}… (+1 chars)", "a".repeat(120))
+        );
+        // 多行：总数按整段 content 算（含换行），首行保留 120
+        let multi = format!("{}\n12345", "b".repeat(120));
+        let line = digest(&facts("mcp__srv__tool", &input, &multi, None));
+        assert!(line.ends_with("(+6 chars)"), "{line}");
+        // 不超 120 字符：不加 `(+N chars)`
+        let short = "c".repeat(120);
+        let line = digest(&facts("mcp__srv__tool", &input, &short, None));
+        assert!(!line.contains("chars)"), "{line}");
+    }
+
+    /// 终端类整条 ≤ `TERMINAL_DETAIL_MAX_CHARS`，且只能有一个 `…(N characters omitted)…` 标记
+    /// （头部先占预算，否则外层 `digest` 会再截一次 → 双标记 / 切进命令头）
+    #[test]
+    fn terminal_detail_truncates_once_within_total_cap() {
+        let input = json!({ "file_path": "p".repeat(300), "command": "c".repeat(300) });
+        let ui = json!({
+            "stdout": "x".repeat(5000),
+            "stderr": "",
+            "exitCode": 0,
+            "waitReason": "exit",
+        });
+        let line = digest(&facts("execute_script", &input, "", Some(&ui)));
+        let detail = line.split_once(", ").map(|(_, d)| d.to_string()).unwrap_or_default();
+        assert!(
+            detail.chars().count() <= TERMINAL_DETAIL_MAX_CHARS,
+            "len={}",
+            detail.chars().count()
+        );
+        assert_eq!(detail.matches("characters omitted").count(), 1, "{detail}");
+        assert!(detail.starts_with("`pppp"), "命令头不能被切: {detail}");
+        // 输出原长仍如实写在头部
+        assert!(detail.contains(", 5000 chars:\n"), "{detail}");
+    }
+
+    /// 后台服务的摘录同样只截一次（`with_terminal_output` 也扣掉 head 预算）
+    #[test]
+    fn service_digest_keeps_single_omission_marker() {
+        let ui = json!({
+            "id": "svc_1",
+            "status": "running",
+            "stdout": "y\n".repeat(3000),
+            "stderr": "",
+        });
+        let line = digest(&facts(
+            "get_background_service",
+            &json!({ "id": "svc_1" }),
+            "",
+            Some(&ui),
+        ));
+        let detail = line.split_once(", ").map(|(_, d)| d.to_string()).unwrap_or_default();
+        assert!(
+            detail.chars().count() <= TERMINAL_DETAIL_MAX_CHARS,
+            "len={}",
+            detail.chars().count()
+        );
+        assert_eq!(detail.matches("characters omitted").count(), 1, "{detail}");
+        assert!(detail.starts_with("svc_1 running"), "{detail}");
+    }
+
+    /// `list_mcp_resources` 的 server 先 trim 再查（与执行侧 `arg_string` 同口径）
+    #[test]
+    fn list_mcp_resources_digest_trims_server_name() {
+        let input = json!({ "server": "  fs  " });
+        let ui = json!({
+            "servers": [{ "server": "fs", "resources": [{ "uri": "a" }, { "uri": "b" }] }]
+        });
+        let line = digest(&facts("list_mcp_resources", &input, "", Some(&ui)));
+        assert_eq!(line, "list_mcp_resources(ok), fs: 2 resources");
+    }
+
+    /// `read_file` 老消息入参兜底：天文数字的行号范围不得溢出（debug 下会 panic）
+    #[test]
+    fn read_file_digest_range_saturates_on_extreme_input() {
+        let input = json!({ "path": "a.ts", "start_line": i64::MAX, "max_lines": 2000 });
+        let line = digest(&facts("read_file", &input, "", None));
+        assert!(line.starts_with("read_file(ok), a.ts ("), "{line}");
     }
 }

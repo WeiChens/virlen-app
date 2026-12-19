@@ -464,8 +464,13 @@ pub async fn compress(
                 let raw::RawCompressResult {
                     summary,
                     omitted_chars,
-                    ..
+                    kept_blocks,
                 } = raw::build_raw_summary(slice);
+                // 与 Raw / Prune 同一条护栏：什么都没保留下来时不能产出只剩 preamble 的摘要
+                //（那等于把历史清空）—— 宁可报错也不能悄悄抹掉历史
+                if kept_blocks == 0 {
+                    return Err("没有可压缩的消息（正文压缩后没有可保留的对话内容）".to_string());
+                }
                 let summary = with_recap(summary);
                 let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);
                 return Ok(CompressOutput {

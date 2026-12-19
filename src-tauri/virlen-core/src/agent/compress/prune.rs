@@ -425,6 +425,29 @@ mod tests {
         assert!(out.summary.contains(&format!("Condensed {} characters", expected)));
     }
 
+    /// content 数组里的 `tool_result` 块是 `__SHELVED__`（暂存、未执行）→
+    /// 同 `role="tool"`：不算有结果，按「无结果」补 `no result recorded`
+    #[test]
+    fn shelved_tool_result_block_is_marked_no_result_recorded() {
+        let assistant = msg(
+            "assistant",
+            json!([
+                { "type": "tool_use", "id": "c1", "name": "read_file", "input": { "path": "a" } }
+            ]),
+        );
+        let user = msg(
+            "user",
+            json!([{ "type": "tool_result", "tool_use_id": "c1", "content": "__SHELVED__" }]),
+        );
+        let out = build_prune_summary(&[assistant, user]);
+        assert!(
+            out.summary.contains("read_file(error), no result recorded"),
+            "{}",
+            out.summary
+        );
+        assert!(!out.summary.contains("__SHELVED__"), "{}", out.summary);
+    }
+
     /// 同一条摘要行里，非终端工具的 detail 必须折成单行
     #[test]
     fn non_terminal_details_are_single_line() {

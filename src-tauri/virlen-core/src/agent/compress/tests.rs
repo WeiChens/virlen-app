@@ -915,3 +915,26 @@ async fn ai_mode_falls_back_to_raw_when_summary_is_empty() {
     let llm = out.llm.expect("契约违反也要记账");
     assert_eq!(llm.usage.total_tokens, 500);
 }
+
+#[tokio::test]
+async fn ai_fallback_rejects_when_raw_keeps_nothing() {
+    // 与 Raw / Prune 同一条护栏：回退的 raw 也什么都没保留（切片里全是空消息）时，
+    // 不能产出只剩 preamble 的摘要（= 把历史清空）—— 必须报错
+    let s = session();
+    let provider = RecordingProvider::new("").with_tool_call();
+    let msgs = vec![msg("user", ""), msg("assistant", "   ")];
+    let err = compress(
+        CompressInput {
+            mode: CompressMode::Ai,
+            session: &s,
+            messages: &msgs,
+            tool_defs: &[],
+            hook_provider: Default::default(),
+            provider: Some(&provider),
+        },
+        &ctx_and_cancel(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("没有可压缩的消息"), "实际: {err}");
+}

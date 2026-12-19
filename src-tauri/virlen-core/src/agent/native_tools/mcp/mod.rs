@@ -31,7 +31,11 @@ impl ToolDigest for ListMcpResources {
     fn digest(f: &ToolCallFacts<'_>) -> Option<String> {
         let ui = f.ui_data?;
         let servers = ui_arr(Some(ui), "servers");
-        if let Some(server) = input_str(f.input, "server") {
+        // 与执行侧 `arg_string` 同口径：trim 后非空才算指名了服务器（否则 `" fs "` 查不到 fs）
+        if let Some(server) = input_str(f.input, "server")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if let Some(item) = servers
                 .iter()
                 .find(|s| ui_str(Some(s), "server") == Some(server))

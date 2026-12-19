@@ -54,6 +54,20 @@ fn block_text(block: &Value) -> Option<&str> {
     block.get("text").and_then(Value::as_str)
 }
 
+/// `tool_result` 块的正文（字符串或 `{type:"text", text}` 块数组）——
+/// 两种形态都要读：字符形态是 OpenAI / 落库消息的主形态，数组形态是 Anthropic 形态
+pub(super) fn tool_result_text(block: &Value) -> String {
+    match block.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 /// 消息 content → 纯文本（对齐 TS `contentToText`）
 ///
 /// 正文（text 块）一字不删；file / quote / skill 块复用协议层共用的降级函数，
@@ -78,9 +92,7 @@ pub(super) fn content_to_text_filtered(msg: &Message, skip_tool_blocks: bool) ->
                     Some("skill") => parts.push(skill_block_to_text(block)),
                     Some("tool_result") => {
                         if !skip_tool_blocks {
-                            parts.push(
-                                block.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
-                            );
+                            parts.push(tool_result_text(block));
                         }
                     }
                     Some("tool_use") => {
@@ -306,5 +318,28 @@ mod tests {
         let assistant = out.summary.find("## Assistant").unwrap();
         assert!(user < assistant);
         assert!(out.summary.contains("一\n\n## Assistant"));
+    }
+
+    /// `role="tool"` 的 content 是数组形态（`tool_result` 块，内层 text 块数组）时正文不得丢失
+    #[test]
+    fn tool_message_with_array_content_keeps_result_text() {
+        let mut assistant = msg("assistant", json!(""));
+        assistant.tool_calls = Some(vec![tool_call("c1", "mcp__srv__tool", json!({}))]);
+        let mut tool = msg(
+            "tool",
+            json!([{
+                "type": "tool_result",
+                "content": [{ "type": "text", "text": "first line\nsecond line" }]
+            }]),
+        );
+        tool.tool_call_id = Some("c1".into());
+
+        let out = build_raw_summary(&[assistant, tool]);
+        assert!(
+            out.summary.contains("mcp__srv__tool(ok), first line (+12 chars)"),
+            "{}",
+            out.summary
+        );
+        assert!(!out.summary.contains("no result recorded"), "{}", out.summary);
     }
 }

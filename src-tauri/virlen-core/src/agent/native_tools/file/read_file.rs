@@ -252,7 +252,8 @@ impl ToolDigest for ReadFile {
         }
         let start = input_i64(f.input, "start_line").unwrap_or(1).max(1);
         let max_lines = input_i64(f.input, "max_lines").filter(|n| *n > 0).unwrap_or(2000);
-        let end = start + max_lines - 1;
+        // 饱和加法：老消息里的入参可能被手改成天文数字，debug 构建下 `start + max_lines - 1` 会溢出 panic
+        let end = start.saturating_add(max_lines - 1);
         Some(
             paths
                 .iter()

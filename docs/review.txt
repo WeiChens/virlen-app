@@ -1,0 +1,38 @@
+The working tree is clean, so I reviewed the unpushed commit on dev: 24036792 (fix: 优化压缩, ahead of origin/dev 0562deac). All 60 targeted unit tests pass (cargo test --manifest-path src-tauri/Cargo.toml -p virlen-core --lib -- agent::compress agent::native_tools::summary).
+
+Overall the design is clean and well-factored: extracting the shared two-pass engine into condense.rs and enforcing 1:1 coverage against NATIVE_TOOL_NAMES in summary.rs are solid choices. Below are the concrete issues and minor improvements found.
+
+Bugs / Correctness
+
+Double middle-truncation on terminal digests — summary.rs, summary.rs
+format_terminal and with_terminal_output already truncate output to TERMINAL_OUTPUT_MAX_CHARS (800), and then digest() calls clip_middle a second time on the full string with TERMINAL_DETAIL_MAX_CHARS (1000). For execute_script (two fields capped at 160 chars each + header + 800-char excerpt > 1150 chars), and execute_command with long commands/counts, the outer clip_middle fires on top of the inner one—producing two …(N characters omitted)… markers and potentially slicing the inner marker or header.
+Fix: compute the excerpt budget from TERMINAL_DETAIL_MAX_CHARS.saturating_sub(head_and_meta_len) (or skip the outer clip for terminal helpers once the output is already budgeted).
+
+Off-by-one in generic_detail truncation count — summary.rs
+clip_head(first, 120) appends '…', so head_len is 121 instead of 120. Consequently, total - head_len undercounts remaining characters by 1, and a single-line result of exactly 121 characters evaluates 121 > 121 as false and omits (+1 chars).
+Fix: compare against the un-ellipsized character count taken from first (first.chars().count().min(120)).
+
+Array-form tool_result.content silently dropped for role="tool" messages — raw.rs, condense.rs
+content_to_text_filtered(msg, false) only reads block.get("content").and_then(Value::as_str), returning "" when tool_result.content is an array of { "type": "text", "text": "..." } blocks. condense.rs already has tool_result_text for the Anthropic-style path; reusing it here prevents losing both the digest text and original_chars accounting.
+
+Ai fallback skips the kept_blocks == 0 guard — mod.rs
+Both CompressMode::Raw and CompressMode::Prune return Err when kept_blocks == 0 to avoid replacing history with a preamble-only summary, but the Ai contract-violation fallback destructures kept_blocks away with ... Consider checking kept_blocks == 0 there as well.
+
+Minor / Consistency
+Unpaired __SHELVED__ handling in content-array tool_result blocks — condense.rs
+The role="tool" branch skips __SHELVED__ so it renders as no result recorded (condense.rs), whereas the array tool_result branch does not.
+Potential integer overflow in read_file fallback — read_file.rs
+start + max_lines - 1 can overflow on extreme i64 inputs in debug builds; use saturating_add / saturating_sub.
+kill_background_service spec vs. implementation — summary.rs, kill.rs
+DIGEST_SPECS marks kill_background_service as multiline: true, max_chars: TERMINAL_DETAIL_MAX_CHARS, though KillBackgroundService::digest intentionally omits output excerpt (matching prune-digest-plan.md). Either set multiline: false, max_chars: DETAIL_MAX_CHARS or append with_terminal_output.
+Untrimmed server lookup in ListMcpResources::digest — mod.rs
+list_mcp_resources_tool trims args.server via arg_string, while digest matches raw input_str(f.input, "server").
+EditFile::digest line counts include context lines — edit_file.rs
+This intentionally matches diff.rs, but because ui.edits[].oldString/newString come from old_string_context/new_string_context (edit_file.rs, file_ops.rs) and aren't scaled by replaced_count, +/− reflects context block size rather than strictly changed lines.
+Test coverage gap vs. plan — prune.rs, summary.rs
+digests_survive_empty_facts only tests empty facts; aside from read_file, write_file, and execute_command, most of the remaining 36 tool digests have no populated-ui_data assertions to catch field-name drift. Also prune-digest-plan.md says (1532 chars total) while code emits 1532 chars:.
+Verification
+cargo test --manifest-path src-tauri/Cargo.toml -p virlen-core --lib -- agent::compress agent::native_tools::summary — 60 passed, 0 failed.
+Not run: full workspace tests / frontend build / clippy.
+
+If you'd like, I can fix the 4 correctness items above and add targeted tests for them.
