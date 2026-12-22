@@ -14,11 +14,11 @@ struct AutoRespondSink {
 }
 
 impl AutoRespondSink {
-    fn new(bridge: Arc<AgentBridgeState>, _response: Value) -> Self {
+    fn new(bridge: Arc<AgentBridgeState>, response: Value) -> Self {
         Self {
             bridge,
             events: std::sync::Mutex::new(Vec::new()),
-            interaction_response: json!({ "__kind": "value", "value": "ok" }),
+            interaction_response: response,
         }
     }
 }
@@ -182,4 +182,353 @@ fn compress_slot_gates_and_cancels() {
         engine.begin_compress("c1").is_ok(),
         "Drop 之后 c1 的压缩位必须已释放"
     );
+}
+
+// ==================== AI 自动回应：引擎端到端 ====================
+
+/// 按脚本逐次回放 `chat()` 响应并记录每次请求（主对话轮与裁决调用共用同一实例）
+struct ScriptedChatProvider {
+    requests: std::sync::Mutex<Vec<crate::agent::types::ChatRequest>>,
+    script: std::sync::Mutex<std::collections::VecDeque<Message>>,
+}
+
+impl ScriptedChatProvider {
+    fn new(script: Vec<Message>) -> Self {
+        Self {
+            requests: std::sync::Mutex::new(Vec::new()),
+            script: std::sync::Mutex::new(script.into_iter().collect()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for ScriptedChatProvider {
+    async fn chat(
+        &self,
+        request: &crate::agent::types::ChatRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<Message, String> {
+        self.requests.lock().unwrap().push(request.clone());
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| "脚本已用尽：多出了一次模型调用".to_string())
+    }
+
+    async fn chat_stream(
+        &self,
+        _request: &crate::agent::types::ChatRequest,
+        _cancel: &CancellationToken,
+        _on_event: &mut (dyn FnMut(crate::agent::types::StreamEvent) + Send),
+    ) -> Result<(), String> {
+        panic!("测试会话 stream=false，不应走流式");
+    }
+}
+
+/// Factory 每次要交出 `Box<dyn Provider>`：用共享代理交出同一个脚本实例，
+/// 测试才能同时观察主对话请求与自动回应那一次裁决请求。
+struct ScriptedChatProxy(Arc<ScriptedChatProvider>);
+
+#[async_trait::async_trait]
+impl Provider for ScriptedChatProxy {
+    async fn chat(
+        &self,
+        request: &crate::agent::types::ChatRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Message, String> {
+        self.0.chat(request, cancel).await
+    }
+
+    async fn chat_stream(
+        &self,
+        request: &crate::agent::types::ChatRequest,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(crate::agent::types::StreamEvent) + Send),
+    ) -> Result<(), String> {
+        self.0.chat_stream(request, cancel, on_event).await
+    }
+}
+
+struct ScriptedChatFactory {
+    provider: Arc<ScriptedChatProvider>,
+}
+
+impl ProviderFactory for ScriptedChatFactory {
+    fn create(
+        &self,
+        _conn: &crate::agent::types::ProviderConnection,
+    ) -> Box<dyn Provider> {
+        Box::new(ScriptedChatProxy(self.provider.clone()))
+    }
+}
+
+fn e2e_session(id: &str) -> Session {
+    Session {
+        id: id.into(),
+        title: "auto respond".into(),
+        messages: Vec::new(),
+        provider_config_id: "p1".into(),
+        model_id: "m1".into(),
+        system_prompt: "You are a helpful agent.".into(),
+        params: crate::agent::types::SessionParams {
+            temperature: 0.2,
+            top_p: 1.0,
+            max_tokens: 1024,
+            stream: false,
+            reasoning_effort: None,
+        },
+        created_at: 1,
+        updated_at: 1,
+        pinned: false,
+        archived: false,
+        tags: Vec::new(),
+        workspace: None,
+        agent_id: None,
+        allowed_tools: None,
+        skills: None,
+        system_prompt_manually_edited: None,
+    }
+}
+
+fn e2e_provider_conn() -> crate::agent::types::ProviderConnection {
+    crate::agent::types::ProviderConnection {
+        provider_type: "openai".into(),
+        provider_id: "p1".into(),
+        api_key: "sk-test".into(),
+        base_url: "https://example.com".into(),
+        provider_name: "test".into(),
+    }
+}
+
+/// 主对话第 1 轮：模型发起 `user_choice` 工具调用
+fn user_choice_tool_call_message() -> Message {
+    Message {
+        id: "am-round-1".into(),
+        role: "assistant".into(),
+        content: json!(""),
+        tool_calls: Some(vec![crate::agent::types::ToolUseContent {
+            type_: "tool_use".into(),
+            id: "tc-choice".into(),
+            name: "user_choice".into(),
+            input: json!({
+                "question": "Which branch should I deploy?",
+                "options": ["main", "dev"],
+                "multi": false
+            }),
+        }]),
+        timestamp: crate::telemetry::now_ms(),
+        ..Default::default()
+    }
+}
+
+fn assistant_text(id: &str, text: &str) -> Message {
+    Message {
+        id: id.into(),
+        role: "assistant".into(),
+        content: json!(text),
+        timestamp: crate::telemetry::now_ms(),
+        ..Default::default()
+    }
+}
+
+struct E2eOutcome {
+    requests: Vec<crate::agent::types::ChatRequest>,
+    messages: Vec<Message>,
+    interaction_requests: usize,
+    /// `kind = auto_respond` 的用量流水（`kind`, `total_tokens`, `estimated`）
+    auto_respond_usage_records: Vec<(String, i64, bool)>,
+}
+
+async fn run_auto_respond_scenario(
+    enabled: bool,
+    script: Vec<Message>,
+    sink_reply: Value,
+) -> E2eOutcome {
+    let dir = std::env::temp_dir().join(format!(
+        "virlen_auto_respond_{}_{}",
+        if enabled { "on" } else { "off" },
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let host = Arc::new(crate::host::CliHost::new(vec![], dir.clone()));
+    let db = crate::session_db::open_session_db(host.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })
+    .expect("建库");
+    if enabled {
+        let mut m = serde_json::Map::new();
+        m.insert("autoRespondEnabled".to_string(), json!(true));
+        db.settings.upsert(m).await.unwrap();
+    }
+    let session_id = if enabled { "s_auto_on" } else { "s_auto_off" };
+    let session = e2e_session(session_id);
+    db.repo.upsert_session(&session).await.unwrap();
+
+    let bridge = Arc::new(AgentBridgeState::default());
+    let sink = Arc::new(AutoRespondSink::new(bridge.clone(), sink_reply));
+    let provider = Arc::new(ScriptedChatProvider::new(script));
+    let factory = Arc::new(ScriptedChatFactory {
+        provider: provider.clone(),
+    });
+    let engine = AgentEngine::with_deps(
+        bridge.clone(),
+        sink.clone(),
+        db.repo.clone(),
+        factory,
+        host.clone(),
+        db.settings.clone(),
+        db.memory.clone(),
+    );
+    let options = SendMessageOptions {
+        session: session.clone(),
+        messages: vec![Message {
+            id: "u-round-1".into(),
+            role: "user".into(),
+            content: json!("Please deploy the site."),
+            timestamp: crate::telemetry::now_ms(),
+            ..Default::default()
+        }],
+        provider: Some(e2e_provider_conn()),
+        tool_defs: Vec::new(),
+        enable_tools: true,
+        max_tokens: None,
+        resume_from_snapshot: None,
+        reasoning_effort: None,
+        max_tool_rounds: 10,
+        iteration_goal: None,
+        max_iterations: 1,
+        session_id: session_id.to_string(),
+        security: Some(NativeToolSecurity {
+            workspace: dir.to_string_lossy().to_string(),
+            sandbox_mode: "on".into(),
+            ..Default::default()
+        }),
+        trace_id: None,
+    };
+    engine
+        .send_message(options)
+        .await
+        .expect("带 user_choice 的一轮对话应能跑完");
+
+    let messages = db.repo.get_messages(session_id).await.unwrap();
+    let requests = provider.requests.lock().unwrap().clone();
+    let interaction_requests = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == "agent:user-interaction-request")
+        .count();
+    let page = db
+        .repo
+        .usage_records(&crate::session_db::UsageQuery {
+            kind: Some("auto_respond".into()),
+            session_id: Some(session_id.to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    E2eOutcome {
+        requests,
+        messages,
+        interaction_requests,
+        auto_respond_usage_records: page
+            .records
+            .into_iter()
+            .map(|r| (r.kind, r.total_tokens, r.estimated))
+            .collect(),
+    }
+}
+
+/// 开：交互不弹 UI，模型代答（选项 + uiData 标记 + 用量账本）
+#[tokio::test]
+async fn auto_respond_answers_user_choice_without_ui_and_records_usage() {
+    let adjudicator_reply = {
+        let mut m = assistant_text("adj-1", r#"{"abstain": false, "selected": ["main"]}"#);
+        m.usage = Some(crate::agent::types::TokenUsage {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            total_tokens: 110,
+            cached_tokens: None,
+            cache_write_tokens: None,
+        });
+        m
+    };
+    let outcome = run_auto_respond_scenario(
+        true,
+        vec![
+            user_choice_tool_call_message(),
+            adjudicator_reply,
+            assistant_text("am-round-2", "Deploying main now."),
+        ],
+        json!({ "__kind": "value", "value": "SHOULD_NOT_BE_USED" }),
+    )
+    .await;
+
+    assert_eq!(
+        outcome.interaction_requests, 0,
+        "自动回应接管后不应弹人工交互"
+    );
+    assert_eq!(outcome.requests.len(), 3, "两轮主对话 + 一次裁决调用");
+    let adjudication = &outcome.requests[1];
+    assert_eq!(adjudication.tool_choice, "none");
+    assert!(!adjudication.stream);
+    assert_eq!(adjudication.thinking, Some(false));
+    assert_eq!(adjudication.max_tokens, 512);
+    assert!(adjudication.system_prompt.is_none());
+    assert_eq!(adjudication.messages.len(), 1);
+    let prompt = adjudication.messages[0].text_content();
+    assert!(prompt.contains("user_choice"), "{prompt}");
+    assert!(prompt.contains("Which branch should I deploy?"), "{prompt}");
+    assert!(
+        prompt.contains("[User]\nPlease deploy the site."),
+        "裁决请求必须带对话上下文: {prompt}"
+    );
+
+    let tool_msg = outcome
+        .messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .expect("应有工具结果消息");
+    assert_eq!(tool_msg.text_content(), "main");
+    let ui = tool_msg.ui_data.as_ref().expect("uiData 应落库");
+    assert_eq!(ui["selected"], json!(["main"]));
+    assert_eq!(ui["autoResponse"], json!(true));
+    assert!(outcome
+        .messages
+        .iter()
+        .any(|m| m.role == "assistant" && m.text_content() == "Deploying main now."));
+
+    assert_eq!(outcome.auto_respond_usage_records.len(), 1);
+    let (kind, total_tokens, estimated) = &outcome.auto_respond_usage_records[0];
+    assert_eq!(kind, "auto_respond");
+    assert_eq!(*total_tokens, 110);
+    assert!(!*estimated);
+}
+
+/// 默认关：交互照常弹给用户，不产生任何裁决调用 / 裁决用量
+#[tokio::test]
+async fn auto_respond_default_off_shows_interaction_and_skips_adjudication() {
+    let outcome = run_auto_respond_scenario(
+        false,
+        vec![
+            user_choice_tool_call_message(),
+            assistant_text("am-round-2", "Done via user answer."),
+        ],
+        json!({ "__kind": "value", "value": "dev" }),
+    )
+    .await;
+
+    assert_eq!(outcome.interaction_requests, 1, "默认关必须走人工交互");
+    assert_eq!(outcome.requests.len(), 2, "关闭时不得多出裁决调用");
+    let tool_msg = outcome
+        .messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .expect("应有工具结果消息");
+    assert_eq!(tool_msg.text_content(), "dev");
+    assert!(tool_msg.ui_data.is_none(), "用户回执未带 uiData");
+    assert!(outcome.auto_respond_usage_records.is_empty());
 }

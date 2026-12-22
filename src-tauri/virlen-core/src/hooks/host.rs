@@ -33,6 +33,10 @@ pub enum HookKind {
     Compress,
     /// 生成会话标题：极短输出、非流式
     Title,
+    /// 裁决器一次性调用（AI 自动回应 / 后续其他裁决；见 `agent::adjudicator`）
+    ///
+    /// ⚠️ 与压缩 / 标题不同：裁决请求被 `blocked` 时**照实生效**（调用方回退，不发请求）。
+    Adjudicate,
     /// 工具调用（`tool.before` / `tool.after`）
     Tool,
     /// 一轮对话开始前（`session.before`）
@@ -46,6 +50,7 @@ impl HookKind {
             HookKind::Chat => "chat",
             HookKind::Compress => "compress",
             HookKind::Title => "title",
+            HookKind::Adjudicate => "adjudicate",
             HookKind::Tool => "tool",
             HookKind::Session => "session",
         }
@@ -59,7 +64,7 @@ pub struct HookMeta {
     pub model: String,
     /// 本次 LLM 轮次（1 基），透传自 `iteration` 的计数。
     ///
-    /// ⚠️ 只有 [`HookKind::Chat`] 时才是对话轮次；压缩 / 标题传的是调用方当下的计数，
+    /// ⚠️ 只有 [`HookKind::Chat`] 时才是对话轮次；压缩 / 标题 / 裁决传的是调用方当下的计数，
     /// 插件要判断「这是不是一次真实对话」请用 [`HookMeta::kind`]。
     pub round: i64,
     /// 调用场景（见 [`HookKind`]）

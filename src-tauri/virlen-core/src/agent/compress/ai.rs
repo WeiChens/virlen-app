@@ -67,19 +67,6 @@ impl ContractViolation {
     }
 }
 
-/// 消息 content → 参与 token 估算的文本（对齐 TS `estimateRequestTokens`）
-fn content_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(""),
-        _ => String::new(),
-    }
-}
-
 /// 压缩请求的 `request.before` 钩子（`kind = "compress"`）。
 ///
 /// 只应用 `headers` / `systemPrompt`；`block` 被**故意忽略** —— 压缩是内部维护动作
@@ -103,23 +90,10 @@ async fn hook_before_compress(
     }
 }
 
-/// 粗估一次请求的 prompt token（仅在 provider 不回报 usage 时兜底）
-///
-/// 口径与 TS `estimateRequestTokens` 一致：systemPrompt + 各消息正文 + 工具 schema
-/// （工具 schema 随请求一起发出去，实打实占 prompt token）。
-fn estimate_request_tokens(request: &ChatRequest) -> i64 {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(sp) = &request.system_prompt {
-        parts.push(sp.clone());
-    }
-    for m in &request.messages {
-        parts.push(content_text(&m.content));
-    }
-    if !request.tools.is_empty() {
-        parts.push(serde_json::to_string(&request.tools).unwrap_or_default());
-    }
-    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-    crate::agent::compress::estimate_tokens_concat(&refs)
+/// 粗估一次请求的 prompt token（仅在 provider 不回报 usage 时兜底；口径与裁决器共用
+/// `compress::estimate_request_tokens`，不另写一份）。
+pub(super) fn estimate_request_tokens(request: &ChatRequest) -> i64 {
+    super::estimate_request_tokens(request)
 }
 
 /// 摘要请求的 `max_tokens`。

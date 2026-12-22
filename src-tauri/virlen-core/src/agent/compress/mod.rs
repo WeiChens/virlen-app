@@ -40,7 +40,7 @@ mod tests;
 use crate::agent::cancellation::CancellationToken;
 use crate::agent::native_tools::plan::render_todo_content;
 use crate::agent::provider::Provider;
-use crate::agent::types::{Message, Session, TokenUsage, ToolDefinition};
+use crate::agent::types::{ChatRequest, Message, Session, TokenUsage, ToolDefinition};
 use serde_json::{json, Value};
 
 /// 压缩被用户取消时的**统一返回文案**。
@@ -243,6 +243,40 @@ pub fn estimate_tokens(text: &str) -> i64 {
 pub fn estimate_tokens_concat(parts: &[&str]) -> i64 {
     let joined = parts.concat();
     estimate_tokens(&joined)
+}
+
+/// 消息 content → 参与 token 估算的文本（对齐 TS `estimateRequestTokens`）
+fn content_text_for_estimate(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+/// 粗估一次请求的 prompt token（仅在 provider 不回报 usage 时兜底）
+///
+/// 口径与 TS `estimateRequestTokens` 一致：systemPrompt + 各消息正文 + 工具 schema
+/// （工具 schema 随请求一起发出去，实跦占 prompt token）。
+///
+/// ⚠️ 摘要（`compress/ai.rs`）与裁决器（`adjudicator/mod.rs`）共用本函数，不另写估算。
+pub fn estimate_request_tokens(request: &ChatRequest) -> i64 {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(sp) = &request.system_prompt {
+        parts.push(sp.clone());
+    }
+    for m in &request.messages {
+        parts.push(content_text_for_estimate(&m.content));
+    }
+    if !request.tools.is_empty() {
+        parts.push(serde_json::to_string(&request.tools).unwrap_or_default());
+    }
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    estimate_tokens_concat(&refs)
 }
 
 // ==================== 压缩输入切片 ====================

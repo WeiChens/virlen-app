@@ -346,8 +346,10 @@ impl AgentEngine {
         }
 
         // 1. 获取 provider
-        let provider: Box<dyn Provider> = match &options.provider {
-            Some(conn) => self.provider_factory.create(conn),
+        // `Arc` 而非 `Box`：同一个实例还要挂进自动回应运行时（见下方 `AutoRespondRuntime`），
+        // 让裁决与主对话共用同一把 apiKey / 连接配置。
+        let provider: Arc<dyn Provider> = match &options.provider {
+            Some(conn) => Arc::from(self.provider_factory.create(conn)),
             None => return Err("Provider is not configured".to_string()),
         };
         // 请求失败重试次数（用户设置 `modelRequestRetryCount`，默认 3）——
@@ -364,6 +366,22 @@ impl AgentEngine {
             Some(conn) => (conn.provider_type.clone(), conn.provider_id.clone()),
             None => (String::new(), String::new()),
         };
+        // AI 自动回应运行时：挂到桥上，供 `request_user_interaction` 收口取用（默认关，
+        // 开关在 `auto_respond_enabled` 里每次交互现读 `app_settings`）。
+        // ⚠️ 守卫必须绑定到具名变量并活到函数末尾 —— 写成 `let _ = ...` 会当场 Drop，
+        //    运行时空槽，自动回应永远不生效（同 `RunSlot` 纪律）。
+        let _auto_respond_slot = self.bridge.register_auto_responder(
+            &session_id,
+            Arc::new(super::adjudicator::auto_response::AutoRespondRuntime {
+                provider: provider.clone(),
+                session: session.clone(),
+                repo: self.repo.clone(),
+                settings: self.settings.clone(),
+                hook_provider: hook_provider.clone(),
+                provider_type: provider_type.clone(),
+                provider_config_id: provider_config_id.clone(),
+            }),
+        );
         // 下发给 hook 插件的供应商只读事实（地址 / 协议 / 名字 / 配置 id，**不含 apiKey**）。
         // ⚠️ 它已经在上面（`session.before` 之前）算过一次：`ProviderFacts::safe` 是唯一的下发口。
 

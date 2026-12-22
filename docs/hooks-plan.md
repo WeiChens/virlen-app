@@ -157,7 +157,7 @@ engine::send_message
 ```ts
 function onRequest(req: HookRequestInput): HookResult<HookRequestPatch> {
   // req.hook         "request.before"
-  // req.kind         "chat" | "compress" | "title"（本次调用属于哪种场景）
+  // req.kind         "chat" | "compress" | "title" | "adjudicate"（本次调用属于哪种场景）
   // req.sessionId    会话 id
   // req.model        模型 id
   // req.round        本次 LLM 轮次（1 基）
@@ -202,23 +202,27 @@ function onRequest(req: HookRequestInput): HookResult<HookRequestPatch> {
 下发口只有一处（`hooks::ProviderFacts::safe`），有单测盯着它。
 未提供连接信息时（部分内部调用）四项均为空串（不是 `null`，插件可直接做字符串比较）。
 
-#### `req.kind` —— 同一个入口函数，三种调用场景
+#### `req.kind` —— 同一个入口函数，四种调用场景
 
-引擎里有三条发请求的路径，它们**全都**会触发 `request.before`：
+引擎里有四条发请求的路径，它们**全都**会触发 `request.before`：
 
 | `kind` | 触发点 | 说明 |
 |---|---|---|
 | `chat` | `agent::llm_round` | 正常对话（用户在聊天） |
 | `compress` | `agent::compress::ai` | 上下文自动压缩，把一段历史摘要成一条 |
 | `title` | `agent::title` | 生成会话标题（极短输出、非流式） |
+| `adjudicate` | `agent::adjudicator` | 裁决器一次性调用（AI 自动回应等，非流式） |
 
 不区分的话，插件没法写「只在真实对话时加某个头」这类判断（比如网关按流量分类计费）。
 
 两条约束：
 
-* **不读 `kind` 的插件在三种场景下都生效**（向后兼容：字段只是新增，语义未变）。
-* 只有 `chat` 的 `round` 是真实对话轮次；`compress` / `title` 是内部一次性调用。
+* **不读 `kind` 的插件在四种场景下都生效**（向后兼容：字段只是新增，语义未变）。
+* 只有 `chat` 的 `round` 是真实对话轮次；`compress` / `title` / `adjudicate` 是内部一次性调用。
   同理 `systemPrompt` 在 `title` 场景恒为 `null`（与模型调用一致）。
+
+⚠️ `adjudicate` 的 `blocked` **照实生效**（与压缩 / 标题忽略拦截不同）：拦截即「不发这次裁决请求」，
+调用方（AI 自动回应）回退为人工交互。
 
 ### 4.3 返回值
 

@@ -35,8 +35,8 @@ export const HOOK_SCRIPT_DTS = String.raw`/**
 
 // ── 调用场景 ────────────────────────────────────────────────────────────────
 
-/** chat / compress / title 只出现在 request.before；tool / session 是各自挂载点专用。 */
-type HookKind = 'chat' | 'compress' | 'title' | 'tool' | 'session'
+/** chat / compress / title / adjudicate 只出现在 request.before；tool / session 是各自挂载点专用。 */
+type HookKind = 'chat' | 'compress' | 'title' | 'adjudicate' | 'tool' | 'session'
 
 /** 供应商只读事实（刻意不含 apiKey）。 */
 interface HookProviderFacts {

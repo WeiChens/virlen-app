@@ -28,13 +28,17 @@ pub const VERIFY_PROMPT: &str = include_str!("verify-prompt.md");
 /// （占位符 `{{scope}}` / `{{max_items}}` / `{{memories}}`）
 pub const MEMORY_REDISTILL: &str = include_str!("memory-redistill.md");
 
+/// AI 自动回应裁决（回答提问 / 授权确认）的裁决指令
+/// （占位符 `{{interaction_type}}` / `{{interaction_data}}` / `{{context}}`）
+pub const AUTO_RESPOND: &str = include_str!("auto-respond.md");
+
 /// 全部提示词文本 —— **前端取值的唯一出口**（Tauri 命令 `cmd_agent_prompts` 的载荷）
 ///
-/// 一次性全量返回（六个文件合计约 8 KB）：前端启动阶段水合一次，此后同步读取。
+/// 一次性全量返回（七个文件合计约 10 KB）：前端启动阶段水合一次，此后同步读取。
 /// 比「一个提示词一个命令」简单，也避开了「只水合了一半」这种中间态。
 ///
-/// ⚠️ `memory_redistill` **前端运行时不消费**（再蒸馏全在 Rust 侧跑）——它进注册表只为
-/// 「提示词只有一个物理源」这条纪律：前端契约测试按同一份清单断言，漏一个就在那里红。
+/// ⚠️ `memory_redistill` / `auto_respond` **前端运行时不消费**（再蒸馏与自动回应全在 Rust 侧跑）
+/// ——它们进注册表只为「提示词只有一个物理源」这条纪律：前端契约测试按同一份清单断言，漏一个就在那里红。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptTexts {
@@ -44,6 +48,7 @@ pub struct PromptTexts {
     pub generate_title: &'static str,
     pub verify_prompt: &'static str,
     pub memory_redistill: &'static str,
+    pub auto_respond: &'static str,
 }
 
 /// 取全部提示词文本
@@ -55,6 +60,7 @@ pub fn all_prompt_texts() -> PromptTexts {
         generate_title: GENERATE_TITLE,
         verify_prompt: VERIFY_PROMPT,
         memory_redistill: MEMORY_REDISTILL,
+        auto_respond: AUTO_RESPOND,
     }
 }
 
@@ -72,6 +78,7 @@ mod tests {
         assert_eq!(t.generate_title, GENERATE_TITLE);
         assert_eq!(t.verify_prompt, VERIFY_PROMPT);
         assert_eq!(t.memory_redistill, MEMORY_REDISTILL);
+        assert_eq!(t.auto_respond, AUTO_RESPOND);
     }
 
     /// 所有文件都是真内容（防止有人清空文件后构建仍然通过）
@@ -85,6 +92,7 @@ mod tests {
             ("generate_title", t.generate_title),
             ("verify_prompt", t.verify_prompt),
             ("memory_redistill", t.memory_redistill),
+            ("auto_respond", t.auto_respond),
         ] {
             assert!(body.trim().len() > 20, "提示词 `{}` 内容为空或过短", name);
         }
@@ -105,5 +113,13 @@ mod tests {
         }
         // 级别由来源推导，模型一侧不给这个口子（永久污染面最大）
         assert!(MEMORY_REDISTILL.contains("Do **not** output `level`"));
+    }
+
+    /// 自动回应模板保留三个占位符 —— 组装只有一份实现（`adjudicator::auto_response`）
+    #[test]
+    fn auto_respond_carries_all_placeholders() {
+        for ph in ["{{interaction_type}}", "{{interaction_data}}", "{{context}}"] {
+            assert!(AUTO_RESPOND.contains(ph), "缺 {} 占位符", ph);
+        }
     }
 }

@@ -8,7 +8,7 @@
  *     （`infrastructure/prompts/prompt-source.ts`）
  *
  * 守三条线：
- *   1. 六个提示词齐备、非空，且关键标记（基础段标题 / 验证占位符 / 再蒸馏占位符）没丢；
+ *   1. 七个提示词齐备、非空，且关键标记（基础段标题 / 验证占位符 / 再蒸馏占位符 / 自动回应占位符）没丢；
  *   2. 适配器给出的内嵌文本 == 权威源文件本身（**不存在第二份副本**）；
  *   3. `promptText()` 的 fail-fast 语义：未水合时抛错，水合后同步可读。
  */
@@ -19,6 +19,7 @@ import COMPRESS_CONTEXT from '../../../src-tauri/virlen-core/src/agent/prompts/c
 import GENERATE_TITLE from '../../../src-tauri/virlen-core/src/agent/prompts/generate-title.md?raw'
 import VERIFY_PROMPT from '../../../src-tauri/virlen-core/src/agent/prompts/verify-prompt.md?raw'
 import MEMORY_REDISTILL from '../../../src-tauri/virlen-core/src/agent/prompts/memory-redistill.md?raw'
+import AUTO_RESPOND from '../../../src-tauri/virlen-core/src/agent/prompts/auto-respond.md?raw'
 import {
   hasPromptTexts,
   promptText,
@@ -38,19 +39,20 @@ const SOURCE: Record<PromptKey, string> = {
   generateTitle: GENERATE_TITLE,
   verifyPrompt: VERIFY_PROMPT,
   memoryRedistill: MEMORY_REDISTILL,
+  autoRespond: AUTO_RESPOND,
 }
 
 const KEYS = Object.keys(SOURCE) as PromptKey[]
 
 describe('提示词契约（权威源在 virlen-core）', () => {
-  it('六个提示词齐备且非空', () => {
-    expect(KEYS).toHaveLength(6)
+  it('七个提示词齐备且非空', () => {
+    expect(KEYS).toHaveLength(7)
     for (const key of KEYS) {
       expect(SOURCE[key].trim().length, `提示词 ${key} 为空`).toBeGreaterThan(20)
     }
   })
 
-  it('关键标记没丢（基础段标题 / 验证占位符 / 再蒸馏占位符）', () => {
+  it('关键标记没丢（基础段标题 / 验证占位符 / 再蒸馏占位符 / 自动回应占位符）', () => {
     expect(SOURCE.toolCallSpec).toContain('# Tool Call Specification')
     expect(SOURCE.corePrinciples).toContain('# Core Principles')
     expect(SOURCE.verifyPrompt).toContain('{{goal}}')
@@ -58,6 +60,10 @@ describe('提示词契约（权威源在 virlen-core）', () => {
     // 再蒸馏：装配只有一份实现（`memory::redistill::plan::build_prompt`），三个占位符缺一就静默不替换
     for (const ph of ['{{scope}}', '{{max_items}}', '{{memories}}']) {
       expect(SOURCE.memoryRedistill).toContain(ph)
+    }
+    // 自动回应：装配只有一份实现（`agent::adjudicator::auto_response`）
+    for (const ph of ['{{interaction_type}}', '{{interaction_data}}', '{{context}}']) {
+      expect(SOURCE.autoRespond).toContain(ph)
     }
   })
 

@@ -24,12 +24,14 @@
 //!    用途：用户在 AI 回复期间「应用」的清单变更必须在下一次请求之前进入消息列表，模型才能在这一轮
 //!    里看到；否则要等整个循环结束、用户再说一句话才生效。
 
+use crate::agent::adjudicator::auto_response::{AutoRespondRuntime, AutoRespondSlot};
 use crate::agent::cancellation::CancellationToken;
 use crate::agent::event_sink::EventSink;
 use crate::agent::types::Message;
 use crate::session_db::SessionRepo;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 /// 轮次边界回执超时 —— JS 侧没装监听器（前端版本不匹配）时不能拖死整个 agent 循环
@@ -88,9 +90,43 @@ pub struct AgentBridgeState {
     /// 运行中的原生 execute_command（toolCallId → 取消令牌），支持前端 stop 按钮
     #[allow(dead_code)]
     pub running_commands: Mutex<HashMap<String, crate::agent::cancellation::CancellationToken>>,
+    /// AI 自动回应的运行上下文（session_id → 本次 run 的只读依赖，见 `agent::adjudicator::auto_response`）
+    ///
+    /// 用 `std::sync::Mutex`：只在注册 / 摘除 / 查表瞬间持锁（不跨 await），Drop 守卫里也要能同步加锁。
+    pub auto_respond_runtimes: std::sync::Mutex<HashMap<String, Arc<AutoRespondRuntime>>>,
 }
 
 impl AgentBridgeState {
+    /// 注册一次 run 的自动回应运行时；返回的 [`AutoRespondSlot`] Drop 时自动摘除
+    /// （正常返回 / `?` 早退 / panic 都不泄漏，同 `RunSlot` 纪律）。
+    pub fn register_auto_responder(
+        &self,
+        session_id: &str,
+        runtime: Arc<AutoRespondRuntime>,
+    ) -> AutoRespondSlot<'_> {
+        let mut map = match self.auto_respond_runtimes.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                self.auto_respond_runtimes.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        map.insert(session_id.to_string(), runtime.clone());
+        AutoRespondSlot::new(&self.auto_respond_runtimes, session_id, runtime)
+    }
+
+    /// 取本次 run 的自动回应运行时（没有 = 不在 run 内 / 已摘除）
+    pub fn auto_respond_runtime(&self, session_id: &str) -> Option<Arc<AutoRespondRuntime>> {
+        let map = match self.auto_respond_runtimes.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                self.auto_respond_runtimes.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        map.get(session_id).cloned()
+    }
+
     /// 请求 JS 处理用户交互，等待回执
     ///
     /// ⚠️ **必须同时监听取消令牌**（2026-10 真机缺陷）：交互是「等用户点按钮」，本身没有时间上限；
@@ -106,6 +142,17 @@ impl AgentBridgeState {
         data: serde_json::Value,
         cancel: &CancellationToken,
     ) -> Result<serde_json::Value, String> {
+        // AI 自动回应（默认关）：开启时由模型代答并直接返回同形回执，不弹 UI、不等用户。
+        // 这里是全部交互（提问 / 命令 / 脚本 / 后台服务 / MCP 授权）的唯一收口 —— 只此一处接入。
+        // 返回 `None`（未开启 / 弃权 / 失败 / 不可接管）→ 继续走下面的人工交互。
+        if let Some(payload) = crate::agent::adjudicator::auto_response::try_auto_respond(
+            self, session_id, type_, &data, cancel,
+        )
+        .await
+        {
+            return Ok(payload);
+        }
+
         let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.pending_interactions

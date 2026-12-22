@@ -5,6 +5,8 @@
 //! 配置 `session_db::SettingsRepo`、持久化 `session_db::SessionRepo`（先落库再 emit）。
 //! Tauri 侧（命令 / `TauriEventSink`）全在 `virlen-app` 的 `src/commands/agent.rs`。
 
+// `adjudicator`：裁决器抽象（一次性模型调用 → 结构化结论）+ AI 自动回应（默认关）
+pub mod adjudicator;
 pub mod bridge;
 pub mod cancellation;
 // `compress`：上下文压缩（两种模式）—— 与 TS `domain/engine/compress-*.ts` 同语义

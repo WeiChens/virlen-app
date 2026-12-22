@@ -36,14 +36,14 @@
 //!
 //! | 挂载点 | 入口函数 | 收口位置 | 能改什么 |
 //! |---|---|---|---|
-//! | `request.before` | `onRequest` | 每次模型请求前（对话 / 压缩 / 标题） | 额外头 / 系统提示词 / 拦截 |
+//! | `request.before` | `onRequest` | 每次模型请求前（对话 / 压缩 / 标题 / 裁决） | 额外头 / 系统提示词 / 拦截 |
 //! | `message.before` | `onMessage` | 发请求前，**只给最新一条**消息 | 该条文本 / 拦截 |
 //! | `tool.before` | `onToolBefore` | 工具执行前 | 工具参数 / 拦截这次调用 |
 //! | `tool.after` | `onToolAfter` | 工具执行后 | 工具结果文本 |
 //! | `response.after` | `onResponse` | 本轮模型回复完成 | 最终回复文本 |
 //! | `session.before` | `onSession` | 一轮对话开始前 | 拦截 / 追加本轮系统提示词 |
 //!
-//! `request.before` 靠快照里的 `kind`（`chat` / `compress` / `title`）区分三种调用场景，见 [`HookKind`]。
+//! `request.before` 靠快照里的 `kind`（`chat` / `compress` / `title` / `adjudicate`）区分四种调用场景，见 [`HookKind`]。
 //! 其余挂载点各只有一种语义（`tool` / `session`）。
 
 pub mod config;

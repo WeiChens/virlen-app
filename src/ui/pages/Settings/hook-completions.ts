@@ -228,9 +228,9 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       label: 'kind',
       kind: 'property',
       qualifier: ALL_PARAMS,
-      detail: "'chat' | 'compress' | 'title' | 'tool' | 'session'",
+      detail: "'chat' | 'compress' | 'title' | 'adjudicate' | 'tool' | 'session'",
       documentation: t(
-        '调用场景。request.before 的三种（chat / compress / title）共用同一个入口函数，不区分就写不出「只在真实对话时加头」这类判断；tool 与 session 是各自挂载点专用。',
+        '调用场景。request.before 的四种（chat / compress / title / adjudicate）共用同一个入口函数，不区分就写不出「只在真实对话时加头」这类判断；adjudicate 是裁决器一次性调用（AI 自动回应等）；tool 与 session 是各自挂载点专用。',
       ),
       insertText: 'kind',
     },
@@ -256,7 +256,7 @@ export function hookScriptCompletions(): CompletionItemSpec[] {
       qualifier: ALL_PARAMS,
       detail: 'number',
       documentation: t(
-        '轮次序号。只有 request.before 的 chat 场景是真实对话轮次；压缩 / 标题是内部一次性调用，session.before 恒为 0。',
+        '轮次序号。只有 request.before 的 chat 场景是真实对话轮次；压缩 / 标题 / 裁决是内部一次性调用，session.before 恒为 0。',
       ),
       insertText: 'round',
     },

@@ -198,6 +198,14 @@ export interface SettingsStore {
    * 口径与 token 环同一份（`domain/usage/context-occupancy.ts`）。
    */
   contextThresholdPercent: number
+  /**
+   * AI 自动回应开关（默认**关**，暂未做设置页 UI）：开启后引擎在交互（`user_choice` / 授权确认）
+   * 处用同一个会话模型代答，不弹窗、不停等；弃权 / 失败 / 超时一律回退人工交互。
+   *
+   * Rust 侧同名键读取（`agent/adjudicator/auto_response.rs::AUTO_RESPOND_ENABLED_KEY`，只认布尔 true），
+   * 口径与边界见 `docs/adjudicator-plan.md`。
+   */
+  autoRespondEnabled: boolean
   /** 是否启用「打开编辑器」功能 */
   editorOpenEnabled: boolean
   /**
@@ -301,6 +309,8 @@ const defaultSettings: SettingsStore = {
   contextWindowTokens: 200000,
   // 上下文硬阈值：默认 = 上下文窗口的 250%（窗口 100K → 阈值 250K）
   contextThresholdPercent: DEFAULT_CONTEXT_THRESHOLD_PERCENT,
+  // AI 自动回应：默认关（替代用户作答含授权，必须用户主动开启；每次交互 Rust 侧现读）
+  autoRespondEnabled: false,
   editorOpenEnabled: true,
   // ⚠️ 两个预览安全开关都必须默认 false：开脚本等于允许页面代码在本机执行
   htmlPreviewAllowScripts: false,

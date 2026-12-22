@@ -16,7 +16,7 @@ export interface UsageLedgerRecord {
   model: string
   providerType?: string
   providerConfigId?: string
-  /** chat_round | compress | title | verify */
+  /** chat_round | compress | title | verify | embedding | memory | auto_respond */
   kind: UsageKind
   round?: number
   promptTokens: number
@@ -52,6 +52,8 @@ export type UsageKind =
   | 'embedding'
   /** 长期记忆的整理调用（一批一条；历史数据里还有旧「按天蒸馏」的 memory:<day>） */
   | 'memory'
+  /** 裁决器一次性调用（AI 自动回应；见 Rust `agent::adjudicator`） */
+  | 'auto_respond'
   | 'legacy'
 
 /**

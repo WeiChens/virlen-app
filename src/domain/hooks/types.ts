@@ -37,9 +37,9 @@ export const HOOK_ENTRIES: Record<string, string> = {
 /**
  * 这次调用是哪个场景（快照里的 `kind`）。
  *
- * `chat` / `compress` / `title` 只出现在 `request.before`；`tool` 与 `session` 是各自挂载点专用。
+ * `chat` / `compress` / `title` / `adjudicate` 只出现在 `request.before`；`tool` 与 `session` 是各自挂载点专用。
  */
-export type HookKind = 'chat' | 'compress' | 'title' | 'tool' | 'session'
+export type HookKind = 'chat' | 'compress' | 'title' | 'adjudicate' | 'tool' | 'session'
 
 /**
  * 下发给插件的**供应商只读事实**（与 Rust `hooks::ProviderFacts` 逐字同形）。

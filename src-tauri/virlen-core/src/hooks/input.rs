@@ -331,7 +331,7 @@ mod tests {
         assert!(snap.get("apiKey").is_none());
     }
 
-    /// 压缩 / 标题走的是同一个入口函数，插件得能分辨它们 —— 否则写不出
+    /// 压缩 / 标题 / 裁决走的是同一个入口函数，插件得能分辨它们 —— 否则写不出
     /// 「只在真实对话时加头」这类判断。
     #[test]
     fn kind_tells_the_call_site_apart() {
@@ -340,6 +340,7 @@ mod tests {
             (super::super::host::HookKind::Chat, "chat"),
             (super::super::host::HookKind::Compress, "compress"),
             (super::super::host::HookKind::Title, "title"),
+            (super::super::host::HookKind::Adjudicate, "adjudicate"),
         ] {
             let meta = HookMeta {
                 kind,

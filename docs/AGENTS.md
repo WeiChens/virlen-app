@@ -35,6 +35,7 @@
 | [`cli-tui-runtime-plan.md`](cli-tui-runtime-plan.md) | — | CLI TUI 第三轮：事件清单**双向对账** / `retrying` `tool_progress` 闭环 / 工具行耗时 / CSI 2026 逐帧同步 / 剪贴板与 kill ring / `/sessions` 搜索 / 上下文百分比分级 | 改 CLI 的**引擎事件消费**（`tui/sink*.rs`、`tui/state/event.rs`）或**终端集成**（`tui/term.rs`、剪贴板、同步输出） |
 | [`cli-tui-tech-plan.md`](cli-tui-tech-plan.md) | — | CLI TUI 技术优化：`contract-v1..v4` / T0 帧断言护栏 / `UiState` 与 `app` 拆分 / selftest+golden+perf 基建 / 主题键位数据化 / profiling；含**并行执行矩阵与文件所有权** | 改 `tui/` 的**结构与管道**（`tui/state/mod.rs`、`tui/app*`、`tui/sink.rs`、`tui/term.rs`、`tui/theme.rs`）或加 TUI 自动化测试 |
 | [`prune-digest-plan.md`](prune-digest-plan.md) | — | 工具剪枝（`prune`）：每工具一行调用摘要 `name(ok\|error), detail` / `ToolDigest` 抽象与分派 / 39 个工具的 detail 规格 / 边界与测试清单 | 改 `compress/prune.rs` 或 `native_tools` 的调用摘要 |
+| [`adjudicator-plan.md`](adjudicator-plan.md) | — | 裁决器抽象（一次性非流式模型调用 → 结构化结论：`Adjudicator` / `adjudicate` / 用量与钩子口径）+ AI 自动回应（默认关；开关 `autoRespondEnabled`；回退 / 取消 / 安全边界；测试清单） | 改 `agent/adjudicator/`、自动回应开关、裁决提示词或新增裁决器 |
 
 > ⚠️ 已知缺口：`agents/14-git-management.md`（§5.10 源代码管理 · §11.53 实施坑）与 `docs/git-management-plan.md` 被本表、`13-locate-table.md` 与大量源码注释引用，但仓库里**没有这两个文件**（git 历史中也从未提交过）—— 需要时按 `13-locate-table.md` 的 git 行 + 源码注释补写。
 
