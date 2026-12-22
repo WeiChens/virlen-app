@@ -161,7 +161,9 @@ pub fn normalize_retry_count(raw: i64) -> u32 {
 }
 
 /// 从 JSON 值取整数（`3` 与 `3.0` 都认：前端存的是 number，序列化后可能是浮点）。
-fn json_i64(v: &Value) -> Option<i64> {
+///
+/// `pub(crate)`：`context_limit` 读同形的数值设置也走这一份（不在两处各写一套转换）。
+pub(crate) fn json_i64(v: &Value) -> Option<i64> {
     v.as_i64()
         .or_else(|| v.as_f64().map(|f| f.round() as i64))
         .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).map(|f| f.round() as i64))

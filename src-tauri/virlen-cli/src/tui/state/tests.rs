@@ -2159,7 +2159,8 @@ fn settings_panel_edits_one_key_and_returns_the_value() {
         values: Map::new(),
         focus: None,
     });
-    // 移到「沙盒模式」（0 上下文窗口 / 1 默认压缩方式 / 2 沙盒模式）
+    // 移到「沙盒模式」（0 上下文窗口 / 1 上下文阈值 / 2 默认压缩方式 / 3 沙盒模式）
+    st.apply_key(Key::Down);
     st.apply_key(Key::Down);
     st.apply_key(Key::Down);
     assert_eq!(st.apply_key(Key::Enter), None, "第一级只展开第二级");
@@ -2214,7 +2215,7 @@ fn escaping_the_value_panel_goes_back_to_the_list_quietly() {
         values: Map::new(),
         focus: Some("contextCompressMode".into()),
     });
-    assert_eq!(st.picker().unwrap().list.index(), Some(1), "focus 把高亮停在刚改的那项");
+    assert_eq!(st.picker().unwrap().list.index(), Some(2), "focus 把高亮停在刚改的那项");
     st.apply_key(Key::Enter);
     assert_eq!(
         st.picker().unwrap().purpose,

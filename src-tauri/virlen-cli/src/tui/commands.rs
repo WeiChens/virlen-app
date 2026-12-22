@@ -1014,7 +1014,8 @@ pub(crate) fn help_text() -> String {
 设置（`/settings`；键名 = 桌面端 `SettingsStore` 的同名字段，写的是同一份 app_settings）:
   不带参数            TUI 弹出设置面板（↑↓ 选 · Enter 改 · Esc 关闭），每项都显示当前值与默认值
   /settings <键> <值>  直接写入（值不合法会报错并列出取值域，绝不静默写歪）
-  可改项: contextWindowTokens（上下文窗口）· contextCompressMode（默认压缩方式）·
+  可改项: contextWindowTokens（上下文窗口）· contextThresholdPercent（上下文阈值）·
+          contextCompressMode（默认压缩方式）·
           sandboxMode（沙盒模式）· maxToolRounds · maxIterations · maxTokens ·
           modelRequestRetryCount · memoryNormalTopK · allowEnvPrompt
   生效时机: 除 allowEnvPrompt（系统提示词在会话创建时拍下 → 新建会话生效）外都是**立即生效**

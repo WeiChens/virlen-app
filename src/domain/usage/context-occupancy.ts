@@ -5,8 +5,8 @@
  * 桌面 token 环、手机控制接口层（`bridge/host-source.ts::getContext`）、手机推送（`bridge/store-bridge.ts`）。
  *
  * 只依赖 `Message` 与两个协议常量（`COMPRESS_MIN_RATIO` / `DEFAULT_CONTEXT_WINDOW_TOKENS`），
- * 另持有**自动压缩阈值**（百分比，默认 100%）的区间与校正 —— 判据与设置页共用同一份，
- * 不碰 store，故 UI 与 bridge 可同时引用而不循环依赖。
+ * 另持有**自动压缩阈值**（百分比，默认 100%）与**上下文硬阈值**（百分比，默认 250%）
+ * 的区间与校正 —— 判据与设置页共用同一份，不碰 store，故 UI 与 bridge 可同时引用而不循环依赖。
  */
 import { COMPRESS_MIN_RATIO, DEFAULT_CONTEXT_WINDOW_TOKENS, type ContextInfoDTO } from 'virlen-remote'
 import type { Message } from '@/types'
@@ -99,4 +99,40 @@ export function isContextOverThreshold(
   if (window <= 0) return false
   const pct = normalizeAutoCompressThreshold(thresholdPercent)
   return tokens >= (window * pct) / 100
+}
+
+// ==================== 上下文硬阈值（超过即终止本轮） ====================
+
+/**
+ * 上下文硬阈值的合法区间（百分比口径：100% = 设置里的上下文窗口，即 token 环满环）。
+ * ⚠️ 与 Rust `agent/context_limit.rs` 的常量逐字一致（铁律 1）：设置页改这份，
+ *    引擎侧判据再校正一次（表里可能被手改）。
+ */
+export const CONTEXT_THRESHOLD_MIN = 1
+export const CONTEXT_THRESHOLD_MAX = 1000
+/** 默认阈值 250% = 上下文窗口的 2.5 倍（窗口 100K → 阈值 250K） */
+export const DEFAULT_CONTEXT_THRESHOLD_PERCENT = 250
+
+/** 校正上下文硬阈值：取整并夹到 [1, 1000]；缺失 / 非数字 / 空串回默认 250%。 */
+export function normalizeContextThresholdPercent(value: unknown): number {
+  if (value == null || (typeof value === 'string' && value.trim() === '')) {
+    return DEFAULT_CONTEXT_THRESHOLD_PERCENT
+  }
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return DEFAULT_CONTEXT_THRESHOLD_PERCENT
+  return Math.min(
+    CONTEXT_THRESHOLD_MAX,
+    Math.max(CONTEXT_THRESHOLD_MIN, Math.round(n)),
+  )
+}
+
+/** 阈值换算成 token 数（窗口 × 百分比 / 100，四舍五入）—— 与 Rust `threshold_tokens` 同口径。 */
+export function contextThresholdTokens(
+  windowTokens: number | undefined,
+  percent: number,
+): number {
+  const window = contextWindowOf(windowTokens)
+  return Math.round(
+    (window * normalizeContextThresholdPercent(percent)) / 100,
+  )
 }

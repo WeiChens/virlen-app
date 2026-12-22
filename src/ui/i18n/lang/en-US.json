@@ -1378,6 +1378,8 @@
   "上下文自动压缩": "Automatic context compression",
   "AI 回复结束后若上下文占用达到下面的阈值，自动用上面的压缩方式压缩一次": "After a reply finishes, compress the context automatically once its usage reaches the threshold below, using the method above",
   "自动压缩阈值": "Auto-compress threshold",
+  "上下文阈值": "Context threshold",
+  "上下文占用超过该比例时立即终止本轮对话（100% = 上下文窗口，默认 250% = 窗口的 2.5 倍）；当前阈值约 $__tokens__": "Stop the current run immediately when context usage exceeds this ratio (100% = context window; default 250% = 2.5× the window); current threshold ≈ $__tokens__",
   "上下文占用达到该比例时自动压缩（100% = token 环满环）": "Compress automatically when context usage reaches this ratio (100% = the token ring's full circle)",
   "上下文已达 $__pct__%，正在自动压缩...": "Context usage reached $__pct__%, compressing automatically...",
   "压缩后仍会超出阈值，已跳过本次自动压缩（系统提示词与工具说明过大）": "Skipped auto-compression: the context would still be above the threshold afterwards (system prompt and tool descriptions are too large)",

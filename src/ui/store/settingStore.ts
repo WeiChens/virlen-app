@@ -20,7 +20,10 @@ import type { ModelPrice } from '@/domain/pricing'
 import type { CompressMode } from '@/domain/ports'
 import { DEFAULT_IMAGE_CONVERT_FORMAT, DEFAULT_IMAGE_MAX_DIMENSION, type ImageConvertFormat } from '@/domain/image'
 import { DEFAULT_CODE_DISPLAY_SETTINGS } from '@/domain/code-display'
-import { DEFAULT_AUTO_COMPRESS_THRESHOLD } from '@/domain/usage/context-occupancy'
+import {
+  DEFAULT_AUTO_COMPRESS_THRESHOLD,
+  DEFAULT_CONTEXT_THRESHOLD_PERCENT,
+} from '@/domain/usage/context-occupancy'
 import { DEFAULT_MODEL_RETRY_COUNT } from '@/domain/provider/retry'
 import { DEFAULT_ZOOM } from '@/domain/zoom'
 
@@ -187,6 +190,14 @@ export interface SettingsStore {
   contextAutoCompressThreshold: number
   /** 上下文窗口（token），即 token 环的 100% 口径；桌面端可编辑，CLI 只读 */
   contextWindowTokens: number
+  /**
+   * 上下文硬阈值（百分比，默认 250，区间 1–1000）：会话过程中上下文占用**超过**它时，
+   * 立即停止下一轮 agent 循环、终止本轮对话（引擎侧判定，见 Rust `agent/context_limit.rs`）。
+   *
+   * 换算 = `contextWindowTokens` × 百分比 / 100（窗口 100K → 阈值 250K），改窗口自动跟随。
+   * 口径与 token 环同一份（`domain/usage/context-occupancy.ts`）。
+   */
+  contextThresholdPercent: number
   /** 是否启用「打开编辑器」功能 */
   editorOpenEnabled: boolean
   /**
@@ -288,6 +299,8 @@ const defaultSettings: SettingsStore = {
   contextAutoCompress: false,
   contextAutoCompressThreshold: DEFAULT_AUTO_COMPRESS_THRESHOLD,
   contextWindowTokens: 200000,
+  // 上下文硬阈值：默认 = 上下文窗口的 250%（窗口 100K → 阈值 250K）
+  contextThresholdPercent: DEFAULT_CONTEXT_THRESHOLD_PERCENT,
   editorOpenEnabled: true,
   // ⚠️ 两个预览安全开关都必须默认 false：开脚本等于允许页面代码在本机执行
   htmlPreviewAllowScripts: false,

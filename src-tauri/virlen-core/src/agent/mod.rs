@@ -11,6 +11,8 @@ pub mod cancellation;
 pub mod compress;
 // `context`：压缩遮罩（按 `compactions` 记录重建模型上下文）
 pub mod context;
+// `context_limit`：上下文硬阈值（占用超过即停止下一轮 agent 循环，默认 250% × 上下文窗口）
+pub mod context_limit;
 pub mod engine;
 pub mod event_sink;
 // `event_types`：引擎会 emit 的事件类型清单（消费方用它对账自己的分类表）

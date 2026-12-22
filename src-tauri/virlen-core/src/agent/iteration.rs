@@ -4,6 +4,7 @@
 
 use super::bridge::AgentBridgeState;
 use super::cancellation::CancellationToken;
+use super::context_limit::ContextLimit;
 use super::event_sink::EventSink;
 use super::host::HostEnv;
 use super::llm_loop::{execute_llm_round, ExecuteLlmRoundParams};
@@ -48,6 +49,8 @@ pub struct RunIterationParams<'a> {
     pub hook_provider: &'a crate::hooks::ProviderFacts,
     pub persist_snapshot: Option<super::PersistSnapshotFn<'a>>,
     pub clear_snapshot: Option<&'a (dyn Fn(&str) + Sync + Send)>,
+    /// 上下文硬阈值快照（每轮 LLM 请求前在 `execute_llm_round` 里判，见 `context_limit`）
+    pub context_limit: ContextLimit,
 }
 
 /// 运行迭代循环
@@ -79,6 +82,7 @@ pub async fn run_iteration(
         hook_provider,
         persist_snapshot,
         clear_snapshot,
+        context_limit,
     } = params;
 
     let max_iterations = max_iterations.max(1);
@@ -129,6 +133,7 @@ pub async fn run_iteration(
             provider_config_id,
             hook_provider,
             round: current_iteration,
+            context_limit,
         })
         .await?;
 

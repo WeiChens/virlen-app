@@ -139,7 +139,8 @@ virlen-cli chat —— 交互式会话（与桌面端共用同一份配置与会
              不支持的终端不会报错，但剪贴板里不会有东西。
   /settings  查看 / 修改与桌面端**共享**的配置（同写 app_settings）：不带参数弹出设置面板
              （↑↓ 选 · Enter 改 · Esc 关闭），/settings <键> <值> 直接写（值不合法会报错）。
-             可改项: contextWindowTokens / contextCompressMode / sandboxMode / maxToolRounds /
+             可改项: contextWindowTokens / contextThresholdPercent / contextCompressMode /
+                     sandboxMode / maxToolRounds /
                      maxIterations / maxTokens / modelRequestRetryCount / memoryNormalTopK /
                      allowEnvPrompt —— 除最后一项（新建会话生效）外都立即生效。
   按键: Enter 提交（回合进行中 = 排队，结束后自动发）· Shift+Enter 换行 · Esc 取消当前回合

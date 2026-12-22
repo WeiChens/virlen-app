@@ -108,6 +108,25 @@ pub(crate) const SETTINGS: &[SettingDef] = &[
         scope: SettingScope::Now,
     },
     SettingDef {
+        key: "contextThresholdPercent",
+        label: "上下文阈值",
+        desc: "上下文占用超过该比例时立即终止本轮对话（默认 250% = 上下文窗口的 2.5 倍；100% = 上下文窗口）",
+        kind: SettingKind::Int {
+            min: 1,
+            max: 1000,
+            presets: &[
+                choice("100", "100%"),
+                choice("150", "150%"),
+                choice("200", "200%"),
+                choice("250", "250%"),
+                choice("300", "300%"),
+                choice("500", "500%"),
+            ],
+        },
+        default: SettingDefault::Int(250),
+        scope: SettingScope::Now,
+    },
+    SettingDef {
         key: "contextCompressMode",
         label: "默认压缩方式",
         desc: "压缩方式面板预选哪一种（ai 摘要会调一次模型；raw 正文压缩零消耗、丢思考；prune 工具剪枝零消耗、保留思考；两者都把工具调用与返回压成一行摘要、正文不删）",

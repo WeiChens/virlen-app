@@ -23,7 +23,11 @@ import {
 import {
   AUTO_COMPRESS_THRESHOLD_MAX,
   AUTO_COMPRESS_THRESHOLD_MIN,
+  CONTEXT_THRESHOLD_MAX,
+  CONTEXT_THRESHOLD_MIN,
+  contextThresholdTokens,
   normalizeAutoCompressThreshold,
+  normalizeContextThresholdPercent,
 } from '@/domain/usage/context-occupancy'
 import {
   MODEL_RETRY_COUNT_MAX,
@@ -35,6 +39,13 @@ import './general-settings.scss'
 
 function formatMaxTokens(v: number): string {
   return v >= 1024 ? (v / 1024).toFixed(0) + 'K' : String(v)
+}
+
+/** 250000 → 250k，12500 → 12.5k（阈值换算后的 token 数展示用） */
+function formatTokenCount(v: number): string {
+  if (v < 1000) return String(v)
+  const k = v / 1000
+  return `${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}k`
 }
 
 function ChatSettings() {
@@ -51,6 +62,10 @@ function ChatSettings() {
   /** 自动压缩阈值的本地草稿（百分比）—— 同上 */
   const [compressThresholdInput, setCompressThresholdInput] = useState(() =>
     String(s.contextAutoCompressThreshold),
+  )
+  /** 上下文硬阈值的本地草稿（百分比）—— 同上 */
+  const [contextThresholdInput, setContextThresholdInput] = useState(() =>
+    String(s.contextThresholdPercent),
   )
   /** 请求失败重试次数的本地草稿 —— 同上 */
   const [retryCountInput, setRetryCountInput] = useState(() =>
@@ -194,6 +209,18 @@ function ChatSettings() {
     const threshold = normalizeAutoCompressThreshold(compressThresholdInput)
     update('contextAutoCompressThreshold', threshold)
     setCompressThresholdInput(String(threshold))
+  }
+
+  // 设置值被外部改变（水合 / 其它入口）时同步草稿
+  useEffect(() => {
+    setContextThresholdInput(String(s.contextThresholdPercent))
+  }, [s.contextThresholdPercent])
+
+  /** 提交上下文硬阈值：blur / 回车时夹到 1–1000（空串 / 非法回默认 250，引擎侧判据再校正一次） */
+  function commitContextThreshold() {
+    const threshold = normalizeContextThresholdPercent(contextThresholdInput)
+    update('contextThresholdPercent', threshold)
+    setContextThresholdInput(String(threshold))
   }
 
   // 设置值被外部改变（水合 / 其它入口）时同步草稿
@@ -466,6 +493,45 @@ function ChatSettings() {
                 value={compressThresholdInput}
                 onChange={(e) => setCompressThresholdInput(e.target.value)}
                 onBlur={commitCompressThreshold}
+                onKeyDown={(e) => {
+                  // 回车在 number 输入框里不提交表单 —— 主动失焦即触发校正
+                  if (e.key === 'Enter') {
+                    (e.target as HTMLInputElement).blur()
+                  }
+                }}
+              />
+              <span className="unit">%</span>
+            </div>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-label">
+            <span className="label-text">{t('上下文阈值')}</span>
+            <span className="label-desc">
+              {tpl(
+                '上下文占用超过该比例时立即终止本轮对话（100% = 上下文窗口，默认 250% = 窗口的 2.5 倍）；当前阈值约 $__tokens__',
+                {
+                  tokens: formatTokenCount(
+                    contextThresholdTokens(
+                      s.contextWindowTokens,
+                      s.contextThresholdPercent,
+                    ),
+                  ),
+                },
+              )}
+            </span>
+          </div>
+          <div className="setting-control">
+            <div className="unit-input">
+              <input
+                type="number"
+                min={CONTEXT_THRESHOLD_MIN}
+                max={CONTEXT_THRESHOLD_MAX}
+                step="1"
+                aria-label={t('上下文阈值')}
+                value={contextThresholdInput}
+                onChange={(e) => setContextThresholdInput(e.target.value)}
+                onBlur={commitContextThreshold}
                 onKeyDown={(e) => {
                   // 回车在 number 输入框里不提交表单 —— 主动失焦即触发校正
                   if (e.key === 'Enter') {

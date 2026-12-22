@@ -1187,7 +1187,8 @@ fn setting_value_picker_shows_choices_and_marks_the_current_one() {
         values: settings_map(json!({ "sandboxMode": "off" })),
         focus: None,
     });
-    // 声明顺序：0 上下文窗口 / 1 默认压缩方式 / 2 沙盒模式
+    // 声明顺序：0 上下文窗口 / 1 上下文阈值 / 2 默认压缩方式 / 3 沙盒模式
+    st.apply_key(Key::Down);
     st.apply_key(Key::Down);
     st.apply_key(Key::Down);
     st.apply_key(Key::Enter);

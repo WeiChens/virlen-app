@@ -4,6 +4,8 @@
 
 use super::bridge::AgentBridgeState;
 use super::cancellation::CancellationToken;
+use super::compress::context_tokens;
+use super::context_limit::ContextLimit;
 use super::event_sink::EventSink;
 use super::host::HostEnv;
 use super::llm_round::{do_llm_round, finalize_assistant_message};
@@ -47,6 +49,9 @@ pub struct ExecuteLlmRoundParams<'a> {
     pub clear_snapshot: Option<&'a (dyn Fn(&str) + Sync + Send)>,
     /// 当前 LLM 轮次序号（1 基），透传给 engine.round.* 埋点
     pub round: i64,
+    /// 上下文硬阈值（默认 250% × 上下文窗口）：本轮 LLM 请求发出前先判一次，
+    /// 超线就不再发请求（见 `context_limit` 模块头）
+    pub context_limit: ContextLimit,
 }
 
 pub struct ExecuteLlmRoundResult {
@@ -85,7 +90,17 @@ pub async fn execute_llm_round(
         persist_snapshot,
         clear_snapshot,
         round,
+        context_limit,
     } = params;
+
+    // 上下文硬阈值：本轮是「下一轮 agent 循环」的入口 —— 上一轮已落进 `messages` 的真实用量
+    // 超过阈值就不再发这次 LLM 请求，直接以错误终止本轮对话（口径见 `context_limit` 模块头）。
+    // ⚠️ 必须在 `do_llm_round` 之前：那里会创建 assistant 占位消息并落库，拦晚了会多一条空回复。
+    if let Some(used) = context_tokens(messages) {
+        if context_limit.exceeded(used) {
+            return Err(context_limit.exceeded_message(used));
+        }
+    }
 
     let model = session.model_id.clone();
 
@@ -227,4 +242,142 @@ pub async fn execute_llm_round(
         tool_result_messages,
         paused: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::event_sink::TestEventSink;
+    use crate::agent::provider::Provider;
+    use crate::agent::types::{SessionParams, StreamEvent, TokenUsage};
+    use crate::session_db::{NoopMemoryRepo, NoopSettingsRepo};
+    use async_trait::async_trait;
+    use serde_json::json;
+
+    /// 阈值已超时**一次请求都不该发**：被调即 panic
+    struct PanicProvider;
+
+    #[async_trait]
+    impl Provider for PanicProvider {
+        async fn chat(
+            &self,
+            _request: &crate::agent::types::ChatRequest,
+            _cancel: &CancellationToken,
+        ) -> Result<Message, String> {
+            panic!("上下文已超阈值，不应再发起 LLM 请求");
+        }
+
+        async fn chat_stream(
+            &self,
+            _request: &crate::agent::types::ChatRequest,
+            _cancel: &CancellationToken,
+            _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+        ) -> Result<(), String> {
+            panic!("上下文已超阈值，不应再发起 LLM 请求");
+        }
+    }
+
+    fn session() -> Session {
+        Session {
+            id: "s1".into(),
+            title: "t".into(),
+            messages: vec![],
+            provider_config_id: "p1".into(),
+            model_id: "model-x".into(),
+            system_prompt: String::new(),
+            params: SessionParams {
+                temperature: 0.7,
+                top_p: 1.0,
+                max_tokens: 100,
+                stream: true,
+                reasoning_effort: None,
+            },
+            created_at: 0,
+            updated_at: 0,
+            pinned: false,
+            archived: false,
+            tags: vec![],
+            workspace: None,
+            agent_id: None,
+            allowed_tools: None,
+            skills: None,
+            system_prompt_manually_edited: None,
+        }
+    }
+
+    /// 上一轮真实用量（`usage.totalTokens`）已超阈值 → 本轮在发请求前就被拦下。
+    ///
+    /// 顺便钉住两件事：不创建 assistant 占位消息（`PanicProvider` 也证明没发请求）、
+    /// 报错文案带占用 / 阈值 / 窗口 / 百分比。
+    #[tokio::test]
+    async fn context_over_threshold_stops_before_next_llm_request() {
+        let messages = vec![Message {
+            id: "a1".into(),
+            role: "assistant".into(),
+            content: json!("reply"),
+            usage: Some(TokenUsage {
+                prompt_tokens: 200_000,
+                completion_tokens: 50_001,
+                total_tokens: 250_001,
+                cached_tokens: None,
+                cache_write_tokens: None,
+            }),
+            ..Default::default()
+        }];
+        let limit = ContextLimit::from_map(
+            json!({ "contextWindowTokens": 100_000, "contextThresholdPercent": 250 })
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(limit.threshold_tokens, 250_000);
+
+        let provider = PanicProvider;
+        let sink = TestEventSink::new();
+        let cancel = CancellationToken::new();
+        let bridge = AgentBridgeState::default();
+        let host = crate::host::default_host();
+        let err = match execute_llm_round(ExecuteLlmRoundParams {
+            session: &session(),
+            provider: &provider,
+            tool_defs: &[],
+            messages: &messages,
+            session_id: "s1",
+            cancel: &cancel,
+            sink: &sink,
+            bridge: &bridge,
+            skills: None,
+            security: None,
+            effective_max_tokens: 100,
+            reasoning_effort: None,
+            repo: &crate::session_db::NoopSessionRepo,
+            host: host.as_ref(),
+            settings: &NoopSettingsRepo,
+            memory: &NoopMemoryRepo,
+            provider_type: "",
+            provider_config_id: "",
+            hook_provider: &Default::default(),
+            persist_snapshot: None,
+            clear_snapshot: None,
+            round: 2,
+            context_limit: limit,
+        })
+        .await
+        {
+            Ok(_) => panic!("超阈值必须返回错误"),
+            Err(e) => e,
+        };
+
+        assert!(err.contains("250k"), "文案应带占用与阈值: {err}");
+        assert!(err.contains("100k"), "文案应带上下文窗口: {err}");
+        assert!(err.contains("250%"), "文案应带阈值百分比: {err}");
+        assert!(err.contains("已终止本轮对话"), "{err}");
+        // 拦在 do_llm_round 之前 → 连 assistant 占位事件也不应发出
+        let events = sink.events.lock().unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|(_, v)| v["type"].as_str() == Some("assistant_message_created")),
+            "超阈值时不应创建 assistant 占位消息: {events:?}"
+        );
+    }
 }

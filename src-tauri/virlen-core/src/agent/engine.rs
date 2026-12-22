@@ -354,6 +354,11 @@ impl AgentEngine {
         // 与连接信息无关，所以创建后补一句，不去改工厂 / `create_native_provider` 的签名。
         // 读一次 `app_settings`（单条 SQL），相对一次模型请求可忽略。
         super::provider::retry::apply_retry_count(provider.as_ref(), self.settings.as_ref()).await;
+        // 上下文硬阈值（`app_settings.contextThresholdPercent`，默认 250% × 上下文窗口）：
+        // 开局拍一份快照，`execute_llm_round` 每轮 LLM 请求发出前判一次 —— 超线就不再发起下一轮
+        // （口径与报错文案见 `context_limit`）
+        let context_limit =
+            super::context_limit::ContextLimit::from_settings(self.settings.as_ref()).await;
         // 用量记账需要知道「钱花在哪个 provider 上」（连接信息已随 options 传入，见 ProviderConnection）
         let (provider_type, provider_config_id) = match &options.provider {
             Some(conn) => (conn.provider_type.clone(), conn.provider_id.clone()),
@@ -470,6 +475,7 @@ impl AgentEngine {
                 hook_provider: &hook_provider,
                 persist_snapshot: Some(&persist_closure),
                 clear_snapshot: Some(&clear_closure),
+                context_limit,
             })
             .await?;
             completed = result.0;
@@ -494,6 +500,7 @@ impl AgentEngine {
                     &hook_provider,
                     &persist_closure,
                     &clear_closure,
+                    context_limit,
                 )
                 .await?;
         }
@@ -586,6 +593,8 @@ impl AgentEngine {
         hook_provider: &crate::hooks::ProviderFacts,
         persist_closure: &(dyn Fn(&str, &Run) + Sync + Send),
         clear_closure: &(dyn Fn(&str) + Sync + Send),
+        // 上下文硬阈值快照（超过即不再发起下一轮 LLM 请求，见 `context_limit`）
+        context_limit: super::context_limit::ContextLimit,
     ) -> Result<bool, String> {
         let mut rounds = remaining_rounds;
         let mut round_index: i64 = 0;
@@ -629,6 +638,7 @@ impl AgentEngine {
                 round: round_index,
                 persist_snapshot: Some(persist_closure),
                 clear_snapshot: Some(clear_closure),
+                context_limit,
             })
             .await
             {
