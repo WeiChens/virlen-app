@@ -7,7 +7,7 @@
 
 ## 0. 一句话
 
-在一次 `send_message` 之内，当 agent 在**停止点**（本轮回答完了 / 工具轮次耗尽）停下来时，由**自动继续裁决器**判断任务是否还需要继续；需要时**先按裁决结果压缩上下文（上下文达到触发线时）、再自动注入一条 `继续` 用户消息**，把 agent 循环接着跑下去（长工具循环里上下文到线也会在轮次边界先压缩）。配置是**会话级、按会话隔离**的 `Session.autoContinue`（开关 / 最多继续次数默认 30 / 结束条件提示词）；配合 **AI 自动回应**（**开关联动**：`auto_respond_active` = `autoRespondEnabled || 该会话 Session.autoContinue.enabled`，开自动继续即整包启用，含授权自动批准），让 agent 能一次性完成用户指派的大任务。**默认关闭**。
+在一次 `send_message` 之内，当 agent 在**停止点**（本轮回答完了 / 工具轮次耗尽）停下来时，由**自动继续裁决器**判断任务是否还需要继续；需要时**先按裁决结果压缩上下文（上下文达到触发线时）、再自动注入一条 `继续` 用户消息**，把 agent 循环接着跑下去。**压缩时机（2026-12-23 用户定）**：agent 执行循环（工具轮次之间）**不按触发线压缩** —— 只在「agent 结束循环的停止点」或「上下文超过硬阈值（本会被终止本轮对话）的轮次边界」才压。配置是**会话级、按会话隔离**的 `Session.autoContinue`（开关 / 最多继续次数默认 30 / 结束条件提示词）；配合 **AI 自动回应**（**开关联动**：`auto_respond_active` = `autoRespondEnabled || 该会话 Session.autoContinue.enabled`，开自动继续即整包启用，含授权自动批准），让 agent 能一次性完成用户指派的大任务。**默认关闭**。
 
 ---
 
@@ -26,7 +26,7 @@
 
 | 维度 | goal（已遗弃） | 自动继续（本方案） |
 |---|---|---|
-| 触发时机 | 每轮工具执行后都调 verifier | **停止点**（模型给出最终文本 / 工具轮次耗尽）+ **轮次边界压缩**（上下文到线） |
+| 触发时机 | 每轮工具执行后都调 verifier | **停止点**（模型给出最终文本 / 工具轮次耗尽；到触发线时先压缩）+ **超硬阈值**（本会终止本轮时在轮次边界压缩再继续） |
 | 推进方式 | 未达标 → 注入 `feedback` 消息重试 | 裁决 `continue` → 注入一条 **`role="user"` 的「继续」消息** |
 | 完成判定 | verifier 判「目标是否达成」（每轮一次模型调用） | 裁决器判 `continue / done / need_user`（只在停止点 / 压缩时调用） |
 | 上下文管理 | 无（不压缩） | 到触发线自动压缩；裁决器选压缩方式 + **60% 强制摘要规则** |
@@ -50,7 +50,7 @@
 | 上下文窗口 `window` | `app_settings.contextWindowTokens`，缺省 200000 | `compress::window_tokens_from_settings` |
 | 硬阈值 `hard` | `contextThresholdPercent`（默认 250%）× `window`；`used > hard` 即终止下一轮 | `agent/context_limit.rs::ContextLimit` |
 | 自动压缩阈值 | `contextAutoCompressThreshold`（默认 100%，区间 1–100，百分比 = 窗口） | TS `normalizeAutoCompressThreshold` + Rust 镜像（新增） |
-| **压缩触发线** `trigger_tokens` | `min(round(window × autoCompressThreshold / 100), hard)`；`used >= trigger_tokens` → 需要压缩 | 本方案 `agent/auto_continue.rs` |
+| **压缩触发线** `trigger_tokens` | `min(round(window × autoCompressThreshold / 100), hard)`；`used >= trigger_tokens` → 需要压缩（**只用于停止点**；执行循环的轮次边界不按它压） | 本方案 `agent/auto_continue.rs` |
 | 停点（stop point） | `execute_tool_loop` 正常退出（非取消 / 非暂停）的两种原因：`final_answer`（某轮无 tool_calls）、`tool_rounds_exhausted`（工具轮次预算耗尽） | `engine.rs::ToolLoopEnd`（新增枚举） |
 | 「继续」消息 | `role="user"`、`content="继续"`、`uiData={autoContinue:true, round:N}` 的用户消息 | `agent/auto_continue.rs::continue_message` |
 | 任务文本 `task` | 上下文中最后一条**非**自动继续注入的 `user` 消息正文（截断 2000 字符） | `agent/auto_continue.rs` |
@@ -78,8 +78,8 @@ send_message（run slot / cancel token / auto-respond runtime 注册）
      ├─ execute_tool_loop ────────────────────────────────┐
      │    while rounds > 0:                                │
      │      轮次边界：inject_round_boundary_messages        │
-     │      ★ 若自动继续开启 && used >= trigger_tokens：     │
-     │         裁决器（stopReason=round_boundary）→ 压缩     │
+     │      ★ 执行循环不按触发线压缩；仅自动继续开启 && used > hard（本会报错终止）：     │
+     │         裁决器（stopReason=round_boundary）→ 强制压缩     │
      │         → persist + 重载 current_messages → 继续本轮  │
      │      execute_llm_round（含硬阈值兜底判定）            │
      │      有 tool_calls → 执行工具、并入消息 → 下一轮      │
@@ -95,7 +95,7 @@ send_message（run slot / cancel token / auto-respond runtime 注册）
      │        Err / 超时 / 非法 → 停（fail-closed）
      │        done / need_user → 停
      │        continue:
-     │          used >= trigger_tokens → 压缩（裁决器 compressMode → 60% 规则）→ persist + 重载
+     │          used >= trigger_tokens → 压缩（停止点；裁决器 compressMode → 60% 规则）→ persist + 重载
      │          追加「继续」user 消息（落库 + 事件）
      │          连续无工具调用保护（>=2 次 → 停）
      │          continue_rounds += 1；工具轮次预算重置为 options.max_tool_rounds
@@ -109,11 +109,11 @@ send_message（run slot / cancel token / auto-respond runtime 注册）
 | 模块 | 关系 |
 |---|---|
 | 自动回应 `agent/adjudicator/auto_response.rs` | `AutoRespondRuntime` 在 `send_message_inner` 开局注册、函数末尾摘除 —— 自动继续的**每一轮都在同一 run 内**，自动回应全程有效。**开关联动**：该会话 `Session.autoContinue.enabled === true` 时 `auto_respond_active` 同样判为生效（会话级，每次交互现读会话行；整包：提问代答 + 授权自动批准；浮层有披露文案）。 |
-| 硬阈值 `agent/context_limit.rs` | 判定点（`execute_llm_round` 入口）**不变**。自动继续开启时，轮次边界先压缩保证 `used < hard`；压缩后仍超 `hard` → 停止并报错（不发下一轮、不写「继续」）。 |
+| 硬阈值 `agent/context_limit.rs` | 判定点（`execute_llm_round` 入口）**不变**。自动继续开启时，超硬阈值（`used > hard`）在轮次边界先强制压缩保证 `used < hard`（执行循环中不按触发线压）；压缩后仍超 `hard` → 停止并报错（不发下一轮、不写「继续」）。 |
 | 压缩 `agent/compress/` | 复用 `compress::compress` + `compress::persist::persist_result`；新增一个**干跑估算**公开函数（见 §6.2）。 |
 | 裁决器抽象 `agent/adjudicator/mod.rs` | 新增 `AdjudicatorKind::AutoContinue => "auto_continue"`；新裁决器走同一个 `adjudicate()`（非流式、`HookKind::Adjudicate`、用量记账、契约护栏）。 |
 | TS 自动压缩 `services/chat/auto-compress.ts` | 关闭自动继续时完全不变；开启时回合结束后仍按既有判据跑一次（`no_gain` 闸会拦住紧接着的重复压缩，见 §9）。 |
-| 排队消息 / 清单草稿 | 轮次边界注入（`inject_round_boundary_messages`）在压缩判断**之前**执行；注入消息计入占用、进入压缩切片。 |
+| 排队消息 / 清单草稿 | 轮次边界注入（`inject_round_boundary_messages`）在超硬阈值压缩判断**之前**执行；注入消息计入占用、进入压缩切片。 |
 | goal（`iteration.rs`） | 互斥：`options.iteration_goal.is_some()` → 不启用自动继续。 |
 | `contextCompressMode` | 自动继续**不读**这个设置（压缩方式由裁决器 + 60% 规则决定，与手动压缩的默认方式解耦）。 |
 
@@ -235,15 +235,14 @@ pub const MAX_NO_TOOL_CONTINUE_STREAK: i64 = 2;
 ### 6.1 何时压缩（确定性规则，**不由裁决器决定**）
 
 - `used = compress::context_tokens(messages)`；`None` → 不压缩。
-- `used >= trigger_tokens` → 需要压缩；否则不压（直接继续 / 直接发请求）。
 - 两个判定点（都在自动继续开启时）：
 
 | 判定点 | 位置 | 行为 |
 |---|---|---|
-| **轮次边界** | `execute_tool_loop` 每轮 `inject_round_boundary_messages` 之后、`execute_llm_round` 之前 | `used >= trigger_tokens` → 调裁决器（`stopReason=round_boundary`，只用 `compressMode`）→ 压缩 → 重载 `current_messages` → 继续本轮 |
-| **停止点** | `execute_tool_loop` 返回 `FinalAnswer` / `RoundsExhausted`，且裁决器 `action == continue` | `used >= trigger_tokens` → 用该次裁决的 `compressMode` 压缩 → 重载 → 追加「继续」→ 下一轮 |
+| **停止点**（agent 结束循环） | `execute_tool_loop` 返回 `FinalAnswer` / `RoundsExhausted`，且裁决器 `action == continue` | `used >= trigger_tokens` → 用该次裁决的 `compressMode` 压缩 → 重载 → 追加「继续」→ 下一轮 |
+| **轮次边界**（**仅超硬阈值**） | `execute_tool_loop` 每轮 `inject_round_boundary_messages` 之后、`execute_llm_round` 之前 | **执行循环中不按触发线压缩**；只有 `used > hard`（本会被 `execute_llm_round` 入口报错终止本轮）→ 调裁决器（`stopReason=round_boundary`，只用 `compressMode`）→ 压缩 → 重载 `current_messages` → 继续本轮 |
 
-> 为什么轮次边界也要压：硬阈值判定在 `execute_llm_round` 入口，默认硬阈值 250% 远高于压缩阈值（默认 100%）与模型真实窗口；长工具循环（`maxToolRounds` 默认 100）里不压会一路涨到硬阈值（或先被上游 API 以 context length 400 拒掉）。自动继续开启时把压缩判据提前到每个轮次边界，硬阈值只留作兜底。
+> 压缩时机（2026-12-23 用户定）：**不能在 agent 执行循环的时候按触发线压缩** —— 触发线压缩只在 agent 结束循环的停止点做；执行循环里只有上下文**超过硬阈值**（本会被终止本轮对话）时才压。轮次边界裁决失败（非取消）/ 没给 `compressMode` 因已超硬阈值 → 回退设置里的默认压缩方式 `contextCompressMode`（缺省 / 脏值 → `ai`）；压后仍超硬阈值 / 压缩失败 → `Err`。
 
 ### 6.2 裁决器方式 + **60% 强制摘要规则**
 
@@ -277,7 +276,7 @@ pub const MAX_NO_TOOL_CONTINUE_STREAK: i64 = 2;
 9. 重载上下文：抽出 `load_model_context` helper（`get_context_messages` → 附件还原 → `list_compactions` → `apply_compaction_masks`），与 `send_message_inner` 启动时**同一份实现**；用它替换 `current_messages`。
 10. 事件：emit `context_compressed { message: out.message, mode: out.mode.as_str(), contextTokens: out.context_tokens, beforeTokens: used, omittedChars: out.omitted_chars, llm }`。
 11. 后置安全闸：`out.context_tokens > contextLimit.threshold_tokens`（硬阈值）→ **不能继续** → 返回 `Err("压缩后上下文占用仍超过阈值 …，已停止自动继续")`（不发下一轮、不写「继续」）。
-    - 若 `out.context_tokens` 仍 `>= trigger_tokens` 但 `< hard`：允许继续本轮；但下一次压缩前要过**「压了也白压」闸**（`should_auto_compress` = 触发线 + `compress_gain_allows`）：上次压缩后占用仍 ≥ 触发线时，只有 `used >= 2 × 上次压缩后占用`（`last_compressed_tokens` 读最后一条带 `uiData.contextTokens` 的消息 —— 兼容遮罩后 summary 降级成 `user`）才值得再压；不过闸记埋点 `engine.auto_continue.compress_no_gain` 并**跳过压缩**（与 TS `auto-compress.ts` 的 `no_gain` 同口径，铁律 1）—— 否则低阈值下每个轮次边界 / 停止点都会各烧一次裁决 + 摘要。
+    - 若 `out.context_tokens` 仍 `>= trigger_tokens` 但 `< hard`：允许继续本轮；但下一次停止点压缩前要过**「压了也白压」闸**（`should_auto_compress` = 触发线 + `compress_gain_allows`）：上次压缩后占用仍 ≥ 触发线时，只有 `used >= 2 × 上次压缩后占用`（`last_compressed_tokens` 读最后一条带 `uiData.contextTokens` 的消息 —— 兼容遮罩后 summary 降级成 `user`）才值得再压；不过闸记埋点 `engine.auto_continue.compress_no_gain` 并**跳过压缩**（与 TS `auto-compress.ts` 的 `no_gain` 同口径，铁律 1）—— 否则低阈值下每个停止点都会各烧一次裁决 + 摘要。
 
 > 注意：压缩后 `summary` 的 `uiData.contextTokens` 会被 `compress::context_tokens` 优先读取，token 环与后续触发线判定自动对齐，无需额外同步。
 
@@ -380,29 +379,33 @@ if !interrupted {
 - `resume_from_snapshot` 路径：`resume_run` 完成后进入同一个外循环（对恢复后的 run 同样生效）。
 - `iteration_goal.is_some()` → 自动继续关闭（互斥）。
 
-### 7.3 轮次边界压缩接入点（`execute_tool_loop` 内）
+### 7.3 轮次边界压缩接入点（`execute_tool_loop` 内，仅超硬阈值）
 
 `while rounds > 0` 循环顶部、`inject_round_boundary_messages` 之后：
 
 ```rust
-if auto_cfg.enabled {
-    auto_continue::maybe_compress_at_round_boundary(
-        self, session, provider, tool_defs, session_id, cancel,
-        current_messages, &auto_cfg, context_limit, hook_provider, provider_type, provider_config_id,
-    ).await?;
+match self
+    .auto_continue_round_boundary(&auto_run, current_messages, continue_rounds)
+    .await
+{
+    Ok(true) => current_messages = self.reload_model_context(session_id).await?,
+    Ok(false) => {}
+    Err(e) => return Err(e), // 取消 → Interrupted
 }
 ```
 
-- 内部：`used = context_tokens(current_messages)`；`used >= trigger_tokens` → 调裁决器（`stopReason=round_boundary`）→ 压缩（含 60% 规则）→ `*current_messages = self.load_model_context(session_id).await`。
+- 内部：`used = context_tokens(current_messages)`；**只有 `used > context_limit.threshold_tokens`（本会被 `execute_llm_round` 入口报错终止本轮）且该会话自动继续开启** → 调裁决器（`stopReason=round_boundary`）→ 压缩（含 60% 规则）→ 重载 `current_messages`；**未超硬阈值一律不压**（到 `contextAutoCompressThreshold` 触发线也不压）。
+- 裁决失败 / 没给 `compressMode`（非取消）→ 回退 `contextCompressMode`（缺省 / 脏值 → `ai`）；取消 → `Interrupted`。
 - 压缩失败 / 后置仍超硬阈值 → `Err` → 结束 run（与手动压缩失败同一类可见错误）。
 - `context_tokens` 为 `None` → 不压。
 - 顺序：先注入轮次边界消息（排队消息 / todo 草稿），再判断占用 —— 注入的消息也计入占用并进入压缩切片。
 - 轮次边界压缩**不**注入「继续」消息、不增加 `continue_rounds`。
+- 埋点 `engine.auto_continue.hard_limit_compress`（`mode` / `fallback` / `used_tokens` / `hard_threshold_tokens`）。
 
 ### 7.4 与硬阈值 `context_limit` 的关系
 
 - 硬阈值判定点不变：`execute_llm_round` 入口 `used > threshold_tokens` → `Err(exceeded_message)`（**自动继续关闭 / 迭代模式**下的最终行为，不变）。
-- 自动继续开启时，轮次边界见到 `used > hard` **不再报错终止**：`auto_continue_round_boundary` 跳过触发线 / no_gain 闸强制自动压缩（裁决器 `stopReason=round_boundary` 选方式 + 60% 强制摘要；裁决失败 / 没给 `compressMode`（非取消）→ 回退设置里的默认压缩方式 `contextCompressMode`（缺省 / 脏值 → `ai`）），压完继续本轮请求。
+- 自动继续开启时，轮次边界见到 `used > hard` **不再报错终止**：`auto_continue_round_boundary` 强制自动压缩（裁决器 `stopReason=round_boundary` 选方式 + 60% 强制摘要；裁决失败 / 没给 `compressMode`（非取消）→ 回退设置里的默认压缩方式 `contextCompressMode`（缺省 / 脏值 → `ai`）），压完继续本轮请求；**未超硬阈值时执行循环中不压**。
 - 压缩后仍超硬阈值 / 压缩失败 → `Err` 终止（fail-closed，沿用 `compress_for_auto_continue` 的后置安全闸）。
 
 ---
@@ -412,7 +415,7 @@ if auto_cfg.enabled {
 | 事件 | 时机 | `data` |
 |---|---|---|
 | `auto_continue` | 每次裁决完成 / 停止原因 | `{ "round": 1, "status": "continue"\|"done"\|"need_user"\|"invalid"\|"error"\|"timeout"\|"max_reached"\|"no_progress", "action"?: "...", "progress"?: "...", "compressMode"?: "...", "reason"?: "..." }` |
-| `context_compressed` | 自动继续（停止点或轮次边界）压缩成功后 | `{ "message": <summary Message>, "mode": "ai"\|"raw"\|"prune", "contextTokens": 45000, "beforeTokens": 205000, "omittedChars": 0, "llm"?: { usage, estimated, durationMs } }` |
+| `context_compressed` | 自动继续（停止点，或超硬阈值的轮次边界）压缩成功后 | `{ "message": <summary Message>, "mode": "ai"\|"raw"\|"prune", "contextTokens": 45000, "beforeTokens": 205000, "omittedChars": 0, "llm"?: { usage, estimated, durationMs } }` |
 | `user_message_created` | 引擎注入用户消息（「继续」）后 | `{ "message": <Message> }` |
 
 - `auto_continue` 的 `round` 一律 **1 基**：裁决事件 = 第几次自动继续判定（首次 = 1）；`max_reached` / `no_progress` 记已注入的「继续」轮次数（与 1 基计数一致）。「继续」消息的 `uiData.round` 同口径（第 N 次继续）。
@@ -440,11 +443,11 @@ if auto_cfg.enabled {
 | 组合 | 行为 |
 |---|---|
 | 自动继续 + **自动回应** | `AutoRespondRuntime` 在 `send_message_inner` 全程注册，自动继续的每一轮都有效：交互由裁决器代答、停止点由自动继续裁决 → agent 一次性跑完大任务。**该会话的自动继续开启即联动开启自动回应**（`auto_respond_active` = `autoRespondEnabled` 或该会话 `Session.autoContinue.enabled`，会话级现读会话行，整包含授权自动批准）；交互**弹窗照常弹 + 倒计时**（`autoRespondTimeoutSeconds` 默认 10 秒），到点无人应答 → 裁决 / 兜底自动恢复（见 `docs/adjudicator-plan.md` §3.1）。 |
-| 自动继续 + 前端自动压缩（`contextAutoCompress`） | 开启自动继续时，轮次边界已按同一阈值压缩；run 结束后 TS `maybeAutoCompress` 仍按既有判据检查（`lastCompressedTokens` / `no_gain` 闸会拦住紧接着的重复压缩）。关闭自动继续时行为完全不变。 |
+| 自动继续 + 前端自动压缩（`contextAutoCompress`） | 开启自动继续时，压缩在停止点（到触发线）或轮次边界（仅超硬阈值）由引擎做；run 结束后 TS `maybeAutoCompress` 仍按既有判据检查（`lastCompressedTokens` / `no_gain` 闸会拦住紧接着的重复压缩）。关闭自动继续时行为完全不变。 |
 | 自动继续 + 排队消息 / 清单草稿 | 轮次边界注入仍先执行（`collectRoundBoundaryMessages`），注入消息计入占用、进入压缩切片。用户排队消息不会被自动继续吞掉。 |
 | 自动继续 + goal（`iteration_goal`） | **互斥**：有 goal 的 run 不启用自动继续（`options.iteration_goal.is_some()` → 跳过外循环）。不删 goal 代码、不改 `verifier.rs`。 |
 | 自动继续 + 手动压缩 | 自动继续压缩期间占用 `begin_compress` 槽：手动压缩得到 `MSG_COMPRESS_BUSY`；反之亦然。`cancel_compress` 可取消自动继续中的压缩。 |
-| 自动继续 + 硬阈值报错 | 自动继续开启时轮次边界先压缩，硬阈值错误只作为兜底；压缩后仍超硬阈值 → 停止并报错（不继续）。 |
+| 自动继续 + 硬阈值报错 | 自动继续开启时，超硬阈值在轮次边界先强制压缩，硬阈值错误只作为兜底（执行循环中不按触发线压）；压缩后仍超硬阈值 → 停止并报错（不继续）。 |
 
 ---
 
@@ -456,7 +459,7 @@ if auto_cfg.enabled {
 4. **取消优先**：取消令牌贯穿裁决 / 压缩 / 写「继续」；用户点停止立即结束整条链（并中止在途裁决与压缩）。
 5. **不越过硬阈值**：压缩后仍 `> contextLimit.threshold_tokens` → 停止并报错，不发下一轮请求。
 6. **不改安全闸**：自动继续只做「注入继续消息 + 压缩历史」，不改变权限 / 沙箱 / 路径闸门；授权仍由交互层决定 —— 但**开该会话的自动继续会联动启用 AI 自动回应**（`autoRespondEnabled || 该会话 Session.autoContinue.enabled`）：AI 可代答提问并**自动批准 / 拒绝**命令 / MCP / 脚本 / 服务授权（浮层有披露文案）。
-7. **不白烧**：`used < trigger_tokens` 不压缩；干跑估算与真实压缩同口径；压缩失败不重试（交还用户）。
+7. **不白烧**：`used < trigger_tokens` 不压缩（停止点）；执行循环中未超硬阈值不压缩；干跑估算与真实压缩同口径；压缩失败不重试（交还用户）。
 8. **审计**：用量账本 `auto_continue`（裁决调用）+ `compress`（AI 摘要）+ `chat_round`（对话轮）；埋点 `chat.auto_continue` / `adjudicator.auto_continue`（只记枚举 / 数值 / 耗时，不带任务正文与模型原文）。
 9. **会话存活**：写「继续」用 `append_messages_if_alive`；会话已删 / 写入失败 → 停止。
 10. **暂停不触发**：`Interrupted`（暂停 / 取消）不进入自动继续判定。
@@ -561,7 +564,7 @@ if auto_cfg.enabled {
 - `maxRounds` 到顶 → 停止（`status=max_reached`），无错误；
 - 连续无工具调用保护（2 次）→ 停止（`status=no_progress`）；
 - 取消 → 立即停止、无「继续」；
-- 轮次边界压缩：多轮工具调用把占用推过触发线 → 下一次 LLM 请求的上下文已含 summary；
+- 执行循环不按触发线压缩：占用过触发线但未超硬阈值 → 边界不裁决、不压缩（`auto_continue_round_boundary_skips_compression_below_hard_threshold`）；仅超硬阈值时轮次边界强制压缩再继续（`auto_continue_round_boundary_compresses` / `auto_continue_compresses_when_over_hard_threshold_and_continues`）；
 - 压缩后仍超硬阈值 → `Err`、不发下一轮、无「继续」；
 - `iteration_goal.is_some()` → 自动继续不启用；
 - 可选：自动回应 + 自动继续组合（交互代答 + 继续跑完）。
@@ -617,7 +620,7 @@ if auto_cfg.enabled {
 |---|---|---|---|
 | 1 | 「预计后不小于 60%」的分母 | **窗口**（`post * 100 >= window * 60`，与 token 环 / 阈值同口径） | 当前占用（`post * 100 >= used * 60`，即压缩率 < 40% 就强制摘要） |
 | 2 | 触发线是否复用 `contextAutoCompressThreshold`（默认 100%） | 复用（不读 `contextAutoCompress` 开关） | 新开 `autoContinueCompressThreshold` 键 |
-| 3 | 是否在轮次边界（工具轮之间）也压缩 | **是**（推荐：否则长工具循环会撞硬阈值 / 上游 400） | 只在停止点压缩 |
+| 3 | 是否在轮次边界（工具轮之间）也压缩 | **仅超硬阈值时**（2026-12-23 用户定：执行循环中不按触发线压缩） | 只在停止点压缩 / 按触发线在每个轮次边界压（已废弃） |
 | 4 | 裁决器是否同时判 `continue/done/need_user` | 是（一次调用同时给 action + progress + compressMode） | 拆成两个裁决器 |
 | 5 | `maxRounds` 默认值 | 30（1–100） | 5 / 20（2026-12-23 用户定改为 30） |
 | 6 | 连续无工具调用保护阈值 | 2 次 | 1 次 / 不做（仅靠 maxRounds） |
@@ -637,7 +640,7 @@ if auto_cfg.enabled {
 
 ### 16.2 与方案正文的偏差
 
-- **轮次边界裁决失败**：`error / invalid / timeout` → 发 `auto_continue` 事件后**跳过本轮压缩**（不猜压缩方式，硬阈值仍是兜底）；只有裁决成功后的**压缩失败 / 压缩后仍超硬阈值**才 `Err` 结束 run。停止点（外循环）失败则照方案停止（不再继续）。
+- **轮次边界只压超硬阈值（2026-12-23 用户定，取代本行原「到触发线即裁决、失败跳过」口径）**：agent 执行循环中**不按触发线压缩**；`auto_continue_round_boundary` 只在 `used > hard`（本会被 `execute_llm_round` 入口报错终止本轮）且该会话自动继续开启时才调裁决器 —— 裁决失败 / `error / invalid / timeout` / 没给 `compressMode`（非取消）→ 回退默认压缩方式 `contextCompressMode`（压完仍超硬阈值 / 压缩失败 → `Err` 结束 run）；未超硬阈值时边界不裁决、不压缩，占用的「到触发线就压」只在**停止点**（agent 结束循环后，裁决 `continue` 时）发生。
 - **无进展保护**：`no_progress` 检查放在写「继续」之前（方案伪代码先写再判，会留下一条没人回答的「继续」消息）。
 - **写「继续」后重载上下文**：`current_messages = reload_model_context()` —— 否则下一轮请求看不到上一轮最终回复 / 刚写入的「继续」。
 - **自动继续配置不留在全局设置 / CLI 设置表**：文本型提示词由桌面端浮层编辑（`SettingKind` 只有 Bool / Enum / Int）；2026-12-23 会话级化后两个旧全局键也从 CLI `SETTINGS` 移出（见下条）。
@@ -660,3 +663,4 @@ if auto_cfg.enabled {
   - CLI：`session_rt/settings.rs` 去掉两个全局键与帮助文案（共用库时桌面端给会话开过的自动继续 CLI 照常生效）。
   - 守卫：`engine/tests.rs::auto_continue_is_isolated_per_session` / `auto_continue_switch_flipped_mid_run_takes_effect_at_next_stop_point`（改会话行）/ `retry_from_stop_point_rejudges_after_settings_change`（改会话行 `stopPrompt`）/ `retry_from_stop_point_needs_stop_point_marker_and_enabled_switch`、`auto_continue::tests::prefs_default_is_off_30_and_default_stop_prompt`、`session_db/tests/{sessions::auto_continue_prefs_roundtrip_and_lists,migration::legacy_sessions_table_gets_auto_continue_column}`、TS `tests/domain/auto-continue.test.ts` / `tests/services/auto-continue-retry.test.ts` / `tests/ui/auto-continue-menu.test.tsx`。
   - ⚠️ 契约同步点：`AutoContinuePrefs` ↔ TS `AutoContinueSettings` ↔ `autoContinueOf` 默认值（关 / 30 / 空串）；`auto_respond_active` 判据同步 TS 披露文案与 `docs/adjudicator-plan.md` §3.1 / §3.7。
+- **压缩时机校准（2026-12-23 用户定）**：压缩不在 agent 执行循环（工具轮次之间）按触发线做 —— 只在 **(a) agent 结束循环的停止点**（自动继续开启 + 裁决 `continue` + `used >= trigger_tokens`）或 **(b) 上下文超过硬阈值、本会被终止本轮对话时**（`auto_continue_round_boundary`，仅 `used > hard` + 自动继续开启；执行循环唯一的压缩入口）才执行。`should_auto_compress` 只服务停止点（`scope = "stop_point"`）；`auto_continue_round_boundary` 去掉按触发线的裁决 → 压缩分支（未超硬阈值直接 `Ok(false)`，不调裁决器）。守卫：`engine/tests.rs::auto_continue_round_boundary_skips_compression_below_hard_threshold`（150k 过 100k 触发线、未超 250k 硬阈值 → 无边界裁决、无 `context_compressed`）、`auto_continue_continues_compresses_and_stops_on_done` / `auto_continue_forces_ai_when_estimate_is_at_least_60_percent` / `auto_continue_skips_compression_when_last_compressed_still_over_trigger`（改为停止点压缩路径）、`auto_continue_round_boundary_compresses`（硬阈值 20k）、`auto_continue_compresses_when_over_hard_threshold_and_continues` / `auto_continue_hard_threshold_falls_back_to_default_compress_mode`、`context_over_threshold_still_errors_when_auto_continue_off`。

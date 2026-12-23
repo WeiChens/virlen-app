@@ -4,11 +4,16 @@
 //! 大任务跨多轮对话时，模型写完一轮回复（`FinalAnswer`）或工具轮次耗尽（`RoundsExhausted`）
 //! 就会停下。开关开启时，这里让**自动继续裁决器**（[`AutoContinueAdjudicator`]）判断任务是否还要
 //! 继续；需要时先按裁决结果压缩上下文（上下文达到触发线时）、再自动注入一条 `继续` 用户消息，
-//! 把 agent 循环接着跑下去（长工具循环里上下文到线也会在**轮次边界**先压缩）。
+//! 把 agent 循环接着跑下去。
+//!
+//! ## 压缩时机（2026-12-23 用户定）
+//! **agent 执行循环（工具轮次之间）不压缩**：轮次边界只在上下文**已超硬阈值**（本会被
+//! `execute_llm_round` 入口报错终止本轮）时强制压缩再继续本轮；按触发线的压缩只在
+//! **agent 结束循环的停止点**（外循环，裁决 `continue` 之后）。
 //!
 //! ## 口径（唯一源）
 //! - 触发线 `trigger_tokens = min(round(window × contextAutoCompressThreshold / 100), hard)`，
-//!   `used >= trigger_tokens` → 需要压缩（**不读** `contextAutoCompress` 开关）。
+//!   `used >= trigger_tokens` → 停止点需要压缩（**不读** `contextAutoCompress` 开关）。
 //! - **超硬阈值必压**：`used > hard` 时轮次边界不看触发线 / no_gain 闸，强制压缩再继续本轮
 //!   （不压就会在 `execute_llm_round` 入口报错终止）；裁决失败（非取消）回退设置里的默认压缩方式
 //!   `contextCompressMode`（缺省 / 脏值 → `ai`）；压后仍超硬阈值 / 压缩失败 → `Err`。
@@ -227,9 +232,10 @@ pub fn compress_gain_allows(
     }
 }
 
-/// 当前占用是否该进入一次自动压缩：到触发线 + 过「白压」闸（不过闸记埋点并跳过，不报错）。
+/// 停止点时当前占用是否该进入一次自动压缩：到触发线 + 过「白压」闸（不过闸记埋点并跳过，不报错）。
 ///
-/// `scope` 只进埋点：`stop_point` / `round_boundary`。
+/// 只用于**停止点**（agent 结束循环之后）；执行循环（轮次边界）不按触发线压缩，见模块头。
+/// `scope` 只进埋点。
 pub(super) fn should_auto_compress(
     cfg: &AutoContinueConfig,
     used_tokens: i64,
@@ -658,12 +664,13 @@ impl AgentEngine {
     ///
     /// 返回 `true` 表示压过（调用方需重载 `current_messages`）。
     ///
-    /// 两条路径：
-    /// - **超硬阈值**（`used > hard_threshold_tokens`）：不压就会在 `execute_llm_round` 入口报错
-    ///   终止本轮对话 → 必压：不看触发线 / no_gain 闸；裁决失败（非取消）/ 没给 `compressMode`
-    ///   回退设置里的默认压缩方式 `contextCompressMode`；压完继续本轮（压后仍超阈值 → `Err`）。
-    /// - 其余按触发线判：未到触发线 / no_gain 闸 → 不压；裁决失败 → 不猜方式、本轮不压
-    ///   （emit 事件），不算错误。
+    /// **只在 `used > hard_threshold_tokens` 时动手**：这是 `execute_llm_round` 入口本会报错
+    /// 终止本轮对话的点 —— 不压就没了这一轮。不看触发线 / no_gain 闸；裁决失败（非取消）/
+    /// 没给 `compressMode` 回退设置里的默认压缩方式 `contextCompressMode`；压完继续本轮
+    /// （压后仍超阈值 → `Err`）。
+    ///
+    /// **未超硬阈值 → 一律不压**（即使占用已到 `contextAutoCompressThreshold` 触发线）：
+    /// 执行循环中不压缩，触发线压缩只在停止点（`send_message_inner` 外循环）做。
     ///
     /// 压缩本身失败 / 压缩后仍超硬阈值 → `Err`（结束 run，与手动压缩失败同一类可见错误）。
     pub(super) async fn auto_continue_round_boundary(
@@ -681,10 +688,8 @@ impl AgentEngine {
         let Some(used) = compress::context_tokens(messages) else {
             return Ok(false);
         };
-        // 已超硬阈值：`execute_llm_round` 入口会报错终止本轮对话 → 必压
-        //（不看触发线 / no_gain 闸：`used > hard` 时那两门都不能当「不压」的理由）
-        let over_hard = run.context_limit.exceeded(used);
-        if !over_hard && !should_auto_compress(&cfg, used, messages, "round_boundary") {
+        // 执行循环中不压缩：只有已超硬阈值（`execute_llm_round` 入口会报错终止本轮）才强制压缩
+        if !run.context_limit.exceeded(used) {
             return Ok(false);
         }
         let adjudicated = match self
@@ -700,36 +705,27 @@ impl AgentEngine {
         {
             Ok(v) => v.compress_mode,
             Err("cancelled") => return Err(compress::MSG_COMPRESS_CANCELLED.to_string()),
-            // 未超硬阈值：裁决失败不猜压缩方式，本轮不压（硬阈值仍是兜底）
-            Err(_) if !over_hard => return Ok(false),
             // 超硬阈值：不能因裁决失败就回到「报错终止」→ 回退默认压缩方式
             Err(_) => None,
         };
         let fallback = adjudicated.is_none();
-        let requested = match adjudicated {
-            Some(mode) => mode,
-            // 未超硬阈值且裁决没给方式：与裁决失败同口径（不压）
-            None if !over_hard => return Ok(false),
-            None => cfg.default_compress_mode,
-        };
-        if over_hard {
-            crate::telemetry::track(
-                "engine.auto_continue.hard_limit_compress",
-                json!({
-                    "used_tokens": used,
-                    "hard_threshold_tokens": cfg.hard_threshold_tokens,
-                    "mode": requested.as_str(),
-                    "fallback": fallback,
-                }),
+        let requested = adjudicated.unwrap_or(cfg.default_compress_mode);
+        crate::telemetry::track(
+            "engine.auto_continue.hard_limit_compress",
+            json!({
+                "used_tokens": used,
+                "hard_threshold_tokens": cfg.hard_threshold_tokens,
+                "mode": requested.as_str(),
+                "fallback": fallback,
+            }),
+        );
+        if fallback {
+            eprintln!(
+                "[auto_continue] 上下文已超硬阈值（{} / 阈值 {}）且裁决未给方式，回退默认压缩方式 {}",
+                used,
+                cfg.hard_threshold_tokens,
+                requested.as_str()
             );
-            if fallback {
-                eprintln!(
-                    "[auto_continue] 上下文已超硬阈值（{} / 阈值 {}）且裁决未给方式，回退默认压缩方式 {}",
-                    used,
-                    cfg.hard_threshold_tokens,
-                    requested.as_str()
-                );
-            }
         }
         self.compress_for_auto_continue(run, &cfg, requested, used)
             .await?;
@@ -994,7 +990,7 @@ mod tests {
             "涨到 2 倍 → 放行"
         );
         assert!(
-            should_auto_compress(&cfg, 10_000, &[], "round_boundary"),
+            should_auto_compress(&cfg, 10_000, &[], "stop_point"),
             "没压过 → 到触发线就放行"
         );
     }

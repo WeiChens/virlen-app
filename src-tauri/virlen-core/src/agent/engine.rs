@@ -727,8 +727,9 @@ impl AgentEngine {
                     finished = true;
                     break;
                 }
-                // 确定性规则：占用到触发线才压缩（裁决只决定方式；60% 强制规则在压缩内部）；
-                // 不过「压了也白压」闸（同 TS no_gain）→ 本次不压，继续对话
+                // 停止点（agent 结束循环）：确定性规则：占用到触发线才压缩（裁决只决定方式；
+                // 60% 强制规则在压缩内部）；不过「压了也白压」闸（同 TS no_gain）→ 本次不压，继续对话。
+                // 执行循环（工具轮次之间）不按触发线压，见 `execute_tool_loop` 的轮次边界注释。
                 if should_auto_compress(&cfg, used, &messages, "stop_point") {
                     let Some(requested) = verdict.compress_mode else {
                         finished = true;
@@ -950,7 +951,8 @@ impl AgentEngine {
             )
             .await;
 
-            // 自动继续：轮次边界压缩（上下文到触发线 → 裁决方式 → 压缩 → 重载）。
+            // 自动继续：轮次边界只在**超硬阈值**（`execute_llm_round` 入口本会报错终止本轮）
+            // 时压缩 → 重载；agent 执行循环中**不按触发线压缩**（触发线压缩只在结束循环的停止点做）。
             // 顺序在注入边界消息**之后**：注入的消息也计入占用并进入压缩切片。
             match self
                 .auto_continue_round_boundary(&auto_run, current_messages, continue_rounds)

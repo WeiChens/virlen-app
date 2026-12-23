@@ -95,8 +95,8 @@ pub async fn execute_llm_round(
 
     // 上下文硬阈值：本轮是「下一轮 agent 循环」的入口 —— 上一轮已落进 `messages` 的真实用量
     // 超过阈值就不再发这次 LLM 请求，直接以错误终止本轮对话（口径见 `context_limit` 模块头）。
-    // 自动继续开启时轮次边界（`auto_continue_round_boundary`）已先强制压缩 → 这里只在
-    // 自动继续关闭 / 迭代模式 / 压缩失败 / 压后仍超阈值时兜底报错。
+    // 自动继续开启时，超硬阈值已在轮次边界（`auto_continue_round_boundary`）先强制压缩再
+    // 继续本轮 → 这里只在自动继续关闭 / 迭代模式 / 压缩失败 / 压后仍超阈值时兜底报错。
     // ⚠️ 必须在 `do_llm_round` 之前：那里会创建 assistant 占位消息并落库，拦晚了会多一条空回复。
     if let Some(used) = context_tokens(messages) {
         if context_limit.exceeded(used) {

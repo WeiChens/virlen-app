@@ -770,7 +770,8 @@ fn verdict(text: &str) -> Message {
     m
 }
 
-/// 开：占用过触发线 → 第一轮边界先压缩（prune）→ 主对话 → 停止点裁决 continue → 写「继续」
+/// 开：入参就带着 150k 占用（过触发线 100k，但未超硬阈值 250k）→ 第一轮**不压缩**（执行循环中
+/// 不按触发线压）→ 主对话 → 停止点裁决 continue → 到触发线 → prune 压缩 → 写「继续」
 /// → 第二轮最终回复 → done；`stream_end` 整条链只发一次
 #[tokio::test]
 async fn auto_continue_continues_compresses_and_stops_on_done() {
@@ -778,15 +779,13 @@ async fn auto_continue_continues_compresses_and_stops_on_done() {
         json!({ "contextWindowTokens": 100_000 }),
         ac_on(),
         vec![
-            // ① 第一轮边界（入参就带着 150k 占用）→ 裁决 → prune 压缩
-            verdict(r#"{"action":"continue","progress":"mid_task","compressMode":"prune","reason":"还在中途"}"#),
-            // ② 第一轮主对话（最终回复）
+            // ① 第一轮主对话（最终回复）
             assistant_text("r1", "第一部分完成"),
-            // ③ 停止点裁决：压过之后占用已降，不再压缩，直接写「继续」
-            verdict(r#"{"action":"continue","progress":"mid_task","compressMode":"prune"}"#),
-            // ④ 第二轮主对话
+            // ② 停止点裁决：占用 150k ≥ 触发线 100k → prune 压缩 → 写「继续」
+            verdict(r#"{"action":"continue","progress":"mid_task","compressMode":"prune","reason":"还在中途"}"#),
+            // ③ 第二轮主对话
             assistant_text("r2", "全部完成"),
-            // ⑤ 停止点裁决：任务完成
+            // ④ 停止点裁决：压过之后占用已降，不再压缩；任务完成
             verdict(r#"{"action":"done","progress":"task_complete"}"#),
         ],
         vec![
@@ -799,14 +798,14 @@ async fn auto_continue_continues_compresses_and_stops_on_done() {
     outcome.result.as_ref().expect("自动继续场景应能跑完");
     assert_eq!(
         outcome.requests.len(),
-        5,
-        "一次边界裁决 + 两轮主对话 + 两次停止点裁决"
+        4,
+        "两轮主对话 + 两次停止点裁决（执行循环中不再有边界裁决）"
     );
-    assert_eq!(outcome.count("auto_continue"), 3);
+    assert_eq!(outcome.count("auto_continue"), 2);
     assert_eq!(outcome.count("context_compressed"), 1);
     assert_eq!(outcome.count("user_message_created"), 1);
     assert_eq!(outcome.count("stream_end"), 1, "整条链只发一次 stream_end");
-    assert_eq!(outcome.statuses(), vec!["continue", "continue", "done"]);
+    assert_eq!(outcome.statuses(), vec!["continue", "done"]);
 
     let summary = outcome
         .messages
@@ -832,11 +831,11 @@ async fn auto_continue_continues_compresses_and_stops_on_done() {
             .iter()
             .filter(|k| *k == "auto_continue")
             .count(),
-        3
+        2
     );
 }
 
-/// 60% 强制规则：裁决 raw 但干跑估算 ≥ 窗口 60% → 实际压缩改成 ai（模型收到摘要请求、记账 kind=compress）
+/// 60% 强制规则：停止点裁决 raw 但干跑估算 ≥ 窗口 60% → 实际压缩改成 ai（模型收到摘要请求、记账 kind=compress）
 #[tokio::test]
 async fn auto_continue_forces_ai_when_estimate_is_at_least_60_percent() {
     let big_body = "a".repeat(50_000); // ASCII → ~12500 tokens；窗口 20k 的 60% = 12000
@@ -844,17 +843,15 @@ async fn auto_continue_forces_ai_when_estimate_is_at_least_60_percent() {
         json!({ "contextWindowTokens": 20_000 }),
         ac_on(),
         vec![
-            // ① 边界裁决：raw，但干跑估算 ≥ 60% 窗口 → 强制改走 ai 摘要
-            verdict(r#"{"action":"continue","progress":"stage_complete","compressMode":"raw"}"#),
-            // ② ai 摘要请求的响应（compress::compress 会调一次 provider.chat）
-            assistant_text("sum", "这是摘要"),
-            // ③ 第一轮主对话
+            // ① 第一轮主对话
             assistant_text("r1", "阶段一完成"),
-            // ④ 停止点裁决：压过之后占用已降，不再压缩
+            // ② 停止点裁决：raw，但干跑估算 ≥ 60% 窗口 → 强制改走 ai 摘要
             verdict(r#"{"action":"continue","progress":"stage_complete","compressMode":"raw"}"#),
-            // ⑤ 第二轮主对话
+            // ③ ai 摘要请求的响应（compress::compress 会调一次 provider.chat）
+            assistant_text("sum", "这是摘要"),
+            // ④ 第二轮主对话
             assistant_text("r2", "全部完成"),
-            // ⑥ 停止点裁决
+            // ⑤ 停止点裁决：压过之后占用已降，不再压缩
             verdict(r#"{"action":"done","progress":"task_complete"}"#),
         ],
         vec![
@@ -867,8 +864,8 @@ async fn auto_continue_forces_ai_when_estimate_is_at_least_60_percent() {
     outcome.result.as_ref().expect("强制摘要压缩场景应能跑完");
     assert_eq!(
         outcome.requests.len(),
-        6,
-        "边界裁决 + 摘要请求 + 两轮主对话 + 两次停止点裁决"
+        5,
+        "两轮主对话 + 停止点裁决 + 摘要请求 + 停止点裁决"
     );
     let compressed = outcome
         .events
@@ -955,7 +952,8 @@ async fn auto_continue_stops_at_max_rounds() {
     assert_eq!(outcome.count("stream_end"), 1);
 }
 
-/// 轮次边界压缩：上下文到触发线时在工具轮之间压缩（只消费 compressMode）
+/// 轮次边界压缩：只在上下文**超硬阈值**（本会被 `execute_llm_round` 报错终止本轮）时
+/// 在工具轮之间压缩（只消费 compressMode）
 #[tokio::test]
 async fn auto_continue_round_boundary_compresses() {
     let dir = std::env::temp_dir().join(format!(
@@ -970,6 +968,7 @@ async fn auto_continue_round_boundary_compresses() {
     .expect("建库");
     let mut entries = serde_json::Map::new();
     entries.insert("contextWindowTokens".to_string(), json!(100_000));
+    entries.insert("contextThresholdPercent".to_string(), json!(20));
     db.settings.upsert(entries).await.unwrap();
     let session_id = "s_boundary";
     let mut session = e2e_session(session_id);
@@ -1000,7 +999,7 @@ async fn auto_continue_round_boundary_compresses() {
     ];
     db.repo.append_messages(session_id, &messages).await.unwrap();
     let limit = crate::agent::context_limit::ContextLimit::from_map(
-        json!({ "contextWindowTokens": 100_000 })
+        json!({ "contextWindowTokens": 100_000, "contextThresholdPercent": 20 })
             .as_object()
             .unwrap(),
     );
@@ -1022,7 +1021,7 @@ async fn auto_continue_round_boundary_compresses() {
         .auto_continue_round_boundary(&run, &messages, 0)
         .await
         .expect("轮次边界压缩不应报错");
-    assert!(compressed, "占用 150k ≥ 触发线 100k → 应压缩");
+    assert!(compressed, "占用 150k > 硬阈值 20k → 应压缩");
 
     let stored = db.repo.get_messages(session_id).await.unwrap();
     let summary = stored
@@ -1242,11 +1241,25 @@ async fn auto_continue_tool_rounds_do_not_count_as_idle() {
     );
 }
 
-/// 「压了也白压」闸：上次压缩后仍 ≥ 触发线 → 占用未涨到 2× 时，轮次边界与停止点都不再压
+/// 「压了也白压」闸：停止点压缩后仍 ≥ 触发线 → 占用未涨到 2× 时不再压
 /// （与 TS auto-compress 的 no_gain 同口径）
 #[tokio::test]
 async fn auto_continue_skips_compression_when_last_compressed_still_over_trigger() {
     let long_reply = "a".repeat(8_000); // ~2000 tokens：prune 保留正文 → 压缩后仍 ≥ 触发线（20k×5%=1k）
+    // 第一轮带一次工具调用（used_tools=true）—— 否则三次无工具继续会先撞到 no_progress 保护
+    let tool_call = |id: &str, name: &str| Message {
+        id: id.into(),
+        role: "assistant".into(),
+        content: json!(""),
+        tool_calls: Some(vec![crate::agent::types::ToolUseContent {
+            type_: "tool_use".into(),
+            id: format!("tc-{}", uuid::Uuid::new_v4()),
+            name: name.into(),
+            input: json!({}),
+        }]),
+        timestamp: crate::telemetry::now_ms(),
+        ..Default::default()
+    };
     let outcome = run_auto_continue_scenario(
         json!({
             "contextWindowTokens": 20_000,
@@ -1254,15 +1267,18 @@ async fn auto_continue_skips_compression_when_last_compressed_still_over_trigger
         }),
         ac_on(),
         vec![
-            // ① 第一次轮次边界：裁决 prune → 压出仍 ≥ 触发线的 summary
-            verdict(r#"{"action":"continue","progress":"mid_task","compressMode":"prune"}"#),
-            // ② 第一轮主对话
+            // ① 第一轮主对话（先调工具再用工具轮次计数）
+            tool_call("a1", "get_current_time"),
             assistant_text("r1", "阶段一完成"),
-            // ③ 停止点裁决：占用仍 ≥ 触发线但被 no_gain 闸拦下 → 直接继续
+            // ② 第一次停止点：裁决 prune → 压出仍 ≥ 触发线的 summary
             verdict(r#"{"action":"continue","progress":"mid_task","compressMode":"prune"}"#),
-            // ④ 第二轮主对话（第二轮边界不再裁决 / 不再压）
-            assistant_text("r2", "全部完成"),
-            // ⑤ 停止点裁决
+            // ③ 第二轮主对话
+            assistant_text("r2", "阶段二完成"),
+            // ④ 第二次停止点：占用仍 ≥ 触发线但被 no_gain 闸拦下 → 直接继续（不压）
+            verdict(r#"{"action":"continue","progress":"mid_task","compressMode":"prune"}"#),
+            // ⑤ 第三轮主对话
+            assistant_text("r3", "全部完成"),
+            // ⑥ 第三次停止点裁决
             verdict(r#"{"action":"done","progress":"task_complete"}"#),
         ],
         vec![
@@ -1279,8 +1295,8 @@ async fn auto_continue_skips_compression_when_last_compressed_still_over_trigger
     );
     assert_eq!(
         outcome.requests.len(),
-        5,
-        "边界裁决 + r1 + 停止点裁决 + r2 + 停止点裁决（第二轮边界无裁决）"
+        7,
+        "工具轮 + 三轮主对话 + 三次停止点裁决（执行循环中不按触发线压）"
     );
     assert_eq!(outcome.statuses(), vec!["continue", "continue", "done"]);
 }
@@ -1323,7 +1339,7 @@ async fn auto_continue_errors_when_post_compress_still_over_hard_threshold() {
 async fn auto_continue_compresses_when_over_hard_threshold_and_continues() {
     // 窗口 100k × 20% = 硬阈值 20k；触发线 = min(100% × 100k, 20k) = 20k。
     // 上一条压缩产物 contextTokens = 20k（≥ 触发线）而当前占用 25k（< 2× 20k）→ no_gain 闸
-    // 本会拦下常规边界压缩；但 25k > 硬阈值 20k → 必须强制压缩再继续（否则 execute_llm_round 报错）。
+    // 会拦下停止点压缩；但 25k > 硬阈值 20k → 轮次边界必须强制压缩再继续（否则 execute_llm_round 报错）。
     let prior_summary = Message {
         id: "sum-prev".into(),
         role: "summary".into(),
@@ -1356,7 +1372,7 @@ async fn auto_continue_compresses_when_over_hard_threshold_and_continues() {
         .result
         .as_ref()
         .expect("超硬阈值应自动压缩再继续，不报错终止");
-    assert_eq!(outcome.requests.len(), 3, "边界裁决 + 主对话 + 停止点裁决");
+    assert_eq!(outcome.requests.len(), 3, "超硬阈值边界裁决 + 主对话 + 停止点裁决");
     assert_eq!(outcome.count("context_compressed"), 1);
     assert_eq!(outcome.statuses(), vec!["continue", "done"]);
     assert_eq!(outcome.count("stream_end"), 1);
@@ -1441,18 +1457,17 @@ async fn context_over_threshold_still_errors_when_auto_continue_off() {
     assert_eq!(outcome.count("context_compressed"), 0);
 }
 
-/// 轮次边界裁决失败 → 跳过本轮压缩（不猜方式），本轮 LLM 请求照常发（硬阈值仍是兜底）
+/// 轮次边界不按触发线压缩（2026-12-23 用户定）：占用过触发线（150k ≥ 100k）但未超硬阈值
+/// （250k）→ 执行循环中不裁决、不压缩，直接发本轮主对话；停止点裁决 done 后收尾
 #[tokio::test]
-async fn auto_continue_boundary_adjudication_failure_skips_compression_and_continues() {
+async fn auto_continue_round_boundary_skips_compression_below_hard_threshold() {
     let outcome = run_auto_continue_scenario(
         json!({ "contextWindowTokens": 100_000 }),
         ac_on(),
         vec![
-            // ① 轮次边界裁决非法 → 发 invalid 事件、不压缩
-            assistant_text("adj-bad", "not json at all"),
-            // ② 本轮主对话仍要发出去
+            // ① 直接是主对话（没有边界裁决）
             assistant_text("r1", "完成"),
-            // ③ 停止点裁决 done
+            // ② 停止点裁决 done（不压）
             verdict(r#"{"action":"done","progress":"task_complete"}"#),
         ],
         vec![
@@ -1461,10 +1476,18 @@ async fn auto_continue_boundary_adjudication_failure_skips_compression_and_conti
         ],
     )
     .await;
-    outcome.result.as_ref().expect("边界裁决失败不是硬错误");
-    assert_eq!(outcome.requests.len(), 3, "边界裁决 + 主对话 + 停止点裁决");
-    assert_eq!(outcome.count("context_compressed"), 0, "裁决失败不猜压缩方式 → 本轮不压");
-    assert_eq!(outcome.statuses(), vec!["invalid", "done"]);
+    outcome.result.as_ref().expect("未超硬阈值不应报错");
+    assert_eq!(
+        outcome.requests.len(),
+        2,
+        "主对话 + 停止点裁决（边界无裁决）"
+    );
+    assert_eq!(
+        outcome.count("context_compressed"),
+        0,
+        "执行循环中不按触发线压缩"
+    );
+    assert_eq!(outcome.statuses(), vec!["done"]);
 }
 
 /// 第一次主对话返回后立刻把会话的自动继续开关写进会话行（模拟会话中途在 UI 打开开关）
