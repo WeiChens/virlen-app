@@ -41,6 +41,7 @@ fn session(id: &str, title: &str, agent: Option<&str>, ws: Option<&str>, updated
         allowed_tools: None,
         skills: None,
         system_prompt_manually_edited: None,
+        auto_continue: Default::default(),
     }
 }
 

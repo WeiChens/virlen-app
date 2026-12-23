@@ -13,6 +13,7 @@ import Modal from '@/ui/components/shared/Modal'
 import { navDelta, wrapIndex } from '@/ui/components/shared/keyboardNav'
 import { t } from '@/ui/i18n'
 import AuthorizationBody from './authorization-body'
+import AutoRespondCountdown from './auto-respond-countdown'
 import './authorization.scss'
 
 interface Props {
@@ -31,6 +32,8 @@ interface Props {
   hint?: string
   /** 风险等级（仅用于配色，可空） */
   risk?: string
+  /** AI 自动回应的倒计时截止时刻（epoch ms；`undefined` = 本次交互没有倒计时） */
+  autoRespondAt?: number
   onConfirm: () => void
   onCancel: () => void
   onShelve: () => void
@@ -45,6 +48,7 @@ export default function AuthorizationModal({
   command,
   hint,
   risk,
+  autoRespondAt,
   onConfirm,
   onCancel,
   onShelve,
@@ -120,6 +124,7 @@ export default function AuthorizationModal({
         </>
       }
       width={`min(1000px, 80vw)`}>
+      <AutoRespondCountdown deadline={autoRespondAt} />
       <AuthorizationBody
         title={title}
         subTitle={subTitle}

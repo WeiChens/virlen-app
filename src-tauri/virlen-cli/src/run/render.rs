@@ -167,10 +167,73 @@ pub(crate) fn render_event(event: &AgentEvent, json: bool, state: &mut RenderSta
             stdout: String::new(),
             stderr: "[iteration] 已达最大迭代次数\n".to_string(),
         },
+        // 自动继续：裁决结果 / 停止原因（与 TUI 同一份文案，见 `auto_continue_notice`）
+        "auto_continue" => match data.and_then(auto_continue_notice) {
+            Some(text) => Rendered {
+                stdout: String::new(),
+                stderr: format!("\n{}\n", text),
+            },
+            None => Rendered::default(),
+        },
+        // 自动继续压缩成功：一行提示（方式 + 压缩后占用）
+        "context_compressed" => Rendered {
+            stdout: String::new(),
+            stderr: format!("\n{}\n", compressed_notice(data.unwrap_or(&Value::Null))),
+        },
+        // 引擎注入的用户消息（自动继续的「继续」）
+        "user_message_created" => {
+            let text = data
+                .and_then(|d| d.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if text.is_empty() {
+                return Rendered::default();
+            }
+            Rendered {
+                stdout: String::new(),
+                stderr: format!("\n[user] {}\n", one_line_preview(text, 80)),
+            }
+        }
         // 其余（assistant_message_created/updated、update_message_id、user_interaction…）
         // 对无界面输出无意义
         _ => Rendered::default(),
     }
+}
+
+/// 自动继续事件 → 一行文案（TUI 与 headless 共用一份，无信息量时 `None`）
+///
+/// `data` = `auto_continue` 事件的 `data`：`{ round, status, action?, progress?, compressMode? }`。
+pub(crate) fn auto_continue_notice(d: &Value) -> Option<String> {
+    let status = d.get("status").and_then(Value::as_str).unwrap_or("");
+    let round = d.get("round").and_then(Value::as_i64).unwrap_or(0);
+    Some(match status {
+        "continue" => {
+            let progress = d.get("progress").and_then(Value::as_str).unwrap_or("");
+            let mode = d.get("compressMode").and_then(Value::as_str).unwrap_or("");
+            format!("[自动继续] 第 {} 轮：继续（{} / {}）", round, progress, mode)
+        }
+        "done" => format!("[自动继续] 第 {} 轮：任务完成", round),
+        "need_user" => format!("[自动继续] 第 {} 轮：需要你决定", round),
+        "max_reached" => "[自动继续] 已达最大继续次数，停止".to_string(),
+        "no_progress" => "[自动继续] 连续无工具调用，停止".to_string(),
+        "timeout" => "[自动继续] 裁决超时，停止".to_string(),
+        "invalid" | "error" => "[自动继续] 裁决失败，停止".to_string(),
+        _ => return None,
+    })
+}
+
+/// 压缩事件 → 一行文案（`context_compressed` 的 `data`）
+pub(crate) fn compressed_notice(d: &Value) -> String {
+    let mode = d.get("mode").and_then(Value::as_str).unwrap_or("");
+    let ctx = d.get("contextTokens").and_then(Value::as_i64).unwrap_or(0);
+    let before = d.get("beforeTokens").and_then(Value::as_i64).unwrap_or(0);
+    format!(
+        "[压缩] {} · {} → {} tokens",
+        mode,
+        virlen_core::agent::compress::format_tokens(before),
+        virlen_core::agent::compress::format_tokens(ctx)
+    )
 }
 
 /// 单行预览：换行压成空格，超长截断

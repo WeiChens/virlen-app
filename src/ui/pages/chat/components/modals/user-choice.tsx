@@ -27,6 +27,7 @@ import { t } from '@/ui/i18n'
 import type { ChoiceDraft } from './choice-drafts'
 import { useChoiceForm } from './choice-form'
 import ChoiceBody from './choice-body'
+import AutoRespondCountdown from './auto-respond-countdown'
 
 interface Props {
   visible: boolean
@@ -44,6 +45,8 @@ interface Props {
   initialDraft?: ChoiceDraft
   /** 用户每次改动都上报（外部按 `sessionId|toolCallId` 缓存，恢复时再作为 `initialDraft` 传回） */
   onDraftChange?: (draft: ChoiceDraft) => void
+  /** AI 自动回应的倒计时截止时刻（epoch ms；`undefined` = 本次交互没有倒计时） */
+  autoRespondAt?: number
 }
 
 /** 用户选择的结果：选中的选项 + 自定义补充回复 */
@@ -65,6 +68,7 @@ export default function UserChoiceModal({
   onShelve,
   initialDraft,
   onDraftChange,
+  autoRespondAt,
 }: Props) {
   const form = useChoiceForm({ options, multi, initialDraft, onDraftChange })
   const backdropRef = useRef<HTMLDivElement>(null)
@@ -203,6 +207,7 @@ export default function UserChoiceModal({
             <h3 className="choice-title">
               <MarkdownRenderer content={question} />
             </h3>
+            <AutoRespondCountdown deadline={autoRespondAt} />
           </div>
           {/* 暂存（图标按钮）：语义是「先放下，之后再答」，与右下角的「取消」是两回事。
               放在标题栏末尾 —— Tab 循环里排在「确认」之后，几何位置在右上角。 */}

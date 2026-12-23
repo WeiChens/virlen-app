@@ -87,6 +87,8 @@ function requestKindLabel(kind: string): string {
       return t('记忆蒸馏')
     case 'auto_respond':
       return t('自动回应')
+    case 'auto_continue':
+      return t('自动继续')
     case 'embedding':
       return t('向量化')
     case 'legacy':

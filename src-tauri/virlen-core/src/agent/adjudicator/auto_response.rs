@@ -12,11 +12,17 @@
 //!
 //! ## 安全 / 回退纪律（改动前必读）
 //! - **默认关闭**：`app_settings.autoRespondEnabled` 只为 JSON 布尔 `true` 才开；缺省 / 字符串 /
-//!   读取失败一律按关（fail-closed）。
+//!   读取失败一律按关（fail-closed）。**联动**：该会话的「自动继续」开关
+//!   （`Session.autoContinue.enabled`，会话级、现读会话行）为 `true` 时同样生效
+//!   （**整包**接管：提问代答 + 授权自动批准），判据见 [`auto_respond_active`]。
+//! - **弹窗 + 倒计时**：开启后**不再静默抢答** —— 人工弹窗照常弹（用户随时可自己答），裁决**并行**
+//!   跑；倒计时（`app_settings.autoRespondTimeoutSeconds`，默认 10 秒，1–120）到点仍无人应答 →
+//!   用裁决答案；裁决没答案 → 兜底（见 [`fallback_answer`]）：`user_choice` 单选取第一项、多选
+//!   自定义「由你决定」、授权类**拒绝**。
 //! - **只替换「问用户」这一步**：权限闸门（路径黑白名单 / 只读 / 沙箱 / deny）全部在交互之前
 //!   判定，自动回应碰不到它们；批准的请求仍走原执行路径。
-//! - **任何异常都回退人工**：模型弃权 / 输出不合契约 / 调用失败 / 超时 → 返回 `None`，调用方照常
-//!   弹窗等用户；绝不猜答案、绝不因失败自动放行。
+//! - **裁决异常只落兜底、不改语义**：模型弃权 / 输出不合契约 / 调用失败 / 超时 → 不采信模型的
+//!   任何字节，一律走 [`fallback_answer`]（授权类拒绝，绝不因失败自动放行）。
 //! - **取消优先**：裁决期间用户点停止（`cancel` 置位）→ 直接返回 `__kind:"cancelled"` 回执，
 //!   不把已取消的 run 再弹成人工交互。
 //! - **`presentation == "terminal"` 的命令确认不接管**：终端内确认允许用户改命令再回车，
@@ -44,11 +50,12 @@
 //! 工具调用 / tool 结果 / summary / feedback），**从最新往前**取到总字符预算，单条截断；不把原始
 //! `Message` 直接塞进请求 —— 免去工具协议悬空调用清洗，且模型只需读懂「发生过什么」。
 
+use super::transcript::{clip_chars, fill_template, parse_json_object, render_context};
 use super::{Adjudicator, AdjudicatorKind, AdjudicationInput, AdjudicationPrompt};
 use crate::agent::bridge::AgentBridgeState;
 use crate::agent::cancellation::CancellationToken;
 use crate::agent::provider::Provider;
-use crate::agent::types::{Message, Session};
+use crate::agent::types::Session;
 use crate::session_db::{SessionRepo, SettingsRepo};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -58,10 +65,6 @@ use std::sync::{Arc, Mutex};
 pub const AUTO_RESPOND_ENABLED_KEY: &str = "autoRespondEnabled";
 /// 自动回应单次调用的墙钟上限：超时即回退人工，不让 run 卡死在自动裁决上
 const AUTO_RESPOND_TIMEOUT_MS: u64 = 60_000;
-/// 上下文转录总字符预算（从最新消息往前取，超出标 `[Earlier conversation omitted]`）
-const CONTEXT_BUDGET_CHARS: usize = 24_000;
-/// 单条消息转录的字符上限（防止一条超大工具输出把预算吃光）
-const MESSAGE_MAX_CHARS: usize = 4_000;
 /// 交互载荷（问题选项 / 命令正文 / MCP 参数）的字符上限（命令脚本可能很大）
 const INTERACTION_DATA_MAX_CHARS: usize = 12_000;
 /// 自定义回复的字符上限
@@ -81,6 +84,90 @@ const TELEMETRY_EVENT: &str = "adjudicator.auto_respond";
 /// 自动回应会替代用户作答（包括授权），任何含糊配置都必须按关闭处理（fail-closed）。
 pub fn auto_respond_enabled(map: &Map<String, Value>) -> bool {
     matches!(map.get(AUTO_RESPOND_ENABLED_KEY), Some(Value::Bool(true)))
+}
+
+/// 自动回应是否**生效**：`autoRespondEnabled`（全局 `app_settings`）**或**该会话的「自动继续」开关
+/// `session_auto_continue`（**会话级**：调用方现读会话行 `Session.autoContinue.enabled`）任一为真。
+///
+/// 联动语义（用户定）：开了自动继续就等于开了 AI 自动回应 —— **整包**接管，`user_choice` 代答
+/// 与命令 / MCP / 脚本 / 后台服务的授权确认一并由 AI 裁决（会自动批准命令执行）。
+///
+/// ⚠️ ② 契约同步：改这个判据必须同步 TS 披露文案（`auto-continue-menu.tsx` 的提示）与
+/// `docs/adjudicator-plan.md` §3.1 / §3.7、`docs/auto-continue-plan.md` §9 / §10。
+pub fn auto_respond_active(map: &Map<String, Value>, session_auto_continue: bool) -> bool {
+    auto_respond_enabled(map) || session_auto_continue
+}
+
+/// 倒计时秒数的 `app_settings` 键（与 TS `SettingsStore.autoRespondTimeoutSeconds` 同名同层）。
+pub const AUTO_RESPOND_TIMEOUT_SECONDS_KEY: &str = "autoRespondTimeoutSeconds";
+/// 倒计时默认秒数
+pub const AUTO_RESPOND_DEFAULT_TIMEOUT_SECS: u64 = 10;
+/// 倒计时可选范围（设置页与 Rust 共用同一口径；下限 1 秒也是 e2e 测试快速跑完的前提）
+pub const AUTO_RESPOND_MIN_TIMEOUT_SECS: u64 = 1;
+pub const AUTO_RESPOND_MAX_TIMEOUT_SECS: u64 = 120;
+
+/// 倒计时秒数：缺省 / 非数字 → 默认值；越界 → 夹到 1–120（任何脏配置都不许把倒计时变成 0 或无限）
+pub fn auto_respond_timeout_secs(map: &Map<String, Value>) -> u64 {
+    let raw = match map.get(AUTO_RESPOND_TIMEOUT_SECONDS_KEY) {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64)),
+        _ => None,
+    };
+    raw.unwrap_or(AUTO_RESPOND_DEFAULT_TIMEOUT_SECS)
+        .clamp(AUTO_RESPOND_MIN_TIMEOUT_SECS, AUTO_RESPOND_MAX_TIMEOUT_SECS)
+}
+
+/// 一次自动回应的结算结论（后台裁决的答案，或倒计时到点后的兜底）
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoRespondAnswer {
+    /// 回执 `content`（`user_choice` = 选项文本 / 自定义回复；授权类 = `approved` 或拒绝文案）
+    pub content: String,
+    /// 落库 `ui_data`（`user_choice` 带 `selected/customReply/autoResponse`；授权 `None`）
+    pub ui_data: Option<Value>,
+    /// 是否放行：给前端「已自动应答」终态用（`allow` / `reject`）；`user_choice` 恒 `true`
+    pub approved: bool,
+}
+
+/// 倒计时到点仍无裁决答案时的**兜底**（用户定，2026-12-23）：
+/// - `user_choice` 单选 → 选第一个选项；多选 → 自定义「由你决定」（把决定权交回模型）；
+/// - 授权类（命令 / MCP / 脚本 / 后台服务）→ **拒绝**（fail-closed，不确定就不放行）。
+pub fn fallback_answer(interaction_type: &str, data: &Value) -> AutoRespondAnswer {
+    if interaction_type == "user_choice" {
+        let multi = data.get("multi").and_then(Value::as_bool).unwrap_or(false);
+        let first = data
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str);
+        if !multi {
+            if let Some(first) = first {
+                return AutoRespondAnswer {
+                    content: first.to_string(),
+                    ui_data: Some(json!({
+                        "selected": [first],
+                        "customReply": "",
+                        "autoResponse": true,
+                    })),
+                    approved: true,
+                };
+            }
+        }
+        return AutoRespondAnswer {
+            content: "由你决定".to_string(),
+            ui_data: Some(json!({
+                "selected": [],
+                "customReply": "由你决定",
+                "autoResponse": true,
+            })),
+            approved: true,
+        };
+    }
+    AutoRespondAnswer {
+        content: format!("{}: auto-respond timed out without a verdict", DENIED_PREFIX),
+        ui_data: None,
+        approved: false,
+    }
 }
 
 /// 一次 run 的自动回应运行上下文：由 `AgentEngine::send_message_inner` 开局注册到桥上、
@@ -219,26 +306,7 @@ fn parse_interaction_payload(type_: &str, data: &Value) -> Result<InteractionPay
     }
 }
 
-/// 模型原始正文 → JSON 对象（容忍 ```json 围栏 / 前后废话，取最外层花括号）
-fn parse_json_object(raw: &str) -> Result<Value, String> {
-    let trimmed = raw.trim();
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        if v.is_object() {
-            return Ok(v);
-        }
-    }
-    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        if end > start {
-            if let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
-                if v.is_object() {
-                    return Ok(v);
-                }
-            }
-        }
-    }
-    Err("模型输出不是 JSON 对象".to_string())
-}
-
+/// 取裁决对象里的 `reason`（trim + 截断 [`REASON_MAX_CHARS`]）
 fn reason_of(obj: &Value) -> String {
     obj.get("reason")
         .and_then(Value::as_str)
@@ -417,10 +485,14 @@ impl Adjudicator for AutoRespondAdjudicator {
             &serde_json::to_string_pretty(&data).unwrap_or_else(|_| "null".to_string()),
             INTERACTION_DATA_MAX_CHARS,
         );
-        let prompt = crate::agent::prompts::AUTO_RESPOND
-            .replace("{{interaction_type}}", type_)
-            .replace("{{interaction_data}}", &data_text)
-            .replace("{{context}}", &context);
+        let prompt = fill_template(
+            crate::agent::prompts::AUTO_RESPOND,
+            &[
+                ("interaction_type", type_),
+                ("interaction_data", data_text.as_str()),
+                ("context", context.as_str()),
+            ],
+        );
         Ok(AdjudicationPrompt::single_user(prompt))
     }
 
@@ -442,85 +514,6 @@ impl Adjudicator for AutoRespondAdjudicator {
     }
 }
 
-/// 按字符数截断并附截断说明（模型能看出「后面还有」）
-fn clip_chars(s: &str, max: usize) -> String {
-    let total = s.chars().count();
-    if total <= max {
-        return s.to_string();
-    }
-    let head: String = s.chars().take(max).collect();
-    format!("{}\n…[truncated {} chars]", head, total - max)
-}
-
-/// 把模型上下文消息渲染成纯文本转录（从最新往前攒到预算，保持时间顺序输出）
-fn render_context(messages: &[Message]) -> String {
-    let mut blocks: Vec<String> = Vec::new();
-    let mut total = 0usize;
-    let mut omitted = false;
-    for m in messages.iter().rev() {
-        let block = render_message(m);
-        if block.is_empty() {
-            continue;
-        }
-        let block = clip_chars(&block, MESSAGE_MAX_CHARS);
-        let len = block.chars().count();
-        if total + len > CONTEXT_BUDGET_CHARS {
-            omitted = true;
-            break;
-        }
-        total += len;
-        blocks.push(block);
-    }
-    if blocks.is_empty() {
-        return "(no conversation context)".to_string();
-    }
-    blocks.reverse();
-    let mut out = String::new();
-    if omitted {
-        out.push_str("[Earlier conversation omitted]\n\n");
-    }
-    out.push_str(&blocks.join("\n\n"));
-    out
-}
-
-/// 单条消息 → 转录块；无内容返回空串（由 [`render_context`] 跳过）
-fn render_message(m: &Message) -> String {
-    let header = match m.role.as_str() {
-        "user" => "[User]".to_string(),
-        "assistant" => "[Assistant]".to_string(),
-        "tool" if m.is_error == Some(true) => "[Tool Result (failed)]".to_string(),
-        "tool" => "[Tool Result]".to_string(),
-        "summary" => "[Conversation Summary]".to_string(),
-        "feedback" => "[System Feedback]".to_string(),
-        "vision_image" => return String::new(),
-        other => format!("[{}]", other),
-    };
-    let mut parts: Vec<String> = Vec::new();
-    let text = m.text_content();
-    let text = text.trim();
-    if !text.is_empty() {
-        parts.push(text.to_string());
-    }
-    if let Some(calls) = &m.tool_calls {
-        for tc in calls {
-            let args = serde_json::to_string(&tc.input).unwrap_or_else(|_| "{}".to_string());
-            parts.push(format!(
-                "[Tool Call] {}({})",
-                tc.name,
-                clip_chars(&args, 800)
-            ));
-        }
-    }
-    if parts.is_empty() {
-        return String::new();
-    }
-    format!("{}\n{}", header, parts.join("\n"))
-}
-
-fn cancelled_payload() -> Value {
-    json!({ "__kind": "cancelled" })
-}
-
 fn track_result(interaction: &str, status: &str, duration_ms: i64) {
     crate::telemetry::track(
         TELEMETRY_EVENT,
@@ -533,51 +526,134 @@ fn track_result(interaction: &str, status: &str, duration_ms: i64) {
     );
 }
 
-/// 交互收口的自动回应入口：**接管并返回回执 payload 时 `Some`，不接管时 `None`**
-/// （`None` → 调用方照常走 UI 弹窗等用户；`Some` 与 JS 回执同形：`__kind = "value" | "cancelled"`）。
+/// 自动回应的**后台裁决任务**（弹窗 + 倒计时模式下与人工弹窗并行跑）。
+///
+/// 由 [`prepare_auto_respond`] 返回；倒计时到点（或显式结算）时调 [`AutoRespondPending::settle`]。
+pub struct AutoRespondPending {
+    timeout_ms: u64,
+    interaction_type: String,
+    data: Value,
+    /// `Option`：`settle` 要把它取出来 await，而 Drop 要 abort —— 有 `Drop` 就不能整体移出字段
+    job: Option<tokio::task::JoinHandle<Option<AutoRespondAnswer>>>,
+}
+
+impl AutoRespondPending {
+    /// 倒计时毫秒数（`UserInteractionRequestPayload::auto_respond_in_ms` 下发的前端 UI 倒计时）
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
+    /// 结算：取后台裁决答案；拿不到（弃权 / 违约 / 报错 / 超时）→ [`fallback_answer`]
+    pub async fn settle(mut self) -> AutoRespondAnswer {
+        match self.job.take() {
+            Some(job) => match job.await {
+                Ok(Some(answer)) => answer,
+                _ => fallback_answer(&self.interaction_type, &self.data),
+            },
+            None => fallback_answer(&self.interaction_type, &self.data),
+        }
+    }
+
+    /// 人工先答（用户在倒计时内自己点了按钮）：补一条 `human_answered` 埋点。
+    ///
+    /// 后台裁决的取消由 [`Drop`] 负责；这条埋点是为了口径 —— 被丢弃的那次裁决若已跑完，
+    /// 会给漏斗记一条 `answered`，把「人答的」算成「AI 代答」。
+    pub fn note_human_answered(&self, duration_ms: i64) {
+        track_result(&self.interaction_type, "human_answered", duration_ms);
+    }
+}
+
+/// 没 `settle` 就被丢掉（人工先答 / 取消 / 出错）→ **abort 后台裁决**。
+///
+/// ⚠️ 为什么必须 abort：`JoinHandle` 被 drop 是**脱手**不是取消 —— 那次模型调用照样跑完，
+/// 白花一次钱（`usage_ledger` 多一条 `auto_respond`），埋点还会记成 `answered`。
+impl Drop for AutoRespondPending {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.abort();
+        }
+    }
+}
+
+/// 为一次交互准备自动回应（弹窗 + 倒计时模式）：可接管 → 起后台裁决任务并返回 `Some`。
 ///
 /// 判定顺序（越靠前越省事、也越安全）：
 /// 1. 本次 run 有没有注册运行上下文（没有 → 不接管）；
-/// 2. 交互类型是否支持（未知 / 终端内确认 → 不接管）；
-/// 3. 是否已取消（已取消 → 直接回 `cancelled`，不读库、不弹 UI）；
-/// 4. 开关是否开启（每次交互现读 `app_settings`；读失败按关）；
-/// 5. 调裁决器（有超时；失败 / 超时 / 弃权 / 违约 → 不接管，回退人工）。
-pub async fn try_auto_respond(
+/// 2. 交互类型与载荷是否可接管（未知类型 / 终端内确认 / 缺字段 → 不接管）；
+/// 3. 开关是否生效（`autoRespondEnabled` 或该会话的自动继续开关，每次交互现读；
+///    会话级联动现读会话行，读失败按关）。
+///
+/// 不接管 → `None`：调用方照常弹人工交互，且**不带倒计时**。
+pub async fn prepare_auto_respond(
     bridge: &AgentBridgeState,
     session_id: &str,
     interaction_type: &str,
     data: &Value,
     cancel: &CancellationToken,
-) -> Option<Value> {
+) -> Option<AutoRespondPending> {
     let runtime = bridge.auto_respond_runtime(session_id)?;
     if !is_supported_interaction(interaction_type, data) {
         return None;
     }
-    if cancel.is_cancelled() {
-        return Some(cancelled_payload());
+    // 载荷缺字段的交互送模型也没用（裁决与兜底都编不出选项）
+    if parse_interaction_payload(interaction_type, data).is_err() {
+        return None;
     }
-    // 开关每次交互现读：会话中途改设置从下一次交互生效；读不到配置按关闭（fail-closed）
-    let enabled = match runtime.settings.get_all().await {
-        Ok(map) => auto_respond_enabled(&map),
+    let map = match runtime.settings.get_all().await {
+        Ok(map) => map,
         Err(e) => {
             eprintln!("[adjudicator] 读取自动回应开关失败（按关闭处理）: {}", e);
+            return None;
+        }
+    };
+    let timeout_secs = auto_respond_timeout_secs(&map);
+    // 联动口径是**会话级**（会话隔离）：现读会话行的自动继续开关；会话行不存在（Noop 仓库 /
+    // 刚创建未落库）退回运行上下文快照；读库失败按关（fail-closed）
+    let session_auto_continue = match runtime.repo.get_session(session_id).await {
+        Ok(Some(session)) => session.auto_continue.enabled,
+        Ok(None) => runtime.session.auto_continue.enabled,
+        Err(e) => {
+            eprintln!("[adjudicator] 读取会话自动继续配置失败（按关闭处理）: {}", e);
             false
         }
     };
-    if !enabled {
+    if !auto_respond_active(&map, session_auto_continue) {
         return None;
     }
+    let job = tokio::spawn(run_answer(
+        runtime,
+        session_id.to_string(),
+        interaction_type.to_string(),
+        data.clone(),
+        cancel.clone(),
+    ));
+    Some(AutoRespondPending {
+        timeout_ms: timeout_secs * 1000,
+        interaction_type: interaction_type.to_string(),
+        data: data.clone(),
+        job: Some(job),
+    })
+}
 
+/// 后台裁决：读库里的模型上下文 → 调裁决器 → 解析；任何异常（弃权 / 违约 / 报错 / 超时 / 已取消）
+/// 都返回 `None`（由 [`AutoRespondPending::settle`] 落到兜底）。
+async fn run_answer(
+    runtime: Arc<AutoRespondRuntime>,
+    session_id: String,
+    interaction_type: String,
+    data: Value,
+    cancel: CancellationToken,
+) -> Option<AutoRespondAnswer> {
     // 上下文：读库里的模型上下文窗口。读失败就空上下文继续（交互载荷本身还在）——
     // 自动回应是旁路增强，不该因读库失败把本轮对话变成硬错误。
-    let context = match runtime.repo.get_context_messages(session_id).await {
+    let context = match runtime.repo.get_context_messages(&session_id).await {
         Ok(messages) => messages,
         Err(e) => {
             eprintln!("[adjudicator] 读取会话上下文失败（自动回应只用交互载荷）: {}", e);
             Vec::new()
         }
     };
-    let facts = json!({ "type": interaction_type, "data": data });
+    let facts = json!({ "type": &interaction_type, "data": &data });
     let input = AdjudicationInput {
         session: &runtime.session,
         messages: &context,
@@ -586,8 +662,8 @@ pub async fn try_auto_respond(
     };
     let env = super::AdjudicationEnv {
         provider: runtime.provider.as_ref(),
-        cancel,
-        session_id,
+        cancel: &cancel,
+        session_id: &session_id,
         provider_type: &runtime.provider_type,
         provider_config_id: &runtime.provider_config_id,
         hook_provider: &runtime.hook_provider,
@@ -606,21 +682,21 @@ pub async fn try_auto_respond(
         Ok(Ok(outcome)) => outcome,
         Ok(Err(e)) => {
             if cancel.is_cancelled() {
-                track_result(interaction_type, "cancelled", duration_ms);
-                return Some(cancelled_payload());
+                track_result(&interaction_type, "cancelled", duration_ms);
+                return None;
             }
-            track_result(interaction_type, "error", duration_ms);
-            eprintln!("[adjudicator] 自动回应调用失败，回退人工交互: {}", e);
+            track_result(&interaction_type, "error", duration_ms);
+            eprintln!("[adjudicator] 自动回应调用失败（走兜底）: {}", e);
             return None;
         }
         Err(_) => {
             if cancel.is_cancelled() {
-                track_result(interaction_type, "cancelled", duration_ms);
-                return Some(cancelled_payload());
+                track_result(&interaction_type, "cancelled", duration_ms);
+                return None;
             }
-            track_result(interaction_type, "timeout", duration_ms);
+            track_result(&interaction_type, "timeout", duration_ms);
             eprintln!(
-                "[adjudicator] 自动回应超时（{}ms），回退人工交互",
+                "[adjudicator] 自动回应超时（{}ms，走兜底）",
                 AUTO_RESPOND_TIMEOUT_MS
             );
             return None;
@@ -631,24 +707,29 @@ pub async fn try_auto_respond(
         Ok(AutoResponseVerdict::Answer { content, ui_data }) => {
             // 模型回来时可能刚好被取消：不把已有结论再喂回一个已停止的 run
             if cancel.is_cancelled() {
-                track_result(interaction_type, "cancelled", duration_ms);
-                return Some(cancelled_payload());
+                track_result(&interaction_type, "cancelled", duration_ms);
+                return None;
             }
-            track_result(interaction_type, "answered", duration_ms);
-            let mut payload = json!({ "__kind": "value", "value": content });
-            if let Some(ui) = ui_data {
-                payload["uiData"] = ui;
-            }
-            Some(payload)
+            track_result(&interaction_type, "answered", duration_ms);
+            let approved = if interaction_type == "user_choice" {
+                true
+            } else {
+                content == APPROVED_TEXT
+            };
+            Some(AutoRespondAnswer {
+                content,
+                ui_data,
+                approved,
+            })
         }
         Ok(AutoResponseVerdict::Abstain { reason }) => {
-            track_result(interaction_type, "abstain", duration_ms);
-            eprintln!("[adjudicator] 自动回应弃权，回退人工交互: {}", reason);
+            track_result(&interaction_type, "abstain", duration_ms);
+            eprintln!("[adjudicator] 自动回应弃权（走兜底）: {}", reason);
             None
         }
         Err(_) => {
-            track_result(interaction_type, "invalid", duration_ms);
-            eprintln!("[adjudicator] 自动回应输出不合契约，回退人工交互");
+            track_result(&interaction_type, "invalid", duration_ms);
+            eprintln!("[adjudicator] 自动回应输出不合契约（走兜底）");
             None
         }
     }
@@ -657,22 +738,31 @@ pub async fn try_auto_respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::adjudicator::transcript::CONTEXT_BUDGET_CHARS;
     use crate::agent::provider::RequestMetrics;
+    use crate::agent::types::Message;
     use crate::agent::types::{ChatRequest, SessionParams, StreamEvent, TokenUsage};
     use crate::session_db::{NoopSessionRepo, SettingsRepo};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// 测试用设置桩（一份固定 map；`from_switch` = 只有 `autoRespondEnabled` 一个键）
     struct MemSettings {
-        value: Value,
+        entries: Map<String, Value>,
+    }
+
+    impl MemSettings {
+        fn from_switch(switch: Value) -> Self {
+            let mut entries = Map::new();
+            entries.insert(AUTO_RESPOND_ENABLED_KEY.to_string(), switch);
+            Self { entries }
+        }
     }
 
     #[async_trait]
     impl SettingsRepo for MemSettings {
         async fn get_all(&self) -> Result<Map<String, Value>, String> {
-            let mut map = Map::new();
-            map.insert(AUTO_RESPOND_ENABLED_KEY.to_string(), self.value.clone());
-            Ok(map)
+            Ok(self.entries.clone())
         }
         async fn upsert(&self, _entries: Map<String, Value>) -> Result<(), String> {
             Ok(())
@@ -762,15 +852,16 @@ mod tests {
             allowed_tools: None,
             skills: None,
             system_prompt_manually_edited: None,
+            auto_continue: Default::default(),
         }
     }
 
-    fn runtime_with(provider: Arc<dyn Provider>, switch: Value) -> AutoRespondRuntime {
+    fn runtime_with(provider: Arc<dyn Provider>, settings: Arc<MemSettings>) -> AutoRespondRuntime {
         AutoRespondRuntime {
             provider,
             session: test_session(),
             repo: Arc::new(NoopSessionRepo),
-            settings: Arc::new(MemSettings { value: switch }),
+            settings,
             hook_provider: crate::hooks::ProviderFacts::default(),
             provider_type: "openai".into(),
             provider_config_id: "p1".into(),
@@ -782,7 +873,23 @@ mod tests {
         provider: Arc<dyn Provider>,
         switch: Value,
     ) -> AutoRespondSlot<'_> {
-        bridge.register_auto_responder("s1", Arc::new(runtime_with(provider, switch)))
+        bridge.register_auto_responder(
+            "s1",
+            Arc::new(runtime_with(
+                provider,
+                Arc::new(MemSettings::from_switch(switch)),
+            )),
+        )
+    }
+
+    /// 只开该会话的自动继续（不设全局 `autoRespondEnabled`）→ 验证「自动继续联动自动回应」
+    fn register_continue_only(
+        bridge: &AgentBridgeState,
+        provider: Arc<dyn Provider>,
+    ) -> AutoRespondSlot<'_> {
+        let mut runtime = runtime_with(provider, Arc::new(MemSettings::from_switch(Value::Null)));
+        runtime.session.auto_continue.enabled = true;
+        bridge.register_auto_responder("s1", Arc::new(runtime))
     }
 
     fn choice_facts(data: Value) -> Value {
@@ -814,6 +921,20 @@ mod tests {
         assert!(!auto_respond_enabled(&map));
         map.insert(AUTO_RESPOND_ENABLED_KEY.into(), json!(true));
         assert!(auto_respond_enabled(&map));
+    }
+
+    #[test]
+    fn auto_continue_switch_also_enables_auto_respond() {
+        let mut map = Map::new();
+        assert!(!auto_respond_active(&map, false), "缺省必须关闭");
+        assert!(
+            auto_respond_active(&map, true),
+            "自动继续开 → 自动回应生效（整包）"
+        );
+        map.insert(AUTO_RESPOND_ENABLED_KEY.into(), json!(true));
+        assert!(auto_respond_active(&map, false), "自己的键照旧单独生效");
+        map.insert(AUTO_RESPOND_ENABLED_KEY.into(), json!(false));
+        assert!(!auto_respond_active(&map, false));
     }
 
     #[test]
@@ -1103,23 +1224,34 @@ mod tests {
         assert!(transcript.contains("permission denied"));
     }
 
+    /// 一次「准备 → 结算」的测试辅助：开关生效时取到后台裁决，结算得答案
+    async fn prepare_and_settle(
+        bridge: &AgentBridgeState,
+        interaction_type: &str,
+        data: Value,
+        cancel: &CancellationToken,
+    ) -> Option<AutoRespondAnswer> {
+        let pending = prepare_auto_respond(bridge, "s1", interaction_type, &data, cancel).await?;
+        Some(pending.settle().await)
+    }
+
     #[tokio::test]
     async fn auto_respond_approves_through_the_bridge_hook() {
         let bridge = AgentBridgeState::default();
         let provider = Arc::new(ScriptedProvider::ok(r#"{"decision":"approve","reason":"ok"}"#));
         let _slot = register(&bridge, provider.clone(), json!(true));
         let cancel = CancellationToken::new();
-        let payload = try_auto_respond(
+        let answer = prepare_and_settle(
             &bridge,
-            "s1",
             "confirm_mcp_call",
-            &json!({ "title": "call", "desc": "{}", "risk": "normal" }),
+            json!({ "title": "call", "desc": "{}", "risk": "normal" }),
             &cancel,
         )
         .await
         .expect("开启时应接管");
-        assert_eq!(payload["__kind"], json!("value"));
-        assert_eq!(payload["value"], json!("approved"));
+        assert_eq!(answer.content, APPROVED_TEXT);
+        assert!(answer.approved, "approve → 前端终态 allow");
+        assert!(answer.ui_data.is_none());
         assert_eq!(provider.call_count(), 1);
     }
 
@@ -1131,28 +1263,64 @@ mod tests {
         ));
         let _slot = register(&bridge, provider.clone(), json!(true));
         let cancel = CancellationToken::new();
-        let payload = try_auto_respond(
+        let answer = prepare_and_settle(
             &bridge,
-            "s1",
             "user_choice",
-            &json!({ "question": "Which branch?", "options": ["main", "dev"], "multi": false }),
+            json!({ "question": "Which branch?", "options": ["main", "dev"], "multi": false }),
             &cancel,
         )
         .await
         .expect("开启时应接管");
-        assert_eq!(payload["value"], json!("main"));
-        assert_eq!(payload["uiData"]["selected"], json!(["main"]));
-        assert_eq!(payload["uiData"]["autoResponse"], json!(true));
+        assert_eq!(answer.content, "main");
+        assert!(answer.approved, "user_choice 的终态恒 allow");
+        let ui = answer.ui_data.expect("user_choice 必须带 uiData");
+        assert_eq!(ui["selected"], json!(["main"]));
+        assert_eq!(ui["autoResponse"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn auto_continue_switch_enables_auto_respond_for_choice_and_approval() {
+        let cancel = CancellationToken::new();
+        // 只开该会话的自动继续开关 → user_choice 照样代答（带 autoResponse 标记）
+        let bridge = AgentBridgeState::default();
+        let provider = Arc::new(ScriptedProvider::ok(r#"{"selected": ["main"]}"#));
+        let _slot = register_continue_only(&bridge, provider.clone());
+        let answer = prepare_and_settle(
+            &bridge,
+            "user_choice",
+            json!({ "question": "Which branch?", "options": ["main", "dev"], "multi": false }),
+            &cancel,
+        )
+        .await
+        .expect("仅开自动继续也应代答提问");
+        assert_eq!(answer.content, "main");
+        assert_eq!(answer.ui_data.unwrap()["autoResponse"], json!(true));
+
+        // 授权确认同样接管（整包联动）：命令执行被自动批准
+        let bridge2 = AgentBridgeState::default();
+        let provider2 = Arc::new(ScriptedProvider::ok(r#"{"decision":"approve","reason":"ok"}"#));
+        let _slot2 = register_continue_only(&bridge2, provider2.clone());
+        let answer2 = prepare_and_settle(
+            &bridge2,
+            "confirm_command_native",
+            json!({ "title": "run", "desc": "rm -rf build", "risk": "high" }),
+            &cancel,
+        )
+        .await
+        .expect("仅开自动继续也应接管授权确认（整包联动）");
+        assert_eq!(answer2.content, APPROVED_TEXT);
+        assert!(answer2.approved);
+        assert_eq!(provider2.call_count(), 1);
     }
 
     #[tokio::test]
     async fn auto_respond_falls_back_when_disabled_unsupported_or_abstained() {
-        // 关闭（缺省）→ 不调模型
+        // 关闭（缺省）→ 不接管、不调模型
         let bridge = AgentBridgeState::default();
         let provider = Arc::new(ScriptedProvider::ok(r#"{"decision":"approve"}"#));
         let _slot = register(&bridge, provider.clone(), Value::Null);
         let cancel = CancellationToken::new();
-        assert!(try_auto_respond(
+        assert!(prepare_auto_respond(
             &bridge,
             "s1",
             "confirm_mcp_call",
@@ -1167,7 +1335,7 @@ mod tests {
         let bridge2 = AgentBridgeState::default();
         let provider2 = Arc::new(ScriptedProvider::ok(r#"{"decision":"approve"}"#));
         let _slot2 = register(&bridge2, provider2.clone(), json!(true));
-        assert!(try_auto_respond(
+        assert!(prepare_auto_respond(
             &bridge2,
             "s1",
             "confirm_command_native",
@@ -1182,55 +1350,60 @@ mod tests {
         let bridge3 = AgentBridgeState::default();
         let provider3 = Arc::new(ScriptedProvider::ok(r#"{"decision":"approve"}"#));
         let _slot3 = register(&bridge3, provider3.clone(), json!(true));
-        assert!(try_auto_respond(&bridge3, "s1", "future_kind", &json!({}), &cancel)
+        assert!(prepare_auto_respond(&bridge3, "s1", "future_kind", &json!({}), &cancel)
             .await
             .is_none());
         assert_eq!(provider3.call_count(), 0);
 
-        // 弃权 → 不接管
+        // 弃权 → 接管（有倒计时）但结算落兜底：授权类拒绝（fail-closed）
         let bridge4 = AgentBridgeState::default();
         let provider4 = Arc::new(ScriptedProvider::ok(r#"{"abstain": true, "reason": "unsure"}"#));
         let _slot4 = register(&bridge4, provider4.clone(), json!(true));
-        assert!(try_auto_respond(
+        let answer = prepare_and_settle(
             &bridge4,
-            "s1",
             "confirm_mcp_call",
-            &json!({ "title": "call" }),
+            json!({ "title": "call" }),
             &cancel,
         )
         .await
-        .is_none());
+        .expect("弃权也要接管（有倒计时，超时走兜底）");
+        assert!(!answer.approved, "弃权兜底必须拒绝授权");
+        assert!(answer.content.starts_with(DENIED_PREFIX), "{}", answer.content);
         assert_eq!(provider4.call_count(), 1);
     }
 
     #[tokio::test]
-    async fn auto_respond_falls_back_on_provider_error_and_releases_cancelled_run() {
+    async fn auto_respond_falls_back_on_provider_error_and_on_cancelled_run() {
         let bridge = AgentBridgeState::default();
         let provider = Arc::new(ScriptedProvider::err("network down"));
         let _slot = register(&bridge, provider.clone(), json!(true));
         let cancel = CancellationToken::new();
-        assert!(try_auto_respond(
+        let answer = prepare_and_settle(
             &bridge,
-            "s1",
             "confirm_mcp_call",
-            &json!({ "title": "call" }),
+            json!({ "title": "call" }),
             &cancel,
         )
         .await
-        .is_none(), "调用失败必须回退人工");
+        .expect("调用失败也接管（超时走兜底）");
+        assert!(!answer.approved, "调用失败不得自动放行");
+        assert!(answer.content.starts_with(DENIED_PREFIX), "{}", answer.content);
 
+        // 已取消的 run：裁决拿不到结论（run_answer 的 cancel 早退）→ 同样兜底（拒绝）
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        let payload = try_auto_respond(
-            &bridge,
-            "s1",
+        let provider2 = Arc::new(ScriptedProvider::ok(r#"{"decision":"approve"}"#));
+        let bridge2 = AgentBridgeState::default();
+        let _slot2 = register(&bridge2, provider2.clone(), json!(true));
+        let answer2 = prepare_and_settle(
+            &bridge2,
             "confirm_mcp_call",
-            &json!({ "title": "call" }),
+            json!({ "title": "call" }),
             &cancelled,
         )
         .await
-        .expect("已取消的 run 不应弹人工交互");
-        assert_eq!(payload["__kind"], json!("cancelled"));
+        .expect("已取消时仍接管（由 bridge 的 cancel 分支优先返回 cancelled）");
+        assert!(!answer2.approved);
     }
 
     #[tokio::test]
@@ -1243,7 +1416,7 @@ mod tests {
         }
         assert!(bridge.auto_respond_runtime("s1").is_none(), "run 结束后不得残留");
         let cancel = CancellationToken::new();
-        assert!(try_auto_respond(
+        assert!(prepare_auto_respond(
             &bridge,
             "s1",
             "confirm_mcp_call",
@@ -1252,5 +1425,253 @@ mod tests {
         )
         .await
         .is_none());
+    }
+
+    #[test]
+    fn timeout_seconds_defaults_and_clamps() {
+        let mut map = Map::new();
+        assert_eq!(
+            auto_respond_timeout_secs(&map),
+            AUTO_RESPOND_DEFAULT_TIMEOUT_SECS
+        );
+        map.insert(AUTO_RESPOND_TIMEOUT_SECONDS_KEY.into(), json!(30));
+        assert_eq!(auto_respond_timeout_secs(&map), 30);
+        map.insert(AUTO_RESPOND_TIMEOUT_SECONDS_KEY.into(), json!(0));
+        assert_eq!(
+            auto_respond_timeout_secs(&map),
+            AUTO_RESPOND_MIN_TIMEOUT_SECS
+        );
+        map.insert(AUTO_RESPOND_TIMEOUT_SECONDS_KEY.into(), json!(9999));
+        assert_eq!(
+            auto_respond_timeout_secs(&map),
+            AUTO_RESPOND_MAX_TIMEOUT_SECS
+        );
+        map.insert(
+            AUTO_RESPOND_TIMEOUT_SECONDS_KEY.into(),
+            Value::String("30".into()),
+        );
+        assert_eq!(
+            auto_respond_timeout_secs(&map),
+            AUTO_RESPOND_DEFAULT_TIMEOUT_SECS,
+            "字符串不算：脏配置落默认值"
+        );
+    }
+
+    #[test]
+    fn timeout_fallback_picks_first_option_or_custom_for_choice_and_denies_approval() {
+        let single = fallback_answer(
+            "user_choice",
+            &json!({ "question": "q", "options": ["main", "dev"], "multi": false }),
+        );
+        assert_eq!(single.content, "main", "单选兜底取第一个选项");
+        assert!(single.approved);
+        let ui = single.ui_data.expect("兜底也要带 uiData");
+        assert_eq!(ui["selected"], json!(["main"]));
+        assert_eq!(ui["autoResponse"], json!(true));
+
+        let multi = fallback_answer(
+            "user_choice",
+            &json!({ "question": "q", "options": ["a", "b"], "multi": true }),
+        );
+        assert_eq!(multi.content, "由你决定", "多选兜底自定义「由你决定」");
+        let ui = multi.ui_data.expect("兜底也要带 uiData");
+        assert_eq!(ui["selected"], json!([]));
+        assert_eq!(ui["customReply"], json!("由你决定"));
+
+        for kind in ["confirm_command_native", "confirm_mcp_call"] {
+            let deny = fallback_answer(kind, &json!({}));
+            assert!(!deny.approved, "{kind} 的兜底必须拒绝");
+            assert!(deny.content.starts_with(DENIED_PREFIX), "{}", deny.content);
+            assert!(deny.ui_data.is_none());
+        }
+    }
+
+    /// 桥层端到端：弹窗带倒计时发出 → 倒计时到点自动结算 → 广播 auto-answered → 槽位摘掉
+    #[tokio::test]
+    async fn request_user_interaction_auto_answers_after_countdown() {
+        let bridge = AgentBridgeState::default();
+        let provider = Arc::new(ScriptedProvider::ok(r#"{"selected": ["main"]}"#));
+        let mut entries = Map::new();
+        entries.insert(AUTO_RESPOND_ENABLED_KEY.into(), json!(true));
+        entries.insert(AUTO_RESPOND_TIMEOUT_SECONDS_KEY.into(), json!(1));
+        let _slot = bridge.register_auto_responder(
+            "s1",
+            Arc::new(runtime_with(
+                provider.clone(),
+                Arc::new(MemSettings { entries }),
+            )),
+        );
+        let sink = crate::agent::event_sink::TestEventSink::new();
+        let cancel = CancellationToken::new();
+        let payload = bridge
+            .request_user_interaction(
+                &sink,
+                "s1",
+                "user_choice",
+                json!({ "question": "Which branch?", "options": ["main", "dev"], "multi": false }),
+                &cancel,
+            )
+            .await
+            .expect("倒计时到点应返回自动应答回执");
+        assert_eq!(payload["__kind"], json!("value"));
+        assert_eq!(payload["value"], json!("main"));
+        assert_eq!(payload["uiData"]["autoResponse"], json!(true));
+
+        let events = sink.events.lock().unwrap().clone();
+        let request = events
+            .iter()
+            .find(|(name, _)| name == "agent:user-interaction-request")
+            .expect("人工弹窗照常发出（带倒计时）");
+        assert_eq!(
+            request.1["autoRespondInMs"],
+            json!(1000),
+            "前端据此显示倒计时"
+        );
+        let auto = events
+            .iter()
+            .find(|(name, _)| name == "agent:user-interaction-auto-answered")
+            .expect("必须广播 auto-answered 让前端收掉弹窗");
+        assert_eq!(auto.1["requestId"], request.1["requestId"]);
+        assert_eq!(auto.1["outcome"], json!("allow"));
+        assert_eq!(auto.1["uiData"]["autoResponse"], json!(true));
+
+        // 槽位已摘：前端迟到的回执落到空表（幂等忽略）
+        assert!(bridge.pending_interactions.lock().await.is_empty());
+        assert_eq!(provider.call_count(), 1);
+    }
+
+    /// 人工先答：用户回执优先于倒计时（不得被 AI 答案抢走）
+    #[tokio::test]
+    async fn request_user_interaction_prefers_human_reply_over_countdown() {        let bridge = std::sync::Arc::new(AgentBridgeState::default());
+        let provider = Arc::new(ScriptedProvider::ok(r#"{"selected": ["main"]}"#));
+        let mut entries = Map::new();
+        entries.insert(AUTO_RESPOND_ENABLED_KEY.into(), json!(true));
+        entries.insert(AUTO_RESPOND_TIMEOUT_SECONDS_KEY.into(), json!(60));
+        let slot_owner = bridge.clone();
+        let _slot = slot_owner.register_auto_responder(
+            "s1",
+            Arc::new(runtime_with(
+                provider.clone(),
+                Arc::new(MemSettings { entries }),
+            )),
+        );
+        let requester = bridge.clone();
+        let waiting = tokio::spawn(async move {
+            let sink = crate::agent::event_sink::TestEventSink::new();
+            requester
+                .request_user_interaction(
+                    &sink,
+                    "s1",
+                    "user_choice",
+                    json!({ "question": "Which branch?", "options": ["main", "dev"], "multi": false }),
+                    &CancellationToken::new(),
+                )
+                .await
+        });
+        // 等请求登记进表（弹窗已推给前端）
+        let mut found = None;
+        for _ in 0..200 {
+            if let Some(id) = bridge
+                .pending_interactions
+                .lock()
+                .await
+                .keys()
+                .next()
+                .cloned()
+            {
+                found = Some(id);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let request_id = found.expect("交互请求应已登记");
+        crate::agent::bridge::handle_user_interaction_response(
+            &bridge,
+            &request_id,
+            json!({ "__kind": "value", "value": "dev" }),
+        )
+        .await;
+        let payload = waiting.await.unwrap().expect("人工回执到达即返回");
+        assert_eq!(payload["value"], json!("dev"), "用户先答 → 用用户的");
+        assert!(payload.get("uiData").is_none(), "人工回执不带 autoResponse 标记");
+    }
+
+    /// 「人工先答 → 后台裁决必须被 abort」的守卫。
+    ///
+    /// 回归（review 2026-12-23）：`JoinHandle` 被 drop 是**脱手**不是取消 —— 用户在倒计时内自己
+    /// 点了按钮（`rx` 分支胜出 → `AutoRespondPending` 出作用域），后台那次裁决仍会跑完：白花
+    /// 一次模型调用（`usage_ledger` 多一条 `auto_respond`），埋点还会记成 `answered`（把「人答的」
+    /// 算成「AI 代答」）。现在 `Drop` 里 `abort()` 并补 `human_answered` 埋点。
+    #[tokio::test]
+    async fn dropping_pending_aborts_the_background_adjudication() {
+        /// 起跑后永不返回的 Provider —— `chat` future 被丢弃（任务被 abort）→ 置位 `dropped`
+        struct PendingProvider {
+            started: tokio::sync::Notify,
+            dropped: Arc<std::sync::atomic::AtomicBool>,
+        }
+        #[async_trait::async_trait]
+        impl Provider for PendingProvider {
+            async fn chat(
+                &self,
+                _request: &ChatRequest,
+                _cancel: &CancellationToken,
+            ) -> Result<Message, String> {
+                struct Guard(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _guard = Guard(self.dropped.clone());
+                self.started.notify_one();
+                std::future::pending::<()>().await;
+                unreachable!("永远 pending")
+            }
+            async fn chat_stream(
+                &self,
+                _request: &ChatRequest,
+                _cancel: &CancellationToken,
+                _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+            ) -> Result<(), String> {
+                panic!("自动回应不应走流式调用");
+            }
+            fn take_request_metrics(&self) -> Option<RequestMetrics> {
+                None
+            }
+        }
+
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let provider = Arc::new(PendingProvider {
+            started: tokio::sync::Notify::new(),
+            dropped: dropped.clone(),
+        });
+        let bridge = AgentBridgeState::default();
+        let _slot = register(&bridge, provider.clone(), json!(true));
+        let cancel = CancellationToken::new();
+        let pending = prepare_auto_respond(
+            &bridge,
+            "s1",
+            "user_choice",
+            &json!({ "question": "Which branch?", "options": ["main", "dev"], "multi": false }),
+            &cancel,
+        )
+        .await
+        .expect("开关开着就应接管");
+        tokio::time::timeout(std::time::Duration::from_secs(2), provider.started.notified())
+            .await
+            .expect("后台裁决应已起跑");
+        assert!(!dropped.load(Ordering::SeqCst), "起跑后仍在跑（未 abort）");
+
+        drop(pending); // 人工先答 / 取消：没 settle 就被丢掉
+
+        let mut aborted = false;
+        for _ in 0..200 {
+            if dropped.load(Ordering::SeqCst) {
+                aborted = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(aborted, "Drop 必须 abort 后台裁决（否则那次模型调用照样跑完、记账）");
     }
 }

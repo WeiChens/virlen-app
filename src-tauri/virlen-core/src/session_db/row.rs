@@ -3,7 +3,7 @@
 //! 从原 `session_db.rs` 拆出：所有「行 <-> 结构体」的胶水代码集中在此，
 //! 供 `sqlite` / `schema` / `message_query` 复用。
 
-use crate::agent::types::{Message, Session};
+use crate::agent::types::{AutoContinuePrefs, Message, Session};
 use rusqlite::Row;
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -56,6 +56,11 @@ pub(crate) fn session_from_row(row: &Row) -> Result<Session, String> {
             .get::<_, Option<i64>>("system_prompt_manually_edited")
             .map_err(|e| e.to_string())?
             .map(|v| v != 0),
+        // 老库 / 旧行 NULL → 默认（关 / 30 / 默认提示词）
+        auto_continue: opt_from_json::<AutoContinuePrefs>(
+            row.get("auto_continue").map_err(|e| e.to_string())?,
+        )?
+        .unwrap_or_default(),
     })
 }
 
@@ -163,6 +168,7 @@ pub(crate) fn session_insert_params(session: &Session) -> Result<Vec<Box<dyn rus
                 .map(|v| if v { 1 } else { 0 }),
         ),
         Box::new(if session.archived { 1 } else { 0 }),
+        Box::new(to_json(&session.auto_continue)?),
     ])
 }
 

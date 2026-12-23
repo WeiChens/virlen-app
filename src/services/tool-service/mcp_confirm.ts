@@ -14,9 +14,10 @@ import toolInteractEvent from '@/events/toolInteractEvent'
 import { track } from '@/utils/telemetry'
 import { v4 } from '@/utils/uuid'
 import { t } from '@/ui/i18n'
-import { InteractionEnded } from './interaction-end'
+import { InteractionAutoAnswered, InteractionEnded } from './interaction-end'
 import { PendingSlots } from './pending-slots'
 import type { CommandConfirmHandles } from './command_confirm'
+import type { InteractionContext } from './types'
 
 /** 用户暂存（与 `command_confirm` / `user_choice` 同族：引擎按 `error.name` 识别） */
 class InteractionShelved extends Error {
@@ -36,6 +37,8 @@ interface PendingMcpConfirm {
   server: string
   tool: string
   showTime: number
+  /** 桥接层的交互请求 id：引擎倒计时到点自动裁决时靠它回对槽位 */
+  requestId?: string
 }
 
 export function createMcpConfirmHandles(sessionId: string): CommandConfirmHandles {
@@ -87,6 +90,23 @@ export function createMcpConfirmHandles(sessionId: string): CommandConfirmHandle
    * 运行结束时收敛未应答的审批（cleanup 之后监听器就拆了）。
    * 广播 `expired`（**没人回答**）而不是 `reject`（用户拒绝）—— 两者在手机端与埋点里含义不同。
    */
+  /**
+   * 引擎倒计时到点：AI 已自动裁决（答案已由 Rust 直接交给 `mcp/bridge.rs`）→ 收口这个槽位。
+   *
+   * ⚠️ 只收 UI 与 Promise（`InteractionAutoAnswered` 让桥接层不再回执），不重新给答案。
+   */
+  const offAutoAnswered = toolInteractEvent.on(
+    'autoAnswered',
+    (requestId: string, outcome: 'allow' | 'reject') => {
+      const found = [...pendings].find(([, e]) => e.requestId === requestId)
+      if (!found) return
+      const [interactionId, entry] = found
+      pendings.delete(interactionId)
+      toolInteractEvent.emit('interactionSettled', interactionId, outcome)
+      entry.reject(new InteractionAutoAnswered())
+    },
+  )
+
   function endPending(): void {
     if (pendings.size === 0) return
     const entries = [...pendings]
@@ -98,7 +118,11 @@ export function createMcpConfirmHandles(sessionId: string): CommandConfirmHandle
   }
 
   return {
-    handler: async (_type: string, data: Record<string, any>) => {
+    handler: async (
+      _type: string,
+      data: Record<string, any>,
+      ctx?: InteractionContext,
+    ) => {
       const interactionId = v4()
       const server: string = data.serverName || ''
       const tool: string = data.toolName || ''
@@ -108,6 +132,7 @@ export function createMcpConfirmHandles(sessionId: string): CommandConfirmHandle
         server,
         tool,
         showTime: Date.now(),
+        requestId: ctx?.requestId,
       }
       track('interaction.mcp.confirm.show', {
         perm_name: data.permName,
@@ -132,6 +157,10 @@ export function createMcpConfirmHandles(sessionId: string): CommandConfirmHandle
           desc: data.desc,
           hint: data.hint ? t(data.hint) : undefined,
           risk: data.risk,
+          // 有倒计时 = AI 自动回应已启用（弹窗显示「N 秒后自动应答」）
+          ...(ctx?.autoRespondInMs
+            ? { autoRespondAt: Date.now() + ctx.autoRespondInMs }
+            : {}),
         })
       })
     },
@@ -139,6 +168,7 @@ export function createMcpConfirmHandles(sessionId: string): CommandConfirmHandle
       endPending()
       offResolve()
       offReject()
+      offAutoAnswered()
     },
   }
 }

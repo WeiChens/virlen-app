@@ -498,6 +498,8 @@ impl SessionRuntime {
             session_id: self.session.id.clone(),
             security: Some(self.resources.security.clone()),
             trace_id: None,
+            // CLI 不跑「设置改动后的自动续跑」（会话停在停止点后不会自己再判一次）
+            retry_from_stop_point: false,
         }
     }
 }

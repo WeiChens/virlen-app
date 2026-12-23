@@ -16,6 +16,7 @@ export {
   transferSummaryToNewSession,
   deleteSessions,
   sendMessage,
+  retryAutoContinueAfterSettingsChange,
   resumePausedRun,
   sendMessageWithGoal,
   cancelMessage,

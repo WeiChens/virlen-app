@@ -27,7 +27,9 @@ use crate::agent::usage;
 use crate::session_db::SessionRepo;
 use serde_json::Value;
 
+pub mod auto_continue;
 pub mod auto_response;
+pub mod transcript;
 
 /// 裁决器种类 —— 稳定短名：用量账本 `kind` / 埋点字段共用一处，不随 UI 文案变。
 ///
@@ -36,6 +38,8 @@ pub mod auto_response;
 pub enum AdjudicatorKind {
     /// AI 自动回应用户交互（`user_choice` / 授权确认）
     AutoRespond,
+    /// 自动继续（是否继续任务 / 按进度选压缩方式）
+    AutoContinue,
 }
 
 impl AdjudicatorKind {
@@ -43,6 +47,7 @@ impl AdjudicatorKind {
     pub fn as_str(self) -> &'static str {
         match self {
             AdjudicatorKind::AutoRespond => "auto_respond",
+            AdjudicatorKind::AutoContinue => "auto_continue",
         }
     }
 }
@@ -331,6 +336,7 @@ mod tests {
             allowed_tools: None,
             skills: None,
             system_prompt_manually_edited: None,
+            auto_continue: Default::default(),
         }
     }
 
@@ -552,5 +558,6 @@ mod tests {
     fn kind_strings_are_stable() {
         // 用量账本的 kind 是长期落库口径，改名会让历史统计断档 —— 钉死它
         assert_eq!(AdjudicatorKind::AutoRespond.as_str(), "auto_respond");
+        assert_eq!(AdjudicatorKind::AutoContinue.as_str(), "auto_continue");
     }
 }

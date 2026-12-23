@@ -78,6 +78,11 @@ impl EventSink for CliEventSink {
         match event_name {
             // 真的在问用户（命令授权 / 选择）：提示 + 读 stdin（阻塞放 blocking 池）
             "agent:user-interaction-request" => {
+                // AI 自动回应开着（Rust 下发了倒计时）→ 不拦 stdin：引擎会在倒计时到点
+                // 自己结算（裁决 / 兜底），阻塞在这里问用户只会拿到一条已作废的回执。
+                if payload.get("autoRespondInMs").is_some() {
+                    return;
+                }
                 let kind = payload
                     .get("type")
                     .and_then(Value::as_str)

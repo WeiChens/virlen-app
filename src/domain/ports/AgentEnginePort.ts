@@ -7,6 +7,13 @@ export interface AgentEnginePort {
    */
   sendMessage(options: SendMessageOptions): Promise<void>
   /**
+   * 从停止点重新裁决（自动继续设置改动后的自动续跑，见 `AgentEngine::retry_from_stop_point`）。
+   *
+   * 准入（「上一轮停在停止点」+ 开关 + 不忙）全在引擎侧现判：返回 `false` = 没重判（没花钱），
+   * 调用方应静默摆下（不走正常轮次收尾 —— 那会弹「AI 回复完成」通知）。
+   */
+  retryFromStopPoint(options: SendMessageOptions): Promise<boolean>
+  /**
    * 获取当前会话的运行快照
    * @param sessionId
    * @returns 无快照时为 null（快照只存引擎内存，完成/取消/刷新后即失效）

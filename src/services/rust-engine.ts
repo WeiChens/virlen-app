@@ -25,12 +25,15 @@ import { platformSnapshot } from '@/infrastructure/tools/execute/common'
 import { toolOutputStore } from '@/infrastructure/tools/output-store'
 import { trackError, getSessionTrace } from '@/utils/telemetry'
 import { sanitizeLoneSurrogates } from '@/utils/text'
+import toolInteractEvent from '@/events/toolInteractEvent'
 import type { Message, Session } from '@/types'
 
 /** 会话级交互处理器（chat-service 注册） */
 type InteractionHandler = (
   type: string,
   data: Record<string, any>,
+  /** 桥接上下文：`requestId`（自动应答收口用）、`autoRespondInMs`（倒计时） */
+  ctx?: { requestId?: string; autoRespondInMs?: number },
 ) => Promise<any>
 
 /** 轮次边界处理器：返回要注入下一次 LLM 请求的消息 */
@@ -123,6 +126,17 @@ function ensureBridgeStarted(): Promise<void> {
     await listen('agent:user-interaction-request', (e) => {
       handleUserInteractionRequest(e.payload as any).catch(() => {})
     })
+    // AI 自动回应倒计时到点：引擎已自己结算（AI 裁决 / 兜底）→ 工具侧收口弹窗
+    // ⚠️ 这条事件不是请求，前端**不得**再回 `agent_user_interaction_response`（Rust 侧槽位已摘）。
+    await listen('agent:user-interaction-auto-answered', (e) => {
+      const p = e.payload as { requestId?: string; outcome?: string }
+      if (!p?.requestId) return
+      toolInteractEvent.emit(
+        'autoAnswered',
+        p.requestId,
+        p.outcome === 'reject' ? 'reject' : 'allow',
+      )
+    })
     // Rust 回问：工具回复后、下一次 LLM 请求前有没有要注入的消息
     await listen('agent:round-boundary', (e) => {
       handleRoundBoundary(e.payload as any).catch(() => {})
@@ -211,6 +225,8 @@ export async function handleUserInteractionRequest(payload: {
   sessionId: string
   type: string
   data: Record<string, any>
+  /** AI 自动回应的倒计时毫秒数（有 = 开关已启用；前端照它显示倒计时） */
+  autoRespondInMs?: number
 }): Promise<void> {
   const { requestId, sessionId, type, data } = payload
   const entry = sessionHandlers.get(sessionId)
@@ -245,12 +261,19 @@ export async function handleUserInteractionRequest(payload: {
     return
   }
   try {
-    const result = await entry.handler(type, data)
+    const result = await entry.handler(type, data, {
+      requestId,
+      autoRespondInMs: payload.autoRespondInMs,
+    })
     await invoke('agent_user_interaction_response', {
       requestId,
       payload: serializeInteractionResult(result),
     })
   } catch (e: any) {
+    if (e?.name === 'InteractionAutoAnswered') {
+      // 引擎倒计时到点已自动应答（答案已由 Rust 直接交给工具）：不再回执
+      return
+    }
     if (e?.name === 'InteractionShelved') {
       await invoke('agent_user_interaction_response', {
         requestId,
@@ -411,67 +434,78 @@ export async function resolveSecurityConfig(
   }
 }
 
-/** Rust 引擎 — 实现 AgentEnginePort 接口 */
-export const rustEngine: AgentEnginePort = {
-  async sendMessage(options: SendMessageOptions): Promise<void> {
-    const {
-      session,
-      messages,
-      onEvent,
-      enableTools = true,
-      onUserInteraction,
-      resumeFromSnapshot,
-      reasoningEffort,
-      maxToolRounds = 30,
-      iterationGoal,
-      maxIterations = 5,
-      maxTokens,
-    } = options
-    const sessionId = session.id
+/**
+ * 发送一次引擎 run（`agent_send_message`）或从停止点重判（`agent_retry_from_stop_point`）。
+ *
+ * 两条路共用同一套事件订阅 / 交互处理器注册 / payload 组装 —— 重判就是个「只跑停止点门禁 + 裁决」
+ * 的 run，事件形状与普通发送一致（否则前端那份事件消费会走叉）。
+ *
+ * @returns 重判命令是否真的跑了一轮；普通发送恒为 `true`（失败为 `false`）。
+ */
+async function runEngineSend(
+  options: SendMessageOptions,
+  retry: boolean,
+): Promise<boolean> {
+  const {
+    session,
+    messages,
+    onEvent,
+    enableTools = true,
+    onUserInteraction,
+    resumeFromSnapshot,
+    reasoningEffort,
+    maxToolRounds = 30,
+    iterationGoal,
+    maxIterations = 5,
+    maxTokens,
+  } = options
+  const sessionId = session.id
 
-    // 注册交互处理器，并留下本次 run 的归属令牌（注销时回传，否则交错的 run 会互相删表）
-    const handlerToken = onUserInteraction
-      ? registerSessionToolHandler(sessionId, onUserInteraction)
-      : null
+  // 注册交互处理器，并留下本次 run 的归属令牌（注销时回传，否则交错的 run 会互相删表）
+  const handlerToken = onUserInteraction
+    ? registerSessionToolHandler(sessionId, onUserInteraction)
+    : null
 
-    // 订阅引擎事件（一个全局监听器按 sessionId 分发，见 `services/agent-event-bus`）
-    let unsubscribe: (() => void) | null = null
-    try {
-      unsubscribe = await subscribeAgentEvents(sessionId, (event) => {
-        // tool_call 携带 result = 执行完毕，清理实时输出缓存
-        if (event?.type === 'tool_call') {
-          const data = event.data ?? {}
-          const id = data.id
-          if (data.result != null) {
-            if (id) toolOutputStore.flush(id)
-            if (id) toolOutputStore.remove(id)
-          } else if (
-            id &&
-            (data.name === 'execute_command' ||
-              data.name === 'execute_script') &&
-            !toolOutputStore.get(id)
-          ) {
-            // 工具刚宣布即注册 kill 入口：无输出的长命令也要有「终止」按钮
-            registerToolKill(id, data.name, sessionId)
-          }
+  // 订阅引擎事件（一个全局监听器按 sessionId 分发，见 `services/agent-event-bus`）
+  let unsubscribe: (() => void) | null = null
+  try {
+    unsubscribe = await subscribeAgentEvents(sessionId, (event) => {
+      // tool_call 携带 result = 执行完毕，清理实时输出缓存
+      if (event?.type === 'tool_call') {
+        const data = event.data ?? {}
+        const id = data.id
+        if (data.result != null) {
+          if (id) toolOutputStore.flush(id)
+          if (id) toolOutputStore.remove(id)
+        } else if (
+          id &&
+          (data.name === 'execute_command' ||
+            data.name === 'execute_script') &&
+          !toolOutputStore.get(id)
+        ) {
+          // 工具刚宣布即注册 kill 入口：无输出的长命令也要有「终止」按钮
+          registerToolKill(id, data.name, sessionId)
         }
-        onEvent?.(event)
-      })
-    } catch {
-      // 非 Tauri 环境
-    }
-
-    try {
-      await ensureBridgeStarted()
-      // 兜底防线：孤立代理会让 serde_json 报错（只有列号，极难定位），源头已安全截断，这里再兜一层
-      const safeSession = sanitizeLoneSurrogates(session)
-      const safeMessages = sanitizeLoneSurrogates(messages)
-      if (safeMessages !== messages || safeSession !== session) {
-        console.warn(
-          '[rust-engine] 消息/会话中含孤立代理（半个 emoji），已在 IPC 前清洗',
-        )
       }
-      await invoke('agent_send_message', {
+      onEvent?.(event)
+    })
+  } catch {
+    // 非 Tauri 环境
+  }
+
+  try {
+    await ensureBridgeStarted()
+    // 兜底防线：孤立代理会让 serde_json 报错（只有列号，极难定位），源头已安全截断，这里再兜一层
+    const safeSession = sanitizeLoneSurrogates(session)
+    const safeMessages = sanitizeLoneSurrogates(messages)
+    if (safeMessages !== messages || safeSession !== session) {
+      console.warn(
+        '[rust-engine] 消息/会话中含孤立代理（半个 emoji），已在 IPC 前清洗',
+      )
+    }
+    const invoked = await invoke<boolean | undefined>(
+      retry ? 'agent_retry_from_stop_point' : 'agent_send_message',
+      {
         options: {
           session: safeSession,
           messages: safeMessages,
@@ -488,24 +522,40 @@ export const rustEngine: AgentEnginePort = {
           security: await resolveSecurityConfig(session),
           traceId: getSessionTrace(sessionId) ?? null,
         },
-      })
-    } catch (e: any) {
-      const msg = e?.message || String(e)
-      // 用户取消是预期操作，不应弹 error-banner
-      if (/cancelled/i.test(msg)) return
-      trackError('error.rust.command', msg, {
-        traceId: getSessionTrace(sessionId),
-        props: {
-          command_name: 'agent_send_message',
-          args_keys: ['options'],
-        },
-      })
-      onEvent?.({ type: 'error', error: msg })
-    } finally {
-      unsubscribe?.()
-      // 只注销自己注册的那一次；已被别人顶替时也删不掉别人的处理器
-      if (handlerToken) unregisterSessionToolHandler(sessionId, handlerToken)
-    }
+      },
+    )
+    // 重判命令回的是「是否真的重判了一轮」（没停在停止点 / 开关关着 → false，前端安静摆下）
+    return retry ? invoked === true : true
+  } catch (e: any) {
+    const msg = e?.message || String(e)
+    // 用户取消是预期操作，不应弹 error-banner
+    if (/cancelled/i.test(msg)) return false
+    trackError('error.rust.command', msg, {
+      traceId: getSessionTrace(sessionId),
+      props: {
+        command_name: retry
+          ? 'agent_retry_from_stop_point'
+          : 'agent_send_message',
+        args_keys: ['options'],
+      },
+    })
+    onEvent?.({ type: 'error', error: msg })
+    return false
+  } finally {
+    unsubscribe?.()
+    // 只注销自己注册的那一次；已被别人顶替时也删不掉别人的处理器
+    if (handlerToken) unregisterSessionToolHandler(sessionId, handlerToken)
+  }
+}
+
+/** Rust 引擎 — 实现 AgentEnginePort 接口 */
+export const rustEngine: AgentEnginePort = {
+  async sendMessage(options: SendMessageOptions): Promise<void> {
+    await runEngineSend(options, false)
+  },
+
+  async retryFromStopPoint(options: SendMessageOptions): Promise<boolean> {
+    return await runEngineSend(options, true)
   },
 
   async getRunSnapshot(sessionId: string): Promise<RunSnapshot | null> {

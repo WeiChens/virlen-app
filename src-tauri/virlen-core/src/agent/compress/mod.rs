@@ -79,6 +79,21 @@ pub fn window_tokens_from_settings(settings: &serde_json::Map<String, Value>) ->
         .unwrap_or(CONTEXT_WINDOW_TOKENS)
 }
 
+/// `app_settings` 里「默认压缩方式」的键名 —— 与 TS `SettingsStore.contextCompressMode` 同名
+pub const CONTEXT_COMPRESS_MODE_KEY: &str = "contextCompressMode";
+
+/// 从 `app_settings` 读取默认压缩方式：缺失 / 非法 → `Ai`（与 TS `contextCompressMode ?? 'ai'` 同口径）。
+///
+/// 用途：自动继续开启时上下文已超硬阈值 → 强制自动压缩；裁决器失败 / 没给方式时回退这一份
+/// （与手动压缩 / TS 自动压缩的「默认方式」同一键）。
+pub fn default_compress_mode_from_map(settings: &serde_json::Map<String, Value>) -> CompressMode {
+    settings
+        .get(CONTEXT_COMPRESS_MODE_KEY)
+        .and_then(Value::as_str)
+        .and_then(CompressMode::parse)
+        .unwrap_or(CompressMode::Ai)
+}
+
 /// 低于该占用比例不触发压缩 —— 与 TS `token-ring.tsx::COMPRESS_MIN_RATIO` 同值
 pub const COMPRESS_MIN_RATIO: f64 = 0.4;
 
@@ -398,33 +413,25 @@ pub fn post_compress_floor_tokens(session: &Session, tool_defs: &[ToolDefinition
     post_compress_tokens(session, tool_defs, "")
 }
 
-/// 压缩会话上下文（按 `mode` 分派）。
+/// 本地渲染（`raw` / `prune`）的摘要正文 —— 与 [`compress`] 的本地分支**同一份实现**（铁律 3）。
 ///
-/// 只做「算出那条 summary 消息」这一件事 —— **不落库、不记账**（那是调用方的职责：
-/// 落库 = [`persist::persist_result`]（整批替换 + 遮罩），
-/// 记账 = `agent::usage::record_usage(..., kind = "compress", usage = out.llm.usage, ...)`）。
-/// 这样本模块保持无 I/O，单测可以直接跑。
-pub async fn compress(
-    input: CompressInput<'_>,
-    cancel: &CancellationToken,
-) -> Result<CompressOutput, String> {
-    let slice = compress_slice(input.messages);
+/// 返回 `(summary_with_recap, omitted_chars)`；切片 ≤ 1 条 / 无可保留内容 → `Err`。
+fn render_local_summary(
+    mode: CompressMode,
+    messages: &[Message],
+) -> Result<(String, usize), String> {
+    let slice = compress_slice(messages);
     // 与 TS 同一条闸：只有 1 条就没得压（压缩的意义是「多条 → 一条」）
     if slice.len() <= 1 {
         return Err("没有可压缩的消息（至少需要 2 条）".to_string());
     }
-
     // 清单保活：把「当前活跃清单」补进摘要正文（见 [`todo_recap`] 与模块头）。
-    let recap = todo_recap(
-        input.messages,
-        last_summary_index(input.messages).unwrap_or(0),
-    );
+    let recap = todo_recap(messages, last_summary_index(messages).unwrap_or(0));
     let with_recap = |s: String| match &recap {
         Some(r) => format!("{}\n\n{}", s, r),
         None => s,
     };
-
-    match input.mode {
+    match mode {
         CompressMode::Raw => {
             let raw::RawCompressResult {
                 summary,
@@ -436,18 +443,7 @@ pub async fn compress(
             if kept_blocks == 0 {
                 return Err("没有可压缩的消息（正文压缩后没有可保留的对话内容）".to_string());
             }
-            // 摘要正文必须自包含：末尾补上当前清单（见 [`todo_recap`]）
-            let summary = with_recap(summary);
-            let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);
-            Ok(CompressOutput {
-                mode: CompressMode::Raw,
-                message: summary_message(CompressMode::Raw, &summary, raw_usage(ctx), ctx),
-                summary,
-                omitted_chars,
-                context_tokens: ctx,
-                // 纯本地渲染：不校验 provider、不发请求、不记账（与 TS 一致）
-                llm: None,
-            })
+            Ok((with_recap(summary), omitted_chars))
         }
         CompressMode::Prune => {
             let prune::PruneCompressResult {
@@ -460,7 +456,55 @@ pub async fn compress(
             if kept_blocks == 0 {
                 return Err("没有可压缩的消息（工具剪枝后没有可保留的对话内容）".to_string());
             }
-            let summary = with_recap(summary);
+            Ok((with_recap(summary), omitted_chars))
+        }
+        CompressMode::Ai => Err("AI 摘要需要真实调用模型，不能本地估算".to_string()),
+    }
+}
+
+/// **干跑估算**：按 `mode`（`raw` / `prune`）渲染但不落库、不调模型，返回「压缩后的上下文占用」
+///（与真实 [`compress`] 的 `context_tokens` 同口径 —— 同一份渲染 + todo_recap + post_compress_tokens）。
+///
+/// 自动继续的 60% 强制规则用它：预计压缩后仍 ≥ 窗口 60% → 改走 `ai` 摘要压缩。
+/// 切片 ≤ 1 条 / 无可保留内容 → `Err`（调用方按「压缩不可行」停止自动继续）。
+pub fn estimate_post_compress_tokens(
+    mode: CompressMode,
+    session: &Session,
+    messages: &[Message],
+    tool_defs: &[ToolDefinition],
+) -> Result<i64, String> {
+    let (summary, _) = render_local_summary(mode, messages)?;
+    Ok(post_compress_tokens(session, tool_defs, &summary))
+}
+
+/// 压缩会话上下文（按 `mode` 分派）。
+///
+/// 只做「算出那条 summary 消息」这一件事 —— **不落库、不记账**（那是调用方的职责：
+/// 落库 = [`persist::persist_result`]（整批替换 + 遮罩），
+/// 记账 = `agent::usage::record_usage(..., kind = "compress", usage = out.llm.usage, ...)`）。
+/// 这样本模块保持无 I/O，单测可以直接跑。
+pub async fn compress(
+    input: CompressInput<'_>,
+    cancel: &CancellationToken,
+) -> Result<CompressOutput, String> {
+    match input.mode {
+        CompressMode::Raw => {
+            let (summary, omitted_chars) =
+                render_local_summary(CompressMode::Raw, input.messages)?;
+            let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);
+            Ok(CompressOutput {
+                mode: CompressMode::Raw,
+                message: summary_message(CompressMode::Raw, &summary, raw_usage(ctx), ctx),
+                summary,
+                omitted_chars,
+                context_tokens: ctx,
+                // 纯本地渲染：不校验 provider、不发请求、不记账（与 TS 一致）
+                llm: None,
+            })
+        }
+        CompressMode::Prune => {
+            let (summary, omitted_chars) =
+                render_local_summary(CompressMode::Prune, input.messages)?;
             let ctx = post_compress_tokens(input.session, input.tool_defs, &summary);
             Ok(CompressOutput {
                 mode: CompressMode::Prune,
@@ -473,6 +517,20 @@ pub async fn compress(
             })
         }
         CompressMode::Ai => {
+            let slice = compress_slice(input.messages);
+            // 与 TS 同一条闸：只有 1 条就没得压（压缩的意义是「多条 → 一条」）
+            if slice.len() <= 1 {
+                return Err("没有可压缩的消息（至少需要 2 条）".to_string());
+            }
+            // 清单保活：把「当前活跃清单」补进摘要正文（见 [`todo_recap`] 与模块头）。
+            let recap = todo_recap(
+                input.messages,
+                last_summary_index(input.messages).unwrap_or(0),
+            );
+            let with_recap = |s: String| match &recap {
+                Some(r) => format!("{}\n\n{}", s, r),
+                None => s,
+            };
             let provider = input
                 .provider
                 .ok_or_else(|| "AI 摘要需要可用的 Provider（当前会话没有可用连接）".to_string())?;

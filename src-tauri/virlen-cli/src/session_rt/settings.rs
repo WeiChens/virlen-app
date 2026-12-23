@@ -13,7 +13,10 @@
 //!   （`virlen-cli provider` / `agent` …）；
 //! - `memoryEnabled`：桌面端已固定启用（老版本写过的 false 会被纠正），CLI 侧没有关掉它的语义；
 //! - `aiGenerateTitle` / `contextAutoCompress*`：**CLI 不读**（标题与自动压缩的判据在前端 TS 里），
-//!   写成什么都不会改变 CLI 行为。
+//!   写成什么都不会改变 CLI 行为；
+//! - `autoContinueEnabled` / `autoContinueMaxRounds` / `autoContinueStopPrompt`：**会话级**配置
+//!   （`Session.auto_continue`，按会话隔离，见 `docs/auto-continue-plan.md`）—— 不在全局设置表里；
+//!   CLI 与桌面端共用同一份库，桌面端在会话里开启后 CLI 跑该会话时照常生效。
 
 use serde_json::{Map, Value};
 
@@ -110,7 +113,7 @@ pub(crate) const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "contextThresholdPercent",
         label: "上下文阈值",
-        desc: "上下文占用超过该比例时立即终止本轮对话（默认 250% = 上下文窗口的 2.5 倍；100% = 上下文窗口）",
+        desc: "上下文占用超过该比例时：自动继续开启则先自动压缩再继续本轮，否则立即终止本轮对话（默认 250% = 上下文窗口的 2.5 倍；100% = 上下文窗口）",
         kind: SettingKind::Int {
             min: 1,
             max: 1000,

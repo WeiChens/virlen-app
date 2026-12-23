@@ -240,6 +240,21 @@ export interface Agent {
   updatedAt: number
 }
 
+/**
+ * 自动继续配置（**会话级**，按会话隔离）：存在 `Session.autoContinue` 上。
+ * - `enabled`：开关（默认关）；开启同时联动 AI 自动回应（整包接管）；
+ * - `maxRounds`：单次发送内最多自动注入多少次「继续」（默认 30，区间 1–100）；
+ * - `stopPrompt`：结束条件提示词（空串 = Rust 侧默认正文）。
+ *
+ * ⚠️ ② 契约同步：字段与默认值必须与 Rust `agent/types.rs::AutoContinuePrefs` 一致；
+ * 缺省字段按默认值（关 / 30 / 空串）处理。
+ */
+export interface AutoContinueSettings {
+  enabled?: boolean
+  maxRounds?: number
+  stopPrompt?: string
+}
+
 export interface Session {
   id: string
   title: string
@@ -259,6 +274,8 @@ export interface Session {
   allowedTools?: string[]
   skills?: string[]
   systemPromptManuallyEdited?: boolean
+  /** 自动继续配置（会话级：开关 / 最多继续次数 / 结束条件提示词，按会话隔离） */
+  autoContinue?: AutoContinueSettings
 }
 
 export interface SessionParams {
@@ -336,6 +353,18 @@ export type AgentEventType =
   | 'iteration_verify_fail'
   | 'iteration_max_exceeded'
   | 'iteration_end'
+  /**
+   * 自动继续：裁决结果 / 停止原因（data = { round, status, action?, progress?, compressMode?, reason?, error? }）。
+   * status ∈ continue / done / need_user / invalid / error / timeout / max_reached / no_progress。
+   */
+  | 'auto_continue'
+  /**
+   * 自动继续（或同一份压缩实现）压缩成功：data = { message, mode, contextTokens, beforeTokens, omittedChars, llm? }。
+   * message 是一条 `role='summary'` 消息（引擎已落库，前端只需加进内存）。
+   */
+  | 'context_compressed'
+  /** 引擎注入用户消息（自动继续的「继续」）：data = { message }。 */
+  | 'user_message_created'
 
 export interface AgentEvent {
   type: AgentEventType

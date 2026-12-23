@@ -54,6 +54,7 @@ fn session() -> Session {
         allowed_tools: None,
         skills: None,
         system_prompt_manually_edited: None,
+        auto_continue: Default::default(),
     }
 }
 
@@ -937,4 +938,47 @@ async fn ai_fallback_rejects_when_raw_keeps_nothing() {
     .await
     .unwrap_err();
     assert!(err.contains("没有可压缩的消息"), "实际: {err}");
+}
+
+// ==================== 干跑估算（自动继续 60% 规则） ====================
+
+/// 干跑估算必须与真实压缩的 `context_tokens` 同值（同一份渲染 + todo_recap + post_compress_tokens）
+#[tokio::test]
+async fn estimate_post_compress_tokens_matches_real_compress_output() {
+    let s = session();
+    let defs = tool_defs();
+    let msgs = vec![
+        msg("user", "第一个问题"),
+        todo_msg(json!([{ "id": "1", "content": "写工具", "status": "in_progress" }])),
+        msg("assistant", "第一个回答"),
+    ];
+    for mode in [CompressMode::Raw, CompressMode::Prune] {
+        let est = estimate_post_compress_tokens(mode, &s, &msgs, &defs).unwrap();
+        let out = compress(
+            CompressInput {
+                mode,
+                session: &s,
+                messages: &msgs,
+                tool_defs: &defs,
+                hook_provider: Default::default(),
+                provider: None,
+            },
+            &ctx_and_cancel(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(est, out.context_tokens, "{mode:?} 干跑估算必须与真实压缩同值");
+    }
+}
+
+/// 估算的失败面：切片不够 / 无可保留内容 / ai 模式都返回 `Err`
+#[test]
+fn estimate_post_compress_tokens_rejects_uncompressible_input() {
+    let s = session();
+    // 只有 1 条
+    assert!(estimate_post_compress_tokens(CompressMode::Raw, &s, &[msg("user", "只有一条")], &[]).is_err());
+    // 全是空消息（kept_blocks == 0）
+    assert!(estimate_post_compress_tokens(CompressMode::Prune, &s, &[msg("user", ""), msg("assistant", "  ")], &[]).is_err());
+    // ai 模式没有本地估算
+    assert!(estimate_post_compress_tokens(CompressMode::Ai, &s, &[msg("user", "a"), msg("assistant", "b")], &[]).is_err());
 }

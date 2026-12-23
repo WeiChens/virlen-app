@@ -434,6 +434,8 @@ pub fn run() {
             commands::rag::scan_import_folder,
             // Agent 引擎（Rust 聊天循环）
             commands::agent::agent_send_message,
+            // 自动继续设置改动后的自动续跑（从停止点重判，见 `retry_from_stop_point`）
+            commands::agent::agent_retry_from_stop_point,
             commands::agent::agent_cancel,
             commands::agent::agent_kill_command,
             // PTY 会话交互

@@ -6,8 +6,13 @@
 //! - 事件通过 EventSink 发往前端
 //! - 快照保存在内存 Map（页面刷新后不可恢复，与 TS 行为一致）
 
+use super::auto_continue::{
+    continue_message, should_auto_compress, AutoContinueRun, MAX_NO_TOOL_CONTINUE_STREAK,
+};
+use super::adjudicator::auto_continue::{AutoContinueAction, ContinueStopReason};
 use super::bridge::AgentBridgeState;
 use super::cancellation::CancellationToken;
+use super::compress;
 use super::event_sink::EventSink;
 use super::host::HostEnv;
 use super::iteration::{run_iteration, RunIterationParams};
@@ -27,12 +32,44 @@ use crate::session_db::{
     TailRepair,
 };
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// 同一会话已有一次压缩在跑（权威兜底：桌面 token 环与手机接口层都先各拦一次）。
 /// 手机端 `bridge/host-source.ts` 用的是同一句话（`E_BUSY`），文案刻意一致。
 pub const MSG_COMPRESS_BUSY: &str = "该会话正在压缩中";
+
+/// 同一会话已有一个 run 在跑（并发闸的拒绍文案）。
+///
+/// ⚠️ 与前端 `services/chat/busy.ts::MSG_SESSION_BUSY` **逐字一致**：前端只能靠文案把它归类成
+/// 「瞬时拒绍」而不是本轮失败（见铁律 7 / busy.ts）。
+pub const MSG_SESSION_BUSY: &str = "该会话正在回复中，请等待完成或先取消";
+
+/// 一次工具循环的结束方式（`execute_tool_loop` 的返回值）。
+///
+/// 自动继续的停止点判定需要区分「模型自然给出最终回复」与「工具轮次预算耗尽」
+/// （旧返回值 `bool` 只能表达「跑完 / 被中断」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolLoopEnd {
+    /// 某轮 LLM 无 tool_calls → 模型自然给出最终回复
+    FinalAnswer,
+    /// 工具轮次预算耗尽（最后一轮仍有 tool_calls）
+    RoundsExhausted,
+    /// 用户暂停 / 取消
+    Interrupted,
+}
+
+/// 一次工具循环的返回：结束方式 + 本次 loop 内是否执行过工具。
+///
+/// ⚠️ 自动继续的「连续无工具调用保护」（`no_tool_streak`）必须看 `used_tools`，不能只看
+/// `FinalAnswer`：一轮「调工具 → 最终答复」同样以 `FinalAnswer` 结束（见 `execute_tool_loop`），
+/// 只看结束方式会把正常干活的继续轮次全算成空转（默认上限 10 实际只能续 2 次）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolLoopOutcome {
+    pub end: ToolLoopEnd,
+    /// 本次 loop 内至少有一轮 LLM 返回了 tool calls 并执行了工具（`ctx.is_some()`）
+    pub used_tools: bool,
+}
 
 pub struct AgentEngine {
     pub bridge: Arc<AgentBridgeState>,
@@ -57,6 +94,11 @@ pub struct AgentEngine {
     /// 进行中的上下文压缩（session_id → 取消令牌）。**与 `active_cancels` 分开两张表**：
     /// 那张是 agent run 的并发闸，压缩占住同一个 key 会让会话在压缩期间发不出消息（见 [`CompressSlot`]）。
     compress_cancels: Mutex<HashMap<String, CancellationToken>>,
+    /// 「上一轮正常停在停止点」的会话 —— `retry_from_stop_point` 的准入闸。
+    ///
+    /// ⚠️ 内存态（进程重启即失效）：重启后改设置不会自动续跑 —— 宁可安静不动，也不在
+    /// 不知道上一轮怎么结束的情况下自己花一次裁决调用 / 擅自续跑。取消 / 报错 / 迭代模式都不记。
+    stop_points: Mutex<HashSet<String>>,
 }
 
 /// 并发闸的占位令牌 —— **Drop 时释放**。
@@ -175,6 +217,7 @@ impl AgentEngine {
             run_snapshots: Mutex::new(HashMap::new()),
             active_cancels: Mutex::new(HashMap::new()),
             compress_cancels: Mutex::new(HashMap::new()),
+            stop_points: Mutex::new(HashSet::new()),
         }
     }
 
@@ -186,6 +229,9 @@ impl AgentEngine {
             crate::telemetry::set_session_trace(&session_id, t);
         }
         let cancel = CancellationToken::new();
+        // 新 run 开始 → 上一轮的「停在停止点」标记作废（见 `retry_from_stop_point`；
+        // 续跑入口自己已经先判过标记，这里清掉不影响它）
+        self.clear_stop_point(&session_id);
         // 同一会话同时只允许一个 run（权威闸，不变量见 `acquire_run_slot`）
         let slot = self.acquire_run_slot(&session_id, &cancel)?;
         // 「AI 正在工作」的权威标记（后台服务结束通知的时机判据）：在跑时结束的服务存队列，
@@ -228,6 +274,74 @@ impl AgentEngine {
         result
     }
 
+    /// 标记「该会话上一轮正常停在了停止点」（`stop_points` 字段口径：内存态，重启即失效）
+    fn mark_stop_point(&self, session_id: &str) {
+        if let Ok(mut set) = self.stop_points.lock() {
+            set.insert(session_id.to_string());
+        }
+    }
+
+    /// 清掉停止点标记（新一轮 run 开始前）：只有**最近一轮**停在停止点才算
+    fn clear_stop_point(&self, session_id: &str) {
+        if let Ok(mut set) = self.stop_points.lock() {
+            set.remove(session_id);
+        }
+    }
+
+    /// 停点重判（自动继续设置改动后的自动续跑）：会话上一轮正常停在停止点时，
+    /// 按**当前**设置重新裁决一次 —— 裁决 continue 就注入「继续」接着跑，仍非 continue 就安静地再停下。
+    ///
+    /// 准入（任一不满足 → `Ok(false)`，不发模型请求、不写消息、不报错）：
+    /// - 该会话上一轮**正常停在停止点**（取消 / 报错 / 迭代模式 / 进程重启后都不算）；
+    /// - 该会话的自动继续开关 `session.autoContinue.enabled === true`（**会话级**：现读会话行；
+    ///   读库失败按关，会话行不存在时退回 `options.session` 快照）；
+    /// - 会话当前没有在跑的 run（先判一次；权威闸仍是 `acquire_run_slot` —— 预检与占位之间
+    ///   跨线程仍有窗口，那时按忙归类：`MSG_SESSION_BUSY` → 同样 `Ok(false)`、不报错）。
+    ///
+    /// 返回 `Ok(true)` = 真的重判了一轮（续跑或再次停下），前端据此才走正常收尾（否则安静摆下）。
+    pub async fn retry_from_stop_point(
+        &self,
+        mut options: SendMessageOptions,
+    ) -> Result<bool, String> {
+        let session_id = options.session_id.clone();
+        if !self
+            .stop_points
+            .lock()
+            .map(|set| set.contains(&session_id))
+            .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        let enabled = match self.repo.get_session(&session_id).await {
+            Ok(Some(session)) => session.auto_continue.enabled,
+            Ok(None) => options.session.auto_continue.enabled,
+            Err(e) => {
+                eprintln!("[auto_continue] 读取会话自动继续配置失败（按关闭处理）: {}", e);
+                false
+            }
+        };
+        if !enabled {
+            return Ok(false);
+        }
+        // 忙（另一端刚起了一个 run）不是错误：安静跳过
+        if self
+            .active_cancels
+            .lock()
+            .map(|m| m.contains_key(&session_id))
+            .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        options.retry_from_stop_point = true;
+        // 预检与 `acquire_run_slot` 的占位之间有跨线程窗口：真遇上忙时同样安静摆下
+        //（文案逐字一致，故按文案归类；其余错误照旧上报）
+        match self.send_message(options).await {
+            Ok(()) => Ok(true),
+            Err(e) if e == MSG_SESSION_BUSY => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// 占并发闸（同一会话同时只允许一个 run）—— **原子 check-and-set**。
     ///
     /// 为什么必须在引擎侧也拦：前端 `resumePausedRun` 的忙判据（`isSessionActivelyWorking`）
@@ -248,7 +362,7 @@ impl AgentEngine {
         if cancels.contains_key(session_id) {
             // 文案与前端 `MSG_SESSION_BUSY` 一致，保证两端提示同一句话（铁律 7）；
             // 前端靠这句文案把它归类成「瞬时拒绝」而不是本轮失败（见 `services/chat/busy.ts`）
-            return Err("该会话正在回复中，请等待完成或先取消".to_string());
+            return Err(MSG_SESSION_BUSY.to_string());
         }
         cancels.insert(session_id.to_string(), cancel.clone());
         drop(cancels);
@@ -266,6 +380,9 @@ impl AgentEngine {
         let session_id = options.session_id.clone();
         // `mut`：`session.before` 钩子可以往系统提示词末尾追加一段（**只作用于本轮**）
         let mut session = options.session.clone();
+        // 停止点重判（只由 `retry_from_stop_point` 置位，见 `SendMessageOptions` 同名字段）：
+        // 不写用户消息、不跑首轮 tool loop、不重放 `session.before`
+        let retry_from_stop_point = options.retry_from_stop_point;
 
         // 0. **崩溃修复**（必须在写入新用户消息之前）：上一轮若崩在中途，库里会留下未定稿占位
         //    （`ui_data.pending`）与悬空 tool_calls；补出来的工具结果必须紧跟在它所属的
@@ -306,26 +423,30 @@ impl AgentEngine {
         // ⚠️ 必须在 upsert **之后**：插件追加的系统提示词只作用于本轮请求，不能写进库。
         //    （`session` 是局部拷贝，改它不影响下一次发送，也不影响库里的那一行。）
         // ⚠️ 也必须在写用户消息**之前**：拦在这里，库里不会留下“用户说了话但永远没回复”的记录。
+        // ⚠️ 停止点重判（`retry_from_stop_point`）**不重放**：那是上一轮同一句话的续判，
+        //    再触发一次 `session.before` 等于让插件对一个会话级时机做两次副作用。
         let hook_provider = match &options.provider {
             Some(conn) => crate::hooks::ProviderFacts::safe(conn),
             None => crate::hooks::ProviderFacts::default(),
         };
-        let session_facts = crate::hooks::SessionFacts {
-            // 没有历史 + 不是断点恢复 = 这个会话的第一轮
-            is_new: options.resume_from_snapshot.is_none() && options.messages.is_empty(),
-            message_count: options.messages.len(),
-        };
-        // meta 先算：下面要把 `session` 可变借出去，再读它的字段就晚了
-        let session_hook_meta = crate::hooks::HookMeta {
-            kind: crate::hooks::HookKind::Session,
-            provider: hook_provider.clone(),
-            ..crate::hooks::HookMeta::chat(&session_id, session.model_id.clone(), 0)
-        };
-        let session_blocked = crate::hooks::host()
-            .before_session(&mut session, &session_facts, &session_hook_meta)
-            .await;
-        if let Some(reason) = session_blocked {
-            return Err(reason);
+        if !retry_from_stop_point {
+            let session_facts = crate::hooks::SessionFacts {
+                // 没有历史 + 不是断点恢复 = 这个会话的第一轮
+                is_new: options.resume_from_snapshot.is_none() && options.messages.is_empty(),
+                message_count: options.messages.len(),
+            };
+            // meta 先算：下面要把 `session` 可变借出去，再读它的字段就晚了
+            let session_hook_meta = crate::hooks::HookMeta {
+                kind: crate::hooks::HookKind::Session,
+                provider: hook_provider.clone(),
+                ..crate::hooks::HookMeta::chat(&session_id, session.model_id.clone(), 0)
+            };
+            let session_blocked = crate::hooks::host()
+                .before_session(&mut session, &session_facts, &session_hook_meta)
+                .await;
+            if let Some(reason) = session_blocked {
+                return Err(reason);
+            }
         }
 
         // 0b. 落库用户消息（上一步的后半段）。
@@ -335,7 +456,8 @@ impl AgentEngine {
         //    且随历史线性变慢 —— 正是「暂停恢复时交互弹窗要等好几秒」的根因之一
         //    （恢复跳过 LLM，这段耗时不再被 LLM 等待掩盖）。
         //    正常发送才需要「先落库再开始循环」（把新用户消息落库）。
-        if options.resume_from_snapshot.is_none() {
+        //    停止点重判（`retry_from_stop_point`）没有新用户消息：写进去就是一条假的「继续」。
+        if options.resume_from_snapshot.is_none() && !retry_from_stop_point {
             if let Err(e) = self
                 .repo
                 .append_messages_if_alive(&session_id, &options.messages)
@@ -401,7 +523,7 @@ impl AgentEngine {
         //    ⚠️ 读的是 `get_context_messages` 而非 `get_messages`：请求组装只会用到最后一个 `summary` 及其
         //    之后的消息，已被压缩的旧历史不必读进内存。
         //    读库失败 / 库不可用（Noop）/ 读到空时回退到前端传来的 `messages`（前端恢复时传空数组）。
-        let mut current_messages = if options.resume_from_snapshot.is_some() || repaired.changed() {
+        let base_messages = if options.resume_from_snapshot.is_some() || repaired.changed() {
             match self.repo.get_context_messages(&session_id).await {
                 Ok(msgs) if !msgs.is_empty() => msgs,
                 _ => options.messages.clone(),
@@ -409,21 +531,16 @@ impl AgentEngine {
         } else {
             options.messages.clone()
         };
-        // 图片引用还原：库里只存 `attachment://`（见 `crate::attachment`），而前端重新加载会话后
-        // 传回来的历史同样是引用 —— 交给模型之前必须还原成 data URL。
-        // （`get_context_messages` 已还原过一次，这里对无引用的消息是零成本的空操作。）
-        crate::attachment::AttachmentStore::new(&self.host.data_dir())
-            .resolve_messages(&mut current_messages);
-        // 压缩遮罩（P0-3）：有压缩记录时按记录重建上下文（区间被移走、summary 放到原位）；
-        // 没有记录 → 不动，provider 继续走「最后一条 summary」位置切片，老会话行为不变。
-        match self.repo.list_compactions(&session_id).await {
-            Ok(masks) if !masks.is_empty() => {
-                current_messages =
-                    crate::agent::context::apply_compaction_masks(&current_messages, &masks);
-            }
-            Ok(_) => {}
-            Err(e) => eprintln!("[session_db] 读取压缩记录失败（按旧规则切片）: {}", e),
-        }
+        // 图片引用还原（库里只存 `attachment://`，见 `crate::attachment`）+ 压缩遮罩重建，
+        // 与自动继续重载同一份实现（`load_model_context`）。
+        // 停止点重判（`retry_from_stop_point`）没有前端传来的历史可退：以库为权威读回
+        // （与自动继续重载同一份实现），读库失败 / 空 → 报错而不拿空上下文顶替
+        // （那会让下一次请求只剩 system prompt）。
+        let mut current_messages = if retry_from_stop_point {
+            self.reload_model_context(&session_id).await?
+        } else {
+            self.load_model_context(&session_id, base_messages).await
+        };
         let mut remaining_rounds = options.max_tool_rounds;
 
         let skills = session.skills.clone();
@@ -500,27 +617,175 @@ impl AgentEngine {
         } else {
             let persist_closure = |sid: &str, run: &Run| self.persist_snapshot(sid, run);
             let clear_closure = |sid: &str| self.clear_snapshot(sid);
-            completed = self
-                .execute_tool_loop(
-                    &session,
-                    provider.as_ref(),
-                    &tool_defs,
-                    &mut current_messages,
-                    remaining_rounds,
+            let auto_run = AutoContinueRun {
+                session: &session,
+                provider: provider.as_ref(),
+                tool_defs: &tool_defs,
+                session_id: &session_id,
+                cancel,
+                context_limit,
+                hook_provider: &hook_provider,
+                provider_type: &provider_type,
+                provider_config_id: &provider_config_id,
+            };
+            // 自动继续外循环：每次 `execute_tool_loop` 在停止点（最终回复 / 工具轮次耗尽）返回；
+            // 开启时由裁决器决定是否注入「继续」再跑一轮，直到 done / need_user / 失败 / 上限。
+            let mut continue_rounds: i64 = 0;
+            let mut no_tool_streak: i64 = 0;
+            let mut interrupted = false;
+            let mut finished = false;
+            // 停止点重判（`retry_from_stop_point`）：上一轮已经停在停止点，**不跑首轮 tool loop**，
+            // 直接从下面的停止点门禁 / 裁决开始 —— 与「裁决 done 之后再来一次」同一入口。
+            // 这一次 `no_tools_this_loop` 为真但 `no_tool_streak` 是 0，不会被空转保护误拦。
+            let mut skip_first_loop = retry_from_stop_point;
+            loop {
+                let outcome = if skip_first_loop {
+                    skip_first_loop = false;
+                    ToolLoopOutcome {
+                        end: ToolLoopEnd::FinalAnswer,
+                        used_tools: false,
+                    }
+                } else {
+                    self.execute_tool_loop(
+                        &session,
+                        provider.as_ref(),
+                        &tool_defs,
+                        &mut current_messages,
+                        remaining_rounds,
+                        &session_id,
+                        cancel,
+                        skills.clone(),
+                        options.security.clone(),
+                        options.max_tokens.unwrap_or(session.params.max_tokens),
+                        options.reasoning_effort.clone(),
+                        &provider_type,
+                        &provider_config_id,
+                        &hook_provider,
+                        &persist_closure,
+                        &clear_closure,
+                        context_limit,
+                        continue_rounds,
+                    )
+                    .await?
+                };
+                let end = outcome.end;
+                if end == ToolLoopEnd::Interrupted || cancel.is_cancelled() {
+                    interrupted = true;
+                    break;
+                }
+                // 「本次 loop 没用过工具、并且以最终回复停下」才计入连续空转（见 `ToolLoopOutcome`）
+                let no_tools_this_loop = end == ToolLoopEnd::FinalAnswer && !outcome.used_tools;
+                // 每个停止点现读配置（会话级：现读会话行）：会话中途在 UI 开关「自动继续」即时生效
+                let cfg = self.auto_continue_config(&session_id, &session, context_limit).await;
+                if !cfg.enabled {
+                    finished = true;
+                    break;
+                }
+                if continue_rounds >= cfg.max_rounds {
+                    self.emit_auto_continue_status(&session_id, "max_reached", continue_rounds);
+                    finished = true;
+                    break;
+                }
+                // 连续无工具调用保护：前几个「继续」轮次都没用工具 → 不再空转（检查在写「继续」之前）
+                if no_tools_this_loop && no_tool_streak >= MAX_NO_TOOL_CONTINUE_STREAK {
+                    self.emit_auto_continue_status(&session_id, "no_progress", continue_rounds);
+                    finished = true;
+                    break;
+                }
+                // 重载模型上下文（含刚落库的最终回复 / 工具结果），算占用；
+                // 读库失败不得拿空列表顶替（那会让下一轮请求只剩 system prompt）
+                let messages = self.reload_model_context(&session_id).await?;
+                let used = compress::context_tokens(&messages).unwrap_or(0);
+                let stop_reason = if end == ToolLoopEnd::FinalAnswer {
+                    ContinueStopReason::FinalAnswer
+                } else {
+                    ContinueStopReason::RoundsExhausted
+                };
+                let verdict = match self
+                    .adjudicate_auto_continue(
+                        &auto_run,
+                        &cfg,
+                        &messages,
+                        stop_reason,
+                        continue_rounds,
+                        used,
+                    )
+                    .await
+                {
+                    Ok(v) => v,
+                    Err("cancelled") => {
+                        interrupted = true;
+                        break;
+                    }
+                    // 裁决失败 / 非法 / 超时 → 停止自动继续（fail-closed，不猜）
+                    Err(_) => {
+                        finished = true;
+                        break;
+                    }
+                };
+                if verdict.action != AutoContinueAction::Continue {
+                    finished = true;
+                    break;
+                }
+                // 确定性规则：占用到触发线才压缩（裁决只决定方式；60% 强制规则在压缩内部）；
+                // 不过「压了也白压」闸（同 TS no_gain）→ 本次不压，继续对话
+                if should_auto_compress(&cfg, used, &messages, "stop_point") {
+                    let Some(requested) = verdict.compress_mode else {
+                        finished = true;
+                        break;
+                    };
+                    if let Err(e) = self
+                        .compress_for_auto_continue(&auto_run, &cfg, requested, used)
+                        .await
+                    {
+                        if cancel.is_cancelled() {
+                            interrupted = true;
+                            break;
+                        }
+                        // 压缩失败 / 压缩后仍超硬阈值 → 结束 run（可见错误，不发下一轮）
+                        return Err(e);
+                    }
+                }
+                // 追加「继续」用户消息（落库 + 事件）；会话已删 / 写入失败 → 停止
+                let msg = continue_message(continue_rounds + 1);
+                match self
+                    .repo
+                    .append_messages_if_alive(&session_id, std::slice::from_ref(&msg))
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        finished = true;
+                        break;
+                    }
+                    Err(e) => {
+                        eprintln!("[session_db] 写入「继续」消息失败: {}", e);
+                        finished = true;
+                        break;
+                    }
+                }
+                self.sink.emit_agent_event(
                     &session_id,
-                    cancel,
-                    skills,
-                    options.security.clone(),
-                    options.max_tokens.unwrap_or(session.params.max_tokens),
-                    options.reasoning_effort.clone(),
-                    &provider_type,
-                    &provider_config_id,
-                    &hook_provider,
-                    &persist_closure,
-                    &clear_closure,
-                    context_limit,
-                )
-                .await?;
+                    &AgentEvent::new("user_message_created", json!({ "message": &msg })),
+                );
+                // 与库对齐：重载含刚压缩的 summary / 刚写入的「继续」消息
+                //（下一次 `execute_tool_loop` 的请求上下文就是这一份）
+                current_messages = self.reload_model_context(&session_id).await?;
+                continue_rounds += 1;
+                if no_tools_this_loop {
+                    no_tool_streak += 1;
+                } else {
+                    no_tool_streak = 0;
+                }
+                // 每个「继续」轮次重置工具轮次预算
+                remaining_rounds = options.max_tool_rounds;
+            }
+            // 正常停在停止点（非取消 / 非报错）→ 记标记：`retry_from_stop_point` 只对这类会话
+            // 按新设置重判（取消 / 报错的会话不算 —— 那是用户叫停或失败，不该被设置改动推着续跑）
+            if finished && !interrupted {
+                self.mark_stop_point(&session_id);
+            }
+            completed = finished && !interrupted;
         }
 
         if completed {
@@ -591,6 +856,42 @@ impl AgentEngine {
         Some((messages, remaining))
     }
 
+    /// 模型上下文还原：图片引用还原（`attachment://` → data URL）+ 压缩遮罩重建。
+    ///
+    /// 启动路径与自动继续重载（压缩 / 写「继续」之后）**同一份实现**（铁律 3）：
+    /// 压缩遮罩按 `compactions` 记录重建上下文（区间被移走、summary 放到原位）；
+    /// 没有记录 → 不动，provider 继续走「最后一条 summary」位置切片，老会话行为不变。
+    async fn load_model_context(&self, session_id: &str, mut messages: Vec<Message>) -> Vec<Message> {
+        crate::attachment::AttachmentStore::new(&self.host.data_dir())
+            .resolve_messages(&mut messages);
+        match self.repo.list_compactions(session_id).await {
+            Ok(masks) if !masks.is_empty() => {
+                crate::agent::context::apply_compaction_masks(&messages, &masks)
+            }
+            Ok(_) => messages,
+            Err(e) => {
+                eprintln!("[session_db] 读取压缩记录失败（按旧规则切片）: {}", e);
+                messages
+            }
+        }
+    }
+
+    /// 从库里重载模型上下文（自动继续：压缩 / 写「继续」后与库对齐）。
+    ///
+    /// 读库失败 / 读到空 → `Err`：**不得**拿空列表顶替（那会让下一轮请求只剩 system prompt）。
+    /// 启动路径 `send_message_inner` 的兜底是回退前端 `options.messages`，这里没有第二份可退。
+    async fn reload_model_context(&self, session_id: &str) -> Result<Vec<Message>, String> {
+        let base = self
+            .repo
+            .get_context_messages(session_id)
+            .await
+            .map_err(|e| format!("读取会话上下文失败: {}", e))?;
+        if base.is_empty() {
+            return Err("读取会话上下文失败：上下文为空".to_string());
+        }
+        Ok(self.load_model_context(session_id, base).await)
+    }
+
     /// Tool call 主循环：LLM 调用 → 工具执行 → 结果合并
     #[allow(clippy::too_many_arguments)]
     async fn execute_tool_loop(
@@ -613,9 +914,25 @@ impl AgentEngine {
         clear_closure: &(dyn Fn(&str) + Sync + Send),
         // 上下文硬阈值快照（超过即不再发起下一轮 LLM 请求，见 `context_limit`）
         context_limit: super::context_limit::ContextLimit,
-    ) -> Result<bool, String> {
+        // 自动继续已注入的「继续」轮次（只用于裁决事件 / 埋点的 round 字段）
+        continue_rounds: i64,
+    ) -> Result<ToolLoopOutcome, String> {
         let mut rounds = remaining_rounds;
         let mut round_index: i64 = 0;
+        // 本次 loop 内是否执行过工具（`no_tool_streak` 判据，见 `ToolLoopOutcome`）
+        let mut used_tools = false;
+        // 自动继续上下文：轮次边界压缩（每轮注入边界消息之后、LLM 请求之前）共用
+        let auto_run = AutoContinueRun {
+            session,
+            provider,
+            tool_defs,
+            session_id,
+            cancel,
+            context_limit,
+            hook_provider,
+            provider_type,
+            provider_config_id,
+        };
 
         while rounds > 0 {
             rounds -= 1;
@@ -632,6 +949,28 @@ impl AgentEngine {
                 current_messages,
             )
             .await;
+
+            // 自动继续：轮次边界压缩（上下文到触发线 → 裁决方式 → 压缩 → 重载）。
+            // 顺序在注入边界消息**之后**：注入的消息也计入占用并进入压缩切片。
+            match self
+                .auto_continue_round_boundary(&auto_run, current_messages, continue_rounds)
+                .await
+            {
+                Ok(true) => {
+                    // 读库失败按错误结束（不拿空上下文顶替）
+                    *current_messages = self.reload_model_context(session_id).await?;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    if cancel.is_cancelled() {
+                        return Ok(ToolLoopOutcome {
+                            end: ToolLoopEnd::Interrupted,
+                            used_tools,
+                        });
+                    }
+                    return Err(e);
+                }
+            }
 
             let result = match execute_llm_round(ExecuteLlmRoundParams {
                 session,
@@ -664,7 +1003,10 @@ impl AgentEngine {
                 Err(e) => {
                     // 兜底：用户取消不应当作错误传播（do_llm_round 已处理大部分取消）
                     if cancel.is_cancelled() {
-                        return Ok(false);
+                        return Ok(ToolLoopOutcome {
+                            end: ToolLoopEnd::Interrupted,
+                            used_tools,
+                        });
                     }
                     return Err(e);
                 }
@@ -679,19 +1021,31 @@ impl AgentEngine {
                 {
                     eprintln!("[session_db] 写入最终回复失败: {}", e);
                 }
-                break; // 没有 tool calls，结束循环
+                return Ok(ToolLoopOutcome {
+                    end: ToolLoopEnd::FinalAnswer,
+                    used_tools,
+                });
             }
+
+            // 本轮有 tool calls 且工具已执行（见 `execute_llm_round`）→ 计入「用过工具」
+            used_tools = true;
 
             // 本轮消息已由 execute_llm_round / tool_executor 在执行途中增量直落，无需重复写
             current_messages.push(result.assistant_message);
             current_messages.extend(result.tool_result_messages);
 
             if result.paused {
-                return Ok(false); // 被暂停
+                return Ok(ToolLoopOutcome {
+                    end: ToolLoopEnd::Interrupted,
+                    used_tools,
+                }); // 被暂停
             }
         }
 
-        Ok(true)
+        Ok(ToolLoopOutcome {
+            end: ToolLoopEnd::RoundsExhausted,
+            used_tools,
+        })
     }
 
     // ==================== Snapshot 管理 ====================
@@ -778,6 +1132,10 @@ impl AgentEngine {
             token.cancel();
         }
         self.compress_cancels.lock().unwrap().clear();
+        // 停止点标记也不跨生命周期：销毁后没有「上一轮」可言
+        if let Ok(mut set) = self.stop_points.lock() {
+            set.clear();
+        }
         clear_all_tool_call_histories();
         // 后台服务不跨生命周期存活：引擎销毁即收掉（GUI 退出另有 `RunEvent::Exit` 兜底，CLI 另有收尾）。
         crate::agent::native_tools::kill_all_services();

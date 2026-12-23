@@ -14,8 +14,9 @@ import toolInteractEvent from '@/events/toolInteractEvent'
 import { toolOutputStore } from '@/infrastructure/tools/output-store'
 import { track } from '@/utils/telemetry'
 import { v4 } from '@/utils/uuid'
-import { InteractionEnded } from './interaction-end'
+import { InteractionAutoAnswered, InteractionEnded } from './interaction-end'
 import { PendingSlots } from './pending-slots'
+import type { InteractionContext } from './types'
 
 class InteractionShelved extends Error {
   shelveMessage: string
@@ -30,6 +31,7 @@ export interface CommandConfirmHandles {
   handler: (
     type: string,
     data: Record<string, any>,
+    ctx?: InteractionContext,
   ) => Promise<ToolExecutorResponse>
   cleanup: () => void
 }
@@ -53,6 +55,8 @@ interface PendingConfirm {
   approvalId: string
   /** 弹出时刻（埋点的 latency_ms 用） */
   showTime: number
+  /** 桥接层的交互请求 id：引擎倒计时到点自动应答时靠它回对槽位 */
+  requestId?: string
 }
 
 export function createCommandConfirmHandles(
@@ -153,6 +157,24 @@ export function createCommandConfirmHandles(
   )
 
   /**
+   * 引擎倒计时到点：AI 已自动裁决（答案已由 Rust 直接交给工具执行）→ 收口这个槽位。
+   *
+   * ⚠️ 只收 UI 与 Promise（`InteractionAutoAnswered` 让桥接层不再回执），不重新给答案。
+   */
+  const offAutoAnswered = toolInteractEvent.on(
+    'autoAnswered',
+    (requestId: string, outcome: 'allow' | 'reject') => {
+      const found = [...pendings].find(([, e]) => e.requestId === requestId)
+      if (!found) return
+      const [interactionId, entry] = found
+      pendings.delete(interactionId)
+      endAuthPending(entry.toolCallId)
+      toolInteractEvent.emit('interactionSettled', interactionId, outcome)
+      entry.reject(new InteractionAutoAnswered())
+    },
+  )
+
+  /**
    * 运行结束时把还没被回答的交互都收敛掉（cleanup 之后监听器就拆了）。
    * 多槽：逐个收敛，只收敛最后一个的话其余仍然挂死。
    */
@@ -168,7 +190,11 @@ export function createCommandConfirmHandles(
   }
 
   return {
-    handler: async (_type: string, data: Record<string, any>) => {
+    handler: async (
+      _type: string,
+      data: Record<string, any>,
+      ctx?: InteractionContext,
+    ) => {
       const interactionId = v4()
       const entry: PendingConfirm = {
         resolve: () => {},
@@ -177,6 +203,7 @@ export function createCommandConfirmHandles(
         toolCallId: data.toolCallId || '',
         approvalId: data.approvalId || '',
         showTime: Date.now(),
+        requestId: ctx?.requestId,
       }
       track('interaction.command.confirm.show', {
         approval_id: entry.approvalId,
@@ -206,6 +233,10 @@ export function createCommandConfirmHandles(
           risk: data.risk,
           // 手机控制：审批分级靠它把「沙盒脱壳」判为高风险
           sandboxBypass: data.sandboxBypass === true ? true : undefined,
+          // 有倒计时 = AI 自动回应已启用（弹窗显示「N 秒后自动应答」）
+          ...(ctx?.autoRespondInMs
+            ? { autoRespondAt: Date.now() + ctx.autoRespondInMs }
+            : {}),
         })
       })
     },
@@ -214,6 +245,7 @@ export function createCommandConfirmHandles(
       endPending()
       offResolve()
       offReject()
+      offAutoAnswered()
     },
   }
 }
@@ -346,6 +378,26 @@ export function createNativeCommandConfirmHandles(
   )
 
   /**
+   * 引擎倒计时到点：AI 已自动裁决（答案已由 Rust 直接交给工具执行）→ 收口这个槽位。
+   *
+   * ⚠️ 只收 UI 与 Promise（`InteractionAutoAnswered` 让桥接层不再回执），不重新给答案；
+   * 也可能命中终端内确认的待确认命令行（同一份 pendings）→ 一并清掉。
+   */
+  const offAutoAnswered = toolInteractEvent.on(
+    'autoAnswered',
+    (requestId: string, outcome: 'allow' | 'reject') => {
+      const found = [...pendings].find(([, e]) => e.requestId === requestId)
+      if (!found) return
+      const [interactionId, entry] = found
+      pendings.delete(interactionId)
+      endAuthPending(entry.toolCallId)
+      if (entry.toolCallId) toolOutputStore.clearPendingConfirm(entry.toolCallId)
+      toolInteractEvent.emit('interactionSettled', interactionId, outcome)
+      entry.reject(new InteractionAutoAnswered())
+    },
+  )
+
+  /**
    * 运行结束时的收尾：除了 Promise，还要撤掉终端内确认那条命令行（否则会留一行点不动的命令）。
    * 多槽：逐个收敛。
    */
@@ -364,7 +416,11 @@ export function createNativeCommandConfirmHandles(
   }
 
   return {
-    handler: async (_type: string, data: Record<string, any>) => {
+    handler: async (
+      _type: string,
+      data: Record<string, any>,
+      ctx?: InteractionContext,
+    ) => {
       const interactionId = v4()
       const entry: PendingConfirm = {
         resolve: () => {},
@@ -374,6 +430,7 @@ export function createNativeCommandConfirmHandles(
         // 原生路径 Rust 不下发 approvalId，回退用 toolCallId 作为审批关联 ID
         approvalId: data.approvalId || data.toolCallId || '',
         showTime: Date.now(),
+        requestId: ctx?.requestId,
       }
       track('interaction.command.confirm.show', {
         approval_id: entry.approvalId,
@@ -420,6 +477,10 @@ export function createNativeCommandConfirmHandles(
           hint: data.hint,
           risk: data.risk,
           sandboxBypass: data.sandboxBypass === true ? true : undefined,
+          // 有倒计时 = AI 自动回应已启用（弹窗显示「N 秒后自动应答」）
+          ...(ctx?.autoRespondInMs
+            ? { autoRespondAt: Date.now() + ctx.autoRespondInMs }
+            : {}),
         })
       })
     },
@@ -430,6 +491,7 @@ export function createNativeCommandConfirmHandles(
       offReject()
       offTermSubmit()
       offTermCancel()
+      offAutoAnswered()
     },
   }
 }

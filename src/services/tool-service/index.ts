@@ -12,49 +12,47 @@ import {
 } from './command_confirm'
 import type { CommandConfirmHandles } from './command_confirm'
 import { createMcpConfirmHandles } from './mcp_confirm'
-import type { ToolExecutorResponse } from '@/domain/tools/types'
+import type { ToolHandles, InteractionContext } from './types'
 import { ToolService } from '../port/ToolService'
 
 class ToolServiceImpl implements ToolService {
-  async createToolHandles(sessionId: string): Promise<{
-    handler: (
-      type: string,
-      data: Record<string, any>,
-    ) => Promise<ToolExecutorResponse>
-    cleanup: () => void
-  }> {
+  async createToolHandles(sessionId: string): Promise<ToolHandles> {
     let userChoiceInner: UserChoiceHandles | null = null
     let commandConfirmInner: CommandConfirmHandles | null = null
     let nativeCommandConfirmInner: CommandConfirmHandles | null = null
     let mcpConfirmInner: CommandConfirmHandles | null = null
 
     return {
-      handler: async (type: string, data: Record<string, any>) => {
+      handler: async (
+        type: string,
+        data: Record<string, any>,
+        ctx?: InteractionContext,
+      ) => {
         if (type === 'user_choice') {
           if (!userChoiceInner) {
             userChoiceInner = createUserChoiceHandles(sessionId)
           }
-          return userChoiceInner.handler(type, data)
+          return userChoiceInner.handler(type, data, ctx)
         }
         if (type === 'confirm_command') {
           if (!commandConfirmInner) {
             commandConfirmInner = createCommandConfirmHandles(sessionId)
           }
-          return commandConfirmInner.handler(type, data)
+          return commandConfirmInner.handler(type, data, ctx)
         }
         if (type === 'confirm_command_native') {
           // Rust 原生 execute_command 的审批（命令由 Rust 执行）
           if (!nativeCommandConfirmInner) {
             nativeCommandConfirmInner = createNativeCommandConfirmHandles(sessionId)
           }
-          return nativeCommandConfirmInner.handler(type, data)
+          return nativeCommandConfirmInner.handler(type, data, ctx)
         }
         if (type === 'confirm_mcp_call') {
           // MCP 工具调用（ask 档）：只回「允许 / 拒绝」，真正的 tools/call 在 Rust 侧
           if (!mcpConfirmInner) {
             mcpConfirmInner = createMcpConfirmHandles(sessionId)
           }
-          return mcpConfirmInner.handler(type, data)
+          return mcpConfirmInner.handler(type, data, ctx)
         }
         throw new Error(`未知的交互类型: ${type}`)
       },

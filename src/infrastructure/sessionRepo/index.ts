@@ -45,6 +45,11 @@ export interface SessionRepo {
   /** 批量写入变化的会话，删除不存在的会话 */
   saveDiff(oldSessions: Session[], newSessions: Session[]): void
   /**
+   * 立即发送排队中的会话元数据写入（不等 800ms 合并）。
+   * 引擎侧会**现读会话行**（会话级自动继续配置等）—— 改完要在触发引擎决策前等这里写完。
+   */
+  flushPending(): Promise<void>
+  /**
    * 删除会话及其消息（立即落库，不经防抖）：不可撤销的动作不能被后续元数据变更合并丢批。
    */
   deleteSessions(ids: string[]): Promise<void>
@@ -273,6 +278,8 @@ function persistedSignature(session: Session): string {
     session.allowedTools ?? null,
     session.skills ?? null,
     session.systemPromptManuallyEdited ?? false,
+    // 会话级自动继续配置（开关 / 最多继续次数 / 结束条件提示词）：变了也要落库
+    session.autoContinue ?? null,
   ])
 }
 
@@ -442,6 +449,11 @@ class SessionRepoImpl implements SessionRepo {
     }
 
     this.scheduleFlush()
+  }
+
+  /** 立即发送排队中的会话元数据写入（不等 800ms 合并） */
+  async flushPending(): Promise<void> {
+    await this.flushNow()
   }
 
   /** 立即删除会话及其消息（不等防抖） */

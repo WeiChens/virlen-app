@@ -7,6 +7,8 @@
 
 // `adjudicator`：裁决器抽象（一次性模型调用 → 结构化结论）+ AI 自动回应（默认关）
 pub mod adjudicator;
+// `auto_continue`：自动继续（停止点裁决 + 压缩 + 「继续」消息注入，默认关）
+pub mod auto_continue;
 pub mod bridge;
 pub mod cancellation;
 // `compress`：上下文压缩（两种模式）—— 与 TS `domain/engine/compress-*.ts` 同语义

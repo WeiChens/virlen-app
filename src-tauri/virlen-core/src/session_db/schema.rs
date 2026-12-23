@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   system_prompt_manually_edited INTEGER,
   -- 归档标记：侧栏里排到最后、不可打开（右键取消归档才能进）。
   -- 放在表尾：老库由 ensure_sessions_archived_column 追加的列也落在这里，新老库列序一致。
-  archived INTEGER NOT NULL DEFAULT 0
+  archived INTEGER NOT NULL DEFAULT 0,
+  -- 自动继续配置（按会话隔离：JSON `AutoContinuePrefs`；NULL = 默认关 / 30 / 默认提示词）
+  auto_continue TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -222,6 +224,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<bool, String> {
         .map_err(|e| format!("初始化表结构失败: {}", e))?;
     // 老库补 `sessions.archived`（纯新增元数据级 ALTER，不占 SCHEMA_VERSION）
     ensure_sessions_archived_column(conn)?;
+    // 老库补 `sessions.auto_continue`（同上，纯新增列，不占 SCHEMA_VERSION）
+    ensure_sessions_auto_continue_column(conn)?;
     ensure_text_plain_column(conn)?;
     conn.execute_batch(FTS_DDL)
         .map_err(|e| format!("初始化 FTS 索引失败: {}", e))?;
@@ -556,6 +560,36 @@ fn ensure_sessions_archived_column(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("添加 sessions.archived 列失败: {}", e))?;
+    }
+    Ok(())
+}
+
+/// 老库给 `sessions` 补 `auto_continue` 列（新库由 DDL 直接建出，这里检测后跳过）。
+///
+/// 同 `ensure_sessions_archived_column`：元数据级 `ALTER`，不占 `SCHEMA_VERSION`。
+/// 旧会话补出来是 NULL → `AutoContinuePrefs::default()`（关 / 30 / 默认提示词），升级不改变行为。
+fn ensure_sessions_auto_continue_column(conn: &Connection) -> Result<(), String> {
+    let exists = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(sessions)")
+            .map_err(|e| format!("读取 sessions 表结构失败: {}", e))?;
+        let mut has = false;
+        {
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| e.to_string())?;
+            for name in rows.flatten() {
+                if name == "auto_continue" {
+                    has = true;
+                    break;
+                }
+            }
+        }
+        has
+    };
+    if !exists {
+        conn.execute("ALTER TABLE sessions ADD COLUMN auto_continue TEXT", [])
+            .map_err(|e| format!("添加 sessions.auto_continue 列失败: {}", e))?;
     }
     Ok(())
 }

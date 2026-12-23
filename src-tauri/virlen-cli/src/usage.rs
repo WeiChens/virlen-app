@@ -40,7 +40,17 @@ const MAX_RECORDS_LIMIT: usize = 200;
 /// 会让用户看着「按模型」的表得出按天分桶的结论）。
 const GROUP_BY: &[&str] = &["day", "hour", "week", "month", "model", "session", "kind", "provider"];
 /// 流水类型白名单（写入侧 `UsageEntry::kind` 的全部取值）
-const KINDS: &[&str] = &["chat_round", "compress", "title", "verify", "embedding", "legacy"];
+const KINDS: &[&str] = &[
+    "chat_round",
+    "compress",
+    "title",
+    "verify",
+    "embedding",
+    "memory",
+    "auto_respond",
+    "auto_continue",
+    "legacy",
+];
 
 /// `usage` 的命令形态
 #[derive(Debug, PartialEq, Eq)]
@@ -90,7 +100,7 @@ virlen-cli usage —— 用量账本（token 统计；与桌面端「用量统�
       --session <id>          只看一条会话
       --model <模型id>        只看一个模型
       --kind <类型>           只看一种调用：chat_round | compress | title | verify |
-                              embedding | legacy
+                              embedding | memory | auto_respond | auto_continue | legacy
       --since <日期|毫秒>     起始（含）；`YYYY-MM-DD` = 当日 00:00（本地时区）
       --until <日期|毫秒>     截止（含）；`YYYY-MM-DD` = 当日 23:59:59.999（本地时区）
       --group-by <维度>       分桶：day（默认）| hour | week | month | model |

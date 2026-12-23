@@ -645,6 +645,7 @@ class SessionStore {
         | 'providerConfigId'
         | 'modelId'
         | 'workspace'
+        | 'autoContinue'
       >
     >,
   ): Session | null {

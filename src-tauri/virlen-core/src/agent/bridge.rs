@@ -3,8 +3,10 @@
 //! 协议约定（前端对应 `rust-engine-bridge.ts`）：
 //!
 //! ## 用户交互（Rust → JS）
-//! - `agent:user-interaction-request` { requestId, type, data } → JS 弹窗后调
+//! - `agent:user-interaction-request` { requestId, type, data, autoRespondInMs? } → JS 弹窗后调
 //!   `agent_user_interaction_response(requestId, payload)`
+//! - `agent:user-interaction-auto-answered` { requestId, sessionId, outcome, uiData? } → 倒计时到点
+//!   引擎已自动应答（AI 裁决 / 兜底），前端据此收掉还开着的弹窗（`interactionSettled`）
 //! - payload: { __kind: "value"|"error"|"shelved"|"cancelled", value?, uiData?, message? }
 //!
 //! ## Provider 流（Rust → JS，仅 BridgedProvider）
@@ -45,6 +47,10 @@ pub struct UserInteractionRequestPayload {
     #[serde(rename = "type")]
     pub type_: String,
     pub data: serde_json::Value,
+    /// 自动回应的倒计时毫秒数：`Some` = 开关生效且交互可接管（前端照它显示倒计时）；
+    /// 倒计时到点引擎会自己结算并发 `agent:user-interaction-auto-answered`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_respond_in_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -142,16 +148,18 @@ impl AgentBridgeState {
         data: serde_json::Value,
         cancel: &CancellationToken,
     ) -> Result<serde_json::Value, String> {
-        // AI 自动回应（默认关）：开启时由模型代答并直接返回同形回执，不弹 UI、不等用户。
-        // 这里是全部交互（提问 / 命令 / 脚本 / 后台服务 / MCP 授权）的唯一收口 —— 只此一处接入。
-        // 返回 `None`（未开启 / 弃权 / 失败 / 不可接管）→ 继续走下面的人工交互。
-        if let Some(payload) = crate::agent::adjudicator::auto_response::try_auto_respond(
+        // 已取消的 run：不弹窗、不裁决（不让已停止的 run 再弹人工交互）
+        if cancel.is_cancelled() {
+            return Ok(serde_json::json!({ "__kind": "cancelled" }));
+        }
+        // AI 自动回应（默认关）：**弹窗与裁决并行** —— 人工弹窗照常弹（用户随时可自己答），
+        // 后台裁决同时跑，倒计时到点仍无人工回执 → 用裁决答案，没答案就兜底（按 §auto_response）。
+        // ⚠️ 裁决必须在弹出前起（「期间先调用裁决器获取答案」）：
+        //   参见 `docs/adjudicator-plan.md` §3.1。
+        let auto = crate::agent::adjudicator::auto_response::prepare_auto_respond(
             self, session_id, type_, &data, cancel,
         )
-        .await
-        {
-            return Ok(payload);
-        }
+        .await;
 
         let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
@@ -165,6 +173,7 @@ impl AgentBridgeState {
             session_id: session_id.to_string(),
             type_: type_.to_string(),
             data,
+            auto_respond_in_ms: auto.as_ref().map(|p| p.timeout_ms()),
         };
         sink.emit_raw(
             "agent:user-interaction-request",
@@ -177,13 +186,60 @@ impl AgentBridgeState {
             serde_json::json!({ "kind": "user-interaction", "request_id": request_id.as_str() }),
         );
         let mut cancelled_by_user = false;
+        let mut auto_answered = false;
+        // 倒计时只在自动回应已接管时存在（否则这个 future 永不完成，等价于无限等人工）
+        let countdown_ms = auto.as_ref().map(|p| p.timeout_ms());
+        let countdown = async move {
+            match countdown_ms {
+                Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let outcome = tokio::select! {
-            r = rx => r.map_err(|_| format!("User-interaction request was dropped: {}", type_)),
+            r = rx => {
+                // 人工先答（用户在倒计时内自己点了按钮）：后台裁决由 `AutoRespondPending::drop`
+                // 立刻 abort（`JoinHandle` 被 drop 是脱手不是取消 —— 不 abort 那次模型调用会跑完、
+                // 记进 `usage_ledger`，埋点还会记成 AI 代答），这里补一条 `human_answered` 埋点
+                if let Some(p) = &auto {
+                    p.note_human_answered(crate::telemetry::now_ms() - started);
+                }
+                r.map_err(|_| format!("User-interaction request was dropped: {}", type_))
+            }
             _ = cancel.cancelled() => {
                 // 主动摘槽位：前端迟到的回执不再写进已无人接收的通道（幂等）
                 self.pending_interactions.lock().await.remove(&request_id);
                 cancelled_by_user = true;
                 Ok(serde_json::json!({ "__kind": "cancelled" }))
+            }
+            _ = countdown => {
+                // 倒计时到点：摘槽位（前端迟到的回执作废），按裁决 / 兜底自动结算
+                self.pending_interactions.lock().await.remove(&request_id);
+                if cancel.is_cancelled() {
+                    cancelled_by_user = true;
+                    Ok(serde_json::json!({ "__kind": "cancelled" }))
+                } else {
+                    let answer = auto
+                        .expect("倒计时分支只在自动回应已接管时可达")
+                        .settle()
+                        .await;
+                    auto_answered = true;
+                    // 前端弹窗还开着：广播「已被 AI 自动应答」让它收口（`interactionSettled`）
+                    sink.emit_raw(
+                        "agent:user-interaction-auto-answered",
+                        serde_json::json!({
+                            "requestId": request_id.as_str(),
+                            "sessionId": session_id,
+                            "outcome": if answer.approved { "allow" } else { "reject" },
+                            "uiData": answer.ui_data.clone(),
+                        }),
+                    );
+                    let mut value =
+                        serde_json::json!({ "__kind": "value", "value": answer.content });
+                    if let Some(ui) = answer.ui_data {
+                        value["uiData"] = ui;
+                    }
+                    Ok(value)
+                }
             }
         };
         crate::telemetry::track(
@@ -199,6 +255,7 @@ impl AgentBridgeState {
                 } else {
                     "fail"
                 },
+                "auto": auto_answered,
             }),
         );
         outcome

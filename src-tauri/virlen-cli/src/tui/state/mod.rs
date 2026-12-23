@@ -204,6 +204,11 @@ pub(crate) enum UiEvent {
         kind: String,
         data: Value,
     },
+    /// 引擎倒计时到点已自动应答（AI 裁决 / 兜底）：收掉对应的待答面板
+    ///
+    /// 对应 `agent:user-interaction-auto-answered`（Rust `bridge.rs`）：此时回执已由引擎
+    /// 自己交给工具，TUI 再回一条只会落到空槽位（幂等忽略）。
+    InteractionAutoAnswered { request_id: String },
     /// 提示文本（斜杠命令输出、迭代进度等）
     Notice(String),
     /// 错误提示（不一定是致命错误）

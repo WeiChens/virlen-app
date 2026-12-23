@@ -181,3 +181,53 @@ INSERT INTO sessions (id, title, provider_config_id, model_id, system_prompt, pa
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// 老库（`sessions` 表建于 `auto_continue` 之前）→ 开库自动补列；旧会话读出来是默认
+/// （关 / 30 / 默认提示词），补出来的列可正常写入。
+#[tokio::test]
+async fn legacy_sessions_table_gets_auto_continue_column() {
+    use crate::agent::types::AutoContinuePrefs;
+    let dir = std::env::temp_dir().join(format!(
+        "virlen_legacy_auto_continue_{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            r#"
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, provider_config_id TEXT NOT NULL,
+  model_id TEXT NOT NULL, system_prompt TEXT NOT NULL DEFAULT '', params TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+  tags TEXT NOT NULL DEFAULT '[]', workspace TEXT, agent_id TEXT, allowed_tools TEXT,
+  skills TEXT, system_prompt_manually_edited INTEGER
+);
+INSERT INTO sessions (id, title, provider_config_id, model_id, system_prompt, params, created_at, updated_at)
+  VALUES ('s1', '旧会话', 'p1', 'gpt-4o', '', '{"temperature":0.7,"topP":1.0,"maxTokens":100,"stream":true}', 1, 100);
+"#,
+        )
+        .unwrap();
+    }
+
+    let repo = SqliteSessionRepo::open(&db).unwrap();
+    let mut loaded = repo.get_session("s1").await.unwrap().expect("老会话应仍在");
+    assert_eq!(loaded.auto_continue, AutoContinuePrefs::default());
+    assert!(!loaded.auto_continue.enabled);
+    assert_eq!(loaded.auto_continue.max_rounds, 30);
+    assert_eq!(loaded.auto_continue.stop_prompt, "");
+
+    loaded.auto_continue = AutoContinuePrefs {
+        enabled: true,
+        max_rounds: 7,
+        stop_prompt: "停止".into(),
+    };
+    repo.upsert_session(&loaded).await.unwrap();
+    assert_eq!(
+        repo.get_session("s1").await.unwrap().unwrap().auto_continue,
+        loaded.auto_continue,
+        "补出来的列必须可写"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

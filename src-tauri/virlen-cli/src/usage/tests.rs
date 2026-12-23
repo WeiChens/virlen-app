@@ -84,6 +84,7 @@ async fn seed_session(host: &Arc<dyn HostEnv>, id: &str, title: &str) {
             allowed_tools: None,
             skills: None,
             system_prompt_manually_edited: None,
+            auto_continue: Default::default(),
         })
         .await
         .unwrap();

@@ -25,6 +25,7 @@ import {
   DEFAULT_CONTEXT_THRESHOLD_PERCENT,
 } from '@/domain/usage/context-occupancy'
 import { DEFAULT_MODEL_RETRY_COUNT } from '@/domain/provider/retry'
+import { DEFAULT_AUTO_RESPOND_TIMEOUT_SECS } from '@/domain/chat/auto-respond'
 import { DEFAULT_ZOOM } from '@/domain/zoom'
 
 export type { EditorOpenConfig }
@@ -192,20 +193,32 @@ export interface SettingsStore {
   contextWindowTokens: number
   /**
    * 上下文硬阈值（百分比，默认 250，区间 1–1000）：会话过程中上下文占用**超过**它时，
-   * 立即停止下一轮 agent 循环、终止本轮对话（引擎侧判定，见 Rust `agent/context_limit.rs`）。
+   * 自动继续开启 → 引擎在轮次边界先自动压缩再继续本轮（裁决失败回退 `contextCompressMode`），
+   * 否则立即停止下一轮 agent 循环、终止本轮对话（引擎侧判定，见 Rust `agent/context_limit.rs`）。
    *
    * 换算 = `contextWindowTokens` × 百分比 / 100（窗口 100K → 阈值 250K），改窗口自动跟随。
    * 口径与 token 环同一份（`domain/usage/context-occupancy.ts`）。
    */
   contextThresholdPercent: number
   /**
-   * AI 自动回应开关（默认**关**，暂未做设置页 UI）：开启后引擎在交互（`user_choice` / 授权确认）
-   * 处用同一个会话模型代答，不弹窗、不停等；弃权 / 失败 / 超时一律回退人工交互。
+   * AI 自动回应开关（默认**关**，无独立 UI 控件）：开启后引擎在交互（`user_choice` / 授权确认）
+   * 处用同一个会话模型并行裁决 —— **弹窗照常弹**（用户随时可自己答），倒计时
+   *（`autoRespondTimeoutSeconds`）到点仍无人应答 → 用裁决答案，没答案 → 兜底
+   *（user_choice 单选取第一项 / 多选自定义「由你决定」/ 授权类拒绝）。
    *
-   * Rust 侧同名键读取（`agent/adjudicator/auto_response.rs::AUTO_RESPOND_ENABLED_KEY`，只认布尔 true），
+   * **联动**：该会话的自动继续开关（会话级 `Session.autoContinue.enabled`，按会话隔离）为布尔 true
+   * 时引擎侧同样视为开启（整包接管：提问代答 + 授权自动批准）—— 判据在 Rust
+   * `auto_response.rs::auto_respond_active`。
    * 口径与边界见 `docs/adjudicator-plan.md`。
    */
   autoRespondEnabled: boolean
+  /**
+   * AI 自动回应的**倒计时秒数**（默认 10，区间 1–120，Rust 侧同名键 `autoRespondTimeoutSeconds`）：
+   * 交互弹窗弹出的同时后台调裁决器；倒计时到点仍无人应答 → 用裁决答案，没答案就兜底
+   *（user_choice 单选取第一项、多选自定义「由你决定」、授权类拒绝）。
+   * 倒计时与结算全在 Rust 侧（`auto_response.rs::auto_respond_timeout_secs`），前端只做输入校正与展示。
+   */
+  autoRespondTimeoutSeconds: number
   /** 是否启用「打开编辑器」功能 */
   editorOpenEnabled: boolean
   /**
@@ -311,6 +324,10 @@ const defaultSettings: SettingsStore = {
   contextThresholdPercent: DEFAULT_CONTEXT_THRESHOLD_PERCENT,
   // AI 自动回应：默认关（替代用户作答含授权，必须用户主动开启；每次交互 Rust 侧现读）
   autoRespondEnabled: false,
+  // 自动回应倒计时（秒）：到点无人应答 → 裁决 / 兜底自动恢复
+  autoRespondTimeoutSeconds: DEFAULT_AUTO_RESPOND_TIMEOUT_SECS,
+  // 自动继续的开关 / 次数 / 结束条件提示词已下沉到**会话级**（`Session.autoContinue`，
+  // 默认关 / 30 / 默认提示词），不再走全局 app_settings。
   editorOpenEnabled: true,
   // ⚠️ 两个预览安全开关都必须默认 false：开脚本等于允许页面代码在本机执行
   htmlPreviewAllowScripts: false,
@@ -512,23 +529,28 @@ function snapshotSettings(): Record<string, unknown> {
   return out
 }
 
-/** 落库待写设置（debounce 到期 / 退出前） */
-function flushPendingSettings(): void {
+/**
+ * 落库待写设置（debounce 到期 / 退出前）
+ *
+ * 返 Promise：调用方（如「改完设置立刻重判」，引擎要**现读** app_settings）
+ * 需要等它真的写完，否则读到的是改之前的旧值。
+ */
+function flushPendingSettings(): Promise<void> {
   if (saveTimer !== null) {
     clearTimeout(saveTimer)
     saveTimer = null
   }
   const entries = pendingSettings
   pendingSettings = {}
-  if (Object.keys(entries).length === 0) return
-  settingsRepo.save(entries).catch((e) => {
+  if (Object.keys(entries).length === 0) return Promise.resolve()
+  return settingsRepo.save(entries).catch((e) => {
     console.warn('[settings] 写入 Rust 侧 app_settings 失败:', e)
   })
 }
 
-/** 退出前立刻落库（否则 debounce 未触发会丢最后一次改动） */
-export function flushSettingsPersist(): void {
-  flushPendingSettings()
+/** 退出前立刻落库（否则 debounce 未触发会丢最后一次改动）；返回写入完成的 Promise */
+export function flushSettingsPersist(): Promise<void> {
+  return flushPendingSettings()
 }
 
 /** 挂上「设置变更 → 落库」：保留既有 onChange（埋点）并链式调用 */

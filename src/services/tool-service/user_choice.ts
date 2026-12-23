@@ -15,7 +15,8 @@ import { track, getSessionTrace } from '@/utils/telemetry'
 import { PendingSlots } from './pending-slots'
 import type { ToolResult } from '@/domain/tools/types'
 import { v4 } from '@/utils/uuid'
-import { InteractionEnded } from './interaction-end'
+import { InteractionAutoAnswered, InteractionEnded } from './interaction-end'
+import type { InteractionContext } from './types'
 
 /**
  * 用户暂存交互 — 不通知 AI，直接中断当前 tool 循环，保留会话状态让用户稍后恢复。
@@ -32,7 +33,11 @@ class InteractionShelved extends Error {
 
 export interface UserChoiceHandles {
   /** 给引擎的 onUserInteraction 回调 */
-  handler: (type: string, data: Record<string, any>) => Promise<ToolResult>
+  handler: (
+    type: string,
+    data: Record<string, any>,
+    ctx?: InteractionContext,
+  ) => Promise<ToolResult>
   cleanup: () => void
 }
 
@@ -43,6 +48,8 @@ interface PendingChoice {
   /** 弹出时刻（埋点的 latency_ms 用） */
   showTime: number
   traceId?: string
+  /** 桥接层的交互请求 id：引擎自动回应时用它把“已自动应答”事件对回本槽位 */
+  requestId?: string
 }
 
 /**
@@ -102,6 +109,24 @@ export function createUserChoiceHandles(
   )
 
   /**
+   * 引擎倒计时到点：AI 已自动作答（答案已由 Rust 直接交给工具执行）→ 收口这个槽位。
+   *
+   * ⚠️ 这里只收 UI 与 Promise（`InteractionAutoAnswered` 让桥接层不再回执），
+   * 不得重新 resolve 成任何答案 —— 真正的答案已经过了 Rust。
+   */
+  const offAutoAnswered = toolInteractEvent.on(
+    'autoAnswered',
+    (requestId: string, outcome: 'allow' | 'reject') => {
+      const found = [...pendings].find(([, e]) => e.requestId === requestId)
+      if (!found) return
+      const [interactionId, entry] = found
+      pendings.delete(interactionId)
+      toolInteractEvent.emit('interactionSettled', interactionId, outcome)
+      entry.reject(new InteractionAutoAnswered())
+    },
+  )
+
+  /**
    * 运行结束时的收尾：把**还没被回答**的每一次交互都收敛掉（F4）。
    *
    * 为何必须在 cleanup() 里做：一跑监听器就拆了，此后任何应答事件都到不了这里 ——
@@ -123,7 +148,11 @@ export function createUserChoiceHandles(
   }
 
   return {
-    handler: async (type: string, data: Record<string, any>) => {
+    handler: async (
+      type: string,
+      data: Record<string, any>,
+      ctx?: InteractionContext,
+    ) => {
       const showTime = Date.now()
       const traceId = getSessionTrace(sessionId)
       track('interaction.choice.show', {
@@ -135,7 +164,13 @@ export function createUserChoiceHandles(
       })
       const interactionId = v4()
       return new Promise<ToolResult>((resolve, reject) => {
-        pendings.set(interactionId, { resolve, reject, showTime, traceId })
+        pendings.set(interactionId, {
+          resolve,
+          reject,
+          showTime,
+          traceId,
+          requestId: ctx?.requestId,
+        })
         toolInteractEvent.emit('showChoice', {
           interactionId,
           sessionId,
@@ -143,6 +178,10 @@ export function createUserChoiceHandles(
           question: data.question || '',
           options: data.options || [],
           multi: !!data.multi,
+          // 有倒计时 = AI 自动回应已启用（弹窗显示「N 秒后自动应答」）
+          ...(ctx?.autoRespondInMs
+            ? { autoRespondAt: Date.now() + ctx.autoRespondInMs }
+            : {}),
         })
       })
     },
@@ -151,6 +190,7 @@ export function createUserChoiceHandles(
       endPending()
       offResolve()
       offReject()
+      offAutoAnswered()
     },
   }
 }

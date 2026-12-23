@@ -11,6 +11,10 @@
 //! 的真实用量超过阈值，就不再发起这一轮请求，本轮以错误收场（`error` 事件 → 红色错误条）。
 //! 不带工具调用的最终回复本就把循环跑完，不存在「下一轮」。
 //!
+//! ⚠️ 自动继续开启时不再直接报错：轮次边界（`auto_continue::auto_continue_round_boundary`）
+//! 见到 `used > hard` 会先强制自动压缩再继续本轮（裁决失败回退 `contextCompressMode`）；
+//! `execute_llm_round` 这里的 `Err` 只在自动继续关闭 / 迭代模式 / 压缩失败 / 压后仍超阈值时兜底。
+//!
 //! ⚠️ 默认值 / 区间 / 校正与 TS `domain/usage/context-occupancy.ts` 逐字一致（铁律 1）：
 //!    设置页负责输入校正，引擎侧仍要再校正一次（表里可能被手改）。
 

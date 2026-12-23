@@ -19,6 +19,12 @@ export type PromptKey =
   /** AI 自动回应裁决（回答提问 / 授权确认）。⚠️ **前端运行时不消费** —— 它全在 Rust 侧跑（
    *  `agent::adjudicator::auto_response`），进注册表只为「每个提示词只有一个物理源」。 */
   | 'autoRespond'
+  /** 自动继续裁决（是否继续任务 / 按进度选压缩方式）。⚠️ **前端运行时不消费** ——
+   *  全在 Rust 侧跑（`agent::adjudicator::auto_continue`）。 */
+  | 'autoContinue'
+  /** 自动继续「结束条件提示词」的默认正文 —— 选项浮层把它当输入框占位提示展示
+   *（用户可在会话级 `Session.autoContinue.stopPrompt` 里自定义）。 */
+  | 'autoContinueStop'
 
 /** 全量提示词文本 */
 export type PromptTexts = Record<PromptKey, string>

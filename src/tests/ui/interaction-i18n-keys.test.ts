@@ -23,6 +23,7 @@ const FILES = [
   'src/ui/pages/chat/components/modals/authorization.tsx',
   'src/ui/pages/chat/components/modals/authorization-body.tsx',
   'src/ui/pages/chat/components/modals/pending-switcher.tsx',
+  'src/ui/pages/chat/components/modals/auto-respond-countdown.tsx',
 ]
 
 describe('待应答交互的文案', () => {

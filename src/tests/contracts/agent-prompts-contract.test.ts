@@ -8,7 +8,7 @@
  *     （`infrastructure/prompts/prompt-source.ts`）
  *
  * 守三条线：
- *   1. 七个提示词齐备、非空，且关键标记（基础段标题 / 验证占位符 / 再蒸馏占位符 / 自动回应占位符）没丢；
+ *   1. 九个提示词齐备、非空，且关键标记（基础段标题 / 验证占位符 / 再蒸馏占位符 / 自动回应占位符 / 自动继续占位符）没丢；
  *   2. 适配器给出的内嵌文本 == 权威源文件本身（**不存在第二份副本**）；
  *   3. `promptText()` 的 fail-fast 语义：未水合时抛错，水合后同步可读。
  */
@@ -20,6 +20,8 @@ import GENERATE_TITLE from '../../../src-tauri/virlen-core/src/agent/prompts/gen
 import VERIFY_PROMPT from '../../../src-tauri/virlen-core/src/agent/prompts/verify-prompt.md?raw'
 import MEMORY_REDISTILL from '../../../src-tauri/virlen-core/src/agent/prompts/memory-redistill.md?raw'
 import AUTO_RESPOND from '../../../src-tauri/virlen-core/src/agent/prompts/auto-respond.md?raw'
+import AUTO_CONTINUE from '../../../src-tauri/virlen-core/src/agent/prompts/auto-continue.md?raw'
+import AUTO_CONTINUE_STOP from '../../../src-tauri/virlen-core/src/agent/prompts/auto-continue-stop.md?raw'
 import {
   hasPromptTexts,
   promptText,
@@ -40,13 +42,15 @@ const SOURCE: Record<PromptKey, string> = {
   verifyPrompt: VERIFY_PROMPT,
   memoryRedistill: MEMORY_REDISTILL,
   autoRespond: AUTO_RESPOND,
+  autoContinue: AUTO_CONTINUE,
+  autoContinueStop: AUTO_CONTINUE_STOP,
 }
 
 const KEYS = Object.keys(SOURCE) as PromptKey[]
 
 describe('提示词契约（权威源在 virlen-core）', () => {
-  it('七个提示词齐备且非空', () => {
-    expect(KEYS).toHaveLength(7)
+  it('九个提示词齐备且非空', () => {
+    expect(KEYS).toHaveLength(9)
     for (const key of KEYS) {
       expect(SOURCE[key].trim().length, `提示词 ${key} 为空`).toBeGreaterThan(20)
     }
@@ -64,6 +68,10 @@ describe('提示词契约（权威源在 virlen-core）', () => {
     // 自动回应：装配只有一份实现（`agent::adjudicator::auto_response`）
     for (const ph of ['{{interaction_type}}', '{{interaction_data}}', '{{context}}']) {
       expect(SOURCE.autoRespond).toContain(ph)
+    }
+    // 自动继续：装配只有一份实现（`agent::adjudicator::auto_continue`）
+    for (const ph of ['{{task}}', '{{stop_reason}}', '{{occupancy}}', '{{stop_criteria}}', '{{context}}']) {
+      expect(SOURCE.autoContinue).toContain(ph)
     }
   })
 

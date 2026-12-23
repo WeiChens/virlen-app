@@ -559,6 +559,258 @@
     }
   }
 
+  // ==================== 自动继续配置入口（split 按钮 + 选项浮层） ====================
+  .auto-continue-wrapper {
+    position: relative;
+    flex-shrink: 0;
+
+    .auto-continue-split {
+      display: flex;
+      align-items: stretch;
+      height: 28px;
+      border: 1px solid var(--border-color, #e5e5e5);
+      border-radius: 6px;
+      background: var(--bg-primary, #fff);
+      overflow: hidden;
+      transition: border-color 0.15s;
+
+      &:hover {
+        border-color: var(--accent-color, #4f46e5);
+      }
+
+      .auto-continue-btn,
+      .auto-continue-caret {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        padding: 0;
+        border: none;
+        background: transparent;
+        color: var(--text-secondary, #888);
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+
+        &:hover:not(:disabled) {
+          background: var(--hover-bg, #f0f0f0);
+          color: var(--accent-color, #4f46e5);
+        }
+
+        &:focus-visible {
+          outline: 2px solid var(--accent-color, #4f46e5);
+          outline-offset: -2px;
+        }
+
+        &:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
+
+        svg {
+          width: 15px;
+          height: 15px;
+        }
+      }
+
+      .auto-continue-btn {
+        width: 30px;
+
+        // 开启状态：常亮主色（一眼看出自动继续是开着的）
+        &.is-on {
+          color: var(--accent-color, #4f46e5);
+          background: var(--active-bg, #eef2ff);
+        }
+      }
+
+      .auto-continue-caret {
+        width: 18px;
+        border-left: 1px solid var(--border-color, #e5e5e5);
+
+        svg {
+          width: 10px;
+          height: 10px;
+          transition: transform 0.15s;
+        }
+
+        &.open {
+          color: var(--accent-color, #4f46e5);
+          background: var(--active-bg, #eef2ff);
+
+          svg {
+            transform: rotate(180deg);
+          }
+        }
+      }
+    }
+
+    .auto-continue-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 0;
+      width: 320px;
+      max-width: calc(100vw - 32px);
+      padding: 10px 12px 12px;
+      background: var(--bg-primary, #fff);
+      border: 1px solid var(--border-color, #e5e5e5);
+      border-radius: 12px;
+      box-shadow: 0 -4px 30px rgba(0, 0, 0, 0.12);
+      z-index: 220;
+      animation: quickInputUp 0.15s ease;
+
+      .auto-continue-popover-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 8px;
+        margin-bottom: 8px;
+        border-bottom: 1px solid var(--border-color, #f0f0f0);
+        font-size: var(--font-size-sm);
+        font-weight: 600;
+        color: var(--text-secondary, #888);
+
+        .auto-continue-title {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+        }
+
+        .auto-continue-state {
+          padding: 1px 6px;
+          border-radius: 999px;
+          font-size: var(--font-size-2xs);
+          font-weight: 500;
+          color: var(--text-secondary, #888);
+          background: var(--hover-bg, #f0f0f0);
+
+          &.is-on {
+            color: var(--accent-color, #4f46e5);
+            background: var(--active-bg, #eef2ff);
+          }
+        }
+
+        .auto-continue-close {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 22px;
+          height: 22px;
+          border: none;
+          background: transparent;
+          border-radius: 6px;
+          cursor: pointer;
+          color: var(--text-secondary, #999);
+
+          &:hover {
+            background: var(--hover-bg, #f0f0f0);
+            color: var(--text-primary, #1a1a1a);
+          }
+
+          svg {
+            width: 12px;
+            height: 12px;
+          }
+        }
+      }
+
+      .auto-continue-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 0;
+      }
+
+      .auto-continue-row-label {
+        font-size: var(--font-size-sm);
+        color: var(--text-primary, #1a1a1a);
+      }
+
+      .auto-continue-desc {
+        margin: 2px 0 6px;
+        font-size: var(--font-size-xs);
+        line-height: 1.5;
+        color: var(--text-secondary, #999);
+      }
+
+      .auto-continue-warn {
+        margin: 0 0 6px;
+        font-size: var(--font-size-xs);
+        line-height: 1.5;
+        color: var(--warning-color, #d97706);
+      }
+
+      .auto-continue-number {
+        width: 72px;
+        padding: 3px 6px;
+        border: 1px solid var(--border-color, #e5e5e5);
+        border-radius: 6px;
+        background: var(--bg-primary, #fff);
+        color: var(--text-primary, #1a1a1a);
+        font-size: var(--font-size-sm);
+        outline: none;
+
+        &:focus {
+          border-color: var(--accent-color, #4f46e5);
+        }
+      }
+
+      .auto-continue-field {
+        margin-top: 8px;
+
+        .auto-continue-field-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          margin-bottom: 4px;
+        }
+
+        .auto-continue-reset {
+          border: none;
+          background: none;
+          padding: 0;
+          font-size: var(--font-size-xs);
+          color: var(--accent-color, #4f46e5);
+          cursor: pointer;
+
+          &:disabled {
+            color: var(--text-secondary, #bbb);
+            cursor: not-allowed;
+          }
+        }
+
+        .auto-continue-textarea {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 6px 8px;
+          border: 1px solid var(--border-color, #e5e5e5);
+          border-radius: 8px;
+          background: var(--bg-primary, #fff);
+          color: var(--text-primary, #1a1a1a);
+          font-size: var(--font-size-xs);
+          line-height: 1.5;
+          font-family: inherit;
+          resize: vertical;
+          outline: none;
+
+          &::placeholder {
+            color: var(--text-secondary, #aaa);
+          }
+
+          &:focus {
+            border-color: var(--accent-color, #4f46e5);
+          }
+        }
+
+        .auto-continue-hint {
+          display: block;
+          margin-top: 4px;
+          font-size: var(--font-size-2xs);
+          color: var(--text-secondary, #aaa);
+        }
+      }
+    }
+  }
+
   // ==================== 清空输入按钮 ====================
   .clear-input-btn {
     display: flex;

@@ -54,6 +54,8 @@ export type UsageKind =
   | 'memory'
   /** 裁决器一次性调用（AI 自动回应；见 Rust `agent::adjudicator`） */
   | 'auto_respond'
+  /** 自动继续裁决器调用（见 Rust `agent::auto_continue`） */
+  | 'auto_continue'
   | 'legacy'
 
 /**

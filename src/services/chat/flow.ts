@@ -14,6 +14,8 @@ import {
 import { v4 } from '@/utils/uuid'
 import type { Agent, Message, MessageContent, Session } from '@/types'
 import { DEFAULT_SESSION_PARAMS } from '@/types'
+import { autoContinueOf, DEFAULT_AUTO_CONTINUE_MAX_ROUNDS } from '@/domain/chat/auto-continue'
+import { sessionRepo } from '@/infrastructure/sessionRepo'
 import type { CompressMode } from '@/domain/ports'
 import { settingsState } from '@/ui/store'
 import { tpl } from '@/ui/i18n'
@@ -49,6 +51,7 @@ import {
   hashText,
   setSessionTrace,
   getSessionTrace,
+  clearSessionTrace,
   truncateText,
 } from '@/utils/telemetry'
 import { sanitizeLoneSurrogates } from '@/utils/text'
@@ -141,6 +144,12 @@ export async function createSession(
     skills: [...(targetAgent.skills || [])],
     systemPromptManuallyEdited: false,
     workspace: realWorkspace,
+    // 会话级自动继续配置（默认：关 / 30 / 默认提示词）——按会话隔离，新会话独立一份
+    autoContinue: {
+      enabled: false,
+      maxRounds: DEFAULT_AUTO_CONTINUE_MAX_ROUNDS,
+      stopPrompt: '',
+    },
   }
   sessionStore.saveSession(session)
   track('session.create', {
@@ -577,6 +586,122 @@ async function resumePausedRunImpl(
   }
 
   // 传 traceId，保证 engine.finish 事件被记录且链路上下文被回收
+  await finishRound(sessionId, sessionRt, events, undefined, traceId)
+}
+
+/**
+ * 自动继续「会话配置改动后的自动续跑」：该会话上一轮正常停在停止点、且会话级自动继续开着时，
+ * 立刻让引擎按**该会话当前的配置**重新裁决一次（判 continue 就注入「继续」接着跑；
+ * 仍非 continue 就安静地再停下）。
+ *
+ * 为什么需要它（2026-12-23 用户报）：引擎只在**停止点**现读会话级配置。会话停下来之后
+ * 在浮层里改结束条件提示词 / 最多次数 / 开关 → 没有下一个停止点 → 「设了却没继续」。
+ *
+ * 准入（前端预检只是省一次 IPC，权威闸在 Rust `AgentEngine::retry_from_stop_point`）：
+ * - 该会话的 `autoContinue.enabled === true`（会话级；关了就别偷偷续跑）；
+ * - 会话空闲（不在跑 / 不在恢复中 / 不在压缩）；有 run 快照 = 挂在未执行的工具步骤上，
+ *   那是「继续执行」而不是「停止点重判」。
+ */
+export async function retryAutoContinueAfterSettingsChange(
+  sessionId: string,
+  events?: ChatServiceEvents,
+): Promise<void> {
+  if (!sessionStore.getSession(sessionId)) return
+  // 会话元数据落库是 800ms 合并窗口；引擎重判 / 每个停止点**现读会话行** → 先把最新写入发出去
+  // （关开关也要立刻落库：正在跑的 run 下一个停止点才现读得到「关了」，不等 800ms）
+  await sessionRepo.flushPending()
+  // await 期间用户可能又改了配置：以最新会话为准
+  const session = sessionStore.getSession(sessionId)
+  if (!session) return
+  const auto = autoContinueOf(session)
+  if (!auto.enabled) return
+  if (isSessionBusy(sessionId) || resumingSessions.has(sessionId)) return
+  if (!session.modelId || !session.providerConfigId) return
+  const rt0 = sessionRuntimeState.value.sessions[sessionId]
+  if (rt0?.paused || rt0?.compacting) return
+  if (await getEngine().getRunSnapshot(sessionId)) return
+  // 查 run 快照又 await 了一次：重新取最新会话（开关可能刚被关掉）
+  const latest = sessionStore.getSession(sessionId) ?? session
+  const latestAuto = autoContinueOf(latest)
+  if (!latestAuto.enabled) return
+
+  const sessionRt = getSessionRuntime(sessionId)
+  updateSessionRuntime(sessionId, {
+    working: true,
+    streamingMessageId: null,
+  })
+  events?.onWorkingChange?.(sessionId, true)
+
+  const traceId = newTraceId()
+  activeTraces.set(sessionId, {
+    traceId,
+    startTime: Date.now(),
+    firstTokenSeen: false,
+    errored: false,
+    cancelled: false,
+    rounds: 0,
+    toolCallIds: new Set(),
+  })
+  setSessionTrace(sessionId, traceId)
+  track('chat.auto_continue.retry', {
+    trace_id: traceId,
+    session_id: hashText(sessionId),
+    stop_prompt_len: latestAuto.stopPrompt.length,
+    max_rounds: latestAuto.maxRounds,
+  })
+
+  const toolInteract = await toolService.createToolHandles(sessionId)
+  const providerCfg = settingsState.value.providers.find(
+    (p) => p.id === latest.providerConfigId,
+  )
+  const reasoningEffort = resolveReasoningEffort(latest, providerCfg)
+
+  let ran = false
+  try {
+    ran = await getEngine().retryFromStopPoint({
+      maxTokens: settingsState.value.maxTokens,
+      session: latest,
+      // 历史以库为准（引擎自己读回，见 `retry_from_stop_point` 的 `reload_model_context`）
+      messages: [],
+      reasoningEffort,
+      onEvent: createEventHandler(sessionId, sessionRt, events, traceId),
+      onUserInteraction: toolInteract.handler,
+      maxToolRounds: settingsState.value.maxToolRounds,
+      onRoundBoundary: collectRoundBoundaryMessages,
+    })
+  } catch (e: any) {
+    /*
+     * 兜底分支：`rustEngine` 自己吞异常（走 `onEvent('error')`），实际到不了这里。
+     * 真到了也只能当「没真的重判」—— `ran` 保持 false → 走下面的安静摆下（不发托盘通知、
+     * 不排 git 刷新），错误本身由 `onError` 上条（`markErrored` 无用：那条 trace 紧接就被删）。
+     */
+    events?.onError?.(
+      sessionId,
+      reportChatError(sessionId, e?.message || '错误', 'invoke', {
+        traceId,
+        props: { phase: 'retry' },
+      }),
+    )
+  } finally {
+    toolInteract.cleanup()
+  }
+
+  if (!ran) {
+    /*
+     * 引擎没真的重判（没停在停止点 / 开关未开 / 并发闸忙）：**不走 `finishRound`** ——
+     * 那会发「AI 回复完成」托盘通知、排 git 刷新、判自动压缩，看起来像真跑了一轮。
+     * 这里只把本轮临时点亮的运行时状态安静收回。
+     */
+    activeTraces.delete(sessionId)
+    clearSessionTrace(sessionId)
+    updateSessionRuntime(sessionId, {
+      working: false,
+      streamingMessageId: null,
+      toolProgress: null,
+    })
+    events?.onWorkingChange?.(sessionId, false)
+    return
+  }
   await finishRound(sessionId, sessionRt, events, undefined, traceId)
 }
 

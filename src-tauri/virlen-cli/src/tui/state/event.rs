@@ -156,6 +156,25 @@ impl UiState {
                 });
                 self.ring(if confirm { 2 } else { 1 });
             }
+            UiEvent::InteractionAutoAnswered { request_id } => {
+                // AI 自动回应（倒计时到点，引擎已自行结算）：收掉对应的待答面板，
+                // 否则它会一直占着输入位（用户的回答已无处可送）。
+                // 当前面板被收掉时把队列下一个顶上来（与手动应答同一条路径）。
+                if self
+                    .overlays
+                    .interaction
+                    .as_ref()
+                    .is_some_and(|i| i.request_id == request_id)
+                {
+                    self.overlays.interaction = self.overlays.queue.pop_front();
+                } else {
+                    self.overlays.queue.retain(|i| i.request_id != request_id);
+                }
+                self.push(OutLine::new(
+                    LineKind::Notice,
+                    "AI 已自动应答（倒计时到点）".to_string(),
+                ));
+            }
             UiEvent::Notice(t) => self.push(OutLine::new(LineKind::Notice, t)),
             UiEvent::Error(t) => self.push(OutLine::new(LineKind::Error, t)),
             UiEvent::RunFinished {

@@ -15,6 +15,8 @@ import GENERATE_TITLE from '../../../src-tauri/virlen-core/src/agent/prompts/gen
 import VERIFY_PROMPT from '../../../src-tauri/virlen-core/src/agent/prompts/verify-prompt.md?raw'
 import MEMORY_REDISTILL from '../../../src-tauri/virlen-core/src/agent/prompts/memory-redistill.md?raw'
 import AUTO_RESPOND from '../../../src-tauri/virlen-core/src/agent/prompts/auto-respond.md?raw'
+import AUTO_CONTINUE from '../../../src-tauri/virlen-core/src/agent/prompts/auto-continue.md?raw'
+import AUTO_CONTINUE_STOP from '../../../src-tauri/virlen-core/src/agent/prompts/auto-continue-stop.md?raw'
 
 /** 是否在 Tauri 环境（与 `services/rust-engine.ts::isTauriAvailable` 同一判据） */
 function isTauriEnv(): boolean {
@@ -31,6 +33,8 @@ export function embeddedPromptTexts(): PromptTexts {
     verifyPrompt: VERIFY_PROMPT,
     memoryRedistill: MEMORY_REDISTILL,
     autoRespond: AUTO_RESPOND,
+    autoContinue: AUTO_CONTINUE,
+    autoContinueStop: AUTO_CONTINUE_STOP,
   }
 }
 

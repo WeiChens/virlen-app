@@ -35,6 +35,11 @@ import {
   MODEL_RETRY_DELAY_MS,
   normalizeModelRetryCount,
 } from '@/domain/provider/retry'
+import {
+  AUTO_RESPOND_TIMEOUT_SECS_MAX,
+  AUTO_RESPOND_TIMEOUT_SECS_MIN,
+  normalizeAutoRespondTimeoutSeconds,
+} from '@/domain/chat/auto-respond'
 import './general-settings.scss'
 
 function formatMaxTokens(v: number): string {
@@ -70,6 +75,10 @@ function ChatSettings() {
   /** 请求失败重试次数的本地草稿 —— 同上 */
   const [retryCountInput, setRetryCountInput] = useState(() =>
     String(s.modelRequestRetryCount),
+  )
+  /** AI 自动回应倒计时（秒）的本地草稿 —— 同上 */
+  const [autoRespondTimeoutInput, setAutoRespondTimeoutInput] = useState(() =>
+    String(s.autoRespondTimeoutSeconds),
   )
 
   const MAX_TOKENS_OPTIONS: { value: number; label: string }[] = [
@@ -233,6 +242,18 @@ function ChatSettings() {
     const count = normalizeModelRetryCount(retryCountInput)
     update('modelRequestRetryCount', count)
     setRetryCountInput(String(count))
+  }
+
+  // 设置值被外部改变（水合 / 其它入口）时同步草稿
+  useEffect(() => {
+    setAutoRespondTimeoutInput(String(s.autoRespondTimeoutSeconds))
+  }, [s.autoRespondTimeoutSeconds])
+
+  /** 提交自动回应倒计时：blur / 回车时夹到 1–120；空值 / 非法回默认 10（Rust 侧也会再校正） */
+  function commitAutoRespondTimeout() {
+    const secs = normalizeAutoRespondTimeoutSeconds(autoRespondTimeoutInput)
+    update('autoRespondTimeoutSeconds', secs)
+    setAutoRespondTimeoutInput(String(secs))
   }
 
   async function pickFolder() {
@@ -509,7 +530,7 @@ function ChatSettings() {
             <span className="label-text">{t('上下文阈值')}</span>
             <span className="label-desc">
               {tpl(
-                '上下文占用超过该比例时立即终止本轮对话（100% = 上下文窗口，默认 250% = 窗口的 2.5 倍）；当前阈值约 $__tokens__',
+                '上下文占用超过该比例时：自动继续开启则先自动压缩再继续本轮，否则立即终止本轮对话（100% = 上下文窗口，默认 250% = 窗口的 2.5 倍）；当前阈值约 $__tokens__',
                 {
                   tokens: formatTokenCount(
                     contextThresholdTokens(
@@ -607,6 +628,37 @@ function ChatSettings() {
               />
               <span className="toggle-slider" />
             </label>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-label">
+            <span className="label-text">{t('AI 自动回应倒计时')}</span>
+            <span className="label-desc">
+              {t(
+                '开启自动继续或 AI 自动回应后，交互弹窗会倒计时，期间后台调裁决器；超时无人应答即自动恢复（默认 10 秒，范围 1–120）—— 单选取第一项、多选回复「由你决定」、授权类拒绝',
+              )}
+            </span>
+          </div>
+          <div className="setting-control">
+            <div className="unit-input">
+              <input
+                type="number"
+                min={AUTO_RESPOND_TIMEOUT_SECS_MIN}
+                max={AUTO_RESPOND_TIMEOUT_SECS_MAX}
+                step="1"
+                aria-label={t('AI 自动回应倒计时')}
+                value={autoRespondTimeoutInput}
+                onChange={(e) => setAutoRespondTimeoutInput(e.target.value)}
+                onBlur={commitAutoRespondTimeout}
+                onKeyDown={(e) => {
+                  // 回车在 number 输入框里不提交表单 —— 主动失焦即触发校正
+                  if (e.key === 'Enter') {
+                    (e.target as HTMLInputElement).blur()
+                  }
+                }}
+              />
+              <span className="unit">s</span>
+            </div>
           </div>
         </div>
         <div className="setting-row">

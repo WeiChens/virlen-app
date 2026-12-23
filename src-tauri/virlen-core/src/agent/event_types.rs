@@ -13,6 +13,11 @@
 pub const AGENT_EVENT_TYPES: &[&str] = &[
     "assistant_message_created",
     "assistant_message_updated",
+    // 自动继续：裁决结果 / 停止原因（`agent/auto_continue.rs`）
+    "auto_continue",
+    // 自动继续（停止点 / 轮次边界）压缩成功后的 summary 通知
+    //（手动压缩走 `cmd_compress_context` 的回值，不发事件 —— 别以为两个入口都广播）
+    "context_compressed",
     "error",
     "iteration_end",
     "iteration_max_exceeded",
@@ -27,6 +32,8 @@ pub const AGENT_EVENT_TYPES: &[&str] = &[
     "tool_call",
     "tool_progress",
     "tool_result_created",
+    // 引擎注入用户消息（自动继续的「继续」）后
+    "user_message_created",
     "vision_image_created",
 ];
 

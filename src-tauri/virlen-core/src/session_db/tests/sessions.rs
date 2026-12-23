@@ -55,6 +55,38 @@ async fn archived_flag_roundtrips_and_clears() {
     assert!(!repo.get_session("s1").await.unwrap().unwrap().archived);
 }
 
+/// 会话级自动继续配置（`sessions.auto_continue` JSON）：写入 / 读回（单查与列表投影）/
+/// 改回默认值也要真的清掉（会话隔离的持久化口径，见 `docs/auto-continue-plan.md`）
+#[tokio::test]
+async fn auto_continue_prefs_roundtrip_and_lists() {
+    use crate::agent::types::AutoContinuePrefs;
+    let repo = open_tmp();
+    let mut s = test_session("s1", "title", 100);
+    s.auto_continue = AutoContinuePrefs {
+        enabled: true,
+        max_rounds: 7,
+        stop_prompt: "测试通过即结束".into(),
+    };
+    repo.upsert_session(&s).await.unwrap();
+
+    let loaded = repo.get_session("s1").await.unwrap().unwrap();
+    assert_eq!(loaded.auto_continue, s.auto_continue);
+    assert_eq!(
+        repo.list_sessions().await.unwrap()[0].auto_continue,
+        s.auto_continue,
+        "列表投影也必须带会话级自动继续配置"
+    );
+
+    // 改回默认（关 / 30 / 空串）→ 同一行 upsert 后库里的值真的变化
+    s.auto_continue = AutoContinuePrefs::default();
+    repo.upsert_session(&s).await.unwrap();
+    let reset = repo.get_session("s1").await.unwrap().unwrap();
+    assert!(!reset.auto_continue.enabled);
+    assert_eq!(reset.auto_continue.max_rounds, 30);
+    assert_eq!(reset.auto_continue.stop_prompt, "");
+    assert_eq!(reset.auto_continue, AutoContinuePrefs::default());
+}
+
 #[tokio::test]
 async fn append_and_get_messages_ordered() {
     let repo = open_tmp();

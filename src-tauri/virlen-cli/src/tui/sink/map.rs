@@ -23,6 +23,10 @@ pub(crate) const HANDLED: &[&str] = &[
     "tool_call",
     "tool_progress",
     "tool_result_created",
+    // 自动继续：裁决结果 / 压缩提示 / 注入的「继续」消息（均进消息区一行提示）
+    "auto_continue",
+    "context_compressed",
+    "user_message_created",
 ];
 
 /// 故意不画的事件（**每一条都要写理由**，否则后人分不清「故意」与「忘了」）

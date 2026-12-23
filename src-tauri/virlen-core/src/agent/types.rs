@@ -20,6 +20,31 @@ pub struct SessionParams {
     pub reasoning_effort: Option<String>,
 }
 
+/// 自动继续的会话级配置（**按会话隔离**：每个会话各存一份，互不影响）。
+///
+/// - `enabled`：开关（默认 `false`；缺省 / 旧数据按关，fail-closed）；
+/// - `maxRounds`：单次 `send_message` 内最多自动注入多少次「继续」（默认 30，引擎侧夹到 1–100）；
+/// - `stopPrompt`：结束条件提示词（空串 / 空白 = 用默认正文 `AUTO_CONTINUE_STOP`）。
+///
+/// ⚠️ ② 契约同步：默认值与归一化必须与 TS `src/domain/chat/auto-continue.ts::autoContinueOf` 一致。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoContinuePrefs {
+    pub enabled: bool,
+    pub max_rounds: i64,
+    pub stop_prompt: String,
+}
+
+impl Default for AutoContinuePrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_rounds: crate::agent::auto_continue::DEFAULT_AUTO_CONTINUE_MAX_ROUNDS,
+            stop_prompt: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -50,6 +75,10 @@ pub struct Session {
     pub skills: Option<Vec<String>>,
     #[serde(default)]
     pub system_prompt_manually_edited: Option<bool>,
+    /// 自动继续配置（按会话隔离；缺省 = 关 / 30 / 默认提示词）。
+    /// `serde(default)` 保证老前端 / 老库 / 老桥接协议不带这个字段时按默认值处理。
+    #[serde(default)]
+    pub auto_continue: AutoContinuePrefs,
 }
 
 /// 消息内容 — 兼容 string 或 block 数组
@@ -513,6 +542,12 @@ pub struct SendMessageOptions {
     /// 前端注入的链路追踪 ID（与前端 chat/engine 事件对齐，可空）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+    /// 停止点重判：不跑首轮 tool loop、不写用户消息，直接从停止点门禁 / 裁决续跑。
+    ///
+    /// ⚠️ **不走 IPC**（`#[serde(skip)]`）：只由 `AgentEngine::retry_from_stop_point` 置位 ——
+    /// 否则前端（或别的调用方）能绕过「上一轮真的停在停止点」这道准入闸直接跳进裁决。
+    #[serde(skip)]
+    pub retry_from_stop_point: bool,
 }
 
 fn default_true() -> bool {

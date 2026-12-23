@@ -20,7 +20,7 @@ import {
   registerSessionToolHandler,
   unregisterSessionToolHandler,
 } from '@/services/rust-engine'
-import { InteractionEnded } from '@/services/tool-service/interaction-end'
+import { InteractionAutoAnswered, InteractionEnded } from '@/services/tool-service/interaction-end'
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
@@ -134,5 +134,33 @@ describe('处理器归属：交错的 run 不许互相删表', () => {
     const payload = lastPayload()
     expect(payload.__kind).toBe('error')
     expect(String(payload.message)).toMatch(/never answered/i)
+  })
+})
+
+describe('AI 自动回应倒计时（autoRespondInMs / autoAnswered）', () => {
+  it('把 requestId 与 autoRespondInMs 交给处理器（倒计时 / 自动收口用）', async () => {
+    const seen: any[] = []
+    registerSessionToolHandler('s1', async (_type, _data, ctx) => {
+      seen.push(ctx)
+      return 'A'
+    })
+
+    await handleUserInteractionRequest({ ...QUESTION, autoRespondInMs: 10_000 })
+
+    expect(seen[0]).toEqual({ requestId: 'req-1', autoRespondInMs: 10_000 })
+  })
+
+  it('处理器抛 InteractionAutoAnswered（引擎已自动应答）→ 不再回执', async () => {
+    // 答案已由 Rust 直接交给工具执行（倒计时到点）；再 invoke 一条回执只是噪声
+    registerSessionToolHandler('s1', async () => {
+      throw new InteractionAutoAnswered()
+    })
+
+    await handleUserInteractionRequest(QUESTION)
+
+    const calls = vi
+      .mocked(invoke)
+      .mock.calls.filter((c) => c[0] === 'agent_user_interaction_response')
+    expect(calls.length).toBe(0)
   })
 })

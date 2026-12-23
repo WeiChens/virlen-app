@@ -30,6 +30,12 @@ export interface ChoiceRequest extends InteractionRef {
   options: string[]
   /** 是否多选 */
   multi: boolean
+  /**
+   * AI 自动回应的倒计时截止时刻（epoch ms；`undefined` = 本次交互没有倒计时）。
+   * 由 Rust `agent:user-interaction-request` 的 `autoRespondInMs` 推得；到点后引擎会自己结算，
+   * 并广播 `autoAnswered`（前端据此收掉弹窗）。
+   */
+  autoRespondAt?: number
 }
 
 /** 一次授权确认请求（通用，不限于命令 / 脚本） */
@@ -55,6 +61,8 @@ export interface AuthorizationRequest extends InteractionRef {
    * 不参与弹窗渲染（警告文案已在 hint 里）。
    */
   sandboxBypass?: boolean
+  /** AI 自动回应的倒计时截止时刻（epoch ms；同 `ChoiceRequest.autoRespondAt`） */
+  autoRespondAt?: number
 }
 
 /**
@@ -86,6 +94,15 @@ type ToolInteractEvents = {
   terminalConfirmSubmit: (toolCallId: string, command: string) => void
   /** 用户在终端块里取消（Esc / Ctrl+C）。 */
   terminalConfirmCancel: (toolCallId: string) => void
+
+  /**
+   * 引擎侧倒计时到点已自动应答（AI 裁决 / 兜底）：`requestId` 对应本次交互请求。
+   *
+   * `outcome` 是给 `interactionSettled` 的终态（`allow` / `reject`）。收到后：
+   * 对应待应答槽位收口（出队、通知手机等其他应答端），而 Rust 那边已经把答案交给工具执行 ——
+   * 所以不能再回 `agent_user_interaction_response`。
+   */
+  autoAnswered: (requestId: string, outcome: 'allow' | 'reject') => void
 
   /** 用户同意执行命令 */
   userAllowCmd: (

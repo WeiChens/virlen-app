@@ -16,3 +16,22 @@ export class InteractionEnded extends Error {
     this.name = 'InteractionEnded'
   }
 }
+
+/**
+ * InteractionAutoAnswered —— 「引擎倒计时到点，已由 AI 自动应答」的标志错误。
+ *
+ * 与 `InteractionEnded` 同族但语义相反：这次交互**被回答了**，只是回答者不是真人
+ *（Rust `bridge.rs::request_user_interaction` 的倒计时分支：AI 裁决 / 兜底）。答案已由 Rust
+ * 直接交给工具执行 —— 所以桥接层（`services/rust-engine.ts`）**不得**再回
+ * `agent_user_interaction_response`（那条回执到 Rust 时槽位已摘，只剩噪声）。
+ *
+ * ⚠️ 判定按 `error.name`（与 `InteractionShelved` / `InteractionEnded` 同一约定）。
+ */
+export class InteractionAutoAnswered extends Error {
+  constructor(
+    message: string = '交互已由引擎倒计时自动应答（AI 裁决 / 兜底）',
+  ) {
+    super(message)
+    this.name = 'InteractionAutoAnswered'
+  }
+}

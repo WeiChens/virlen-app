@@ -18,6 +18,7 @@ import { chatState } from '@/ui/store'
 import { t, tpl } from '@/ui/i18n'
 import MarkdownRenderer from '../message/markdown-renderer'
 import InlineAuthBody from './auth-body'
+import AutoRespondCountdown from '../modals/auto-respond-countdown'
 import { useChoiceForm } from '../modals/choice-form'
 import { draftKey, getChoiceDraft, saveChoiceDraft } from '../modals/choice-drafts'
 import { pendingLabel, type PendingInteraction } from '../modals/pending-interactions'
@@ -116,6 +117,7 @@ function ChoiceCard({
         collapsed={collapsed}
         onToggle={() => setCollapsed((v) => !v)}
       />
+      <AutoRespondCountdown deadline={item.autoRespondAt} />
       {!collapsed && (
         <div
           className="inline-interaction-body"
@@ -223,6 +225,7 @@ function AuthCard({
         collapsed={collapsed}
         onToggle={() => setCollapsed((v) => !v)}
       />
+      <AutoRespondCountdown deadline={item.autoRespondAt} />
       {!collapsed && (
         <div className="inline-interaction-body">
           <InlineAuthBody

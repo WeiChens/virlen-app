@@ -308,6 +308,7 @@ export function useToolUI() {
             question={item.question}
             options={item.options}
             multi={item.multi}
+            autoRespondAt={item.autoRespondAt}
             // 草稿：暂存 → 恢复（新 interactionId、新实例、同一个 toolCallId）时把上次填的带回来
             initialDraft={getChoiceDraft(choiceDraftKeyOf(item))}
             onDraftChange={(draft) =>
@@ -328,6 +329,7 @@ export function useToolUI() {
             command={item.command}
             hint={item.hint}
             risk={item.risk}
+            autoRespondAt={item.autoRespondAt}
             onConfirm={() => allowAuth(item.interactionId)}
             onCancel={() => denyAuth(item.interactionId)}
             onShelve={() => shelveAuth(item.interactionId)}

@@ -182,6 +182,7 @@ mod tests {
             allowed_tools: None,
             skills: None,
             system_prompt_manually_edited: None,
+            auto_continue: Default::default(),
         }
     }
 

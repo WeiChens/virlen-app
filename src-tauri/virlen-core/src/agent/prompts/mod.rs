@@ -32,13 +32,23 @@ pub const MEMORY_REDISTILL: &str = include_str!("memory-redistill.md");
 /// （占位符 `{{interaction_type}}` / `{{interaction_data}}` / `{{context}}`）
 pub const AUTO_RESPOND: &str = include_str!("auto-respond.md");
 
+/// 自动继续裁决（是否继续任务 / 按进度选压缩方式）的裁决指令
+/// （占位符 `{{task}}` / `{{stop_reason}}` / `{{occupancy}}` / `{{stop_criteria}}` / `{{context}}`）
+pub const AUTO_CONTINUE: &str = include_str!("auto-continue.md");
+
+/// 自动继续「结束条件提示词」的默认正文 —— 用户可在输入框浮层里改（会话级 `Session.autoContinue.stopPrompt`），
+/// 留空即用这一份。它填进 [`AUTO_CONTINUE`] 的 `{{stop_criteria}}` 占位符。
+pub const AUTO_CONTINUE_STOP: &str = include_str!("auto-continue-stop.md");
+
 /// 全部提示词文本 —— **前端取值的唯一出口**（Tauri 命令 `cmd_agent_prompts` 的载荷）
 ///
 /// 一次性全量返回（七个文件合计约 10 KB）：前端启动阶段水合一次，此后同步读取。
 /// 比「一个提示词一个命令」简单，也避开了「只水合了一半」这种中间态。
 ///
-/// ⚠️ `memory_redistill` / `auto_respond` **前端运行时不消费**（再蒸馏与自动回应全在 Rust 侧跑）
-/// ——它们进注册表只为「提示词只有一个物理源」这条纪律：前端契约测试按同一份清单断言，漏一个就在那里红。
+/// ⚠️ `memory_redistill` / `auto_respond` / `auto_continue` / `auto_continue_stop` **前端运行时不消费**
+/// （再蒸馏 / 自动回应 / 自动继续全在 Rust 侧跑）—— 它们进注册表只为「提示词只有一个物理源」这条纪律：
+/// 前端契约测试按同一份清单断言，漏一个就在那里红（`auto_continue_stop` 例外：设置浮层把它当
+/// 结束条件输入框的占位提示展示）。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptTexts {
@@ -49,6 +59,8 @@ pub struct PromptTexts {
     pub verify_prompt: &'static str,
     pub memory_redistill: &'static str,
     pub auto_respond: &'static str,
+    pub auto_continue: &'static str,
+    pub auto_continue_stop: &'static str,
 }
 
 /// 取全部提示词文本
@@ -61,6 +73,8 @@ pub fn all_prompt_texts() -> PromptTexts {
         verify_prompt: VERIFY_PROMPT,
         memory_redistill: MEMORY_REDISTILL,
         auto_respond: AUTO_RESPOND,
+        auto_continue: AUTO_CONTINUE,
+        auto_continue_stop: AUTO_CONTINUE_STOP,
     }
 }
 
@@ -79,6 +93,8 @@ mod tests {
         assert_eq!(t.verify_prompt, VERIFY_PROMPT);
         assert_eq!(t.memory_redistill, MEMORY_REDISTILL);
         assert_eq!(t.auto_respond, AUTO_RESPOND);
+        assert_eq!(t.auto_continue, AUTO_CONTINUE);
+        assert_eq!(t.auto_continue_stop, AUTO_CONTINUE_STOP);
     }
 
     /// 所有文件都是真内容（防止有人清空文件后构建仍然通过）
@@ -93,6 +109,8 @@ mod tests {
             ("verify_prompt", t.verify_prompt),
             ("memory_redistill", t.memory_redistill),
             ("auto_respond", t.auto_respond),
+            ("auto_continue", t.auto_continue),
+            ("auto_continue_stop", t.auto_continue_stop),
         ] {
             assert!(body.trim().len() > 20, "提示词 `{}` 内容为空或过短", name);
         }
@@ -120,6 +138,20 @@ mod tests {
     fn auto_respond_carries_all_placeholders() {
         for ph in ["{{interaction_type}}", "{{interaction_data}}", "{{context}}"] {
             assert!(AUTO_RESPOND.contains(ph), "缺 {} 占位符", ph);
+        }
+    }
+
+    /// 自动继续模板保留五个占位符 —— 组装只有一份实现（`adjudicator::auto_continue`）
+    #[test]
+    fn auto_continue_carries_all_placeholders() {
+        for ph in [
+            "{{task}}",
+            "{{stop_reason}}",
+            "{{occupancy}}",
+            "{{stop_criteria}}",
+            "{{context}}",
+        ] {
+            assert!(AUTO_CONTINUE.contains(ph), "缺 {} 占位符", ph);
         }
     }
 }

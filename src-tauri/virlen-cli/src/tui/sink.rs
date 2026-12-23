@@ -207,6 +207,31 @@ impl EventSink for UiEventSink {
             "iteration_max_exceeded" => {
                 self.send(UiEvent::Notice("[iteration] 已达最大迭代次数".to_string()))
             }
+            // 自动继续：裁决结果 / 停止原因（与 headless 同一份文案）
+            "auto_continue" => {
+                let Some(d) = data else { return };
+                if let Some(text) = crate::run::render::auto_continue_notice(d) {
+                    self.send(UiEvent::Notice(text));
+                }
+            }
+            // 自动继续压缩成功：一行提示（方式 + 压缩后占用）
+            "context_compressed" => {
+                let d = data.unwrap_or(&Value::Null);
+                self.send(UiEvent::Notice(crate::run::render::compressed_notice(d)));
+            }
+            // 引擎注入的用户消息（自动继续的「继续」）：按用户行呈现
+            "user_message_created" => {
+                let Some(text) = data
+                    .and_then(|d| d.get("message"))
+                    .and_then(|m| m.get("content"))
+                    .map(text_of)
+                else {
+                    return;
+                };
+                if !text.is_empty() {
+                    self.send(UiEvent::Notice(format!("[你] {}", first_line(&text, 80))));
+                }
+            }
             // 其余（assistant_message_created / update_message_id / stream_end …）对界面无信息量
             _ => {}
         }
@@ -214,6 +239,14 @@ impl EventSink for UiEventSink {
 
     fn emit_raw(&self, event_name: &str, payload: Value) {
         match event_name {
+            // 引擎倒计时到点已自动应答（AI 裁决 / 兜底）→ 收掉 TUI 里的待答面板
+            "agent:user-interaction-auto-answered" => {
+                if let Some(request_id) = payload.get("requestId").and_then(Value::as_str) {
+                    self.send(UiEvent::InteractionAutoAnswered {
+                        request_id: request_id.to_string(),
+                    });
+                }
+            }
             // 真的在问用户（命令授权 / 选择）：送进 UI 渲染，等按键回来再回执。
             // 这里不能同步阻塞读 stdin —— 那会和输入框抢同一个 stdin（`run.rs` 的做法不适用）
             "agent:user-interaction-request" => {

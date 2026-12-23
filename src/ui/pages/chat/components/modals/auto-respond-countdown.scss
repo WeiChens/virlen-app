@@ -1,0 +1,12 @@
+/* AI 自动回应倒计时条（弹窗 + 会话内卡片共用）—— 颜色取主题令牌，与两个交互体同一套 */
+.auto-respond-countdown {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25em 0.7em;
+  border-radius: 0.5em;
+  background: var(--tag-bg, #eef2ff);
+  color: var(--accent-color, #6366f1);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  white-space: nowrap;
+}

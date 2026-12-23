@@ -322,3 +322,8 @@
     transform: translateY(0) scale(1);
   }
 }
+
+/* AI 自动回应倒计时：紧跟问题标题（user-choice 弹窗） */
+.user-choice-modal .choice-header-main .auto-respond-countdown {
+  margin-top: 6px;
+}

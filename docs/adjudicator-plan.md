@@ -15,7 +15,7 @@ Agent 运行中会频繁停下来等用户交互：
 | `confirm_mcp_call` | `mcp/bridge.rs` | `title` / `desc` / `risk` | `"approved"` 或拒绝文本 |
 
 需求：做一个 **AI 自动回应** 功能（**默认关闭**），开启后由同一个会话模型充当「用户代理人」，基于
-对话上下文对提问 / 授权给出**具体答案**，直接喂回交互回执 —— 不弹窗、不停等。实现要抽出一个
+对话上下文对提问 / 授权给出**具体答案**，与人工弹窗**并行**（倒计时到点仍无人应答就自动结算，见 §3.1）。实现要抽出一个
 **裁决器抽象**（类似「摘要压缩」这种一次性模型调用 → 结论的模式：摘要压缩返回摘要文本，自动回应返回
 具体答案），供后续其他裁决功能复用。
 
@@ -25,7 +25,7 @@ Agent 运行中会频繁停下来等用户交互：
 
 | 项 | 说明 |
 |---|---|
-| `AdjudicatorKind` | 裁决器种类的**稳定短名**：`as_str()` 同时是 `usage_ledger.kind` 与埋点字段。当前只有 `AutoRespond => "auto_respond"`。新增裁决器必须在此加变体（落库口径永久稳定，不改名）。 |
+| `AdjudicatorKind` | 裁决器种类的**稳定短名**：`as_str()` 同时是 `usage_ledger.kind` 与埋点字段。当前有 `AutoRespond => "auto_respond"`、`AutoContinue => "auto_continue"`（自动继续，见 `docs/auto-continue-plan.md`）。新增裁决器必须在此加变体（落库口径永久稳定，不改名）。 |
 | `AdjudicationInput<'a>` | 一次裁决的只读输入：`session`（模型 / 采样参数）/ `messages`（对话上下文）/ `facts`（任务载荷，形状由裁决器决定）/ `round`（透传钩子）。 |
 | `AdjudicationPrompt` | 模型调用前的可变量：`system_prompt` / `messages` / `temperature` / `max_tokens` / `tools` / `tool_choice` / `thinking`。`Default` = 非流式、无工具、`tool_choice: "none"`、`temperature: 0.1`、`max_tokens: 512`、`thinking: Some(false)`。`AdjudicationPrompt::single_user(text)` 构造单条 `user` 消息的默认形态（单模板裁决用）。 |
 | `Adjudicator` trait | 任务契约：`type Verdict`、`fn kind() -> AdjudicatorKind`、`fn build(&AdjudicationInput) -> Result<AdjudicationPrompt, String>`、`fn parse(raw, &AdjudicationInput) -> Result<Verdict, String>`。`build` 只拼提示词（不碰网络 / 存储），`parse` 只把正文变成结论（`Err` = 输出不合契约）。 |
@@ -66,6 +66,8 @@ Agent 运行中会频繁停下来等用户交互：
    `tests/contracts/agent-prompts-contract.test.ts`）。
 4. 调用方用 `adjudicate(&MyAdjudicator, &input, &env)`。
 
+> 已按此接入：`AutoContinue => "auto_continue"`（`adjudicator/auto_continue.rs` + `prompts/auto-continue.md`，调用方 `agent/auto_continue.rs::adjudicate_auto_continue`，方案 / 落地记录见 `docs/auto-continue-plan.md`）；共享转录渲染抽到 `adjudicator/transcript.rs`（自动回应与自动继续共用一份）。
+
 > 现有「摘要压缩 / 标题 / 校验 / 记忆再蒸馏」**没有**迁移到本抽象（各自已有独立口径与落点）；
 > 本抽象是给后续裁决功能准备的公共骨架，也适合在需要时逐步收敛这些一次性调用。
 
@@ -75,22 +77,39 @@ Agent 运行中会频繁停下来等用户交互：
 
 - `app_settings` 键：`autoRespondEnabled`（常量 `AUTO_RESPOND_ENABLED_KEY`），TS `SettingsStore.autoRespondEnabled: boolean`，默认 `false`。
 - **只认 JSON 布尔 `true`**（`auto_respond_enabled`）：缺省 / 字符串 `"true"` / 数字 / 读取失败一律按关（**fail-closed**，因为自动回应会替代用户作答含授权）。
-- **每次交互现读** `settings.get_all()`：会话中途改设置从下一次交互生效。
+- **联动「自动继续」**（`auto_respond_active(map, session_auto_continue)` = `autoRespondEnabled || 该会话的 Session.autoContinue.enabled`；自动继续是**会话级配置、按会话隔离**，联动判据每次交互**现读会话行**，会话行不存在时退回运行上下文快照，读库失败按关）：开了该会话的自动继续就等于开了**整包**自动回应 —— 提问代答 **与** 命令 / MCP / 脚本 / 后台服务的授权确认一并由 AI 裁决（会自动批准命令执行）；输入框「自动继续」浮层与按钮 tooltip 已披露这一点。
+- **每次交互现读** `settings.get_all()` + 会话行（会话中途改开关 / 配置从下一次交互生效）。
+- **倒计时（弹窗 + 并行裁决）**：`app_settings.autoRespondTimeoutSeconds`（常量 `AUTO_RESPOND_TIMEOUT_SECONDS_KEY`，TS `SettingsStore.autoRespondTimeoutSeconds: number`，默认 10，区间 1–120，`auto_respond_timeout_secs` 夹紧；脏值 / 非数字 → 默认）。
+
+  开启后**不再静默抢答**：人工弹窗照常弹（用户随时可以自己答），裁决**并行**跑；倒计时到点仍无人工回执 →
+  引擎自己结算（并发 `agent:user-interaction-auto-answered` 让前端收口弹窗）：
+  1. 裁决返回 `Answer` → 用它的答案；
+  2. 裁决没答案（弃权 / 违约 / 失败 / 超时）→ **兜底** `fallback_answer`：
+     - `user_choice` 单选 → 取第一个选项；多选 → 自定义「由你决定」（`customReply` 同值）；
+     - 授权类（`confirm_command_native` / `confirm_mcp_call`）→ **拒绝**（`Auto-response denied this request: auto-respond timed out without a verdict`）。
+  3. 人工先答（倒计时前回执）→ 用人工的；倒计时到点时槽位摘掉，前端迟到回执作废。
 
 ### 3.2 接入点：只改交互收口一处
 
 `AgentBridgeState::request_user_interaction(sink, session_id, type_, data, cancel)` 是所有交互的唯一收口
 （`user_choice` 走 `tool_executor::handle_user_interaction`；命令 / 脚本 / 后台服务 / MCP 授权各自直调）。
-进入函数的第一件事：
+进入函数后的顺序：
 
-```rust
-if let Some(payload) = auto_response::try_auto_respond(self, session_id, type_, &data, cancel).await {
-    return Ok(payload);
-}
-```
+1. `cancel.is_cancelled()` → 直接 `{ "__kind": "cancelled" }`（不弹窗、不裁决）；
+2. `auto_response::prepare_auto_respond(self, session_id, type_, &data, cancel)`：
+   - `Some(pending)`：开关生效 + 可接管 → **起后台裁决任务**（`tokio::spawn`，与弹窗并行）；
+   - `None`：不接管（不调模型；弹窗不带倒计时）。
+3. 发 `agent:user-interaction-request`（`autoRespondInMs = pending.timeout_ms()`，`None` 时不序列化）；
+4. `tokio::select!`：JS 回执 `rx` / `cancel` / **倒计时**（`sleep(timeout)`，仅 `Some` 时存在）。
+   倒计时分支：摘掉槽位 → `pending.settle().await`（裁决答案或兜底）→ 发
+   `agent:user-interaction-auto-answered { requestId, sessionId, outcome: "allow"|"reject", uiData? }`
+   → 以 `{ "__kind": "value", value, uiData? }` 返回（与 JS 回执同形）。
 
-- `Some(payload)`：已接管，返回与 JS 回执同形的 payload（`{ "__kind": "value", "value": ..., "uiData"?: ... }` 或 `{ "__kind": "cancelled" }`）。
-- `None`：不接管，函数继续原有 `agent:user-interaction-request` 弹窗流程。
+**新事件（Rust → JS）**：`agent:user-interaction-auto-answered`（见 `bridge.rs` 模块头）—— 只用于让
+前端收口还开着的弹窗：`rust-engine.ts` 监听 → `toolInteractEvent.autoAnswered(requestId, outcome)` →
+各 handles 按 `requestId`（`InteractionContext.requestId`）找到槽位：emit `interactionSettled` +
+`reject(new InteractionAutoAnswered())`；桥接层对该错误**不再**回 `agent_user_interaction_response`
+（Rust 侧槽位已摘）。手机端通过 `interactionSettled`（`OUTCOME_MAP`）看到终态。
 
 **运行上下文注册**：`AgentEngine::send_message_inner` 在取得 provider 后把
 `AutoRespondRuntime { provider: Arc<dyn Provider>, session, repo, settings, hook_provider, provider_type, provider_config_id }`
@@ -125,7 +144,7 @@ if let Some(payload) = auto_response::try_auto_respond(self, session_id, type_, 
   `INTERACTION_DATA_MAX_CHARS = 12_000` 字符。
 - 提示词模板：`agent/prompts/auto-respond.md`（经 `prompts::AUTO_RESPOND`，三个占位符
   `{{interaction_type}}` / `{{interaction_data}}` / `{{context}}`，由 `AutoRespondAdjudicator::build` 替换）。
-  模板内容：角色与保守原则（不确定就弃权）、两种交互的 JSON 输出契约、上下文与待决交互。
+  模板内容：角色与两种交互的 JSON 输出契约、上下文与待决交互。原则分档（2026-12-23 收紧）：**`user_choice` 必答、不得弃权**（只有索要密码 / API key / 凭据 / 身份、银行等真实用户私有信息才允许 `abstain`；没有选项合适就写 `custom`）；**授权类保持保守**（不确定可弃权 → 兜底拒绝）。
 - 请求参数（`AdjudicationPrompt::single_user` 默认）：单条 `user` 消息、`system_prompt: None`、`temperature: 0.1`、
   `max_tokens: 512`、`tools: []`、`tool_choice: "none"`、`thinking: Some(false)`、`stream: false`、`top_p: session.params.top_p`。
 - 构造前校验载荷：`parse_interaction_payload` 要求 `user_choice` 有非空 `question` 与非空全字符串 `options`；不合法 → `build` 返回 `Err`（调用方回退人工）。
@@ -140,7 +159,7 @@ if let Some(payload) = auto_response::try_auto_respond(self, session_id, type_, 
 { "abstain": false, "selected": ["<选项原文>"], "custom": "<可选补充回复>" }
 ```
 
-- `abstain: true` → `AutoResponseVerdict::Abstain { reason }`（回退人工）。
+- `abstain: true` → `AutoResponseVerdict::Abstain { reason }`（**不采信模型输出** → 由兜底接管，见 §3.6）。
 - `selected`：缺省 / `null` → `[]`；字符串（单值容错）→ `[s]`；数组 → 逐项要求字符串。空串忽略。
 - 选项匹配 `match_option`：先精确；不命中再「**唯一**忽略 ASCII 大小写」匹配；不命中或多命中 → `Err`（整份不可解析）。
 - 去重保序；`multi == false` 且选中 > 1 项 → `Err`。
@@ -156,7 +175,7 @@ if let Some(payload) = auto_response::try_auto_respond(self, session_id, type_, 
 { "abstain": false, "decision": "approve" | "deny", "reason": "<短理由>" }
 ```
 
-- `abstain: true` 或 `decision: "abstain"` → `Abstain { reason }`（回退人工）。
+- `abstain: true` 或 `decision: "abstain"` → `Abstain { reason }`（不采信模型输出 → 兜底拒绝，见 §3.6）。
 - `decision` 归一化（trim + 小写后）：
   - 放行：`approve` / `approved` / `allow` / `allowed`；拒绝：`deny` / `denied` / `reject` / `rejected` / `block` / `blocked`；
   - 缺省 / 空串 → 回退看布尔 `approved: true|false`；仍没有 → `Err("缺少 decision")`；
@@ -166,20 +185,23 @@ if let Some(payload) = auto_response::try_auto_respond(self, session_id, type_, 
   - 放行 → `content = APPROVED_TEXT = "approved"`（⚠️ 与各交互调用点的 `"approved"` 白眼白名单逐字一致），`ui_data = None`；
   - 拒绝 → `content = "Auto-response denied this request"` 或 `"Auto-response denied this request: <reason>"`（进 `ToolFailure("denied", content)` / MCP error 文本，模型侧可读）。
 
-### 3.6 `try_auto_respond` 判定顺序与回退矩阵
+### 3.6 `prepare_auto_respond` 判定顺序与结算矩阵
 
 | 情形 | 结果 | 是否调模型 | 埋点 `status` |
 |---|---|---|---|
-| 该会话没有已注册的 runtime（不在 run 内 / run 已结束） | `None`（走人工） | 否 | 无 |
+| 该会话没有已注册的 runtime（不在 run 内 / run 已结束） | `prepare = None`（人工弹窗，无倒计时） | 否 | 无 |
 | 交互类型不支持（未知 / `presentation == "terminal"`） | `None` | 否 | 无 |
-| `cancel` 已置位 | `Some({ "__kind": "cancelled" })` | 否 | 无（走人工路径时也会立即 cancelled） |
+| 载荷缺字段（`user_choice` 无 `question` / 空 `options`） | `None` | 否 | 无 |
 | 开关未开 / 读配置失败 / 值为非布尔 true | `None` | 否 | 无 |
+| `cancel` 已置位 | bridge 直接回 `{ "__kind": "cancelled" }`（不弹窗、不裁决） | 否 | 无 |
 | 读上下文失败 | 用空上下文继续 | 是 | — |
-| `adjudicate` 外层 `Err`（provider 失败 / 钩子拦截 / 缺模型） | `None`（回退人工） | 是（可能没发出） | `error`（若 `cancel` 已置位 → `cancelled` 并回 cancelled payload） |
-| 超时 `AUTO_RESPOND_TIMEOUT_MS = 60_000` ms | `None`（回退人工） | 是（请求被丢弃） | `timeout`（若取消 → `cancelled`） |
-| `verdict = Ok(Answer)` | `Some({ __kind:"value", value: content, uiData? })` | 是 | `answered`（若期间 `cancel` 置位 → `cancelled` + cancelled payload） |
-| `verdict = Ok(Abstain)` | `None`（回退人工） | 是 | `abstain` |
-| `verdict = Err`（模型违约 / 不可解析） | `None`（回退人工） | 是 | `invalid` |
+| 倒计时到点前人工回执到达 | 用人工回执；后台裁决**立即 abort**（`AutoRespondPending::drop`，否则那次调用会跑完并记账） | 已发（被中止） | `human_answered` |
+| 倒计时到点，裁决 `Ok(Answer)` | 用裁决答案（`user_choice` 的 `approved` 恒 `true`；授权 `content == "approved"` 才 `true`） | 是 | `answered` |
+| 倒计时到点，裁决 `Ok(Abstain)` | **兜底** `fallback_answer` | 是 | `abstain` |
+| 倒计时到点，裁决 `Err`（违约 / 不可解析） | **兜底** | 是 | `invalid` |
+| 倒计时到点，`adjudicate` 外层 `Err`（provider 失败 / 钩子拦截 / 缺模型） | **兜底** | 是（可能没发出） | `error` |
+| 裁决自身超时 `AUTO_RESPOND_TIMEOUT_MS = 60_000` ms | `None` → **兜底** | 是（请求被丢弃） | `timeout` |
+| 裁决期间 `cancel` 被置位 | 裁决返回 `None`；若 `cancel` 与倒计时同刻发生，倒计时分支也先判 `cancel` → cancelled | 是 | `cancelled` |
 
 埋点事件：`adjudicator.auto_respond`，props `{ kind: "auto_respond", interaction, status, duration_ms }`
 （**不带**交互载荷与模型原文）。用量账本 `kind = "auto_respond"`（每次实际完成的裁决调用一条；
@@ -187,11 +209,14 @@ provider 回报优先，无 usage 时本地估算并标 `estimated`）。
 
 ### 3.7 安全边界（改动前必须守住）
 
-1. **默认关闭 + fail-closed**：仅 `autoRespondEnabled === true`（JSON 布尔）才启用；任何读失败 / 脏值按关。
+1. **默认关闭 + fail-closed**：仅 `autoRespondEnabled === true`（JSON 布尔）或该会话的自动继续开关 `Session.autoContinue.enabled === true`（**会话级**联动，见 §3.1）才启用；任何读失败 / 脏值按关。联动是**整包**：开该会话的自动继续 = AI 可自动批准命令执行 / MCP / 脚本 / 后台服务授权（`auto-continue-menu.tsx` 浮层有披露文案，改联动范围必须同步它）。
 2. **只替换「问用户」这一步**：路径黑白名单 / 只读 / 沙箱脱壳 / `deny` 等权限闸门全部在交互请求之前判定，
    自动回应碰不到；批准后的命令仍走原执行路径（`resolve_decision` → 沙箱 / 路径校验）。
    开启后 AI 可以替用户批准「脱壳 / 高风险」请求，这是功能本身的语义，开启前请知悉。
-3. **异常一律回退人工**：弃权 / 违约 / 调用失败 / 超时 / 钩子拦截都不猜、不放行，回到正常弹窗。
+3. **裁决异常落兜底，不猜不放行**：弃权 / 违约 / 调用失败 / 超时 / 钩子拦截 → 不采信模型输出；
+   授权类一律**拒绝**（fail-closed），提问类按 `fallback_answer` 兜底（单选取第一项 / 多选「由你决定」）。
+   ⚠️ `user_choice` 的**弃权门槛**（`auto-respond.md`）：只允许在索要密码 / API key / 凭据 / 身份或银行等真实用户私有信息时弃权，其余必须给答案（无合适选项用 `custom`）—— 否则退化成「每次都靠兜底选第一项」；授权类维持保守。
+   兜底只在**倒计时到点**生效（人工先答优先）。
 4. **取消优先**：裁决前 / 期间 / 之后都检查 `cancel`；已停止的 run 不被弹成人工交互，也不会把结论喂回。
 5. **`presentation == "terminal"` 不接管**（终端确认可改命令，AI 不能代改）。
 6. **不自动改命令 / 参数**：只对原载荷给出 approve/deny 或选项答案。
@@ -212,7 +237,8 @@ provider 回报优先，无 usage 时本地估算并标 `estimated`）。
 
 | 位置 | 变更 |
 |---|---|
-| `src/ui/store/settingStore.ts` | `SettingsStore.autoRespondEnabled: boolean`，默认 `false`（**暂无设置页控件**；字段存在保证配置水合时不被当作未知键丢弃）。 |
+| `src/ui/store/settingStore.ts` | `SettingsStore.autoRespondEnabled: boolean`，默认 `false`（仍无独立开关控件）；`autoRespondTimeoutSeconds: number`，默认 10（区间 1–120，`chat-settings.tsx` 有输入控件；`domain/chat/auto-respond.ts` 与 Rust 同口径）。 |
+| `src/ui/pages/chat/components/modals/auto-respond-countdown.tsx` | 倒计时条（弹窗 + 内联卡片共用）：读 `autoRespondAt`，只显示不结算（结算在 Rust）。 |
 | `src/domain/usage/index.ts` | `UsageKind` 加 `'auto_respond'`。 |
 | `src/services/token-stats-service.ts` / `ui/pages/chat/components/trajectory/trajectory-inspector.tsx` | `kindLabel` / `requestKindLabel` 加 `auto_respond → t('自动回应')`。 |
 | `src/ui/i18n/lang/en-US.json` | `"自动回应": "Auto response"` + 钩子补全文案更新。 |
@@ -222,14 +248,14 @@ provider 回报优先，无 usage 时本地估算并标 `estimated`）。
 | 文件 | 职责 |
 |---|---|
 | `virlen-core/src/agent/adjudicator/mod.rs` | 裁决器抽象：`AdjudicatorKind` / `AdjudicationInput` / `AdjudicationPrompt` / `Adjudicator` / `AdjudicationEnv` / `AdjudicationOutcome` / `adjudicate` + 单测 |
-| `virlen-core/src/agent/adjudicator/auto_response.rs` | 自动回应裁决器：开关、`AutoRespondRuntime` / `AutoRespondSlot`、上下文渲染、两种解析器、`try_auto_respond` + 单测 |
+| `virlen-core/src/agent/adjudicator/auto_response.rs` | 自动回应裁决器：开关 / 倒计时秒数（`auto_respond_timeout_secs`）、`AutoRespondRuntime` / `AutoRespondSlot`、上下文渲染、两种解析器、`prepare_auto_respond` / `AutoRespondPending::settle` / `fallback_answer` + 单测 |
 | `virlen-core/src/agent/prompts/auto-respond.md` + `prompts/mod.rs` | 裁决提示词模板（唯一物理源）+ 注册表 / 占位符单测 |
-| `virlen-core/src/agent/bridge.rs` | `AgentBridgeState.auto_respond_runtimes` + `register_auto_responder` / `auto_respond_runtime`；`request_user_interaction` 开头调用 `try_auto_respond` |
+| `virlen-core/src/agent/bridge.rs` | `AgentBridgeState.auto_respond_runtimes` + `register_auto_responder` / `auto_respond_runtime`；`request_user_interaction`：`prepare_auto_respond` + 倒计时分支 + `agent:user-interaction-auto-answered` |
 | `virlen-core/src/agent/engine.rs` | `send_message_inner`：provider 改 `Arc<dyn Provider>`，注册 `AutoRespondRuntime` + 守卫绑定到函数末尾 |
 | `virlen-core/src/agent/compress/{mod,ai}.rs` | 复用口径：`estimate_request_tokens` 提到 `compress/mod.rs`（`compress/ai.rs` 调用它，自动回应的无 usage 兜底也用它） |
 | `virlen-core/src/hooks/{host,input,mod}.rs` | `HookKind::Adjudicate`（`"adjudicate"`） |
 | `virlen-core/src/agent/usage.rs` | 文档口径补 `auto_respond` |
-| `virlen-core/src/agent/engine/tests.rs` | 端到端：真 SQLite + 脚本 Provider，开启（不弹 UI / 裁决请求形态 / uiData / usage）/ 默认关（弹 UI / 无裁决调用） |
+| `virlen-core/src/agent/engine/tests.rs` | 端到端：真 SQLite + 脚本 Provider，开启（弹窗带倒计时 / 倒计时到点自动结算并广播 auto-answered / uiData / usage）/ 默认关（人工弹窗 / 无裁决调用） |
 | TS 契约镜像（见 §4 / §5） | 提示词、HookKind、设置键、用量 kind、i18n |
 | `docs/AGENTS.md` / `docs/agents/13-locate-table.md` | 文档地图与快速定位条目 |
 
@@ -238,12 +264,13 @@ provider 回报优先，无 usage 时本地估算并标 `estimated`）。
 **Rust 单测（`cargo test -p virlen-core --lib`）**
 
 - `adjudicator::tests`：非流式请求形态（`tool_choice=none` / `stream=false` / `thinking=Some(false)` / `temperature=0.1` / `max_tokens=512` / `tools` 空 / `system_prompt=None`）、缺 usage 本地估算、工具调用 / 空正文违约、缺模型硬错误不发请求、`kind` 短名钉死。
-- `auto_response::tests`：开关只认布尔 `true`、支持类型（terminal / 未知跳过）、`user_choice` 解析（精确选项 / 多选 + 自定义 / 非法选项 / 单选多答案拒绝 / 弃权 + 围栏 JSON / 单字符串 + 大小写唯一匹配）、授权解析（approve / deny / 无理由 deny / abstain / `approved` 布尔 / 非法 decision / 非 JSON）、`build` 模板填充与载荷校验、上下文预算（最新消息保留、旧的省略、失败工具标记、空上下文）、`try_auto_respond`（关闭 / 跳过 / 弃权 / provider 失败回退 / 取消回 cancelled）、slot 摘除。
+- `auto_response::tests`：开关只认布尔 `true`、支持类型（terminal / 未知跳过）、`user_choice` 解析（精确选项 / 多选 + 自定义 / 非法选项 / 单选多答案拒绝 / 弃权 + 围栏 JSON / 单字符串 + 大小写唯一匹配）、授权解析（approve / deny / 无理由 deny / abstain / `approved` 布尔 / 非法 decision / 非 JSON）、`build` 模板填充与载荷校验、上下文预算（最新消息保留、旧的省略、失败工具标记、空上下文）、`prepare_auto_respond` / `settle`（关闭 / 跳过 / 弃权兜底 / provider 失败兜底 / 取消）、倒计时秒数校正（默认 10 / 夹 1–120 / 字符串不算）、`fallback_answer`（单选第一项 / 多选「由你决定」/ 授权拒绝）、bridge 级（倒计时到点自动结算 + `auto-answered` 事件 + `autoRespondInMs` 下发 + 槽位摘除；人工先答优先）、slot 摘除。
 - `prompts::tests`：注册表一致、非空、模板三占位符。
 - `engine::tests`：
-  - `auto_respond_answers_user_choice_without_ui_and_records_usage`：开启 → 0 次 `agent:user-interaction-request`、3 次模型请求（第 2 次是裁决：`tool_choice="none"`、`stream=false`、`thinking=Some(false)`、`max_tokens=512`、systemPrompt 为 None、单条 user 消息含交互与上下文）、工具结果 content=`main` 且 `uiData.selected=["main"]` / `autoResponse=true`、`usage_ledger` 出现 1 条 `kind="auto_respond"` `total_tokens=110` 非估算。
-  - `auto_respond_default_off_shows_interaction_and_skips_adjudication`：默认关 → 1 次 `agent:user-interaction-request`、仅 2 次模型请求、工具结果 content 为人工回执 `"dev"`、无 `auto_respond` 用量。
-  - 注：`AutoRespondSink::new` 的第二个参数原来未生效（硬编码 `"ok"`），本次一并修正为使用传入回执。
+  - `auto_respond_answers_user_choice_after_countdown_and_records_usage`：开启 + `autoRespondTimeoutSeconds: 1`、没人回执 → 1 次 `agent:user-interaction-request`（带 `autoRespondInMs=1000`）、1 次 `auto-answered`、3 次模型请求（第 2 次是裁决：`tool_choice="none"`、`stream=false`、`thinking=Some(false)`、`max_tokens=512`、systemPrompt 为 None、单条 user 消息含交互与上下文）、工具结果 content=`main` 且 `uiData.selected=["main"]` / `autoResponse=true`、`usage_ledger` 出现 1 条 `kind="auto_respond"` `total_tokens=110` 非估算。
+  - `auto_respond_default_off_shows_interaction_and_skips_adjudication`：默认关 → 1 次 `agent:user-interaction-request`（无 `autoRespondInMs`）、仅 2 次模型请求、工具结果 content 为人工回执 `"dev"`、无 `auto_respond` 用量。
+  - `auto_continue_switch_enables_auto_respond`：仅开自动继续（+ 1 秒倒计时）→ 同样带上弹窗与倒计时、倒计时到点自动结算（整包联动），4 次请求（2 主对话 + 自动回应裁决 + 自动继续裁决）。
+  - 注：`AutoRespondSink::new` 的第二个参数原来未生效（硬编码 `"ok"`），本次一并修正为使用传入回执；`interaction_response = null` 表示「模拟没人点弹窗」。
 
 **TS 契约测试（`npx vitest run`）**：`agent-prompts-contract.test.ts`（7 个提示词 / autoRespond 占位符 /
 embeddedPromptTexts 与 md 一致）、i18n 键契约测试（hook-completions 新增文案 / `自动回应`）。
@@ -257,8 +284,11 @@ embeddedPromptTexts 与 md 一致）、i18n 键契约测试（hook-completions �
 
 ## 8. 未做 / 后续
 
-- **设置 UI 开关**：`SettingsStore.autoRespondEnabled` 字段已就位（默认 `false`），但 `chat-settings.tsx` 没有控件；
-  当前要开启需写 `app_settings.autoRespondEnabled = true`（或后续接 UI / CLI）。
+- **设置 UI 开关**：`SettingsStore.autoRespondEnabled` 字段已就位（默认 `false`），但 `chat-settings.tsx` 没有独立开关控件；
+  已有命中倒计时秒数 `autoRespondTimeoutSeconds` 的输入控件。
+  日常开启走**联动**：打开「自动继续」（输入框浮层）即整包启用自动回应（见 §3.1）；也可手写 `app_settings.autoRespondEnabled = true`。
+- **CLI**：TUI `sink.rs` 已处理 `agent:user-interaction-auto-answered`（收掉待答面板 + Notice）；`virlen-cli run`
+  在 `autoRespondInMs` 存在时不拦 stdin（直接让引擎自动结算）。
 - **CLI `/settings`**：`virlen-cli/src/session_rt/settings.rs` 的 `SETTINGS` 表未加入 `autoRespondEnabled`；CLI 运行的是同一份
   `virlen-core` 引擎，开关生效（共享 `virlen.db`），但当前 CLI 没有改它的入口。
 - **CLI `usage --kind`**：`virlen-cli/src/usage.rs` 的 `KINDS` 白名单未加 `auto_respond`（历史也缺 `memory`）。

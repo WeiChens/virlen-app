@@ -228,6 +228,46 @@ export function createEventHandler(
         })
         break
 
+      case 'auto_continue': {
+        // 自动继续：裁决结果 / 停止原因（Rust `agent/auto_continue.rs`）—— 只做埋点，不上卡片
+        const ac = event.data ?? {}
+        track('chat.auto_continue', {
+          trace_id: traceId,
+          status: String(ac.status ?? ''),
+          action: ac.action,
+          progress: ac.progress,
+          compress_mode: ac.compressMode,
+          round: Number(ac.round ?? 0),
+        })
+        break
+      }
+
+      case 'context_compressed': {
+        // 自动继续（或同一份压缩实现）产出的 summary 消息：引擎已落库，这里同步内存
+        if (event.data?.message) {
+          addSessionMessage(sessionId, event.data.message)
+          events?.onMessagesUpdate?.(sessionId)
+          track('chat.context.compress', {
+            trace_id: traceId,
+            status: 'auto_continue',
+            mode: String(event.data.mode ?? ''),
+            context_tokens: Number(event.data.contextTokens ?? 0),
+            before_tokens: Number(event.data.beforeTokens ?? 0),
+            omitted_chars: Number(event.data.omittedChars ?? 0),
+          })
+        }
+        break
+      }
+
+      case 'user_message_created': {
+        // 引擎注入的用户消息（自动继续的「继续」）：引擎已落库，这里只同步内存
+        if (event.data?.message) {
+          addSessionMessage(sessionId, event.data.message)
+          events?.onMessagesUpdate?.(sessionId)
+        }
+        break
+      }
+
       case 'stream_end': {
         const trEnd = activeTraces.get(sessionId)
         const totalMs = trEnd ? Date.now() - trEnd.startTime : undefined

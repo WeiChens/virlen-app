@@ -173,6 +173,22 @@ pub async fn agent_send_message(
     result
 }
 
+/// 自动继续配置改动后的自动续跑：会话上一轮正停在停止点时，按该会话**当前**的自动继续配置重新裁决一次。
+///
+/// 准入（「上一轮停在停止点」+ 该会话自动继续开关 `session.autoContinue.enabled` + 不忙）全在引擎侧现判
+/// （`AgentEngine::retry_from_stop_point`）：前端只是「改了这个会话的自动继续配置，去问一下引擎要不要重新判」。
+/// 返回 `false` = 没重判（没花钱），前端据此静默摆下（不弹「AI 回复完成」通知 / 不跑正常轮次收尾）。
+#[tauri::command]
+pub async fn agent_retry_from_stop_point(
+    state: tauri::State<'_, Arc<AgentEngine>>,
+    options: types::SendMessageOptions,
+) -> Result<bool, String> {
+    let result = state.retry_from_stop_point(options).await;
+    // 同 `agent_send_message`：本轮跑完先把卡在攒批窗口里的尾巴发出去，再交回前端
+    super::agent_events::flush_now();
+    result
+}
+
 /// 取消当前正在处理的请求
 #[tauri::command]
 pub fn agent_cancel(state: tauri::State<'_, Arc<AgentEngine>>, session_id: String) {

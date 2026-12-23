@@ -1,8 +1,8 @@
 /**
  * 输入框底部工具条（纯展示）
  *
- * 左：图片 / 语音 / 模型 / Agent / 推理强度；右：快捷输入 / 清空 / Token 环 / 发送。
- * 所有状态与回调由父组件注入，本组件不含任何 hook 状态。
+ * 左：图片 / 语音 / 模型 / Agent / 推理强度 / 自动继续；右：快捷输入 / 清空 / Token 环 / 发送。
+ * 所有状态与回调由父组件注入；唯一自带状态的是 `AutoContinueMenu`（自治的设置浮层）。
  */
 import SendSvg from '@/ui/components/icons/SendSvg'
 import StopSvg from '@/ui/components/icons/StopSvg'
@@ -10,6 +10,7 @@ import ModelSwitcher from '../modals/model-switcher'
 import ReasoningEffortSlider from '../modals/reasoning-effort-slider'
 import { t } from '@/ui/i18n'
 import AgentSelector from './agent-selector'
+import AutoContinueMenu from './auto-continue-menu'
 import QuickInputMenu from './quick-input-menu'
 import TokenRing from './token-ring'
 import type {
@@ -159,6 +160,8 @@ export function InputToolbar({
         {!sessionId && <AgentSelector sessionId={sessionId} />}
         {/* 推理强度拖动条（档位来自服务商配置） */}
         <ReasoningEffortSlider />
+        {/* 自动继续配置入口（主按钮直接开关 + 小箭头开选项浮层） */}
+        <AutoContinueMenu sessionId={sessionId} />
         {/* 当前 Agent 名称（有会话时） */}
         {agentName !== undefined && (
           <div className="agent-name">{agentName}</div>
