@@ -1,5 +1,5 @@
 /**
- * 模型列表的手工排序（纯函数，零 I/O、零 React）。
+ * 模型列表的手工排序与去重（纯函数，零 I/O、零 React）。
  *
  * 为什么单独一层：列表同时支持「搜索过滤」与「拖动排序」，两者叠在一起时
  * 「拖动的结果要怎么写回全表」是最容易写错的一步（下标算错就会静默丢模型 / 重复模型），
@@ -9,6 +9,25 @@
  * 过滤出 4 个模型再拖动时，其余模型一个都不动 —— 没被拖动的东西不该因为别人的操作换位置。
  */
 import { arrayMove } from '@dnd-kit/sortable'
+
+/**
+ * 模型列表去重（保序）。
+ *
+ * 为什么必须有这一道：模型 id 同时是 React key（`provider-edit-modal` 的 `<ModelTag>`）、
+ * dnd-kit 的 sortable id 与 `tagNodes` / 选中态的键 —— 重复 id 进列表就会撞
+ * 「Encountered two children with the same key」，拖动排序也按错位数据改表（见下 `applyVisibleOrder`）。
+ * 上游网关的 `/models` 会返回重复 id（真机：`cn:hy4flash` 出现两次），已存配置同样可能是脏的。
+ */
+export function dedupeModels(models: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const model of models) {
+    if (seen.has(model)) continue
+    seen.add(model)
+    out.push(model)
+  }
+  return out
+}
 
 /**
  * 把「可见子集的新顺序」写回全表。
@@ -28,7 +47,7 @@ export function applyVisibleOrder(
   if (visible.length === 0) return models
 
   const picked = new Set(visible)
-  if (picked.size !== visible.length) return models // 重名模型（理论上不会发生）：放弃
+  if (picked.size !== visible.length) return models // 重名模型（入口已去重，理论上不会发生）：放弃
   if (nextVisible.some((m) => !picked.has(m))) return models
 
   const slots: number[] = []

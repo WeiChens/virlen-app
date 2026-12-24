@@ -352,3 +352,32 @@ it('只有一条模型时拖动什么也不做（但也别把柄去掉，否则�
   render(['only-one'])
   expect(document.querySelectorAll('.model-tag-grip')).toHaveLength(1)
 })
+
+/* ==================== 重复模型 id（上游 /models 会回两次） ====================
+ * React 报 `Encountered two children with the same key, cn:hy4flash`：key 就是模型 id，
+ * 而重复 id 同时会弄崩 dnd-kit id 与选中态。入口（已存配置 / 自动获取）都得归一成唯一集合。
+ */
+
+it('已存配置里的重复模型 id：只渲染一条，不再撞 React key', () => {
+  const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    render(['cn:hy4flash', 'cn:hy4flash', 'x-model'])
+    expect(chips()).toEqual(['cn:hy4flash', 'x-model'])
+    expect(count()).toContain('共 2 个')
+    expect(err.mock.calls.flat().join(' ')).not.toContain('same key')
+  } finally {
+    err.mockRestore()
+  }
+})
+
+it('自动获取回来的重复 id：列表与提示都按去重后的数', async () => {
+  render(['old-model'])
+  fetchProviderModels.mockResolvedValue(['cn:hy4flash', 'cn:hy4flash'])
+  await act(async () => {
+    button('自动获取模型列表')!.click()
+    await Promise.resolve()
+  })
+  expect(chips()).toEqual(['cn:hy4flash'])
+  expect(count()).toContain('共 1 个')
+  expect(showToast).toHaveBeenCalledWith(expect.stringContaining('1 个'), expect.any(Number))
+})

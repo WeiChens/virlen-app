@@ -79,13 +79,9 @@ export function useWindowFocusRestore(): void {
     /** 最近一次把 DOM 焦点还给 lastFocused 的时刻（重试每确认一拍就刷新） */
     let lastRestoredAt = Number.NEGATIVE_INFINITY
     let sawKey = false
-    let sawInput = false
-    /** 切回来之后第一个指针事件落在哪（区分「直接打」与「点了控件才打」） */
-    let pointed = ''
-    let attemptNo = 0
+    /** 切回来之后用户有没有点下去过（没点没敲才允许抢回） */
+    let pointed = false
     let grabCount = 0
-    /** 这次 restore 是否已记过「DOM 已回到控件」（只记第一条，不用来门任何东西） */
-    let loggedRestore = false
 
     const stopRestore = () => {
       for (const id of timers) window.clearTimeout(id)
@@ -94,48 +90,15 @@ export function useWindowFocusRestore(): void {
     /** 请后端补一次原生键盘焦点（Rust 侧有闸：窗口没在前台 / 焦点已在子窗口上就不动） */
     const refocusNative = () => {
       if (!isTauriAvailable()) return
-      // 诊断串：后端日志里能看到「前端这条耳朵响了没 / 响的时候 DOM 长什么样」
-      const active = document.activeElement
-      const diag = `active=${active ? active.tagName.toLowerCase() : 'null'} hasFocus=${document.hasFocus()}`
-      void Promise.resolve(invoke('cmd_focus_main_webview', { diag })).catch(
-        () => {},
-      )
+      void Promise.resolve(invoke('cmd_focus_main_webview')).catch(() => {})
     }
-    /** 诊断（只写后端日志）：切窗回来之后第一个 keydown / input 到底有没有到达页面 */
-    const logDiag = (msg: string) => {
-      if (!isTauriAvailable()) return
-      void Promise.resolve(invoke('cmd_focus_diag', { msg })).catch(() => {})
-    }
-    /** 写日志用的元素描述（tagName + aria-label/placeholder/文本前 12 字） */
-    const describe = (t: Element | null) => {
-      if (!t) return 'null'
-      const node = t as HTMLElement
-      const tag = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : '?'
-      const label =
-        node.getAttribute?.('aria-label') ??
-        node.getAttribute?.('placeholder') ??
-        node.textContent?.trim().slice(0, 12) ??
-        ''
-      return `${tag}${label ? `[${label}]` : ''}`
-    }
-    const onKey = (e: KeyboardEvent) => {
+    const onKey = () => {
       if (!probing || sawKey) return
       sawKey = true
-      const active = document.activeElement
-      logDiag(
-        `切回来第一个 keydown：key=${e.key} composing=${e.isComposing} 距触发=${Math.round(performance.now() - activateAt)}ms 之前指针=${pointed || '无'} active=${describe(active)} hasFocus=${document.hasFocus()}`,
-      )
     }
-    const onInput = (e: Event) => {
-      if (!probing || sawInput) return
-      sawInput = true
-      logDiag(
-        `切回来第一个 input：距触发=${Math.round(performance.now() - activateAt)}ms 之前指针=${pointed || '无'} 控件=${describe(e.target as Element | null)}`,
-      )
-    }
-    const onPointer = (e: PointerEvent) => {
-      if (!probing || pointed) return
-      pointed = `${e.type}@${describe(e.target as Element | null)}`
+    const onPointer = () => {
+      if (!probing) return
+      pointed = true
     }
     /**
      * 焦点现在「空着」吗（没焦点 / body / documentElement）：空着才该把焦点还给 lastFocused。
@@ -160,7 +123,7 @@ export function useWindowFocusRestore(): void {
       performance.now() - Math.max(activateAt, lastRestoredAt) < GRAB_BACK_MS
 
     /** 抢回一次；次数封顶，防与宿主来回拉扯 */
-    const grabBack = (why: string) => {
+    const grabBack = () => {
       const target = lastFocused
       if (!canFocus(target)) return
       grabCount += 1
@@ -168,7 +131,6 @@ export function useWindowFocusRestore(): void {
         stopRestore()
         return
       }
-      logDiag(`抢回焦点（${why}，第 ${grabCount} 次）`)
       target.focus({ preventScroll: true })
       if (document.activeElement === target)
         lastRestoredAt = performance.now()
@@ -176,7 +138,6 @@ export function useWindowFocusRestore(): void {
 
     /** 还一次：只在「焦点空着 / 被宿主挪到别处（抢回窗口内）」时下手 */
     const attempt = () => {
-      attemptNo += 1
       const target = lastFocused
       if (disposed || !canFocus(target)) {
         stopRestore()
@@ -188,7 +149,7 @@ export function useWindowFocusRestore(): void {
           target.focus({ preventScroll: true })
         } else if (canGrabBack()) {
           // 别的控件拿着焦点：刚切回来且用户没点没敲 → 宿主挪的（第一个可聚焦元素），抢回
-          grabBack(describe(active))
+          grabBack()
         } else {
           // 用户自己挪走了焦点：这次切窗到此为止
           stopRestore()
@@ -196,10 +157,6 @@ export function useWindowFocusRestore(): void {
         }
       }
       if (document.activeElement === target) {
-        if (!loggedRestore) {
-          loggedRestore = true
-          logDiag(`还焦点：DOM 已回到 ${describe(target)}（第 ${attemptNo} 拍）`)
-        }
         lastRestoredAt = performance.now()
         if (!askedNative) {
           askedNative = true
@@ -207,24 +164,17 @@ export function useWindowFocusRestore(): void {
         }
       }
     }
-    const restore = (src: string) => {
+    const restore = () => {
       const target = lastFocused
-      if (!canFocus(target)) {
-        // 没有可还的控件（焦点本来就在空白处 / 目标已移除）：不抢，但留痕
-        logDiag(`还焦点：跳过（没有可还的控件，源=${src}）`)
-        return
-      }
+      // 没有可还的控件（焦点本来就在空白处 / 目标已移除）：不抢
+      if (!canFocus(target)) return
       stopRestore()
       askedNative = false
       probing = true
       activateAt = performance.now()
       sawKey = false
-      sawInput = false
-      pointed = ''
-      attemptNo = 0
+      pointed = false
       grabCount = 0
-      loggedRestore = false
-      logDiag(`还焦点：开始（${describe(target)}，源=${src}）`)
       // 先同步还一次（DOM 的 window focus 时 Chromium 可能已经把焦点清掉了）
       attempt()
       for (const delay of RESTORE_DELAYS_MS) {
@@ -234,13 +184,11 @@ export function useWindowFocusRestore(): void {
     /** 页面内焦点落到哪个控件上（`focusin` 带 target，不需要猜 activeElement） */
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target
-      // 无条件留痕（含控件自己）：要分清是「页内有人 .focus()」还是「宿主挪的」
-      logDiag(`focusin：${describe(target as Element | null)}`)
       if (!isControl(target)) return
       if (target === lastFocused) return
       // 刚切回来、用户又没点没敲 → 宿主挪的（第一个可聚焦元素），抢回来
       if (probing && canGrabBack()) {
-        grabBack(describe(target))
+        grabBack()
         return
       }
       // 用户自己 / 程序把焦点挪到新控件 → 记成新的「最后聚焦的控件」，本次还焦点收手
@@ -249,12 +197,10 @@ export function useWindowFocusRestore(): void {
     }
 
     document.addEventListener('focusin', onFocusIn)
-    /** DOM 那条耳朵（包装一层是为了带上触发源，日志里能分清是哪条耳朵响的） */
-    const onDomFocus = () => restore('dom')
+    const onDomFocus = () => restore()
     window.addEventListener('focus', onDomFocus)
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('pointerdown', onPointer, true)
-    document.addEventListener('input', onInput, true)
 
     // Tauri 窗口焦点事件：webview 子窗口没拿到键盘焦点时 DOM 的 window focus 不会来，靠这条
     try {
@@ -266,7 +212,7 @@ export function useWindowFocusRestore(): void {
       if (typeof win?.onFocusChanged === 'function') {
         void win
           .onFocusChanged(({ payload }) => {
-            if (payload) restore('tauri')
+            if (payload) restore()
           })
           .then((fn) => {
             if (disposed) fn()
@@ -286,7 +232,6 @@ export function useWindowFocusRestore(): void {
       window.removeEventListener('focus', onDomFocus)
       document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('pointerdown', onPointer, true)
-      document.removeEventListener('input', onInput, true)
     }
   }, [])
 }

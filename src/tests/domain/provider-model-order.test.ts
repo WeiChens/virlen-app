@@ -1,17 +1,22 @@
 // @vitest-environment node
 /**
- * 模型排序的两条换算（纯函数）。
+ * 模型排序的两条换算 + 去重（纯函数）。
  *
  * 这是「过滤 + 拖动」叠在一起时最容易写错的一步：下标算错会静默丢模型 / 重复模型，
  * 而 jsdom 里拖不出真实手势，所以把它抽成纯函数、在这里钉死。
  *
- * 三条口径：
+ * 四条口径：
+ *  ⓪ 模型 id 唯一（入口过 `dedupeModels`）：重复 id 会撞 React key / dnd-kit id；
  *  ① 可见子集重排**只改它们原本占的下标**，其余模型一个不动；
  *  ② 集合不一致（拖动途中列表被「自动获取」整批替换）→ 原样返回，不按错位数据改表；
  *  ③ 「拖到自己身上」不产生新数组（调用方据此跳过 setState）。
  */
 import { describe, expect, it } from 'vitest'
-import { applyVisibleOrder, moveVisibleItem } from '@/domain/provider/model-order'
+import {
+  applyVisibleOrder,
+  dedupeModels,
+  moveVisibleItem,
+} from '@/domain/provider/model-order'
 
 const ALL = ['a', 'b', 'c', 'd', 'e', 'f']
 
@@ -53,6 +58,26 @@ describe('applyVisibleOrder：只重排可见项占用的位置', () => {
   it('空可见集 / 重名项都安全返回原表', () => {
     expect(applyVisibleOrder(ALL, [], [])).toEqual(ALL)
     expect(applyVisibleOrder(['a', 'a'], ['a', 'a'], ['a', 'a'])).toEqual(['a', 'a'])
+  })
+})
+
+describe('dedupeModels：模型 id 必须唯一（保序）', () => {
+  it('重复 id 只留首次出现的那一条（网关 /models 真回过 `cn:hy4flash` 两次）', () => {
+    expect(dedupeModels(['cn:hy4flash', 'x', 'cn:hy4flash', 'y', 'x'])).toEqual([
+      'cn:hy4flash',
+      'x',
+      'y',
+    ])
+  })
+
+  it('无重复时内容不变，且不修改入参', () => {
+    const input = ['a', 'b']
+    expect(dedupeModels(input)).toEqual(['a', 'b'])
+    expect(input).toEqual(['a', 'b'])
+  })
+
+  it('空表原样返回', () => {
+    expect(dedupeModels([])).toEqual([])
   })
 })
 

@@ -39,7 +39,7 @@ import {
   sortReasoningEfforts,
 } from '@/domain/provider/catalog'
 import { protocolLabel } from '@/ui/constants/providerVocabulary'
-import { moveVisibleItem } from '@/domain/provider/model-order'
+import { dedupeModels, moveVisibleItem } from '@/domain/provider/model-order'
 import DragSvg from '@/ui/components/icons/DragSvg'
 import ModelTag from './model-tag'
 
@@ -148,7 +148,7 @@ export default function ProviderEditModal({
         setApiKey(initialConfig.apiKey)
         setBaseUrl(initialConfig.baseUrl)
         setTemplateName(initialConfig.templateName)
-        setModels(initialConfig.models || [])
+        setModels(dedupeModels(initialConfig.models || []))
         setReasoningEffortList(
           migrateReasoningEffortList(
             initialConfig.reasoningEffort,
@@ -303,7 +303,7 @@ export default function ProviderEditModal({
   // 编辑模式下：当外部 stores 更新了 models 时同步到弹窗内部 state
   useEffect(() => {
     if (isEdit && initialConfig?.models?.length) {
-      setModels(initialConfig.models)
+      setModels(dedupeModels(initialConfig.models))
     }
   }, [isEdit, initialConfig?.models?.length])
 
@@ -361,17 +361,19 @@ export default function ProviderEditModal({
     setFetching(true)
     fetchProviderModels(config)
       .then((fetchedModels) => {
-        setModels(fetchedModels)
+        // 上游网关会回重复 id（真机：`cn:hy4flash` 两次）→ 保序去重，否则 key={m} 撞车
+        const uniqueModels = dedupeModels(fetchedModels)
+        setModels(uniqueModels)
         // 换了一批模型：旧的选择 / 输入框里那个待添加的 ID 都可能已经过时
         setSelectedModels([])
         setModelInput('')
         // 拉取是异步的（按钮上只有一个转圈）：结果必须明确回报一声，
         // 否则用户看不出「到底是拉到了 0 个，还是自己没点到」
         showToast(
-          fetchedModels.length > 0
-            ? tpl('已获取 $__count__ 个模型', { count: fetchedModels.length })
+          uniqueModels.length > 0
+            ? tpl('已获取 $__count__ 个模型', { count: uniqueModels.length })
             : t('未获取到模型，请检查 API Key 与地址'),
-          fetchedModels.length > 0 ? 2500 : 4000,
+          uniqueModels.length > 0 ? 2500 : 4000,
         )
       })
       .catch((e) => {

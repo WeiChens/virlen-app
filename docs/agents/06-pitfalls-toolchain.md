@@ -283,7 +283,7 @@
 - ❌ v1 用 `document.hasFocus()` 当判据 → WebView2 里窗口失焦后它**不一定变**，于是再也不还；v1/v2 读 `activeElement` 落 `body` 以外判「页面内挪走」→ 失活那刻是 `documentElement` 或空，同样误判；v3 加 Tauri `onFocusChanged` + 2 帧 rAF 仍不行 —— 焦点真丢时 webview 子窗口拿不到 OS 键盘焦点，Chromium 连 `window focus` 都不派（`MoveFocus` 只改 DOM 焦点）。
 - **真机真相（v1–v4 都栽在不知道这三条）**：切回来时 OS 键盘焦点**先落在顶层窗口自己身上**，Windows ~770ms 后才交回 webview 子窗口（旧构建那次 5.7s）—— 这段空窗里敲的字一个也到不了页面；这期间前端看到的是「一切正常」（`activeElement` 仍是 textarea、`hasFocus()` 仍 true、也没派 `window blur/focus`）→ **不能靠前端自己发现**；HWND 层级实测：`Tauri Window` → `WRY_WEBVIEW` → `Chrome_WidgetWin_0` → `Chrome_WidgetWin_1`。
 - ❌ **`WindowEvent::Focused(true)` 到得比空窗还晚**（到达时焦点已在子窗口里 → 每拍读到「没丢」→ 一次也没动手）。
-- ✅ **常驻盯梢 `watch_loop`**（`commands/webview_focus.rs`）：20ms 一拍读 `GetForegroundWindow()` + `GetGUIThreadInfo(0)`；`Focused(false)` 开 30s 盯梢、`Focused(true)` 收紧 3s、其余 200ms 兜底。命中闸口就 `SetFocus(主 webview 子窗口)`（**必须回主线程**，跨线程静默失败），当场 `GetFocus()` 读回验证。
+- ✅ **常驻盯梢 `watch_loop`**（`commands/webview_focus.rs`）：20ms 一拍读 `GetForegroundWindow()` + `GetGUIThreadInfo(0)`；`Focused(false)` 开 30s 盯梢、`Focused(true)` 收紧 3s、其余 200ms 兜底。命中闸口就 `SetFocus(主 webview 子窗口)`（**必须回主线程**，跨线程静默失败）。
 - ⚠️ **不要顺手再 `webview.set_focus()`**（WebView2 `MoveFocus(PROGRAMMATIC)` 会把 DOM 焦点挪到第一个可聚焦元素）—— 而且那个「宿主」就是 **wry 自己**（顶层窗口 `WM_SETFOCUS` 里调的，删不掉 → 只能前端抢回，§11.133）。
 - **闸要看的是「前台窗口是不是我们」**：`GetForegroundWindow() == 顶层 HWND`，否则会抢别人的焦点。
 - ⚠️ **判据三条缺一不可**（`focus_lost_from`，纯函数 + 单测）：`hwndFocus` 为空 / 等于顶层窗口 / **其根窗口（`GetAncestor(…, GA_ROOT)`）不是我们** —— 第三条就是 v4「动没动=false」的病因（激活过程读到的是前台线程的 `hwndFocus`）。
@@ -293,7 +293,7 @@
 - ✅ **抢回窗口**（原 `input/use-window-focus-restore.ts`，2026-12-15 已全局化 → §11.133 `ui/hooks/useWindowFocusRestore.ts`）：`lastRestoredAt` 起 **1.2s 内**，用户没点鼠标没敲键盘（`!pointed && !sawKey`）而焦点被挪走 → `el.focus()` 抢回（最多 5 次）；用户自己点了别的控件不抢。
 - ⚠️ **`armed` 在「成功还过一次」后不能清**（它是「用户把焦点留在输入框」这个事实，只在 `focusin` 落到别的控件且不满足抢回时失效）；⚠️ **`armed` 初值必须看挂载那刻的 `activeElement`**（输入框挂载即自动聚焦，初值 false 会让「刚打开会话就切窗」仍丢焦点）。
 - 前端只负责 DOM 焦点：`armed` 只由 `focusin` 的 target 判定；两条耳朵（DOM `window focus` + Tauri `onFocusChanged(true)`）谁到谁触发；16/60/150/300/600ms 反复确认；落回后再叫 `cmd_focus_main_webview` 补原生焦点。
-- **真机排查入口**：debug 构建每步写 **stdout 与 `%TEMP%/virlen-focus.log`**，行首带 `[HH:MM:SS.mmm]`，每拍打印前台 / 焦点的**句柄 + 类名**；前端把 `focusin` / `还焦点` / `抢回焦点` / 首个 keydown 经 `cmd_focus_diag` 一并传上来。**先看这个文件，别靠猜。**
+- ~~真机排查入口~~：调试期的日志设施（后端 `log()` → stdout 与 `%TEMP%/virlen-focus.log`、`FocusProbe.desc` 诊断串、`cmd_focus_diag`；前端 `logDiag` / `describe`）已在 2026-12-23 按用户要求全部移除（§11.145）。
 - ⚠️ **别在旧构建上验**：机器上可能同时有已安装副本 `C:\app\Virlen\virlen-app.exe` 与 `pnpm tauri dev` 的 `target\debug\virlen-app.exe`；先看 `Get-Item <exe> | Select LastWriteTime`。
 - 守卫：`tests/ui/window-focus-restore.test.tsx`（10 条）、`window-focus-restore-tauri.test.tsx`（3 条）、`cargo test -p virlen-app`（`should_refocus` 四态 + `focus_lost_from` 三条）。**真机手验已通过**（2026-12-15）。
 
@@ -306,7 +306,7 @@
 **11.133 切窗回来焦点还是跳「用量统计」——只是别的输入框（2026-12-15 修复）** —— §11.131 之后聊天输入框好了，但设置页这类 input / textarea 切窗回来焦点**还是**跳侧栏按钮。现场日志（11:41:12）：`还焦点：跳过（armed=false）` → `focusin：textarea[…]` → 7ms 后 `focusin：button[用量统计]`。
 - ❌ **病因一：还焦点只装在聊天输入框上**（旧 hook 的 `armed` 只认那一个 textarea）。❌ **病因二：挪走 DOM 焦点的是 wry 自己** —— `wry-0.55.1/src/webview2/mod.rs` 的 `parent_subclass_proc` 给顶层窗口装了 subclass：收到 `WM_SETFOCUS | WM_ENTERSIZEMOVE` 就调 `MoveFocus(PROGRAMMATIC)`。逐拍顺序：激活后 ~1ms Chromium 自己把焦点还给原控件，~7ms 后那记 `MoveFocus` 挪到页面第一个可聚焦元素（聊天页 = 侧栏「用量统计」，DOM 里第一个真 `<button>`）。拿不到它的 proc 指针 → 摘不掉 → 只能前端抢回。
 - ✅ **还焦点全局化**（`src/ui/hooks/useWindowFocusRestore.ts`，挂 `App.tsx`；旧的 `input/use-window-focus-restore.ts` 删掉）：`focusin` 记「最后聚焦的控件」（`body` / `documentElement` 不算、`disabled` / 已断开不还）；口径照旧（两条耳朵 / 16-60-150-300-600ms 重试 / 落回后 `cmd_focus_main_webview` / `GRAB_BACK_MS = 1200ms` 最多 5 次 / 用户 `pointerdown`·`keydown` 过不抢）；抢回窗口从 `max(activateAt, lastRestoredAt)` 起算 1.2s；`focusin` 落到别的控件且不在抢回窗口 → 认账换目标。
-- 真机日志可确认修复：应出现 `还焦点：开始（input[…]）` → `还焦点：DOM 已回到 …`，宿主再挪走会有 `抢回焦点（button[用量统计]，第 1 次）`。
+- 当时真机日志确认修复：出现 `还焦点：开始（input[…]）` → `还焦点：DOM 已回到 …`，宿主再挪走后有 `抢回焦点（button[用量统计]，第 1 次）`（这些日志已于 2026-12-23 移除，§11.145）。
 - 守卫：`tests/ui/window-focus-restore.test.tsx`（10 条）、`window-focus-restore-tauri.test.tsx`（3 条）；**已做红验证**（关掉 `canGrabBack` → 宿主挪走那 3 条红）。
 
 **11.134 AI 回复期间也能发送（排队输入）—— 轮次边界注入 + 回合结束派发（2026-12-15，对齐 TUI `queued`）** —— 旧行为：回复中按 Enter 只能换行（`input/index.tsx::handleKeyDown` 见 `loading` 放行默认行为，`useInputHandlers.handleSend` 也见 `loading` 早退）；TUI 早有排队（§11.106 PG / `tui/state/overlays.rs::queued`）。
@@ -329,3 +329,11 @@
 - 守卫：`tests/ui/services-view.test.tsx`（12 例）、`service-terminal.test.tsx`（8 例）、`chat-view-tabs.test.tsx`（8 例）、`input-session-state.test.tsx`（4 例）；`service-entry.test.tsx` 删除。
 
 **11.136 MCP 同名冲突后的改名不再误伤内置工具、新增 MCP 默认不启用工具（2026-12-16）** —— 现象：添加与内置重名的 MCP（如工具也叫 `read_file`），改名后原本的 `read_file` 也被禁用（白名单里的 `read_file` 被换成 MCP 新名），且新 MCP 工具被自动勾进 Agent。根因 `agent-service.ts::migrateAgentToolNames` 盲换所有同名条目 —— 与内置同名的 MCP 工具本就因冲突扣下（从未下发）；`mcp-edit-modal` 新增服务器又把工具列表默认全选（`enabledTools: undefined` = 全部暴露）。三条口径：**(a) 内置名不迁移**（`domain/tools/category.ts::isBuiltinToolName`，`from` / `to` 任一侧是内置名就不过滤改名）；**(b) 冲突旧名不迁移**（`mcp-settings.tsx::handleRenameSave` 保存前记下 `mcpStore.conflicts` 是否含旧公开名，是则跳过迁移）；**(c) 新增 MCP 默认不启用**（拿到清单后默认一个都不勾；编辑已有服务器仍按存量 `enabledTools` 回填）；落库口径不变：全选写 `undefined`、全不选 / 空清单写 `[]`。守卫：`tests/services/agent-tool-names.test.ts`、`tests/ui/mcp-tool-rename.test.tsx`、`tests/ui/mcp-edit-modal-tools.test.tsx`。
+
+**11.144 Provider 编辑弹窗撞 React key：`Encountered two children with the same key, cn:hy4flash`（2026-12-23 用户报）** —— 模型 id 同时是 `<ModelTag key={m}>` 的 React key、dnd-kit 的 sortable id 与 `tagNodes` / 选中态的键，而网关的 `/models` 会回重复 id（真机 `cn:hy4flash` 出现两次）；弹窗三处 `setModels`（加载已存配置 / 同步 effect / 「自动获取」结果）原样收下 → 重复 key 警告，拖动排序也会按错位数据改表（`applyVisibleOrder` 见重名直接放弃）。三条口径：**(a) 唯一源** —— 去重纯函数 `domain/provider/model-order.ts::dedupeModels`（保序，去重后同条目只留首次出现）；**(b) 拉取出口** —— `provider-health-service.ts::fetchProviderModels` 对 invoke 与 TS 回落两条分支统一过一遍（`provider-settings` 的「获取模型」与设置向导同步受益；Rust `list_models` ↔ TS `listModels` 的逐字镜像不动，去重是上层归一）；**(c) 弹窗入口** —— `provider-edit-modal.tsx` 三处 `setModels`（初始加载 / 同步 effect / 拉取结果）都过一遍（已存配置里的脏数据照样免疫），toast 条数按去重后的数。守卫：`tests/domain/provider-model-order.test.ts::dedupeModels`、`tests/services/provider-health-service.test.ts`（两条分支去重）、`tests/ui/provider-edit-model-list.test.tsx`（重复 id 只渲染一条 + 不再打 `same key` / 拉取后计数）。
+
+**11.145 焦点调试日志清理（2026-12-23 用户要求）** —— §11.131 排查期留下的整套诊断设施全部拆掉，**只留行为**：
+- 后端 `commands/webview_focus.rs`：删 `log()` / `stamp()`（stdout + `%TEMP%/virlen-focus.log`）、`FocusProbe.desc` 与 `window_class()`、`cmd_focus_diag` 命令（`lib.rs` 同步取消注册）、`cmd_focus_main_webview` 的 `diag` 参数；`apply_focus` 里的 `GetFocus()` 读回日志一并去掉（`SetFocus` 调用本身不变）。
+- 前端 `useWindowFocusRestore.ts`：删 `logDiag` / `describe` / `onInput`（`sawInput` 只喂日志）与全部 `logDiag(...)`；`pointed` 由「首个指针事件描述串」改成布尔，`restore()` 不再带触发源参数；**逻辑本身（重试节奏 / 抢回窗口 / 两条耳朵）一字未动**。
+- 口径：调试日志只在排查期需要；每拍 / 每次 focusin 都跨进程 invoke 一次是常驻噪音，要再查就临时加。
+- 守卫：`tests/ui/window-focus-restore.test.tsx`、`window-focus-restore-tauri.test.tsx`、`cargo test -p virlen-app commands::webview_focus`。

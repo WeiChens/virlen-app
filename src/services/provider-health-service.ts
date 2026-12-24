@@ -19,6 +19,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { t } from '@/ui/i18n'
 import { createProviderInstance } from '@/infrastructure/provider'
+import { dedupeModels } from '@/domain/provider/model-order'
 import type { ProviderConfig } from '@/types'
 
 /**
@@ -64,8 +65,14 @@ function jsProvider(config: ProviderConfig) {
 export async function fetchProviderModels(
   config: ProviderConfig,
 ): Promise<string[]> {
-  if (shouldFallbackToJs(config)) return jsProvider(config).listModels()
-  return invoke<string[]>('list_provider_models', { conn: connectionOf(config) })
+  const models = shouldFallbackToJs(config)
+    ? await jsProvider(config).listModels()
+    : await invoke<string[]>('list_provider_models', {
+        conn: connectionOf(config),
+      })
+  // 网关的 /models 会给出重复 id（真机：`cn:hy4flash` 两次）—— 两条分支在这里统一保序去重：
+  // 重复项进弹窗就撞 React key / dnd-kit id（见 domain/provider/model-order::dedupeModels）
+  return dedupeModels(models)
 }
 
 /**

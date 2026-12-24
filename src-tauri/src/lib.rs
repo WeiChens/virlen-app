@@ -636,8 +636,6 @@ pub fn run() {
             browser_view::browser_view_close,
             // 切窗回来把键盘焦点送回主 webview（§11.131）
             commands::webview_focus::cmd_focus_main_webview,
-            // 同一套日志通道（只记到 stdout / %TEMP%，debug 构造才有内容）
-            commands::webview_focus::cmd_focus_diag,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

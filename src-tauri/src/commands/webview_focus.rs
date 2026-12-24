@@ -24,9 +24,6 @@
 //!
 //! ⚠️ 动焦点的代码必须带闸，否则会把别人的焦点抢走：只在**我们的窗口就是前台窗口**时
 //! （`GetForegroundWindow() == 顶层 HWND`）且键盘焦点不在任何子窗口里才动手。
-//!
-//! 排查用：debug 构建里每一步都往 stdout 与 `%TEMP%/virlen-focus.log` 各记一行，
-//! **行首带本地时间戳**：要跟采样脚本逐拍对齐，才能回答「事件到达那一刻键盘焦点在哪一层」。
 
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::time::Duration;
@@ -35,9 +32,7 @@ use tauri::{Manager, Window, WindowEvent};
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 #[cfg(target_os = "windows")]
-use windows::Win32::System::SystemInformation::GetLocalTime;
-#[cfg(target_os = "windows")]
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetAncestor, GetClassNameW, GetClientRect, GetForegroundWindow,
@@ -77,47 +72,6 @@ fn epoch_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// 本地时间戳（`HH:MM:SS.mmm`）。
-/// 为什么一定要有：真机排查时这份日志要和窗口采样脚本（每 30–60ms 一行）**逐拍对齐**才能
-/// 回答「事件到达那一刻键盘焦点在哪一层」；没有时间戳只能靠猜哪几行属于同一次切窗
-/// （v4/v5 就是这么在错误结论上转了半天的）。
-fn stamp() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        // SAFETY: 无参数、无指针，返回 SYSTEMTIME 值
-        let t = unsafe { GetLocalTime() };
-        format!(
-            "{:02}:{:02}:{:02}.{:03}",
-            t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
-        )
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        String::new()
-    }
-}
-
-/// 只在 debug 构建里记：stdout（`pnpm tauri dev` 的终端）+ `%TEMP%/virlen-focus.log`。
-/// 为什么还要落文件：真机排查不能要求用户从终端里拄日志——文件我直接读；
-/// 行首带本地时间戳，才能和采样脚本的采样行对齐（见 `stamp`）。
-fn log(msg: impl AsRef<str>) {
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let msg = msg.as_ref();
-    let line = format!("[{}] {msg}", stamp());
-    eprintln!("[focus] {line}");
-    let path = std::env::temp_dir().join("virlen-focus.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        use std::io::Write;
-        let _ = writeln!(f, "{line}");
-    }
 }
 
 /// 该不该把键盘焦点送回主 WebView（纯函数，便于单测；各平台都能跑）
@@ -164,7 +118,6 @@ pub fn init(app: &tauri::AppHandle) {
             let hwnd = webview_child_hwnd(top);
             if hwnd.0 as isize != 0 {
                 MAIN_WEBVIEW_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
-                log(format!("主 webview 子窗口 = {:#x}", hwnd.0 as isize));
             }
         });
         // 兜底盯梢线程（不依赖事件到达时机，见 `watch_loop`）
@@ -189,12 +142,10 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         // 顶层窗口上，而 `Focused(true)` 到得比那段空窗更晚（见 `watch_loop`）。
         WindowEvent::Focused(false) => {
             WATCH_UNTIL_MS.store(epoch_ms() + 30_000, Ordering::Relaxed);
-            log("窗口失活（Focused(false)）→ 开始盯键盘焦点");
         }
         WindowEvent::Focused(true) => {
             // 收窄到 3s：切回来之后的头几秒才是可能出事的窗口
             WATCH_UNTIL_MS.store(epoch_ms() + 3_000, Ordering::Relaxed);
-            log("窗口拿到焦点（WindowEvent::Focused(true)）");
             let app = window.app_handle().clone();
             // 这里跑在事件循环线程上，不能 sleep（会卡 UI）：重试交给后台线程
             std::thread::spawn(move || {
@@ -243,18 +194,11 @@ fn main_window_hwnd(_app: &tauri::AppHandle) -> Option<isize> {
 /// 还一次焦点；返回这次该不该再试
 fn refocus_once(app: &tauri::AppHandle) -> Attempt {
     let Some(top) = main_window_hwnd(app) else {
-        log("拿不到主窗口句柄（get_webview_window/hwnd 失败）");
         return Attempt::Done;
     };
     let probe = probe_focus(top);
     let focused = probe.focused;
     let lost = probe.lost;
-    // ⚠️ 每一拍都要落日志（连前台/焦点句柄与类名一起）：否则「拿不到窗口句柄 /
-    // 窗口不在前台 / 焦点没丢」三种不同的「什么都没做」在日志里长得一模一样，查起来全靠猜
-    log(format!(
-        "一拍：{} 窗口在前台={focused} 键盘焦点丢了={lost}",
-        probe.desc
-    ));
     if !should_refocus(focused, lost) {
         // 窗口不在前台 → 下一拍再看（可能还没激活完）；焦点没丢 → 收工
         return if focused { Attempt::Done } else { Attempt::Retry };
@@ -275,22 +219,12 @@ fn refocus_once(app: &tauri::AppHandle) -> Attempt {
 /// 这里只需 `SetFocus` 那一步。
 fn apply_focus(app: &tauri::AppHandle) {
     let child = MAIN_WEBVIEW_HWND.load(Ordering::Relaxed);
-    if child == 0 {
-        log("没记到主 webview 子窗口句柄（init 的 with_webview 还没跑完？）");
-    }
     // ⚠️ `SetFocus` 只能由窗口所属线程调用（跨线程静默失败）→ 必须回主线程
     let _ = app.run_on_main_thread(move || {
         #[cfg(target_os = "windows")]
         if child != 0 {
             unsafe {
                 let _ = SetFocus(Some(HWND(child as *mut std::ffi::c_void)));
-                // 当场读回：SetFocus 跨线程 / 被激活流程顶回都会静默失败，只有读回能证伪
-                let now = GetFocus();
-                log(format!(
-                    "已把 OS 键盘焦点交给主 webview 子窗口 {child:#x} → 现在焦点={:#x}[{}]",
-                    now.0 as isize,
-                    window_class(now)
-                ));
             }
         }
     });
@@ -330,7 +264,6 @@ fn watch_loop(app: tauri::AppHandle) {
             continue;
         }
         LAST_APPLY_MS.store(now, Ordering::Relaxed);
-        log(format!("盯到空窗（{}）→ 动手交回 webview", probe.desc));
         apply_focus(&app);
     }
 }
@@ -341,22 +274,6 @@ struct FocusProbe {
     focused: bool,
     /// 键盘焦点该不该算丢了（判据见 `focus_lost_from`）
     lost: bool,
-    /// 诊断串：前台句柄 / 焦点句柄 + 类名 / 焦点根句柄
-    desc: String,
-}
-
-/// 窗口类名（诊断串用）
-#[cfg(target_os = "windows")]
-fn window_class(hwnd: HWND) -> String {
-    if hwnd.0.is_null() {
-        return "null".to_string();
-    }
-    let mut name = [0u16; 64];
-    let len = unsafe { GetClassNameW(hwnd, &mut name) };
-    if len <= 0 {
-        return "?".to_string();
-    }
-    String::from_utf16_lossy(&name[..len as usize])
 }
 
 #[cfg(target_os = "windows")]
@@ -378,7 +295,6 @@ fn probe_focus(top: isize) -> FocusProbe {
         return FocusProbe {
             focused,
             lost: false,
-            desc: format!("前台={fg_raw:#x} GetGUIThreadInfo 失败"),
         };
     }
     let focus = info.hwndFocus;
@@ -389,15 +305,7 @@ fn probe_focus(top: isize) -> FocusProbe {
         focus_raw == top,
         focus_raw != 0 && focus_root == top,
     );
-    FocusProbe {
-        focused,
-        lost,
-        desc: format!(
-            "前台={fg_raw:#x}[{}](我们={focused}) 焦点={focus_raw:#x}[{}] 焦点根={focus_root:#x}",
-            window_class(fg),
-            window_class(focus)
-        ),
-    }
+    FocusProbe { focused, lost }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -405,7 +313,6 @@ fn probe_focus(_top: isize) -> FocusProbe {
     FocusProbe {
         focused: false,
         lost: false,
-        desc: String::from("非 Windows：不做"),
     }
 }
 
@@ -451,30 +358,11 @@ fn webview_child_hwnd(top: HWND) -> HWND {
     ctx.best
 }
 
-/// 前端把「这里发生了什么」记到同一个日志文件里（debug 构造用；release 里只是空转）。
-/// 为什么要它：键盘事件到底有没有到达页面，在宿主外面看不见；而真机排查不能靠开发者工具。
-#[tauri::command]
-pub fn cmd_focus_diag(msg: String) {
-    log(format!("前端：{msg}"));
-}
-
 /// 前端在 DOM 焦点落回输入框之后叫一次（原生键盘焦点前端看不见）。
-/// `diag` 只是 debug 构造里的诊断串（当前 DOM 焦点 / `hasFocus()` / 元素还在不在），
-/// 用来区分「前端那条耳朵没响」与「响了但原生焦点没救回来」。
 #[tauri::command]
-pub fn cmd_focus_main_webview(window: tauri::Window, diag: Option<String>) -> Result<(), String> {
-    if let Some(diag) = diag {
-        log(format!("前端请求还焦点：{diag}"));
-    }
+pub fn cmd_focus_main_webview(window: tauri::Window) -> Result<(), String> {
     // 与事件驱动那条同一个闸：窗口在前台 + 键盘焦点不在子窗口里才动
-    let attempt = refocus_once(window.app_handle());
-    log(format!(
-        "前端请求还焦点：结果={}",
-        match attempt {
-            Attempt::Done => "不用动/收工",
-            Attempt::Retry => "已动手待确认",
-        }
-    ));
+    refocus_once(window.app_handle());
     Ok(())
 }
 

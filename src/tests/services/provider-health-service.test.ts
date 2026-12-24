@@ -86,6 +86,23 @@ describe('provider-health-service', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
+  it('网关的 /models 返回重复 id：出口保序去重（invoke 分支）', async () => {
+    enterTauri()
+    invoke.mockResolvedValue(['cn:hy4flash', 'x', 'cn:hy4flash'])
+    await expect(fetchProviderModels(cfg())).resolves.toEqual([
+      'cn:hy4flash',
+      'x',
+    ])
+  })
+
+  it('TS 回落分支同样去重（gemini / 非 Tauri）', async () => {
+    listModels.mockResolvedValue(['m', 'm', 'n'])
+    await expect(fetchProviderModels(cfg({ type: 'gemini' }))).resolves.toEqual([
+      'm',
+      'n',
+    ])
+  })
+
   it('后端报错原样抛出，且**不**回落（否则同一请求打两遍 / 掩盖 401 原文）', async () => {
     enterTauri()
     invoke.mockRejectedValue('API Error (401): invalid key')
