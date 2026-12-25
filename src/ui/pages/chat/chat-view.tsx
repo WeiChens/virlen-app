@@ -25,6 +25,7 @@ import {
   sendMessageWithGoal,
   cancelMessage,
   createSession,
+  applyNewSessionPendingConfig,
   addSessionMessage,
   updateSessionMessage,
   activateSession,
@@ -1415,15 +1416,8 @@ function ChatView() {
         chatState.value.selectedWorkspace,
       )
       sid = session.id
-      // 无会话时在输入区选的推理强度，落到新建会话参数上
-      if (chatState.value.selectReasoningEffort) {
-        sessionStore.updateSession(session.id, {
-          params: {
-            ...session.params,
-            reasoningEffort: chatState.value.selectReasoningEffort,
-          },
-        })
-      }
+      // 无会话时在输入区选定的配置（推理强度 / 自动继续）落到刚建好的会话上（自动继续用后复位）
+      applyNewSessionPendingConfig(session)
       // 过继新对话页攒下的标签，再切到新会话：否则右侧栏会换成（空的）新桶
       //（用户观感 = 好端端的右侧栏直接消失，见 `sessions.ts::adoptNewBucket`）
       adoptPanelBucket(sid)

@@ -13,6 +13,7 @@ export { getEngine } from './chat/common'
 
 export {
   createSession,
+  applyNewSessionPendingConfig,
   transferSummaryToNewSession,
   deleteSessions,
   sendMessage,

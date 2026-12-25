@@ -730,6 +730,11 @@
         font-size: var(--font-size-xs);
         line-height: 1.5;
         color: var(--text-secondary, #999);
+
+        // 新对话页（还没有会话）：这份配置还没落到任何会话上，用主色提醒「发第一条消息后生效」
+        &.auto-continue-pending {
+          color: var(--accent-color, #4f46e5);
+        }
       }
 
       .auto-continue-warn {

@@ -10,11 +10,16 @@ import {
   dropSessionRuntime,
   dropPendingInteractions,
   agentStore,
+  chatState,
 } from '@/ui/store'
 import { v4 } from '@/utils/uuid'
 import type { Agent, Message, MessageContent, Session } from '@/types'
 import { DEFAULT_SESSION_PARAMS } from '@/types'
-import { autoContinueOf, DEFAULT_AUTO_CONTINUE_MAX_ROUNDS } from '@/domain/chat/auto-continue'
+import {
+  autoContinueOf,
+  defaultAutoContinue,
+  normalizeAutoContinue,
+} from '@/domain/chat/auto-continue'
 import { sessionRepo } from '@/infrastructure/sessionRepo'
 import type { CompressMode } from '@/domain/ports'
 import { settingsState } from '@/ui/store'
@@ -145,11 +150,7 @@ export async function createSession(
     systemPromptManuallyEdited: false,
     workspace: realWorkspace,
     // 会话级自动继续配置（默认：关 / 30 / 默认提示词）——按会话隔离，新会话独立一份
-    autoContinue: {
-      enabled: false,
-      maxRounds: DEFAULT_AUTO_CONTINUE_MAX_ROUNDS,
-      stopPrompt: '',
-    },
+    autoContinue: defaultAutoContinue(),
   }
   sessionStore.saveSession(session)
   track('session.create', {
@@ -161,6 +162,23 @@ export async function createSession(
     skills_count: session.skills?.length ?? 0,
   })
   return session
+}
+
+/**
+ * 新对话页（还没有会话行）里攒下的选择落到刚建好的会话上：推理强度 + 自动继续配置。
+ *
+ * 自动继续用后即复位成默认：新建会话的默认是「关 / 30 / 空串」，而开着自动继续 = AI 可自动回应
+ * 并自动批准授权 —— 不能让下一次「新对话」在用户没重新看的情况下沿用。
+ */
+export function applyNewSessionPendingConfig(session: Session): void {
+  const effort = chatState.value.selectReasoningEffort
+  sessionStore.updateSession(session.id, {
+    autoContinue: normalizeAutoContinue(chatState.value.selectAutoContinue),
+    ...(effort
+      ? { params: { ...session.params, reasoningEffort: effort } }
+      : {}),
+  })
+  chatState.setValue('selectAutoContinue', defaultAutoContinue())
 }
 
 /**

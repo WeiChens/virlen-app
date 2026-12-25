@@ -7,7 +7,8 @@
  *  3. 次数 blur 提交并夹到 1–100（默认 30）；结束条件提示词 blur 提交（trim），「恢复默认」清空；
  *  4. 浮层 ✕ / Esc / 点外部都能关，且关闭前先提交草稿；
  *  5. 披露文案：开启自动继续即联动 AI 自动回应；
- *  6. 没有会话（新对话页）时按钮禁用，提示发送第一条消息后再开启。
+ *  6. 没有会话（新对话页）也能开关与设置：先写进 `chatState.selectAutoContinue`，
+ *     发第一条消息建会话时带进新会话；只有会话 id 失效（读不到会话行）才禁用。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -20,7 +21,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 import AutoContinueMenu from '@/ui/pages/chat/components/input/auto-continue-menu'
-import { sessionStore } from '@/ui/store'
+import { chatState, sessionStore } from '@/ui/store'
+import { defaultAutoContinue } from '@/domain/chat/auto-continue'
 import type { AutoContinueSettings, Session } from '@/types'
 import { DEFAULT_SESSION_PARAMS } from '@/types'
 
@@ -102,14 +104,66 @@ afterEach(async () => {
   host?.remove()
   host = null
   sessionStore.deleteSessions(created.splice(0))
+  chatState.setValue('selectAutoContinue', defaultAutoContinue())
 })
 
 describe('自动继续入口', () => {
-  it('没有会话时：主按钮与小箭头禁用，提示发送第一条消息后再开启', async () => {
+  it('没有会话（新对话页）也能开关：写进 chatState 暂存值，不碰库里任何会话', async () => {
     await renderMenu(undefined)
+    expect(mainBtn().disabled).toBe(false)
+    expect(caretBtn().disabled).toBe(false)
+    expect(mainBtn().title).toContain('自动继续（新会话）：已关闭')
+
+    await act(async () => {
+      mainBtn().click()
+    })
+    expect(chatState.value.selectAutoContinue.enabled).toBe(true)
+    expect(mainBtn().classList.contains('is-on')).toBe(true)
+    expect(mainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(mainBtn().title).toContain('自动继续（新会话）：已开启')
+
+    await act(async () => {
+      mainBtn().click()
+    })
+    expect(chatState.value.selectAutoContinue.enabled).toBe(false)
+  })
+
+  it('没有会话（新对话页）也能改次数与结束条件；浮层提示「发第一条消息后生效」，不触发重判', async () => {
+    await renderMenu(undefined)
+    await openPopover()
+    expect(host!.querySelector('.auto-continue-pending')?.textContent).toContain(
+      '发送第一条消息后应用到新会话',
+    )
+
+    const num = host!.querySelector('.auto-continue-number') as HTMLInputElement
+    expect(num.value).toBe('30')
+    await act(async () => {
+      setNativeValue(num, '12')
+    })
+    await act(async () => {
+      num.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+    expect(chatState.value.selectAutoContinue.maxRounds).toBe(12)
+
+    const ta = host!.querySelector('.auto-continue-textarea') as HTMLTextAreaElement
+    await act(async () => {
+      setNativeValue(ta, '  先回答完我的问题  ')
+    })
+    await act(async () => {
+      ta.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+    expect(chatState.value.selectAutoContinue.stopPrompt).toBe('先回答完我的问题')
+
+    await new Promise((r) => setTimeout(r, 20))
+    expect(
+      vi.mocked(invoke).mock.calls.some((c) => c[0] === 'agent_retry_from_stop_point'),
+    ).toBe(false)
+  })
+
+  it('会话 id 失效（读不到会话行）：两按钮禁用', async () => {
+    await renderMenu('missing-session-id')
     expect(mainBtn().disabled).toBe(true)
     expect(caretBtn().disabled).toBe(true)
-    expect(mainBtn().title).toContain('发送第一条消息后可开启自动继续')
     await act(async () => {
       caretBtn().click()
     })

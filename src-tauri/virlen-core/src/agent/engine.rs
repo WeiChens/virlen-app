@@ -922,6 +922,9 @@ impl AgentEngine {
         let mut round_index: i64 = 0;
         // 本次 loop 内是否执行过工具（`no_tool_streak` 判据，见 `ToolLoopOutcome`）
         let mut used_tools = false;
+        // 上一次轮次边界压缩前的实测占用（无效压缩循环闸，见 `auto_continue_round_boundary`）：
+        // 中间只要有一轮没压（真的降下去了）就清零
+        let mut last_boundary_compress_used: Option<i64> = None;
         // 自动继续上下文：轮次边界压缩（每轮注入边界消息之后、LLM 请求之前）共用
         let auto_run = AutoContinueRun {
             session,
@@ -955,14 +958,23 @@ impl AgentEngine {
             // 时压缩 → 重载；agent 执行循环中**不按触发线压缩**（触发线压缩只在结束循环的停止点做）。
             // 顺序在注入边界消息**之后**：注入的消息也计入占用并进入压缩切片。
             match self
-                .auto_continue_round_boundary(&auto_run, current_messages, continue_rounds)
+                .auto_continue_round_boundary(
+                    &auto_run,
+                    current_messages,
+                    continue_rounds,
+                    last_boundary_compress_used,
+                )
                 .await
             {
                 Ok(true) => {
+                    // 记下「压前占用」：下一轮若实测仍 ≥ 它（压了没降），就不再压第二次
+                    last_boundary_compress_used = compress::context_tokens(current_messages);
                     // 读库失败按错误结束（不拿空上下文顶替）
                     *current_messages = self.reload_model_context(session_id).await?;
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    last_boundary_compress_used = None;
+                }
                 Err(e) => {
                     if cancel.is_cancelled() {
                         return Ok(ToolLoopOutcome {

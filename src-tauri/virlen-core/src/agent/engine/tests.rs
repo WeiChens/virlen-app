@@ -1018,7 +1018,7 @@ async fn auto_continue_round_boundary_compresses() {
         provider_config_id: "p1",
     };
     let compressed = engine
-        .auto_continue_round_boundary(&run, &messages, 0)
+        .auto_continue_round_boundary(&run, &messages, 0, None)
         .await
         .expect("轮次边界压缩不应报错");
     assert!(compressed, "占用 150k > 硬阈值 20k → 应压缩");
@@ -1488,6 +1488,107 @@ async fn auto_continue_round_boundary_skips_compression_below_hard_threshold() {
         "执行循环中不按触发线压缩"
     );
     assert_eq!(outcome.statuses(), vec!["done"]);
+}
+
+/// 轮次边界压缩「压了没降」→ 不再压第二次。
+///
+/// 回归（2026-12-25 真机）：实际 prompt 与 `contextTokens` 估算不符时（当时是遮罩把上一代
+/// 摘要留在 prompt 里），每轮边界都超硬阈值 → 每轮都裁一次（裁决 + 摘要调用），新摘要再把
+/// 上一代摘要包进去 → 上下文 670k → 687k → 704k → 722k。现在压完实测没降就直接报错停下。
+#[tokio::test]
+async fn auto_continue_round_boundary_stops_when_compression_does_not_reduce_occupancy() {
+    let dir = std::env::temp_dir().join(format!(
+        "virlen_auto_continue_boundary_nogain_{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let host = Arc::new(crate::host::CliHost::new(vec![], dir.clone()));
+    let db = crate::session_db::open_session_db(host.as_ref(), &|fut| {
+        tokio::spawn(fut);
+    })
+    .expect("建库");
+    let mut entries = serde_json::Map::new();
+    entries.insert("contextWindowTokens".to_string(), json!(100_000));
+    entries.insert("contextThresholdPercent".to_string(), json!(20));
+    db.settings.upsert(entries).await.unwrap();
+    let session_id = "s_boundary_nogain";
+    let mut session = e2e_session(session_id);
+    session.auto_continue = ac_on();
+    db.repo.upsert_session(&session).await.unwrap();
+
+    let bridge = Arc::new(AgentBridgeState::default());
+    let sink = Arc::new(AutoRespondSink::new(bridge.clone(), json!({})));
+    let provider = Arc::new(ScriptedChatProvider::new(vec![verdict(
+        r#"{"action":"continue","progress":"mid_task","compressMode":"prune"}"#,
+    )]));
+    let factory = Arc::new(ScriptedChatFactory {
+        provider: provider.clone(),
+    });
+    let engine = AgentEngine::with_deps(
+        bridge.clone(),
+        sink.clone(),
+        db.repo.clone(),
+        factory,
+        host.clone(),
+        db.settings.clone(),
+        db.memory.clone(),
+    );
+
+    let messages = vec![
+        user_with_usage("请完成任务", 150_000),
+        assistant_text("a1", "中间回答"),
+    ];
+    db.repo.append_messages(session_id, &messages).await.unwrap();
+    let limit = crate::agent::context_limit::ContextLimit::from_map(
+        json!({ "contextWindowTokens": 100_000, "contextThresholdPercent": 20 })
+            .as_object()
+            .unwrap(),
+    );
+    let hook_provider = crate::hooks::ProviderFacts::default();
+    let cancel = CancellationToken::new();
+    let tool_defs: Vec<ToolDefinition> = Vec::new();
+    let run = crate::agent::auto_continue::AutoContinueRun {
+        session: &session,
+        provider: provider.as_ref(),
+        tool_defs: &tool_defs,
+        session_id,
+        cancel: &cancel,
+        context_limit: limit,
+        hook_provider: &hook_provider,
+        provider_type: "openai",
+        provider_config_id: "p1",
+    };
+
+    // ① 第一次边界：压前 150k → 正常压（prune）
+    let compressed = engine
+        .auto_continue_round_boundary(&run, &messages, 0, None)
+        .await
+        .expect("第一次边界压缩不应报错");
+    assert!(compressed, "占用 150k > 硬阈值 20k → 应压缩");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1, "只调一次裁决");
+
+    // ② 第二次边界：上一轮压前是 150k、这一轮实测仍 150k（没降）→ 直接报错停下，
+    //    不再裁决、不再压（否则每轮白烧一次钱 + 新摘要把上一代摘要再包进去）
+    let err = engine
+        .auto_continue_round_boundary(&run, &messages, 0, Some(150_000))
+        .await
+        .expect_err("压了没降必须报错停下，而不是再压第二次");
+    assert!(err.contains("压缩未生效"), "{err}");
+    assert!(err.contains("已停止自动继续"), "{err}");
+    assert_eq!(
+        provider.requests.lock().unwrap().len(),
+        1,
+        "第二次边界应在裁决之前就被闸住"
+    );
+    let summaries = db
+        .repo
+        .get_messages(session_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.role == "summary")
+        .count();
+    assert_eq!(summaries, 1, "只该写一条摘要（没有第二次压缩）");
 }
 
 /// 第一次主对话返回后立刻把会话的自动继续开关写进会话行（模拟会话中途在 UI 打开开关）

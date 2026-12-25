@@ -43,7 +43,9 @@ pub struct CompactionMask {
 ///
 /// - `masks` 为空 → 原样返回（老会话走 provider 的「最后一条 summary」切片）；
 /// - 区间端点不在当前窗口里（已被分页 / 窗口裁掉）→ 跳过该条记录；
-/// - 多条记录重叠 → 保留靠前的那条（压缩端不会产生重叠，这里只做防御）。
+/// - 多条记录重叠 → 保留靠前的那条（压缩端不会产生重叠，这里只做防御）；
+/// - **链式压缩**（`compress_slice` 从上一个 summary 起算 → 新记录区间包含上一代 summary）→
+///   只留最新一代 summary，被覆盖的那一代不再输出。
 ///
 /// 返回的消息里**不再有 `summary` 角色**：summary 被放到区间原位并降级为 `user`，
 /// 与协议层对 summary 的既有转换等价，从而避免 provider 再次按位置切片。
@@ -86,16 +88,29 @@ pub fn apply_compaction_masks(messages: &[Message], masks: &[CompactionMask]) ->
     let mut cursor = 0usize;
     let mut emitted_summaries: HashSet<usize> = HashSet::new();
 
+    // 「链式压缩」下，上一代 summary 本身就落在下一条记录的被遮罩区间里（`compress_slice` 从
+    // 最后一个 summary 起算 → 新记录的 start 就是它）。这种 summary **不得再单独输出**：
+    // 它的内容已经并进新一代摘要，再输出一遍等于把每一代摘要（`raw` / `prune` 产物动辄几百 KB）
+    // 全部塞进 prompt —— 真机事故：会话 10 次压缩后重建上下文，prompt 从 3 万 token 涨到 67 万。
+    let covered_by_other_span = |idx: usize, own: (usize, usize, usize)| {
+        accepted
+            .iter()
+            .any(|&span| span != own && idx >= span.0 && idx <= span.1)
+    };
+
     for &(start, end, summary) in &accepted {
         // 区间之前的内容原样保留
         while cursor < start {
             push_original(messages, cursor, &emitted_summaries, &mut out);
             cursor += 1;
         }
-        // 区间原位 → summary（角色降级，见模块头）
-        let mut replaced = messages[summary].clone();
-        replaced.role = "user".to_string();
-        out.push(replaced);
+        // 区间原位 → summary（角色降级，见模块头）；若它自己又被后来的区间覆盖（链式压缩）
+        // 就交棒给那一代，这里不再单独输出
+        if !covered_by_other_span(summary, (start, end, summary)) {
+            let mut replaced = messages[summary].clone();
+            replaced.role = "user".to_string();
+            out.push(replaced);
+        }
         emitted_summaries.insert(summary);
         cursor = end + 1;
     }
@@ -269,5 +284,51 @@ mod tests {
         // 成对区间（含 tool 段）整体被遮罩：不会留下悬空 tool 消息
         let out = apply_compaction_masks(&messages, &[mask("u1", "t1", "s1")]);
         assert_eq!(ids(&out), vec!["s1"]);
+    }
+
+    /// 链式压缩（第二次压缩的区间起点就是上一次的 summary）：只留最新一代摘要。
+    ///
+    /// 回归（2026-12-25 真机）：会话 10 次压缩后重建上下文，旧实现把**每一代** summary
+    /// 一起留在 prompt 里（`raw` / `prune` 产物动辄几百 KB）→ prompt 从 3 万涨到 67 万 token。
+    #[test]
+    fn chained_compactions_keep_only_the_newest_summary() {
+        let messages = vec![
+            message("u1", "user", "问一"),
+            message("a1", "assistant", "答一"),
+            message("s1", "summary", "摘要一"),
+            message("u2", "user", "问二"),
+            message("a2", "assistant", "答二"),
+            message("s2", "summary", "摘要二"),
+            message("u3", "user", "问三"),
+        ];
+        // 第一次：u1..a1 → s1；第二次：s1..a2 → s2（起点被上一代 summary 接管）
+        let masks = vec![mask("u1", "a1", "s1"), mask("s1", "a2", "s2")];
+
+        let out = apply_compaction_masks(&messages, &masks);
+        assert_eq!(
+            ids(&out),
+            vec!["s2", "u3"],
+            "上一代 summary 已并进 s2，不得再单独出现"
+        );
+        assert_eq!(out[0].role, "user", "summary 统一降级为 user（provider 不再按位置切片）");
+    }
+
+    /// 多代链：只要最新一代，尾巴原样保留
+    #[test]
+    fn long_chain_keeps_only_the_last_summary() {
+        let mut messages = Vec::new();
+        for i in 1..=3 {
+            messages.push(message(&format!("u{i}"), "user", "问"));
+            messages.push(message(&format!("a{i}"), "assistant", "答"));
+            messages.push(message(&format!("s{i}"), "summary", "摘要"));
+        }
+        messages.push(message("tail", "user", "尾巴"));
+        let masks = vec![
+            mask("u1", "a1", "s1"),
+            mask("s1", "a2", "s2"),
+            mask("s2", "a3", "s3"),
+        ];
+        let out = apply_compaction_masks(&messages, &masks);
+        assert_eq!(ids(&out), vec!["s3", "tail"]);
     }
 }

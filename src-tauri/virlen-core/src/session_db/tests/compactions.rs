@@ -150,6 +150,55 @@ async fn chained_compactions_do_not_leak_the_previous_span() {
     assert_eq!(built[0].role, "user");
 }
 
+/// 回归（2026-12-25 真机「连续压缩、上下文涨到 722.7k」）：
+/// 压缩落库是「整批替换为原历史 + summary」（旧消息不删），而 `get_context_messages` 的窗口
+/// 从**最早的压缩 summary** 起读 —— 于是「窗口里每一条记录都能对上端点」，链式记录的每一代
+/// summary 都会被输出到 prompt 里（旧 summary 动辄几百 KB）。
+///
+/// 这里必须从库里真读一遍（不能像上一条用例那样手工喂窗口）：漏了 `get_context_messages`
+/// 的起点，就复现不了这起事故。
+#[tokio::test]
+async fn chained_compactions_over_full_history_keep_only_the_newest_summary() {
+    let repo = open_tmp();
+    let assistant = |id: &str| {
+        let mut m = test_message(id, "assistant");
+        m.content = json!("答");
+        m
+    };
+    seed(
+        &repo,
+        &[
+            summary_message("s0"),
+            user_msg("u1", "问一"),
+            assistant("a1"),
+            summary_message("s1"),
+            user_msg("u2", "问二"),
+            assistant("a2"),
+            summary_message("s2"),
+            user_msg("u3", "问三"),
+            assistant("a3"),
+            summary_message("s3"),
+            user_msg("u4", "最后一轮"),
+        ],
+    )
+    .await;
+    // 三次链式压缩：s0..a1 → s1、s1..a2 → s2、s2..a3 → s3
+    repo.record_compaction("s1", "s0", "a1", "s1").await.unwrap();
+    repo.record_compaction("s1", "s1", "a2", "s2").await.unwrap();
+    repo.record_compaction("s1", "s2", "a3", "s3").await.unwrap();
+
+    let context = repo.get_context_messages("s1").await.unwrap();
+    let masks = repo.list_compactions("s1").await.unwrap();
+    let built = crate::agent::context::apply_compaction_masks(&context, &masks);
+    let built_ids: Vec<&str> = built.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        built_ids,
+        vec!["s3", "u4"],
+        "只该剩最新一代摘要 + 尾巴；旧摘要全在 prompt 里就是真机的那次 67 万 token"
+    );
+    assert!(built.iter().all(|m| m.role != "summary"));
+}
+
 #[tokio::test]
 async fn boundary_follows_the_masked_range_not_the_summary_position() {
     let repo = open_tmp();

@@ -17,6 +17,8 @@
 //! - **超硬阈值必压**：`used > hard` 时轮次边界不看触发线 / no_gain 闸，强制压缩再继续本轮
 //!   （不压就会在 `execute_llm_round` 入口报错终止）；裁决失败（非取消）回退设置里的默认压缩方式
 //!   `contextCompressMode`（缺省 / 脏值 → `ai`）；压后仍超硬阈值 / 压缩失败 → `Err`。
+//!   ⚠️ **压完没降就不再压**：上一轮边界刚压过、这一轮实测占用仍 ≥ 压前（超硬阈值）→ 直接 `Err`
+//!   （实际提示与 `contextTokens` 估算不符时，再压只会每轮白烧钱且越压越大，见 `auto_continue_round_boundary`）。
 //! - **60% 强制规则**：裁决为 `raw` / `prune` 时干跑估算 `post`；若
 //!   `post × 100 >= window × 60`（预计压缩后占用 ≥ 窗口 60%）→ 强制改走 `ai` 摘要压缩
 //!   （有过压缩历史后 raw/prune 的压缩率会明显下降，只有摘要能真正腾出空间）。
@@ -673,11 +675,18 @@ impl AgentEngine {
     /// 执行循环中不压缩，触发线压缩只在停止点（`send_message_inner` 外循环）做。
     ///
     /// 压缩本身失败 / 压缩后仍超硬阈值 → `Err`（结束 run，与手动压缩失败同一类可见错误）。
+    ///
+    /// `last_boundary_compress_used`：上一次轮次边界压缩**前的实测占用**（本轮内没压过传 `None`）。
+    /// **无效压缩循环闸**：上一次边界刚压过、这一轮的实测占用却**不比压前低**
+    /// （压完下一轮仍超硬阈值 = 压缩没真的腾出空间：实际提示与 `contextTokens` 估算不符）
+    /// → 直接 `Err` 停下，不再压第二次 —— 否则每轮白烧一次裁决 + 一次摘要调用，
+    /// 新摘要还会把上一代摘要再包进去，上下文越压越大。
     pub(super) async fn auto_continue_round_boundary(
         &self,
         run: &AutoContinueRun<'_>,
         messages: &[Message],
         continue_rounds: i64,
+        last_boundary_compress_used: Option<i64>,
     ) -> Result<bool, String> {
         let cfg = self
             .auto_continue_config(run.session_id, run.session, run.context_limit)
@@ -691,6 +700,29 @@ impl AgentEngine {
         // 执行循环中不压缩：只有已超硬阈值（`execute_llm_round` 入口会报错终止本轮）才强制压缩
         if !run.context_limit.exceeded(used) {
             return Ok(false);
+        }
+        // 无效压缩循环闸（见函数注释）：压完没降又超阈值 → 不再压第二次
+        if let Some(prev) = last_boundary_compress_used {
+            if used >= prev {
+                crate::telemetry::track(
+                    "engine.auto_continue.boundary_compress_no_gain",
+                    json!({
+                        "before_tokens": prev,
+                        "after_tokens": used,
+                        "hard_threshold_tokens": cfg.hard_threshold_tokens,
+                    }),
+                );
+                eprintln!(
+                    "[auto_continue] 轮次边界压缩未生效（压前 {} / 下一轮实测 {} / 硬阈值 {}），停止自动继续",
+                    prev, used, cfg.hard_threshold_tokens
+                );
+                return Err(format!(
+                    "上下文压缩未生效（压前 {}，下一轮实测 {}，仍超阈值 {}），已停止自动继续；可先手动压缩上下文或调高「上下文阈值」",
+                    compress::format_tokens(prev),
+                    compress::format_tokens(used),
+                    compress::format_tokens(cfg.hard_threshold_tokens),
+                ));
+            }
         }
         let adjudicated = match self
             .adjudicate_auto_continue(

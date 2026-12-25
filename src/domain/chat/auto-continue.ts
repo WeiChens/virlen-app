@@ -39,6 +39,15 @@ export function normalizeAutoContinueMaxRounds(value: unknown): number {
 /** 归一化后的会话级自动继续配置（缺省字段已补默认值） */
 export type AutoContinueConfig = Required<AutoContinueSettings>
 
+/** 默认自动继续配置（关 / 30 / 空串）—— 与 Rust `AutoContinuePrefs::default` 同一份口径 */
+export function defaultAutoContinue(): AutoContinueConfig {
+  return {
+    enabled: false,
+    maxRounds: DEFAULT_AUTO_CONTINUE_MAX_ROUNDS,
+    stopPrompt: '',
+  }
+}
+
 /**
  * 归一化会话级配置：`enabled` 只认布尔 `true`（缺省 / 脏值按关）；`maxRounds` 走
  * [`normalizeAutoContinueMaxRounds`]（缺省 30，夹 1–100）；`stopPrompt` 非字符串按空串。
