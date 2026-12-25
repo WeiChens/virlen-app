@@ -563,8 +563,9 @@ src/infrastructure/mcp/
 
 | 文件 | 改动 |
 |---|---|
-| `ui/pages/Settings/mcp-settings.tsx` + `.scss` | 服务器列表（状态胶囊 / 工具数 / 启停 / 审批档）、空态引导、导入 JSON、删除确认 |
-| `ui/pages/Settings/mcp-edit-modal.tsx` + `.scss` | 传输切换、stdio 字段（命令 / 参数 / 工作目录 / env 键值编辑器）、http 字段（URL / headers）、审批三态、超时、工具白名单、「测试连接」 |
+| `ui/pages/Settings/mcp-settings.tsx` + `.scss` | **卡片网格**（一台服务器一张卡：图标 / 状态胶囊 / 名称 / 命令或 URL / 失败摘要 / 工具数 / 启停开关，**点卡片开编辑弹窗**）、空态引导、导入 JSON、冲突横幅 |
+| `ui/pages/Settings/mcp-edit-modal.tsx` + `.scss` | 新增 / 编辑弹窗（顶部启用开关行、传输切换、stdio 字段、http 字段、审批三态、超时、**工具清单：勾选启用 + 行内改名 `toolAliases`**、**运行状态诊断（状态 / 启动命令 / 重连次数 / 失败原因 / stderr）+ 重连 + 已被 N 个 Agent 启用**、选项、**删除 MCP**） |
+| `ui/pages/Settings/mcp-display.ts` | 列表与弹窗共用的展示辅助（状态文案 `stateLabel`/`capsuleLabel`、`commandLine`、`toolCountText`） |
 | `ui/pages/Settings/settings-view.tsx` | 注册 `mcp` 页 + 图标 + 导航项 |
 | `ui/store/mcpStore.ts` | `mobx` 状态：`servers` / `statuses` / `loading`，`hydrate()` 读 `appSettings.mcpServers` + 拉状态 |
 | `ui/pages/Settings/agent-edit-modal.tsx` | `groupedTools` 增加动态分组：`name.startsWith('mcp__')` → 按 `server` 分组，标题 `MCP · <server>` |
@@ -915,3 +916,4 @@ cargo test --workspace         # ⚠️ 必须 --workspace
 - **工具公开名可自定义**（2026-10-29）：`McpServerConfig::tool_aliases`（`rawName → 模型可见名`，落 `app_settings.mcpServers`）。只改「模型看到的名字」（`tools/call` 永远发 `rawName`，白名单 `enabledTools` 按 `rawName` 存）；`validate_tool_alias` **只校验不纠正**（`[A-Za-z0-9_-]`、≤64、非空、不占 `mcp__` 前缀、同服务器内不重名）；与内置 / 另一台服务器重名不在保存时拦（那是发布期 `registry::classify` fail-closed + 界面横幅）；改名后跑 `agent-service.ts::migrateAgentToolNames`（只迁 `allowTools`，历史消息不迁）。**内置工具名 / 冲突旧名不迁**（2026-12-16，§11.136）：`isBuiltinToolName` 过滤 `from` / `to` 两侧，`handleRenameSave` 对旧名在 `conflicts` 里的改名跳过迁移。⚠️ 改一处别名会让整台服务器重连一次（`reload` 以「配置完全一致」判断能否原地保留）。
 - **默认 Agent 不再自动补工具**（细节 §11.72）：`initDefaultAgent` 改为**只建不补**（不存在时按当时可用工具建一份快照，已存在一个字不动）；`services/mcp.ts::handleMcpChanged` 只失效定义缓存 + 刷新状态 / 冲突名单，不碰 Agent。
 - **编辑服务器不再重取工具清单 + 审批默认直接执行**（2026-10-30，细节 §11.74）：旧行为「每次打开弹窗工具选择都是空的，改个审批方式也得先点测试连接」。清单来源分级 —— 已连上的读新字段 `McpServerStatus::all_tools`（**完整**清单，不受 `enabledTools` 裁剪）；新增 / 从未连上才点「获取工具列表」（命令仍是 `cmd_mcp_test`）；**不能拿 `status.tools` 当候选**（已按白名单裁过，被排除的再也勾不回来）；门禁改成「有没有清单」（有清单就按勾选写回，连接参数一改才清）；新建草稿审批默认 `allow`（与内置工具缺省放行同口径），⚠️ `import` 例外（`mcp/import.rs` 显式写 `ask`）；**新增服务器默认不勾选任何工具**（2026-12-16，§11.136；编辑仍按存量 `enabledTools` 回填。落库口径：全选写 `undefined`、全不选 / 空清单写 `[]`）。
+- **MCP 设置页改卡片网格 + 弹窗收拢全部细节**（2026-12-25，细节 §11.148）：列表从「行 + 展开详情」改成**卡片网格**（点卡片直接开编辑弹窗，卡片底部只留工具数与启停开关 `cmd_mcp_set_enabled`）；诊断 / stderr / 重连 / 删除 / **工具改名（行内别名输入框）** 全部收进弹窗；`ui/pages/Settings/mcp-display.ts` 抽共用展示辅助。

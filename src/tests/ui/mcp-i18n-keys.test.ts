@@ -17,6 +17,7 @@ const DICT = JSON.parse(
 const FILES = [
   'src/ui/pages/Settings/mcp-settings.tsx',
   'src/ui/pages/Settings/mcp-edit-modal.tsx',
+  'src/ui/pages/Settings/mcp-display.ts',
 ]
 
 describe('MCP 设置的文案', () => {

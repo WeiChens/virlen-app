@@ -559,259 +559,103 @@
     }
   }
 
-  // ==================== 自动继续配置入口（split 按钮 + 选项浮层） ====================
+  // ==================== 自动继续配置入口（方框描边一体化按钮：文案开关 + 齿轮开配置弹窗） ====================
+  // 参考稿「方案 3 · 方框描边」：开启 = 主色描边 + 浅主色底 + 主色文案；关闭 = 灰框灰字；
+  // 悬停整框描边变主色；齿轮始终灰色，悬停主色（点击开配置弹窗，不是气泡）。
   .auto-continue-wrapper {
     position: relative;
     flex-shrink: 0;
 
-    .auto-continue-split {
-      display: flex;
-      align-items: stretch;
+    .auto-continue-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       height: 28px;
+      padding: 0 3px 0 10px;
       border: 1px solid var(--border-color, #e5e5e5);
-      border-radius: 6px;
+      border-radius: 8px;
       background: var(--bg-primary, #fff);
-      overflow: hidden;
-      transition: border-color 0.15s;
+      transition: border-color 0.15s, background 0.15s;
 
-      &:hover {
-        border-color: var(--accent-color, #4f46e5);
-      }
+      // &:hover {
+      //   border-color: var(--accent-color, #4f46e5);
+      // }
 
-      .auto-continue-btn,
-      .auto-continue-caret {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        height: 100%;
-        padding: 0;
-        border: none;
-        background: transparent;
-        color: var(--text-secondary, #888);
-        cursor: pointer;
-        transition: background 0.15s, color 0.15s;
+      &.is-on {
+        border-color: color-mix(in srgb, var(--accent-color, #4f46e5) 45%, transparent);
+        // background: var(--active-bg, #eef2ff);
 
-        &:hover:not(:disabled) {
-          background: var(--hover-bg, #f0f0f0);
+        .auto-continue-label {
           color: var(--accent-color, #4f46e5);
-        }
-
-        &:focus-visible {
-          outline: 2px solid var(--accent-color, #4f46e5);
-          outline-offset: -2px;
-        }
-
-        &:disabled {
-          opacity: 0.45;
-          cursor: not-allowed;
-        }
-
-        svg {
-          width: 15px;
-          height: 15px;
-        }
-      }
-
-      .auto-continue-btn {
-        width: 30px;
-
-        // 开启状态：常亮主色（一眼看出自动继续是开着的）
-        &.is-on {
-          color: var(--accent-color, #4f46e5);
-          background: var(--active-bg, #eef2ff);
-        }
-      }
-
-      .auto-continue-caret {
-        width: 18px;
-        border-left: 1px solid var(--border-color, #e5e5e5);
-
-        svg {
-          width: 10px;
-          height: 10px;
-          transition: transform 0.15s;
-        }
-
-        &.open {
-          color: var(--accent-color, #4f46e5);
-          background: var(--active-bg, #eef2ff);
-
-          svg {
-            transform: rotate(180deg);
-          }
         }
       }
     }
 
-    .auto-continue-popover {
-      position: absolute;
-      bottom: calc(100% + 8px);
-      left: 0;
-      width: 320px;
-      max-width: calc(100vw - 32px);
-      padding: 10px 12px 12px;
-      background: var(--bg-primary, #fff);
-      border: 1px solid var(--border-color, #e5e5e5);
-      border-radius: 12px;
-      box-shadow: 0 -4px 30px rgba(0, 0, 0, 0.12);
-      z-index: 220;
-      animation: quickInputUp 0.15s ease;
+    .auto-continue-label {
+      display: inline-flex;
+      align-items: center;
+      padding: 0;
+      margin: 0;
+      border: none;
+      background: transparent;
+      font-family: inherit;
+      font-size: var(--font-size-sm);
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      color: var(--text-secondary, #b0b5bd);
+      cursor: pointer;
+      transition: color 0.15s;
 
-      .auto-continue-popover-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding-bottom: 8px;
-        margin-bottom: 8px;
-        border-bottom: 1px solid var(--border-color, #f0f0f0);
-        font-size: var(--font-size-sm);
-        font-weight: 600;
-        color: var(--text-secondary, #888);
+      // &:hover:not(:disabled) {
+      //   color: var(--accent-color, #4f46e5);
+      // }
 
-        .auto-continue-title {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-        }
-
-        .auto-continue-state {
-          padding: 1px 6px;
-          border-radius: 999px;
-          font-size: var(--font-size-2xs);
-          font-weight: 500;
-          color: var(--text-secondary, #888);
-          background: var(--hover-bg, #f0f0f0);
-
-          &.is-on {
-            color: var(--accent-color, #4f46e5);
-            background: var(--active-bg, #eef2ff);
-          }
-        }
-
-        .auto-continue-close {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 22px;
-          height: 22px;
-          border: none;
-          background: transparent;
-          border-radius: 6px;
-          cursor: pointer;
-          color: var(--text-secondary, #999);
-
-          &:hover {
-            background: var(--hover-bg, #f0f0f0);
-            color: var(--text-primary, #1a1a1a);
-          }
-
-          svg {
-            width: 12px;
-            height: 12px;
-          }
-        }
+      &:focus-visible {
+        outline: 2px solid var(--accent-color, #4f46e5);
+        outline-offset: 2px;
+        border-radius: 4px;
       }
 
-      .auto-continue-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 4px 0;
+      &:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+    }
+
+    .auto-continue-config {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-secondary, #8f959e);
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+
+      &:hover:not(:disabled) {
+        background: var(--active-bg, #eef2ff);
+        color: var(--accent-color, #4f46e5);
       }
 
-      .auto-continue-row-label {
-        font-size: var(--font-size-sm);
-        color: var(--text-primary, #1a1a1a);
+      &:focus-visible {
+        outline: 2px solid var(--accent-color, #4f46e5);
+        outline-offset: -2px;
       }
 
-      .auto-continue-desc {
-        margin: 2px 0 6px;
-        font-size: var(--font-size-xs);
-        line-height: 1.5;
-        color: var(--text-secondary, #999);
-
-        // 新对话页（还没有会话）：这份配置还没落到任何会话上，用主色提醒「发第一条消息后生效」
-        &.auto-continue-pending {
-          color: var(--accent-color, #4f46e5);
-        }
+      &:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
       }
 
-      .auto-continue-warn {
-        margin: 0 0 6px;
-        font-size: var(--font-size-xs);
-        line-height: 1.5;
-        color: var(--warning-color, #d97706);
-      }
-
-      .auto-continue-number {
-        width: 72px;
-        padding: 3px 6px;
-        border: 1px solid var(--border-color, #e5e5e5);
-        border-radius: 6px;
-        background: var(--bg-primary, #fff);
-        color: var(--text-primary, #1a1a1a);
-        font-size: var(--font-size-sm);
-        outline: none;
-
-        &:focus {
-          border-color: var(--accent-color, #4f46e5);
-        }
-      }
-
-      .auto-continue-field {
-        margin-top: 8px;
-
-        .auto-continue-field-head {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          margin-bottom: 4px;
-        }
-
-        .auto-continue-reset {
-          border: none;
-          background: none;
-          padding: 0;
-          font-size: var(--font-size-xs);
-          color: var(--accent-color, #4f46e5);
-          cursor: pointer;
-
-          &:disabled {
-            color: var(--text-secondary, #bbb);
-            cursor: not-allowed;
-          }
-        }
-
-        .auto-continue-textarea {
-          width: 100%;
-          box-sizing: border-box;
-          padding: 6px 8px;
-          border: 1px solid var(--border-color, #e5e5e5);
-          border-radius: 8px;
-          background: var(--bg-primary, #fff);
-          color: var(--text-primary, #1a1a1a);
-          font-size: var(--font-size-xs);
-          line-height: 1.5;
-          font-family: inherit;
-          resize: vertical;
-          outline: none;
-
-          &::placeholder {
-            color: var(--text-secondary, #aaa);
-          }
-
-          &:focus {
-            border-color: var(--accent-color, #4f46e5);
-          }
-        }
-
-        .auto-continue-hint {
-          display: block;
-          margin-top: 4px;
-          font-size: var(--font-size-2xs);
-          color: var(--text-secondary, #aaa);
-        }
+      svg {
+        display: block;
+        width: 14px;
+        height: 14px;
       }
     }
   }
@@ -1671,6 +1515,169 @@
         transform: scale(0.96);
       }
     }
+  }
+}
+
+// ==================== 自动继续配置弹窗（Modal 内容；portal 到 body，故与 .chat-input 同级） ====================
+// 文案精简（2026-12-25 用户定）：弹窗里只留控件与标签 —— 不放「开启后…」介绍、
+// 「同时启用 AI 自动回应…」披露与「留空…」提示；默认结束条件直接由 textarea 占位符呈现。
+.auto-continue-dialog {
+  .auto-continue-dialog-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  // 状态胶囊：放在 Modal 主色标题栏里（白字），开启 = 白底主色字
+  .auto-continue-state {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: var(--font-size-2xs);
+    font-weight: 500;
+    line-height: 1.6;
+    color: inherit;
+    background: rgba(255, 255, 255, 0.18);
+
+    &.is-on {
+      background: #fff;
+      color: var(--accent-color, #4f46e5);
+    }
+  }
+
+  .auto-continue-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 6px 2px;
+  }
+
+  // 新对话页（还没有会话）：这份配置还没落到任何会话上，用主色提醒「发第一条消息后生效」
+  .auto-continue-pending {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    color: var(--accent-color, #4f46e5);
+  }
+
+  .auto-continue-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-color, #f0f0f0);
+  }
+
+  .auto-continue-row-label {
+    font-size: var(--font-size-base);
+    color: var(--text-primary, #1a1a1a);
+  }
+
+  // 次数输入：与设置页「带单位数值输入」（setting-control + unit-input + unit）同款；
+  // 设置页那套样式限定在 .general-settings 等作用域内，弹窗 portal 到 body 不在其中，故这里补一份等价样式
+  .setting-control {
+    flex-shrink: 0;
+  }
+
+  .unit-input {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 10px;
+    border: 1px solid var(--border-color, #d0d0d0);
+    border-radius: 6px;
+    background: var(--input-bg, #f9f9fa);
+    transition:
+      border-color 0.15s,
+      box-shadow 0.15s;
+
+    &:focus-within {
+      border-color: var(--accent-color, #4f46e5);
+      box-shadow: var(--focus-shadow);
+    }
+
+    input {
+      width: 64px;
+      padding: 7px 0;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text-primary, #1a1a1a);
+      font-size: var(--font-size-md);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      // 去掉 number 原生上下箭头（同设置页）
+      -moz-appearance: textfield;
+      appearance: textfield;
+
+      &::-webkit-outer-spin-button,
+      &::-webkit-inner-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+      }
+    }
+
+    .unit {
+      margin-left: 4px;
+      font-size: var(--font-size-md);
+      color: var(--text-secondary, #888);
+    }
+  }
+
+  .auto-continue-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-color, #f0f0f0);
+
+    .auto-continue-field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .auto-continue-reset {
+      padding: 0;
+      border: none;
+      background: none;
+      font-size: var(--font-size-sm);
+      color: var(--accent-color, #4f46e5);
+      cursor: pointer;
+
+      &:disabled {
+        color: var(--text-secondary, #bbb);
+        cursor: not-allowed;
+      }
+    }
+
+    .auto-continue-textarea {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid var(--border-color, #e5e5e5);
+      border-radius: 8px;
+      background: var(--bg-primary, #fff);
+      color: var(--text-primary, #1a1a1a);
+      font-size: var(--font-size-md);
+      line-height: 1.6;
+      font-family: inherit;
+      resize: vertical;
+      outline: none;
+
+      &::placeholder {
+        color: var(--text-secondary, #aaa);
+      }
+
+      &:focus {
+        border-color: var(--accent-color, #4f46e5);
+      }
+    }
+  }
+
+  // 弹窗第一项（没有 .auto-continue-pending 时就是次数行）：不画顶部分隔线
+  .auto-continue-dialog-body > :first-child {
+    padding-top: 0;
+    border-top: none;
   }
 }
 

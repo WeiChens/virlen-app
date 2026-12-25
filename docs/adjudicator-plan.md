@@ -77,7 +77,7 @@ Agent 运行中会频繁停下来等用户交互：
 
 - `app_settings` 键：`autoRespondEnabled`（常量 `AUTO_RESPOND_ENABLED_KEY`），TS `SettingsStore.autoRespondEnabled: boolean`，默认 `false`。
 - **只认 JSON 布尔 `true`**（`auto_respond_enabled`）：缺省 / 字符串 `"true"` / 数字 / 读取失败一律按关（**fail-closed**，因为自动回应会替代用户作答含授权）。
-- **联动「自动继续」**（`auto_respond_active(map, session_auto_continue)` = `autoRespondEnabled || 该会话的 Session.autoContinue.enabled`；自动继续是**会话级配置、按会话隔离**，联动判据每次交互**现读会话行**，会话行不存在时退回运行上下文快照，读库失败按关）：开了该会话的自动继续就等于开了**整包**自动回应 —— 提问代答 **与** 命令 / MCP / 脚本 / 后台服务的授权确认一并由 AI 裁决（会自动批准命令执行）；输入框「自动继续」浮层与按钮 tooltip 已披露这一点。
+- **联动「自动继续」**（`auto_respond_active(map, session_auto_continue)` = `autoRespondEnabled || 该会话的 Session.autoContinue.enabled`；自动继续是**会话级配置、按会话隔离**，联动判据每次交互**现读会话行**，会话行不存在时退回运行上下文快照，读库失败按关）：开了该会话的自动继续就等于开了**整包**自动回应 —— 提问代答 **与** 命令 / MCP / 脚本 / 后台服务的授权确认一并由 AI 裁决（会自动批准命令执行）；界面披露文案已于 2026-12-25 用户要求精简时删除（见 `docs/auto-continue-plan.md` §16.2 末条 / 08-pitfalls §11.149）。
 - **每次交互现读** `settings.get_all()` + 会话行（会话中途改开关 / 配置从下一次交互生效）。
 - **倒计时（弹窗 + 并行裁决）**：`app_settings.autoRespondTimeoutSeconds`（常量 `AUTO_RESPOND_TIMEOUT_SECONDS_KEY`，TS `SettingsStore.autoRespondTimeoutSeconds: number`，默认 10，区间 1–120，`auto_respond_timeout_secs` 夹紧；脏值 / 非数字 → 默认）。
 
@@ -209,7 +209,7 @@ provider 回报优先，无 usage 时本地估算并标 `estimated`）。
 
 ### 3.7 安全边界（改动前必须守住）
 
-1. **默认关闭 + fail-closed**：仅 `autoRespondEnabled === true`（JSON 布尔）或该会话的自动继续开关 `Session.autoContinue.enabled === true`（**会话级**联动，见 §3.1）才启用；任何读失败 / 脏值按关。联动是**整包**：开该会话的自动继续 = AI 可自动批准命令执行 / MCP / 脚本 / 后台服务授权（`auto-continue-menu.tsx` 浮层有披露文案，改联动范围必须同步它）。
+1. **默认关闭 + fail-closed**：仅 `autoRespondEnabled === true`（JSON 布尔）或该会话的自动继续开关 `Session.autoContinue.enabled === true`（**会话级**联动，见 §3.1）才启用；任何读失败 / 脏值按关。联动是**整包**：开该会话的自动继续 = AI 可自动批准命令执行 / MCP / 脚本 / 后台服务授权（`auto-continue-menu.tsx` 的披露文案已于 2026-12-25 用户要求精简时删除，见 08-pitfalls §11.149；改联动范围需同步文档）。
 2. **只替换「问用户」这一步**：路径黑白名单 / 只读 / 沙箱脱壳 / `deny` 等权限闸门全部在交互请求之前判定，
    自动回应碰不到；批准后的命令仍走原执行路径（`resolve_decision` → 沙箱 / 路径校验）。
    开启后 AI 可以替用户批准「脱壳 / 高风险」请求，这是功能本身的语义，开启前请知悉。

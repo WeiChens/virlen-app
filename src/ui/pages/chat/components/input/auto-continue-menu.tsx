@@ -1,8 +1,10 @@
 /**
- * auto-continue-menu — 输入框工具条的「自动继续」入口（直接开关 + 选项浮层）。
+ * auto-continue-menu — 输入框工具条的「自动继续」入口（方框描边一体化按钮：文案开关 + 齿轮配置）。
  *
- * - 主按钮（`.auto-continue-btn`）：点一下**直接切换**当前会话的自动继续开关（不再先弹浮层）；
- * - 小箭头（`.auto-continue-caret`）：打开浮层改「最多继续次数 / 结束条件提示词」。
+ * - 文案按钮（`.auto-continue-label`）：点一下**直接切换**当前会话的自动继续开关（不弹窗）；
+ *   开启时整框描边 / 文案变主色，关闭时灰框灰字（参考稿「方案 3 · 方框描边」）；
+ * - 齿轮按钮（`.auto-continue-config`）：打开**配置弹窗**（`Modal`，✕ / Esc 关闭、点遮罩不关）
+ *   改「最多继续次数 / 结束条件提示词」。
  *
  * 配置存在**会话级** `Session.autoContinue`（开关 / 次数 / 提示词，按会话隔离）—— Rust 引擎
  * 在每个停止点 / 轮次边界**现读会话行**，改完即时生效、切换会话互不影响。改完会触发
@@ -11,9 +13,14 @@
  * **新对话页（还没有会话行）也可设**：先记在 `chatState.selectAutoContinue`，发第一条消息
  * 建会话时写进新会话并复位成默认（与模型 / 推理强度 / Agent 同一路）。
  *
- * 浮层关闭：✕ 按钮 / Esc / 点击外部（三种都先把草稿提交掉，避免改了忘失焦丢改动）。
+ * 弹窗关闭：✕ / Esc（两种都先把草稿提交掉，避免改了忘失焦丢改动）；弹窗 portal 到
+ * `document.body`，免得被输入框 / 工具条那层的样式与层级上下文影响。
+ *
+ * 弹窗文案精简（2026-12-25 用户定）：只留控件与标签 —— 不放介绍 / 披露 / 「留空…」
+ * 这类说明文字；默认结束条件直接以 textarea 占位符呈现。
  */
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Observer } from 'mobx-react-lite'
 import { chatState, sessionStore, updateSessionRuntime } from '@/ui/store'
 import { retryAutoContinueAfterSettingsChange } from '@/services/chat-service'
@@ -27,7 +34,8 @@ import {
   type AutoContinueConfig,
 } from '@/domain/chat/auto-continue'
 import type { AutoContinueSettings } from '@/types'
-import CloseSvg from '@/ui/components/icons/CloseSvg'
+import Modal from '@/ui/components/shared/Modal'
+import SettingSvg from '@/ui/components/icons/SettingSvg'
 import { t } from '@/ui/i18n'
 
 /** 默认「结束条件提示词」（Rust `prompts/auto-continue-stop.md` 的唯一物理源，经 promptTexts 水合） */
@@ -43,9 +51,8 @@ export default function AutoContinueMenu({ sessionId }: { sessionId?: string }) 
   const [open, setOpen] = useState(false)
   const [maxRoundsDraft, setMaxRoundsDraft] = useState('')
   const [stopPromptDraft, setStopPromptDraft] = useState('')
-  const wrapperRef = useRef<HTMLDivElement>(null)
 
-  // 切换会话：浮层收起（草稿属于原会话；失焦 / 关闭时已先提交）
+  // 切换会话：弹窗收起（草稿属于原会话；失焦 / 关闭时已先提交）
   useEffect(() => {
     setOpen(false)
   }, [sessionId])
@@ -92,14 +99,14 @@ export default function AutoContinueMenu({ sessionId }: { sessionId?: string }) 
     void retryAfterConfigChange()
   }
 
-  /** 主按钮：直接切换启用 / 禁用 */
+  /** 文案按钮：直接切换启用 / 禁用 */
   function toggleEnabled() {
     const cur = readConfig()
     if (!cur) return
     writeConfig({ enabled: !cur.enabled })
   }
 
-  /** 提交最大继续次数（blur / 回车 / 关闭浮层时校正；值没变不写库） */
+  /** 提交最大继续次数（blur / 回车 / 关闭弹窗时校正；值没变不写库） */
   function commitMaxRounds() {
     const cur = readConfig()
     if (!cur) return
@@ -117,7 +124,7 @@ export default function AutoContinueMenu({ sessionId }: { sessionId?: string }) 
     setStopPromptDraft(v)
   }
 
-  // 关闭浮层前先提交草稿（用 ref 持有最新闭包：外部点击监听只注册一次）
+  // 关闭弹窗前先提交草稿（用 ref 持有最新闭包：Modal 的 onClose 只注册一次）
   const closeRef = useRef<() => void>(() => {})
   closeRef.current = () => {
     commitMaxRounds()
@@ -125,38 +132,14 @@ export default function AutoContinueMenu({ sessionId }: { sessionId?: string }) 
     setOpen(false)
   }
 
-  /** 小箭头：打开 / 关闭选项浮层 */
-  function togglePopover() {
-    if (open) {
-      closeRef.current()
-      return
-    }
+  /** 齿轮：打开配置弹窗（打开时草稿同步成当前值，可能被别处改过） */
+  function openDialog() {
     const cur = readConfig()
     if (!cur) return
-    // 打开时草稿同步成当前值（可能被别处改过）
     setMaxRoundsDraft(String(cur.maxRounds))
     setStopPromptDraft(cur.stopPrompt)
     setOpen(true)
   }
-
-  // 外部点击 / Esc 关闭
-  useEffect(() => {
-    if (!open) return
-    function handleDown(e: MouseEvent) {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        closeRef.current()
-      }
-    }
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') closeRef.current()
-    }
-    document.addEventListener('mousedown', handleDown)
-    document.addEventListener('keydown', handleKey)
-    return () => {
-      document.removeEventListener('mousedown', handleDown)
-      document.removeEventListener('keydown', handleKey)
-    }
-  }, [open])
 
   return (
     <Observer>
@@ -178,139 +161,111 @@ export default function AutoContinueMenu({ sessionId }: { sessionId?: string }) 
               ? t('自动继续（新会话）：已关闭（点击开启）')
               : t('自动继续：已关闭（点击开启）')
         return (
-          <div className="auto-continue-wrapper" ref={wrapperRef}>
+          <div className="auto-continue-wrapper">
             <div
-              className="auto-continue-split"
+              className={`auto-continue-box${enabled ? ' is-on' : ''}`}
               role="group"
               aria-label={t('自动继续')}>
               <button
-                className={`auto-continue-btn${enabled ? ' is-on' : ''}`}
+                className="auto-continue-label"
                 onClick={toggleEnabled}
                 disabled={!usable}
                 title={mainTitle}
                 aria-label={mainTitle}
                 aria-pressed={enabled}
                 type="button">
-                <svg
-                  viewBox="0 0 1024 1024"
-                  width="15"
-                  height="15"
-                  fill="currentColor"
-                  aria-hidden="true">
-                  <path d="M512 64a448 448 0 1 0 0 896 448 448 0 0 0 0-896z m0 816a368 368 0 1 1 0-736 368 368 0 0 1 0 736z" />
-                  <path d="M448 320v384l256-192-256-192z" />
-                </svg>
+                {t('自动继续')}
               </button>
               <button
-                className={`auto-continue-caret${open ? ' open' : ''}`}
-                onClick={togglePopover}
+                className="auto-continue-config"
+                onClick={openDialog}
                 disabled={!usable}
-                title={t('自动继续选项')}
-                aria-label={t('自动继续选项')}
+                title={t('自动继续配置')}
+                aria-label={t('自动继续配置')}
                 aria-haspopup="dialog"
-                aria-expanded={open}
                 type="button">
-                <svg
-                  viewBox="0 0 1024 1024"
-                  width="10"
-                  height="10"
-                  fill="currentColor"
-                  aria-hidden="true">
-                  <path d="M512 690.6 192 370.6l45.2-45.2L512 600.2l274.8-274.8L832 370.6z" />
-                </svg>
+                <SettingSvg fill="currentColor" />
               </button>
             </div>
-            {open && usable && (
-              <div
-                className="auto-continue-popover"
-                role="dialog"
-                aria-label={t('自动继续选项')}>
-                <div className="auto-continue-popover-header">
-                  <span className="auto-continue-title">
+            {createPortal(
+              <Modal
+                visible={open && usable}
+                width={560}
+                className="auto-continue-dialog"
+                title={
+                  <span className="auto-continue-dialog-title">
                     <span>{t('自动继续')}</span>
                     <span
                       className={`auto-continue-state${enabled ? ' is-on' : ''}`}>
                       {enabled ? t('已开启') : t('已关闭')}
                     </span>
                   </span>
-                  <button
-                    className="auto-continue-close"
-                    onClick={() => closeRef.current()}
-                    title={t('关闭')}
-                    aria-label={t('关闭')}
-                    type="button">
-                    <CloseSvg />
-                  </button>
-                </div>
-                <p className="auto-continue-desc">
-                  {t(
-                    '开启后，AI 在回复结束或工具轮次用尽时由裁决器判断是否继续；需要时先按进度压缩上下文，再自动发送「继续」',
+                }
+                onClose={() => closeRef.current()}>
+                <div className="auto-continue-dialog-body">
+                  {isNewSession && (
+                    <p className="auto-continue-pending">
+                      {t('该配置将在发送第一条消息后应用到新会话')}
+                    </p>
                   )}
-                </p>
-                {isNewSession && (
-                  <p className="auto-continue-desc auto-continue-pending">
-                    {t('该配置将在发送第一条消息后应用到新会话')}
-                  </p>
-                )}
-                <p className="auto-continue-warn">
-                  {t(
-                    '同时启用「AI 自动回应」：AI 会代答提问，并自动批准或拒绝命令执行、MCP 调用、脚本与后台服务的授权请求',
-                  )}
-                </p>
-                <label className="auto-continue-row">
-                  <span className="auto-continue-row-label">
-                    {t('最多继续次数')}
-                  </span>
-                  <input
-                    type="number"
-                    className="auto-continue-number"
-                    min={AUTO_CONTINUE_MAX_ROUNDS_MIN}
-                    max={AUTO_CONTINUE_MAX_ROUNDS_MAX}
-                    step="1"
-                    aria-label={t('最多继续次数')}
-                    value={maxRoundsDraft}
-                    onChange={(e) => setMaxRoundsDraft(e.target.value)}
-                    onBlur={commitMaxRounds}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        ;(e.target as HTMLInputElement).blur()
-                      }
-                    }}
-                  />
-                </label>
-                <div className="auto-continue-field">
-                  <div className="auto-continue-field-head">
+                  <div className="auto-continue-row">
                     <span className="auto-continue-row-label">
-                      {t('结束条件提示词')}
+                      {t('最多继续次数')}
                     </span>
-                    <button
-                      className="auto-continue-reset"
-                      onClick={() => {
-                        setStopPromptDraft('')
-                        if (readConfig()?.stopPrompt) {
-                          writeConfig({ stopPrompt: '' })
-                        }
-                      }}
-                      disabled={!stopPromptDraft.trim() && !readConfig()?.stopPrompt}
-                      title={t('恢复默认')}
-                      type="button">
-                      {t('恢复默认')}
-                    </button>
+                    <div className="setting-control">
+                      <div className="unit-input">
+                        <input
+                          type="number"
+                          min={AUTO_CONTINUE_MAX_ROUNDS_MIN}
+                          max={AUTO_CONTINUE_MAX_ROUNDS_MAX}
+                          step="1"
+                          aria-label={t('最多继续次数')}
+                          value={maxRoundsDraft}
+                          onChange={(e) => setMaxRoundsDraft(e.target.value)}
+                          onBlur={commitMaxRounds}
+                          onKeyDown={(e) => {
+                            // 同设置页：number 输入框里回车不提交，主动失焦触发校正
+                            if (e.key === 'Enter') {
+                              ;(e.target as HTMLInputElement).blur()
+                            }
+                          }}
+                        />
+                        <span className="unit">{t('次')}</span>
+                      </div>
+                    </div>
                   </div>
-                  <textarea
-                    className="auto-continue-textarea"
-                    aria-label={t('结束条件提示词')}
-                    rows={4}
-                    value={stopPromptDraft}
-                    placeholder={stopPromptDefault}
-                    onChange={(e) => setStopPromptDraft(e.target.value)}
-                    onBlur={commitStopPrompt}
-                  />
-                  <span className="auto-continue-hint">
-                    {t('留空即使用默认结束条件（占位所示）')}
-                  </span>
+                  <div className="auto-continue-field">
+                    <div className="auto-continue-field-head">
+                      <span className="auto-continue-row-label">
+                        {t('结束条件提示词')}
+                      </span>
+                      <button
+                        className="auto-continue-reset"
+                        onClick={() => {
+                          setStopPromptDraft('')
+                          if (readConfig()?.stopPrompt) {
+                            writeConfig({ stopPrompt: '' })
+                          }
+                        }}
+                        disabled={!stopPromptDraft.trim() && !readConfig()?.stopPrompt}
+                        title={t('恢复默认')}
+                        type="button">
+                        {t('恢复默认')}
+                      </button>
+                    </div>
+                    <textarea
+                      className="auto-continue-textarea"
+                      aria-label={t('结束条件提示词')}
+                      rows={10}
+                      value={stopPromptDraft}
+                      placeholder={stopPromptDefault}
+                      onChange={(e) => setStopPromptDraft(e.target.value)}
+                      onBlur={commitStopPrompt}
+                    />
+                  </div>
                 </div>
-              </div>
+              </Modal>,
+              document.body,
             )}
           </div>
         )

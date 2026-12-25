@@ -126,8 +126,10 @@ const pickerItems = () =>
 
 const checkedNames = () =>
   Array.from(document.querySelectorAll<HTMLLIElement>('.mcp-tool-picker li'))
-    .filter((li) => li.querySelector<HTMLInputElement>('input')!.checked)
-    .map((li) => li.querySelector('code')!.textContent)
+    .filter(
+      (li) => li.querySelector<HTMLInputElement>('.tool-enable input[type="checkbox"]')!.checked,
+    )
+    .map((li) => li.querySelector<HTMLInputElement>('.tool-alias-input')!.value)
 
 const footerButton = (label: string) =>
   Array.from(document.querySelectorAll<HTMLButtonElement>('.modal-footer button')).find(
@@ -153,9 +155,8 @@ it('编辑已连接的服务器：清单直接回填（含被白名单排除的�
   const { host, unmount } = await render()
 
   await act(async () => {
-    host
-      .querySelector<HTMLButtonElement>('.mcp-row-actions .icon-btn[aria-label="编辑服务器"]')!
-      .click()
+    // 现在点卡片就开弹窗（列表里不再有行内「编辑」图标按钮）
+    host.querySelector<HTMLButtonElement>('.mcp-card-open')!.click()
   })
 
   // 一打开就有清单：两个工具都在（c_tool 是被白名单排除的那个）
@@ -171,6 +172,8 @@ it('编辑已连接的服务器：清单直接回填（含被白名单排除的�
   expect(upserts).toHaveLength(1)
   // 白名单按勾选写回（顺序跟服务器清单走，不是旧数组顺序）
   expect(upserts[0].enabledTools).toEqual(['a_tool'])
+  // 没改过名字就不写别名表
+  expect(upserts[0].toolAliases).toBeUndefined()
   await unmount()
 })
 
@@ -219,7 +222,7 @@ it('新增服务器：手动勾选的工具才启用（勾一个只写那一个�
   // 手动勾上第一个工具
   await act(async () => {
     document
-      .querySelectorAll<HTMLInputElement>('.mcp-tool-picker li input')[0]
+      .querySelectorAll<HTMLInputElement>('.mcp-tool-picker li .tool-enable input[type="checkbox"]')[0]
       .click()
   })
   expect(checkedNames()).toEqual(['a_tool'])

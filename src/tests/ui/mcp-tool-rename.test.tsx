@@ -1,8 +1,8 @@
 /**
- * mcp-settings · 给单个 MCP 工具改公开名（`toolAliases`）。
+ * mcp-settings · 给单个 MCP 工具改公开名（`toolAliases`）—— 现在在编辑弹窗的工具行里改。
  *
  * 守四条接线（后端语义由 `cargo test -p virlen-core mcp` 与 `tests/domain/mcp-config.test.ts` 守）：
- *  ① 工具行显示的是**公开名**，改名按钮打开弹窗、预填当前名字；
+ *  ① 工具行的输入框显示的是**公开名**（模型看到的那个），原名在左侧标签里；
  *  ② 保存 → `cmd_mcp_upsert` 带上 `toolAliases: { rawName: 新名 }`，其余字段原样；
  *  ③ 保存后**必须**调 `migrateAgentToolNames`（旧名 → 新名），否则各 Agent 白名单里留下幽灵条目；
  *  ④ 清空输入 = 恢复默认（`toolAliases` 整个键消失），非法名字当场驳回、不发请求。
@@ -106,9 +106,9 @@ async function render() {
   await act(async () => root.render(<McpSettings />))
   // 首次拉取在 useEffect 里（异步）：再 flush 一轮，否则列表还是空的
   await act(async () => {})
-  // 展开详情（工具清单在折叠区里）
-  const expand = host.querySelector<HTMLButtonElement>('.mcp-row .expand-btn')!
-  await act(async () => expand.click())
+  // 点卡片打开编辑弹窗（工具行在弹窗里）
+  const card = host.querySelector<HTMLButtonElement>('.mcp-card-open')!
+  await act(async () => card.click())
   return {
     host,
     async unmount() {
@@ -130,12 +130,10 @@ async function type(input: HTMLInputElement, value: string) {
   })
 }
 
-const renameButtonOf = (host: HTMLElement) =>
-  host.querySelector<HTMLButtonElement>('.mcp-tool-list li .mcp-tool-head button')!
+const aliasInput = () =>
+  document.querySelector<HTMLInputElement>('.mcp-tool-picker li .tool-alias-input')!
 
-const aliasInput = () => document.querySelector<HTMLInputElement>('#mcp-tool-alias')!
-
-/** 改名弹窗底部那颗「保存」（详情区里也有 button，故按 modal-footer 找） */
+/** 保存按钮（弹窗底部那颗「保存」，按 modal-footer 找） */
 const modalSave = () => document.querySelector<HTMLButtonElement>('.modal-footer .btn-primary')!
 
 beforeEach(async () => {
@@ -151,15 +149,12 @@ afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
 })
 
-it('工具行显示公开名；改名后 upsert 带 toolAliases，并迁移 Agent 白名单', async () => {
+it('工具行输入框显示公开名；改名后 upsert 带 toolAliases，并迁移 Agent 白名单', async () => {
   const { host, unmount } = await render()
 
-  // 行上显示的是公开名（模型看到的那个）
-  expect(host.querySelector('.mcp-tool-list li code')?.textContent).toBe('look')
-
-  await act(async () => renameButtonOf(host).click())
-  // 预填当前公开名（改名大多是「在现有名字上改几个字」）
+  // 输入框里是公开名（模型看到的那个），左侧标签是服务器原名
   expect(aliasInput().value).toBe('look')
+  expect(host.querySelector('.mcp-tool-picker .tool-raw-name')?.textContent).toBe('look')
 
   await type(aliasInput(), 'blender_look')
   await act(async () => modalSave().click())
@@ -185,11 +180,10 @@ it('旧名正处于同名冲突（未下发）：改完名不迁白名单（内�
   conflicts = [{ name: 'read_file', kind: 'builtin', servers: ['blender'] }]
   upserts = []
   await installInvoke()
-  const { host, unmount } = await render()
+  const { unmount } = await render()
 
-  expect(host.querySelector('.mcp-tool-list li code')?.textContent).toBe('read_file')
+  expect(aliasInput().value).toBe('read_file')
 
-  await act(async () => renameButtonOf(host).click())
   await type(aliasInput(), 'fs_read_file')
   await act(async () => modalSave().click())
 
@@ -201,13 +195,8 @@ it('旧名正处于同名冲突（未下发）：改完名不迁白名单（内�
 
 it('清空输入 = 恢复默认：toolAliases 整个键消失', async () => {
   seed({ look: 'blender_look' })
-  const { host, unmount } = await render()
+  const { unmount } = await render()
 
-  expect(host.querySelector('.mcp-tool-list li code')?.textContent).toBe('blender_look')
-  // 改过名时要摆出服务器原名，否则用户不知道自己改的是哪一个
-  expect(host.querySelector('.mcp-tool-list .mcp-tool-raw')?.textContent).toContain('look')
-
-  await act(async () => renameButtonOf(host).click())
   expect(aliasInput().value).toBe('blender_look')
 
   await type(aliasInput(), '')
@@ -221,9 +210,8 @@ it('清空输入 = 恢复默认：toolAliases 整个键消失', async () => {
 })
 
 it('非法名字当场驳回（不发请求、弹错误提示、弹窗不关）', async () => {
-  const { host, unmount } = await render()
+  const { unmount } = await render()
 
-  await act(async () => renameButtonOf(host).click())
   await type(aliasInput(), 'has space')
   await act(async () => modalSave().click())
 

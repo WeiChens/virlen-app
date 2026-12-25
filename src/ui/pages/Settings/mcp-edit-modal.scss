@@ -59,6 +59,37 @@
     color: var(--text-secondary, #999);
   }
 
+  /* 顶部「启用 MCP 连接」行：开关做成一整条底色块（参考稿的 toggle-row） */
+  .mcp-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-color, #e5e5e5);
+    border-radius: 12px;
+    background: var(--bg-secondary, #f7f7f8);
+
+    .mcp-toggle-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .mcp-toggle-label {
+      font-size: var(--font-size-md);
+      font-weight: 500;
+      color: var(--text-primary, #1a1a1a);
+    }
+
+    .mcp-toggle-hint {
+      font-size: var(--font-size-xs);
+      line-height: 1.5;
+      color: var(--text-secondary, #666);
+    }
+  }
+
   // 三个数值字段并排（审批 / 两个超时）；窄弹窗下自动降成两列、一列
   .form-row {
     display: grid;
@@ -97,6 +128,9 @@
     gap: 8px;
 
     .form-section-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       margin: 0;
       font-size: var(--font-size-sm);
       font-weight: 600;
@@ -149,19 +183,26 @@
     }
   }
 
-  /* ==================== 工具清单（获取工具列表 → 勾选） ==================== */
+  /* ==================== 工具清单（获取工具列表 → 勾选 + 改名） ==================== */
 
   .tools-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
 
-    /* 「服务器提供 26 个工具」：就是清单长度，不再单独占一块绿底提示框 */
+    /* 「服务器提供 26 个工具」：就是清单长度，跟在标题后面，不单独占一块提示框 */
     .tools-count {
       font-size: var(--font-size-xs);
+      font-weight: 400;
       color: var(--color-success-text);
+      white-space: nowrap;
+    }
+
+    .tools-hint {
+      font-size: var(--font-size-xs);
+      color: var(--text-tertiary, #999);
       white-space: nowrap;
     }
   }
@@ -175,8 +216,11 @@
     color: var(--text-secondary, #777);
   }
 
-  /* 文字按钮（全选 / 取消全选）：与 agent 编辑器的同类动作一个观感 */
+  /* 文字按钮（全选 / 取消全选；运行状态区的「重连」）：与 agent 编辑器的同类动作一个观感 */
   .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     padding: 2px 8px;
     border: none;
     border-radius: 6px;
@@ -187,7 +231,14 @@
     white-space: nowrap;
     transition: background 0.15s;
 
-    &:hover {
+    svg {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+      fill: currentColor;
+    }
+
+    &:hover:not(:disabled) {
       background: var(--hover-bg, #f0f0f0);
     }
 
@@ -195,62 +246,130 @@
       outline: var(--focus-ring);
       outline-offset: 1px;
     }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
   }
 
-  /* 26 个工具不能把弹窗撑成两屏：区内滚动，行内名字 + 两行描述 */
+  /* 26 个工具不能把弹窗撑成两屏：区内滚动；每行 = 原名标签 + 别名输入框 + 启用开关 */
   .mcp-tool-picker {
     display: flex;
     flex-direction: column;
     margin: 0;
     padding: 0;
     list-style: none;
-    max-height: 220px;
+    max-height: 264px;
     overflow-y: auto;
     border: 1px solid var(--border-color, #e5e5e5);
     border-radius: 10px;
 
-    li + li {
-      border-top: 1px solid var(--border-color-light);
-    }
-
-    label {
+    li {
       display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 8px 12px;
-      cursor: pointer;
-      transition: background 0.15s;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      transition: opacity 0.15s;
 
-      &:hover {
-        background: var(--bg-tertiary);
+      & + li {
+        border-top: 1px solid var(--border-color-light);
+      }
+
+      /* 未勾选（不交给模型）：整行压暗，输入框跟着禁用（与参考稿一致） */
+      &.is-off {
+        opacity: 0.62;
       }
     }
 
-    /* 浏览器原生复选框：尺寸用 em 跟着字号走（可用性尺寸，不再自己画一枚） */
-    input[type='checkbox'] {
-      flex-shrink: 0;
-      width: 1.15em;
-      height: 1.15em;
-      margin: 0.15em 0 0;
-      accent-color: var(--accent-color, #4f46e5);
-      cursor: pointer;
-    }
-
-    .picker-text {
+    .tool-row {
       display: flex;
-      flex-direction: column;
-      gap: 2px;
+      align-items: center;
+      gap: 8px;
       min-width: 0;
     }
 
-    code {
-      font-family: var(--code-font-family);
+    /* 服务器自己的工具名（原名标签）：输入框里是模型看到的名字，这里是它对应哪一个 */
+    .tool-raw-name {
+      flex-shrink: 0;
+      max-width: 150px;
+      padding: 0.2em 0.7em;
+      border-radius: 999px;
+      background: var(--tag-bg);
+      color: var(--text-secondary, #666);
+      font-family: var(--code-font-family, monospace);
       font-size: var(--font-size-xs);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tool-alias-input {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 10px;
+      border: 1px solid var(--border-color, #e5e5e5);
+      border-radius: 8px;
+      background: var(--bg-primary, #fff);
       color: var(--text-primary, #1a1a1a);
-      overflow-wrap: anywhere;
+      font-family: var(--code-font-family, monospace);
+      font-size: var(--font-size-sm);
+      outline: none;
+      transition: border-color 0.15s, background 0.15s;
+
+      &:focus {
+        border-color: var(--accent-color, #4f46e5);
+      }
+
+      &:focus-visible {
+        outline: none;
+        box-shadow: var(--focus-shadow);
+      }
+
+      &:disabled {
+        background: var(--bg-tertiary);
+        color: var(--text-tertiary, #999);
+        cursor: not-allowed;
+      }
+    }
+
+    .tool-enable {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      padding: 4px 10px;
+      border: 1px solid var(--border-color, #e5e5e5);
+      border-radius: 999px;
+      background: var(--bg-secondary, #f7f7f8);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.15s;
+
+      &:hover {
+        border-color: color-mix(in srgb, var(--primary) 35%, var(--border-color));
+      }
+
+      span {
+        font-size: var(--font-size-xs);
+        font-weight: 600;
+        color: var(--text-secondary, #666);
+        white-space: nowrap;
+      }
+
+      /* 浏览器原生复选框：尺寸用 em 跟着字号走（可用性尺寸，不再自己画一枚） */
+      input[type='checkbox'] {
+        flex-shrink: 0;
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        accent-color: var(--accent-color, #4f46e5);
+        cursor: pointer;
+      }
     }
 
     .picker-desc {
+      padding-left: 2px;
       font-size: var(--font-size-xs);
       line-height: 1.5;
       color: var(--text-secondary, #777);
@@ -355,13 +474,191 @@
       }
     }
   }
+
+  /* ==================== 运行状态（仅编辑已有服务器） ====================
+     原先是列表行里的展开面板；改卡片网格后整体挪进弹窗（参考稿：细节都在弹窗里） */
+
+  .mcp-diagnostics {
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* 「被几个 Agent 启用」：0 时高亮提醒（白名单是穷举的，不勾就看不见工具） */
+    .mcp-detail-agents {
+      margin: 0;
+      font-size: var(--font-size-xs);
+      line-height: 1.6;
+      color: var(--text-secondary, #999);
+
+      &.warn {
+        color: var(--color-warning-text);
+      }
+    }
+
+    .mcp-diag-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+
+      li {
+        display: flex;
+        gap: 10px;
+        font-size: var(--font-size-xs);
+        color: var(--text-primary, #1a1a1a);
+
+        > span:first-child {
+          flex-shrink: 0;
+          min-width: 96px;
+          color: var(--text-secondary, #999);
+        }
+
+        > span:last-child {
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+
+        /* 启动命令 / URL：等宽体 + 可逐字断行（长参数不撑破面板） */
+        .mcp-diag-code {
+          font-family: var(--code-font-family);
+          font-size: var(--font-size-xs);
+          color: var(--text-primary, #1a1a1a);
+          overflow-wrap: anywhere;
+        }
+      }
+
+      .mcp-diag-state.is-pending {
+        color: var(--color-warning-text);
+      }
+    }
+
+    /* 失败原因：图标 + 标题 + 全文（不截断 —— 截断的错误信息没法排查） */
+    .mcp-callout {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: var(--font-size-xs);
+      line-height: 1.6;
+
+      > svg {
+        width: 14px;
+        height: 14px;
+        margin-top: 0.15em;
+        flex-shrink: 0;
+        fill: currentColor;
+      }
+
+      &.warn {
+        color: var(--color-warning-text);
+        background: var(--color-warning-bg);
+        border: 1px solid color-mix(in srgb, var(--color-warning-text) 28%, transparent);
+      }
+
+      .mcp-callout-body {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+
+        strong {
+          font-weight: 600;
+        }
+
+        span {
+          overflow-wrap: anywhere;
+        }
+      }
+    }
+
+    .mcp-stderr-block {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+
+      h4 {
+        margin: 0;
+        font-size: var(--font-size-xs);
+        font-weight: 600;
+        color: var(--text-secondary, #666);
+      }
+    }
+
+    // stderr 尾部：等宽 + 有界高度（服务器可能刷屏）
+    .mcp-stderr {
+      margin: 0;
+      padding: 8px 10px;
+      max-height: 160px;
+      overflow: auto;
+      border: 1px solid var(--border-color-light);
+      border-radius: 8px;
+      background: var(--bg-tertiary);
+      font-family: var(--code-font-family);
+      font-size: var(--font-size-xs);
+      line-height: 1.5;
+      white-space: pre-wrap;
+      /* anywhere 而不是 break-all：路径 / URL 断成一片反而读不出结构 */
+      overflow-wrap: anywhere;
+    }
+  }
 }
 
-/* 弹窗页脚的门禁说明（渲染在 Modal 的 footer 里，拿不到 .mcp-edit-form 作用域，
-   故写成顶层规则）；`margin-right: auto` 把它推到左端，按钮仍靠右 */
-.mcp-footer-hint {
+/* 弹窗页脚：左侧一组（删除 MCP + 门禁说明）、右侧一组按钮。
+   这两处渲染在 Modal 的 footer 里，拿不到 .mcp-edit-form 作用域，故写成顶层规则 */
+.mcp-footer-left {
   margin-right: auto;
-  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mcp-footer-hint {
   font-size: var(--font-size-xs);
   color: var(--text-secondary, #999);
+}
+
+/* 破坏性动作：描边红字，平时不抢眼（左对齐，与「取消 / 保存」分开）
+   选择器要压过 `.modal-footer button`（0,1,1），否则 padding / 圆角会被它盖回去 */
+.mcp-footer-left .mcp-footer-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-danger);
+  font-size: var(--font-size-md);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+
+  svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    fill: currentColor;
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--color-danger-bg);
+    border-color: color-mix(in srgb, var(--color-danger) 55%, transparent);
+  }
+
+  &:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 }
