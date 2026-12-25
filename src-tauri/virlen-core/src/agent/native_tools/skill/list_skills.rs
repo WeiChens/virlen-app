@@ -90,7 +90,7 @@ pub(crate) async fn list_skills_tool(
     Ok(NativeToolOutcome::Value {
         content: lines.join("\n"),
         ui_data: Some(json!({
-            "skills": all.iter().map(|s| skill_brief(s)).collect::<Vec<_>>(),
+            "skills": all.iter().map(skill_brief).collect::<Vec<_>>(),
         })),
     })
 }

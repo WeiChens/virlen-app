@@ -291,6 +291,183 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     dot / (norm_a * norm_b)
 }
 
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct OllamaEmbeddingResponse {
+    embedding: Vec<f32>,
+}
+
+/// 基于 n-gram 特征的统计嵌入提供者（纯本地，零外部依赖）
+///
+/// 原理：
+/// - 提取文本中的字符 unigram 和 bigram 作为特征
+/// - 使用 TF 归一化的频率作为特征值
+/// - 对中文和英文都有效
+/// - 比简单哈希嵌入好得多，能捕捉词汇层面的语义相似度
+pub struct NgramEmbeddingProvider {
+    dimensions: usize,
+}
+
+impl NgramEmbeddingProvider {
+    pub fn new(dimensions: usize) -> Self {
+        Self { dimensions }
+    }
+
+    /// 从文本中提取 n-gram 特征
+    fn extract_ngrams(text: &str) -> Vec<String> {
+        let mut features = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+
+        // 1. 字符 unigram（单个汉字/字母）
+        for &c in &chars {
+            if c.is_alphanumeric() || c.is_ascii_punctuation() {
+                features.push(c.to_string());
+            }
+        }
+
+        // 2. 字符 bigram（相邻两个字符）
+        for window in chars.windows(2) {
+            let bigram: String = window.iter().collect();
+            // 只保留包含字母/汉字的 bigram
+            if window[0].is_alphanumeric() || window[1].is_alphanumeric() {
+                features.push(bigram);
+            }
+        }
+
+        // 3. 中文词特征（2-4个汉字的连续序列）
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] >= '\u{4e00}' && chars[i] <= '\u{9fff}' {
+                // 中文
+                let mut j = i;
+                while j < chars.len() && chars[j] >= '\u{4e00}' && chars[j] <= '\u{9fff}' {
+                    j += 1;
+                }
+                let word: String = chars[i..j].iter().collect();
+                if word.len() >= 2 {
+                    features.push(word);
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+
+        features
+    }
+
+    /// 使用 MurmurHash 风格的简单哈希将特征映射到维度
+    fn hash_feature(feature: &str, dimensions: usize) -> Vec<usize> {
+        // 使用多个哈希函数模拟局部敏感哈希
+        let mut indices = Vec::new();
+        let bytes = feature.as_bytes();
+
+        // 哈希种子
+        for seed in 0u8..3 {
+            let mut hash: usize = (seed as usize).wrapping_mul(0x9e3779b9);
+            for &b in bytes {
+                hash = hash.wrapping_mul(0x01000193).wrapping_add(b as usize);
+            }
+            indices.push(hash % dimensions);
+        }
+
+        indices
+    }
+}
+
+impl EmbeddingProvider for NgramEmbeddingProvider {
+    fn embed(&self, text: &str) -> Result<Vec<f32>, String> {
+        let text = text.to_lowercase();
+        let features = Self::extract_ngrams(&text);
+
+        let mut vec = vec![0.0f32; self.dimensions];
+
+        // 统计特征频率
+        let mut freq: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+        for f in &features {
+            *freq.entry(f.clone()).or_insert(0.0) += 1.0;
+        }
+
+        // TF 归一化 + 哈希映射到向量空间
+        let max_freq = freq.values().cloned().fold(0.0f32, f32::max);
+
+        for (feature, count) in &freq {
+            // TF 值：归一化频率 (log(1 + count) / log(1 + max_freq))
+            let tf = if max_freq > 0.0 {
+                (1.0 + count).ln() / (1.0 + max_freq).ln()
+            } else {
+                0.0
+            };
+
+            // 使用哈希将特征映射到多个维度
+            let indices = Self::hash_feature(feature, self.dimensions);
+            for &idx in &indices {
+                vec[idx] += tf;
+            }
+        }
+
+        // IDF 风格的稀有特征增强：低频特征获得更高权重
+        // 这里简化处理，用特征数量的倒数作为权重
+        let num_features = freq.len() as f32;
+        if num_features > 0.0 {
+            for v in &mut vec {
+                *v *= (1.0 + (self.dimensions as f32) / (num_features + 100.0)).sqrt();
+            }
+        }
+
+        // L2 归一化
+        let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm > 1e-10 {
+            for v in &mut vec {
+                *v /= norm;
+            }
+        }
+
+        Ok(vec)
+    }
+
+    fn dimensions(&self) -> usize {
+        self.dimensions
+    }
+}
+
+/// 简单的内存嵌入提供者（仅用于回退）
+#[allow(dead_code)]
+pub struct SimpleEmbeddingProvider {
+    dimensions: usize,
+}
+
+#[allow(dead_code)]
+impl SimpleEmbeddingProvider {
+    pub fn new(dimensions: usize) -> Self {
+        Self { dimensions }
+    }
+}
+
+impl EmbeddingProvider for SimpleEmbeddingProvider {
+    fn embed(&self, text: &str) -> Result<Vec<f32>, String> {
+        // 一个简单的确定性哈希嵌入（仅供测试，不保证语义）
+        let mut vec = vec![0.0f32; self.dimensions];
+        let bytes = text.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            let idx = i % self.dimensions;
+            vec[idx] += (b as f32) / 255.0;
+        }
+        // 归一化
+        let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm > 0.0 {
+            for v in &mut vec {
+                *v /= norm;
+            }
+        }
+        Ok(vec)
+    }
+
+    fn dimensions(&self) -> usize {
+        self.dimensions
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,182 +643,5 @@ mod tests {
         let a = vec![0.0, 0.0];
         let b = vec![1.0, 1.0];
         assert_eq!(cosine_similarity(&a, &b), 0.0);
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-struct OllamaEmbeddingResponse {
-    embedding: Vec<f32>,
-}
-
-/// 基于 n-gram 特征的统计嵌入提供者（纯本地，零外部依赖）
-///
-/// 原理：
-/// - 提取文本中的字符 unigram 和 bigram 作为特征
-/// - 使用 TF 归一化的频率作为特征值
-/// - 对中文和英文都有效
-/// - 比简单哈希嵌入好得多，能捕捉词汇层面的语义相似度
-pub struct NgramEmbeddingProvider {
-    dimensions: usize,
-}
-
-impl NgramEmbeddingProvider {
-    pub fn new(dimensions: usize) -> Self {
-        Self { dimensions }
-    }
-
-    /// 从文本中提取 n-gram 特征
-    fn extract_ngrams(text: &str) -> Vec<String> {
-        let mut features = Vec::new();
-        let chars: Vec<char> = text.chars().collect();
-
-        // 1. 字符 unigram（单个汉字/字母）
-        for &c in &chars {
-            if c.is_alphanumeric() || c.is_ascii_punctuation() {
-                features.push(c.to_string());
-            }
-        }
-
-        // 2. 字符 bigram（相邻两个字符）
-        for window in chars.windows(2) {
-            let bigram: String = window.iter().collect();
-            // 只保留包含字母/汉字的 bigram
-            if window[0].is_alphanumeric() || window[1].is_alphanumeric() {
-                features.push(bigram);
-            }
-        }
-
-        // 3. 中文词特征（2-4个汉字的连续序列）
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] >= '\u{4e00}' && chars[i] <= '\u{9fff}' {
-                // 中文
-                let mut j = i;
-                while j < chars.len() && chars[j] >= '\u{4e00}' && chars[j] <= '\u{9fff}' {
-                    j += 1;
-                }
-                let word: String = chars[i..j].iter().collect();
-                if word.len() >= 2 {
-                    features.push(word);
-                }
-                i = j;
-            } else {
-                i += 1;
-            }
-        }
-
-        features
-    }
-
-    /// 使用 MurmurHash 风格的简单哈希将特征映射到维度
-    fn hash_feature(feature: &str, dimensions: usize) -> Vec<usize> {
-        // 使用多个哈希函数模拟局部敏感哈希
-        let mut indices = Vec::new();
-        let bytes = feature.as_bytes();
-
-        // 哈希种子
-        for seed in 0u8..3 {
-            let mut hash: usize = (seed as usize).wrapping_mul(0x9e3779b9);
-            for &b in bytes {
-                hash = hash.wrapping_mul(0x01000193).wrapping_add(b as usize);
-            }
-            indices.push(hash % dimensions);
-        }
-
-        indices
-    }
-}
-
-impl EmbeddingProvider for NgramEmbeddingProvider {
-    fn embed(&self, text: &str) -> Result<Vec<f32>, String> {
-        let text = text.to_lowercase();
-        let features = Self::extract_ngrams(&text);
-
-        let mut vec = vec![0.0f32; self.dimensions];
-
-        // 统计特征频率
-        let mut freq: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
-        for f in &features {
-            *freq.entry(f.clone()).or_insert(0.0) += 1.0;
-        }
-
-        // TF 归一化 + 哈希映射到向量空间
-        let max_freq = freq.values().cloned().fold(0.0f32, f32::max);
-
-        for (feature, count) in &freq {
-            // TF 值：归一化频率 (log(1 + count) / log(1 + max_freq))
-            let tf = if max_freq > 0.0 {
-                (1.0 + count).ln() / (1.0 + max_freq).ln()
-            } else {
-                0.0
-            };
-
-            // 使用哈希将特征映射到多个维度
-            let indices = Self::hash_feature(feature, self.dimensions);
-            for &idx in &indices {
-                vec[idx] += tf;
-            }
-        }
-
-        // IDF 风格的稀有特征增强：低频特征获得更高权重
-        // 这里简化处理，用特征数量的倒数作为权重
-        let num_features = freq.len() as f32;
-        if num_features > 0.0 {
-            for v in &mut vec {
-                *v *= (1.0 + (self.dimensions as f32) / (num_features + 100.0)).sqrt();
-            }
-        }
-
-        // L2 归一化
-        let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm > 1e-10 {
-            for v in &mut vec {
-                *v /= norm;
-            }
-        }
-
-        Ok(vec)
-    }
-
-    fn dimensions(&self) -> usize {
-        self.dimensions
-    }
-}
-
-/// 简单的内存嵌入提供者（仅用于回退）
-#[allow(dead_code)]
-pub struct SimpleEmbeddingProvider {
-    dimensions: usize,
-}
-
-#[allow(dead_code)]
-impl SimpleEmbeddingProvider {
-    pub fn new(dimensions: usize) -> Self {
-        Self { dimensions }
-    }
-}
-
-impl EmbeddingProvider for SimpleEmbeddingProvider {
-    fn embed(&self, text: &str) -> Result<Vec<f32>, String> {
-        // 一个简单的确定性哈希嵌入（仅供测试，不保证语义）
-        let mut vec = vec![0.0f32; self.dimensions];
-        let bytes = text.as_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            let idx = i % self.dimensions;
-            vec[idx] += (b as f32) / 255.0;
-        }
-        // 归一化
-        let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for v in &mut vec {
-                *v /= norm;
-            }
-        }
-        Ok(vec)
-    }
-
-    fn dimensions(&self) -> usize {
-        self.dimensions
     }
 }
