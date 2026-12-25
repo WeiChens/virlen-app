@@ -39,7 +39,6 @@ fn session(id: &str, title: &str, agent: Option<&str>, ws: Option<&str>, updated
         workspace: ws.map(String::from),
         agent_id: agent.map(String::from),
         allowed_tools: None,
-        skills: None,
         system_prompt_manually_edited: None,
         auto_continue: Default::default(),
     }
@@ -51,7 +50,6 @@ fn agent(id: &str, name: &str) -> AgentLite {
         name: name.to_string(),
         description: String::new(),
         default_model: AgentDefaultModel::default(),
-        skills: Vec::new(),
         allow_tools: Vec::new(),
         created_at: 0,
         updated_at: 0,

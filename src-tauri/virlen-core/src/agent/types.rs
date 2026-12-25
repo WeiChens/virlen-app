@@ -72,8 +72,6 @@ pub struct Session {
     #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default)]
-    pub skills: Option<Vec<String>>,
-    #[serde(default)]
     pub system_prompt_manually_edited: Option<bool>,
     /// 自动继续配置（按会话隔离；缺省 = 关 / 30 / 默认提示词）。
     /// `serde(default)` 保证老前端 / 老库 / 老桥接协议不带这个字段时按默认值处理。

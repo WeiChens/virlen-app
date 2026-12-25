@@ -3,11 +3,11 @@
  *
  * 三条都在钉「用户不会被无声地坑」：
  *  1. **保存校验失败要定位到字段**：此前只弹一个 Toast + `setTab(0)`，用户得自己猜
- *     是哪个字段、再自己切回哪个 Tab（六个页签）；
+ *     是哪个字段、再自己切回哪个 Tab（五个页签）；
  *  2. **规则文件非法路径在输入端就被驳回**：值不进 state（界面保持上一个合法值），
  *     并且挂着未修正的驳回时必须拦住保存 —— 否则保存会拿「旧值」静默成功，
  *     用户以为换成了 `~/.ssh/id_rsa`，实际什么都没变；
- *  3. **有未保存修改时关闭要二次确认**：六个 Tab 一次丢干净且无挽回入口。
+ *  3. **有未保存修改时关闭要二次确认**：五个 Tab 一次丢干净且无挽回入口。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -45,7 +45,6 @@ const AGENT: Agent = {
   projectRulesFile: 'AGENTS.md',
   defaultModel: { providerConfigId: '', modelId: '' },
   allowTools: [],
-  skills: [],
   defaultParams: {},
   createdAt: 0,
   updatedAt: 0,
@@ -129,7 +128,7 @@ describe('AgentEditModal', () => {
     expect(active.textContent).toContain('基础信息')
     expect(active.className).toContain('has-error')
     expect(active.querySelector('.aem-tab-dot')).toBeTruthy()
-    // 焦点必须落在出错字段上（否则用户仍要自己在 6 个页签里找）
+    // 焦点必须落在出错字段上（否则用户仍要自己在 5 个页签里找）
     expect(document.activeElement?.id).toBe('agent-name')
     expect(el<HTMLInputElement>('#agent-name')!.className).toContain(
       'input-invalid',
@@ -278,12 +277,12 @@ describe('AgentEditModal', () => {
         new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
       )
     })
-    expect(selected()).toBe(5)
-    expect(document.activeElement).toBe(tabs()[5])
+    expect(selected()).toBe(4)
+    expect(document.activeElement).toBe(tabs()[4])
 
     // 首页再按左键 → 绕到末页
     await act(async () => {
-      tabs()[5].dispatchEvent(
+      tabs()[4].dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
       )
     })
@@ -295,15 +294,15 @@ describe('AgentEditModal', () => {
         new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
       )
     })
-    expect(selected()).toBe(5)
+    expect(selected()).toBe(4)
 
     // 其他按键不受影响
     await act(async () => {
-      tabs()[5].dispatchEvent(
+      tabs()[4].dispatchEvent(
         new KeyboardEvent('keydown', { key: 'a', bubbles: true }),
       )
     })
-    expect(selected()).toBe(5)
+    expect(selected()).toBe(4)
   })
 
   it('预设模板：字段非空时先二次确认，「取消」则保留原文', async () => {

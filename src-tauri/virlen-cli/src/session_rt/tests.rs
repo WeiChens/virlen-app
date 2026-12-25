@@ -486,15 +486,13 @@ fn agents_json() -> Value {
             "identity": "你是只读助手",
             "personality": "",
             "projectRulesFile": "",
-            "allowTools": ["read_file", "file_info"],
-            "skills": []
+            "allowTools": ["read_file", "file_info"]
         },
         {
             "id": "a-all",
             "name": "全能",
             "description": "",
             // 缺 `allowTools` = 不限制（与桌面端三态同口径）
-            "skills": []
         }
     ])
 }

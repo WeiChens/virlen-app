@@ -46,7 +46,7 @@ export type Capability =
    */
   | typeof COMPRESS_MODE_CAPABILITY
   /**
-   * §22：新建会话时选定 Agent —— **权限**：归属 Agent 决定 systemPrompt / 工具白名单 / skills / 默认参数，
+   * §22：新建会话时选定 Agent —— **权限**：归属 Agent 决定 systemPrompt / 工具白名单 / 默认参数，
    * 选 Agent 就是选一套授权范围。绑共享包常量。
    */
   | typeof SESSION_AGENT_CAPABILITY

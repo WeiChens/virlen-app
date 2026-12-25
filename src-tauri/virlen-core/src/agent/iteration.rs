@@ -27,7 +27,6 @@ pub struct RunIterationParams<'a> {
     pub cancel: &'a CancellationToken,
     pub sink: &'a dyn EventSink,
     pub bridge: &'a AgentBridgeState,
-    pub skills: Option<Vec<String>>,
     /// 原生工具安全配置（None 时工具全部走 JS 桥）
     pub security: Option<NativeToolSecurity>,
     pub effective_max_tokens: i64,
@@ -68,7 +67,6 @@ pub async fn run_iteration(
         cancel,
         sink,
         bridge,
-        skills,
         security,
         effective_max_tokens,
         reasoning_effort,
@@ -119,7 +117,6 @@ pub async fn run_iteration(
             cancel,
             sink,
             bridge,
-            skills: skills.clone(),
             security: security.clone(),
             effective_max_tokens,
             reasoning_effort: reasoning_effort.clone(),

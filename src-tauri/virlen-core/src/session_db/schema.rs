@@ -26,7 +26,6 @@ CREATE TABLE IF NOT EXISTS sessions (
   workspace TEXT,
   agent_id TEXT,
   allowed_tools TEXT,
-  skills TEXT,
   system_prompt_manually_edited INTEGER,
   -- 归档标记：侧栏里排到最后、不可打开（右键取消归档才能进）。
   -- 放在表尾：老库由 ensure_sessions_archived_column 追加的列也落在这里，新老库列序一致。

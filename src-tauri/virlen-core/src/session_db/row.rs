@@ -51,7 +51,6 @@ pub(crate) fn session_from_row(row: &Row) -> Result<Session, String> {
         workspace: row.get("workspace").map_err(|e| e.to_string())?,
         agent_id: row.get("agent_id").map_err(|e| e.to_string())?,
         allowed_tools: opt_from_json(row.get("allowed_tools").map_err(|e| e.to_string())?)?,
-        skills: opt_from_json(row.get("skills").map_err(|e| e.to_string())?)?,
         system_prompt_manually_edited: row
             .get::<_, Option<i64>>("system_prompt_manually_edited")
             .map_err(|e| e.to_string())?
@@ -161,7 +160,6 @@ pub(crate) fn session_insert_params(session: &Session) -> Result<Vec<Box<dyn rus
         Box::new(session.workspace.clone()),
         Box::new(session.agent_id.clone()),
         Box::new(opt_to_json(&session.allowed_tools)?),
-        Box::new(opt_to_json(&session.skills)?),
         Box::new(
             session
                 .system_prompt_manually_edited

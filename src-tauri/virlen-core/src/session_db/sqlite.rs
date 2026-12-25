@@ -181,8 +181,8 @@ impl SessionRepo for SqliteSessionRepo {
 INSERT INTO sessions (
   id, title, provider_config_id, model_id, system_prompt, params,
   created_at, updated_at, pinned, tags, workspace, agent_id,
-  allowed_tools, skills, system_prompt_manually_edited, archived, auto_continue
-) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+  allowed_tools, system_prompt_manually_edited, archived, auto_continue
+) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
 ON CONFLICT(id) DO UPDATE SET
   title=excluded.title,
   provider_config_id=excluded.provider_config_id,
@@ -195,7 +195,6 @@ ON CONFLICT(id) DO UPDATE SET
   workspace=excluded.workspace,
   agent_id=excluded.agent_id,
   allowed_tools=excluded.allowed_tools,
-  skills=excluded.skills,
   system_prompt_manually_edited=excluded.system_prompt_manually_edited,
   archived=excluded.archived,
   auto_continue=excluded.auto_continue

@@ -1,6 +1,6 @@
 //! skill — 技能分类（分类 id: skill）
 //!
-//! 一个工具一个文件：`list_skills`（列出本 agent 启用的技能元信息）、`read_skill_source`（技能源码目录
+//! 一个工具一个文件：`list_skills`（列出全部已安装技能的元信息）、`read_skill_source`（技能源码目录
 //! 结构 + SKILL.md 全文）。`common.rs` 为分类内公共：SKILL.md 元信息解析 / 技能目录扫描 / 文件树渲染。
 //!
 //! 元信息解析规则与 `src/skill/*` + `src/utils/mdYamlFrontmatter.ts`（前端导入 / 注册表）一致。原生侧

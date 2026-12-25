@@ -48,7 +48,7 @@ pub fn create_run(session_id: &str, ctx: &ToolCallContext, round: i64) -> Run {
 /// 逐步骤执行 run 中的工具调用。
 /// 从第一个非 completed 的 step 开始，遇到暂停时保存进度并返回 false。
 ///
-/// `#[allow(too_many_arguments)]`：run / 取消 / 事件出口 / 桥 / 技能 / 安全策略 / 快照回调 /
+/// `#[allow(too_many_arguments)]`：run / 取消 / 事件出口 / 桥 / 安全策略 / 快照回调 /
 /// 会话库 / 宿主 / 配置库，全部是装配链上的独立依赖，收结构体不增约束力。
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_tool_steps(
@@ -56,7 +56,6 @@ pub async fn execute_tool_steps(
     cancel: &CancellationToken,
     sink: &dyn EventSink,
     bridge: &AgentBridgeState,
-    skills: Option<Vec<String>>,
     security: Option<NativeToolSecurity>,
     persist_snapshot: Option<&(dyn Fn(&Run) + Sync + Send)>,
     repo: &dyn SessionRepo,
@@ -103,7 +102,6 @@ pub async fn execute_tool_steps(
                 cancel,
                 sink,
                 bridge,
-                skills.clone(),
                 security.clone(),
                 repo,
                 host,
@@ -362,7 +360,6 @@ async fn execute_single_step(
     cancel: &CancellationToken,
     sink: &dyn EventSink,
     bridge: &AgentBridgeState,
-    skills: Option<Vec<String>>,
     security: Option<NativeToolSecurity>,
     repo: &dyn SessionRepo,
     host: &dyn HostEnv,
@@ -380,7 +377,7 @@ async fn execute_single_step(
     }
 
     let mut result = execute_step_core(
-        session_id, step, cancel, sink, bridge, skills, security, repo, host, settings, memory,
+        session_id, step, cancel, sink, bridge, security, repo, host, settings, memory,
     )
     .await;
 
@@ -405,7 +402,6 @@ async fn execute_step_core(
     cancel: &CancellationToken,
     sink: &dyn EventSink,
     bridge: &AgentBridgeState,
-    skills: Option<Vec<String>>,
     security: Option<NativeToolSecurity>,
     // 会话持久化后端：原生工具（消息查询）直读 SQLite，不经 JS 桥
     repo: &dyn SessionRepo,
@@ -500,7 +496,6 @@ async fn execute_step_core(
                 bridge,
                 security: sec,
                 repo,
-                skills: skills.as_deref(),
                 host,
                 settings,
                 memory,

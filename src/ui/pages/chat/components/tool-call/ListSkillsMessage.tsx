@@ -24,7 +24,7 @@ const LEGACY_COUNT_RE = /已启用技能\s*\((\d+)\s*个\)/
 
 /** 结构化 skills → 本地化文本（与模型侧英文内容同构，仅语言不同） */
 function renderSkills(skills: SkillBrief[]): string {
-  const lines = [tpl('已启用技能 ($__count__ 个)', { count: skills.length }), '']
+  const lines = [tpl('技能 ($__count__ 个)', { count: skills.length }), '']
   for (const s of skills) {
     lines.push(`  📌 **${s.name}**`)
     if (s.description) lines.push(`     ${s.description}`)

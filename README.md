@@ -134,7 +134,7 @@ Settings are grouped by concern, and each group lives in the same local database
 | Group | What you configure |
 | ----- | ------------------ |
 | **Providers** | endpoints, keys, model lists, reasoning effort, custom headers |
-| **Agents** | system prompt, tool whitelist (three-state), skills, workspace |
+| **Agents** | system prompt, tool whitelist (three-state), workspace |
 | **Security** | path allow/deny lists, sandbox-bypass rules, per-tool permissions |
 | **Search** | Tavily / Bocha / SearXNG, default engine |
 | **MCP** | servers (stdio / SSE), tool & resource exposure |

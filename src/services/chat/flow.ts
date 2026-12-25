@@ -146,7 +146,6 @@ export async function createSession(
     tags: [],
     agentId: targetAgent.id,
     allowedTools: [...targetAgent.allowTools],
-    skills: [...(targetAgent.skills || [])],
     systemPromptManuallyEdited: false,
     workspace: realWorkspace,
     // 会话级自动继续配置（默认：关 / 30 / 默认提示词）——按会话隔离，新会话独立一份
@@ -159,7 +158,6 @@ export async function createSession(
     model_id: session.modelId,
     has_workspace: !!realWorkspace,
     allowed_tools_count: session.allowedTools?.length ?? 0,
-    skills_count: session.skills?.length ?? 0,
   })
   return session
 }
@@ -328,7 +326,6 @@ export async function sendMessage(
     text: truncateText(contentDesc.text, 16384),
     text_len: contentDesc.textLen,
     image_count: contentDesc.imageCount,
-    has_skill: !!(session.skills && session.skills.length),
     use_goal: false,
     enable_tools:
       session.allowedTools === undefined || session.allowedTools.length > 0,
@@ -794,7 +791,6 @@ export async function sendMessageWithGoal(
     text: truncateText(goalDesc.text, 16384),
     text_len: goalDesc.textLen,
     image_count: goalDesc.imageCount,
-    has_skill: !!(session.skills && session.skills.length),
     use_goal: true,
     enable_tools:
       session.allowedTools === undefined || session.allowedTools.length > 0,

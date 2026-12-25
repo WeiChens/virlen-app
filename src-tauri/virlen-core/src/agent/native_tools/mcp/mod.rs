@@ -241,7 +241,6 @@ mod tests {
                 bridge: &bridge,
                 security: &security,
                 repo: crate::agent::native_tools::noop_repo(),
-                skills: None,
                 host: crate::host::default_host().as_ref(),
                 settings: crate::agent::native_tools::noop_settings(),
                 memory: crate::agent::native_tools::noop_memory(),

@@ -543,8 +543,6 @@ impl AgentEngine {
         };
         let mut remaining_rounds = options.max_tool_rounds;
 
-        let skills = session.skills.clone();
-
         // 4. 断点恢复：直接跳到执行未完成的 tool steps
         if let Some(snapshot) = &options.resume_from_snapshot {
             // 恢复时同样要跑 `tool.before` / `tool.after`：快照里的待办步骤与正常执行同一个收口点
@@ -563,7 +561,6 @@ impl AgentEngine {
                     &session_id,
                     cancel,
                     &session,
-                    skills.clone(),
                     options.security.clone(),
                     &current_messages,
                     options.max_tool_rounds,
@@ -596,7 +593,6 @@ impl AgentEngine {
                 cancel,
                 sink: self.sink.as_ref(),
                 bridge: self.bridge.as_ref(),
-                skills: skills.clone(),
                 security: options.security.clone(),
                 effective_max_tokens: options.max_tokens.unwrap_or(session.params.max_tokens),
                 reasoning_effort: options.reasoning_effort.clone(),
@@ -654,7 +650,6 @@ impl AgentEngine {
                         remaining_rounds,
                         &session_id,
                         cancel,
-                        skills.clone(),
                         options.security.clone(),
                         options.max_tokens.unwrap_or(session.params.max_tokens),
                         options.reasoning_effort.clone(),
@@ -801,7 +796,7 @@ impl AgentEngine {
     /// 断点恢复：从 snapshot 重建 run，执行未完成的 tool steps
     ///
     /// `#[allow(too_many_arguments)]`：快照恢复要把整条装配链的原样上下文（会话 / 取消 /
-    /// 技能 / 安全策略 / 当前消息 / 轮次上限）一起带进去，逐项都是独立事实，无内聚可压。
+    /// 安全策略 / 当前消息 / 轮次上限）一起带进去，逐项都是独立事实，无内聚可压。
     #[allow(clippy::too_many_arguments)]
     async fn resume_run(
         &self,
@@ -809,7 +804,6 @@ impl AgentEngine {
         session_id: &str,
         cancel: &CancellationToken,
         _session: &Session,
-        skills: Option<Vec<String>>,
         security: Option<NativeToolSecurity>,
         current_messages: &[Message],
         max_tool_rounds: i64,
@@ -821,7 +815,6 @@ impl AgentEngine {
             cancel,
             self.sink.as_ref(),
             self.bridge.as_ref(),
-            skills,
             security,
             Some(&|r: &Run| {
                 let snap = run_to_snapshot(r);
@@ -904,7 +897,6 @@ impl AgentEngine {
         remaining_rounds: i64,
         session_id: &str,
         cancel: &CancellationToken,
-        skills: Option<Vec<String>>,
         security: Option<NativeToolSecurity>,
         effective_max_tokens: i64,
         reasoning_effort: Option<String>,
@@ -995,7 +987,6 @@ impl AgentEngine {
                 cancel,
                 sink: self.sink.as_ref(),
                 bridge: self.bridge.as_ref(),
-                skills: skills.clone(),
                 security: security.clone(),
                 effective_max_tokens,
                 reasoning_effort: reasoning_effort.clone(),

@@ -69,7 +69,7 @@ Rust 只使用前端组装好的 `session.systemPrompt`（为空时回退 `"你�
     可观测性：闸门跳过（`no-rag` / `no-model` / `disabled` / `unavailable` / `too-few-items` / `already-done`）落 `gate:<reason>` 流水行（**不参与**冷却判定），面板据此显示「上次整理：…」；`sched::RUNNING` 由 Drop guard 复位（panic 也不能永久置位）；清理被护栏 ④ 保留的条数（`PurgeOutcome.retained`）报到 `RedistillReport.purged_retained` 与流水列，面板说「另有 N 条归档被保留（需手动处理）」。
 - **原生工具的会话库依赖**：消息查询工具从 `ctx.repo: &dyn SessionRepo` 取（引擎注入；`repo.is_available()` 为 false 时如实回「本地存储不可用」）—— 与 `ctx.security` 同一种显式注入。
 - **原生工具的长期记忆依赖**：`memory_*` 从 `ctx.memory: &dyn MemoryRepo` 取（引擎注入，与会话库**共用同一把连接锁**；`is_available()` false → 如实回「本地存储不可用」）；详情知识库经 `ctx.settings`（`__memoryKbId`）+ 进程级 RAG，RAG 未初始化时降级为「不落详情 / 读不到详情」，不牵连记忆条目本身。
-- **原生工具的技能依赖**：从 `ctx.skills`（本 agent 启用的技能名）+ `ctx.security.skills_dir` 取数，**自行扫盘解析 SKILL.md**（不依赖前端 localStorage 注册表，CLI 同样可用）。
+- **原生工具的技能依赖**：只从 `ctx.security.skills_dir` 取数（技能对每个 Agent 全局可见，不再按 Agent 过滤），**自行扫盘解析 SKILL.md**（不依赖前端 localStorage 注册表，CLI 同样可用）。
 - **原生工具的宿主依赖**：要「资源目录 / 数据目录」的工具（`vision_analyze` 的模型文件）从 `ctx.host: &dyn HostEnv` 取。宿主差异只有两份：GUI `host::TauriHost`（`resource_dir()` / `app_data_dir()`）、CLI `host::CliHost`（环境变量 + exe 位置）；**引擎核心（含 `native_tools/**`）不得出现 `tauri::`** —— 这是 headless 的前提。详见 `docs/host-abstraction-draft.md`。
 - **模型侧文案一律英文（D2-A）**：工具返回给 LLM 的文本（`content`、抛出的错误、引擎迭代 / 验证反馈、系统提示词）固定英文且**不进 i18n**；界面展示改由**结构化 `uiData`** 按界面语言重建（组件优先渲染 `uiData`，缺失回退 `content`，如 `tool-call/TerminalBlock.tsx::displayNote`）。因此改 TS 执行器文案**必须与 Rust 原生实现逐字对齐**（铁律 1），新增返回值务必同时给出语言无关的 `uiData` 字段。
 - **跨层单例**：`src/infrastructure/tools/output-store.ts`（UI / services / engine 均引用）不归属任何分类，留在 tools 根目录。

@@ -296,7 +296,6 @@ mod tests {
             security: sec,
             repo: crate::agent::native_tools::noop_repo(),
             memory: crate::agent::native_tools::noop_memory(),
-            skills: None,
             host,
             settings: crate::agent::native_tools::noop_settings(),
         };
@@ -354,7 +353,6 @@ mod tests {
             security: &sec,
             repo: crate::agent::native_tools::noop_repo(),
             memory: crate::agent::native_tools::noop_memory(),
-            skills: None,
             host: &host,
             settings: &settings,
         };
@@ -433,7 +431,6 @@ mod tests {
             security: &sec,
             repo: crate::agent::native_tools::noop_repo(),
             memory: crate::agent::native_tools::noop_memory(),
-            skills: None,
             host: &host,
             settings: &settings,
         };

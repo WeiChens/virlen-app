@@ -27,7 +27,7 @@ export interface SystemPromptParts {
   agentDescription?: string
   identity?: string
   personality?: string
-  /** 已按 Agent 白名单过滤后的技能；空数组表示不注入 */
+  /** 全部已注册的技能（设置里开启预加载时注入）；空数组表示不注入 */
   skills?: SkillMetaLike[]
   /** MCP 服务器说明书（Rust `mcp::instructions()` 的产物，已带归属前缀 + 32 KB 截断）；null/空 → 不注入 */
   mcpInstructions?: string | null

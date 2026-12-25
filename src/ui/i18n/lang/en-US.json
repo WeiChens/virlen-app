@@ -1060,7 +1060,7 @@
   " (已选 $__count__)": " ($__count__ selected)",
   " 找到 $__count__ 项": ", found $__count__ item(s)",
   "$__count__ 个技能": "$__count__ skills",
-  "已启用技能 ($__count__ 个)": "Enabled skills ($__count__)",
+  "技能 ($__count__ 个)": "Skills ($__count__)",
   "💡 使用 read_skill_source 查看某个技能的源代码详情。": "💡 Use `read_skill_source` to inspect a skill's source code.",
   "(图片)": "(Image)",
   "(空目录)": "(empty directory)",

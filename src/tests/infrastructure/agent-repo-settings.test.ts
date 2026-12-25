@@ -66,7 +66,6 @@ function agent(id: string): Agent {
     projectRulesFile: 'AGENTS.md',
     defaultModel: { providerConfigId: 'p1', modelId: 'm1' },
     allowTools: [],
-    skills: [],
     createdAt: 1,
     updatedAt: 1,
   } as Agent

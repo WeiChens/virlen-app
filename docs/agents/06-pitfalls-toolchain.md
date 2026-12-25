@@ -271,7 +271,7 @@
 
 **11.130 桌面端的工作目录只能在建会话时选（右键菜单补两个出口）** —— 会话的工作目录在建会话那一刻定死，之后只能重建会话（丢历史）；CLI 早能 `/cd`、core 的 `agent::workspace` 也早写好（§11.129），缺的只是桌面入口。
 - **入口**：输入区左侧「工作目录」按钮**右键** → `切换工作目录` / `编辑器打开`（用设置里的编辑器打开该目录）；左键行为不变（有会话 = 打开文件夹）。按钮从 2000 行的 `chat-view.tsx` 挪到 `components/workspace-display.tsx`（局部组件渲染期用例拉不起来）。
-- **切换走 core**：新命令 `cmd_switch_session_workspace` → `switch_session_workspace`（校验 / 规范化 / 改写提示词那一行 / 写库失败回滚内存）。命令**从库里取会话**，不收前端传的 `Session`（前端那份只含它关心的字段，反推整行会写丢 `skills` / `params` / `systemPromptManuallyEdited`）；返回值带改写后的 `systemPrompt` 供前端对齐内存。
+- **切换走 core**：新命令 `cmd_switch_session_workspace` → `switch_session_workspace`（校验 / 规范化 / 改写提示词那一行 / 写库失败回滚内存）。命令**从库里取会话**，不收前端传的 `Session`（前端那份只含它关心的字段，反推整行会写丢 `allowedTools` / `params` / `systemPromptManuallyEdited`）；返回值带改写后的 `systemPrompt` 供前端对齐内存。
 - **前端只做 core 做不到的两件事**：① 提示词**整份重组装**（`assembleAgentPrompt(agent, 新目录)`；项目规则 / 技能 / MCP 说明书都是按目录取的快照，与 CLI `rebuild_system_prompt` 同一条要求）；`systemPromptManuallyEdited` 时**不重写**。② `sessionStore.updateSession({ workspace, systemPrompt })`（侧边栏目录树 / `@` 补全 / Git 面板 / 下一轮引擎请求都读它）。
 - ⚠️ **`updated_at` 两侧口径必须一致**：core 现在**不刷** `updated_at`（换目录是元数据、不是活跃），否则后写的那个会顶掉前一个，两平台时间不一致。
 - **三道闸**：回合进行中拒绝；有未保存草稿先确认（`confirmDiscardDraft`）；切换成功后关掉旧目录的右侧标签。

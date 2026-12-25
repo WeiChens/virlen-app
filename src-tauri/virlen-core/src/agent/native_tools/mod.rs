@@ -157,8 +157,8 @@ pub use execute::{pty_key, pty_resize, pty_set_held, pty_write};
 
 /// 技能元信息（`name` / `description`）—— 扫 `<data_dir>/skills/<folder>/SKILL.md`。
 ///
-/// 注入系统提示词的「Enabled Skills」段用（与桌面端 `assembleAgentPrompt` 同一口径：只列该 Agent
-/// 启用的那些）。实现就是 `list_skills` 工具用的那份扫盘 / frontmatter 解析：
+/// 注入系统提示词的「Enabled Skills」段用。技能对所有 Agent 全局可见（不按 Agent 过滤）。
+/// 实现就是 `list_skills` 工具用的那份扫盘 / frontmatter 解析：
 /// ⚠️ **别在别的 crate 里另写一份** —— 注入的描述与模型调 `list_skills` 看到的必须一致。
 pub fn skill_metas(skills_dir: &str) -> Vec<(String, String)> {
     skill::common::scan_skills(skills_dir)
@@ -222,8 +222,6 @@ pub struct NativeToolCtx<'a> {
     /// 会话持久化后端（消息查询工具用）。显式注入：Agent 引擎路径传入真实 `SessionRepo`；
     /// 测试 / 无库环境用 [`noop_repo`]（可用性 false）。
     pub repo: &'a dyn SessionRepo,
-    /// 本 agent 启用的技能名（`session.skills`）—— 技能工具用它做过滤与授权判断。
-    pub skills: Option<&'a [String]>,
     /// 宿主环境（资源目录 / 数据目录）。显式注入：GUI = `TauriHost`，CLI = `CliHost`，
     /// 回退路径与测试 = `host::default_host()`。用途：`vision_analyze` 定位模型文件。
     /// ⚠️ 引擎核心里 `tauri::` 命中数必须保持 0，宿主差异全收在 `HostEnv` 后端。
@@ -402,7 +400,6 @@ pub async fn run_command_for_ts_engine(
         bridge: &bridge,
         security,
         repo: noop_repo(),
-        skills: None,
         // 本入口不经过 AgentEngine，拿不到构造期注入的宿主；execute_command 也不用宿主信息，
         // 故用进程级默认宿主。
         host: crate::host::default_host().as_ref(),
@@ -469,7 +466,6 @@ mod tests {
             security: &sec,
             repo: noop_repo(),
             memory: crate::agent::native_tools::noop_memory(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: crate::agent::native_tools::noop_settings(),
         };
@@ -588,7 +584,6 @@ mod tests {
             security: &sec,
             repo: noop_repo(),
             memory: noop_memory(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: noop_settings(),
         };

@@ -1,8 +1,8 @@
-//! Agent 配置（`app_settings.agents`）的运行时投影 —— 解析 / 工具白名单 / 技能段 / 切换。
+//! Agent 配置（`app_settings.agents`）的运行时投影 —— 解析 / 工具白名单 / 角色段 / 切换。
 //!
 //! 桌面端的「Agent」决定三件事：系统提示词的角色段（名字 / 描述 / 身份 / 性格）、工具白名单、
-//! 默认启用的技能。CLI 早先**完全不读**它 —— 会话记录里的 `agentId` 被忽略，于是「桌面端里只能
-//! 读文件的会话，在 CLI 里能删文件」：同一条会话两套能力集。本模块补齐这三件事。
+//! 默认模型。CLI 早先**完全不读**它 —— 会话记录里的 `agentId` 被忽略，于是「桌面端里只能
+//! 读文件的会话，在 CLI 里能删文件」：同一条会话两套能力集。本模块补齐这几件事。
 //!
 //! 两处刻意的取舍：
 //! * **不跟 `defaultParams`**：切 Agent 顺手改温度会让同一段对话的输出风格突变，而用户根本看不出
@@ -12,7 +12,6 @@
 
 use serde_json::{Map, Value};
 
-use virlen_core::agent::native_tools::skill_metas;
 use virlen_core::agent::types::ToolDefinition;
 
 use crate::list::render::brief;
@@ -36,8 +35,6 @@ pub(crate) struct AgentProfile {
     pub(crate) project_rules_file: Option<String>,
     /// 工具白名单：`None` = 不限制；`Some([])` = 一个都不给
     pub(crate) allow_tools: Option<Vec<String>>,
-    /// 默认启用的技能名（空 = 不注入技能段）
-    pub(crate) skills: Vec<String>,
 }
 
 impl AgentProfile {
@@ -94,7 +91,6 @@ pub(crate) fn agents_from_settings(settings: &Map<String, Value>) -> Vec<AgentPr
                     _ => None,
                 },
                 allow_tools,
-                skills: field_strs(v, "skills"),
             })
         })
         .collect()
@@ -136,29 +132,6 @@ pub(crate) fn filter_tool_defs(
     }
 }
 
-/// 该 Agent 启用的技能元信息（`name` / `description`），供提示词的「Enabled Skills」段。
-///
-/// 扫盘与解析是 core 的那一份（`native_tools::skill_metas`，与 `list_skills` 工具同源）——
-/// 注入的描述与模型调工具看到的必须一致。
-pub(crate) fn enabled_skills(
-    agent: Option<&AgentProfile>,
-    skills_dir: Option<&str>,
-) -> Vec<(String, String)> {
-    let Some(agent) = agent else {
-        return Vec::new();
-    };
-    if agent.skills.is_empty() {
-        return Vec::new();
-    }
-    let Some(dir) = skills_dir else {
-        return Vec::new();
-    };
-    skill_metas(dir)
-        .into_iter()
-        .filter(|(name, _)| agent.skills.iter().any(|s| s == name))
-        .collect()
-}
-
 /// 把会话的 Agent 换成 `id`：改会话字段 → 落库 → 重建工具表与提示词。
 ///
 /// 顺序是刻意的：**先落库再改内存资源**。反过来一旦落库失败，内存里已经是新 Agent 的工具表与
@@ -178,18 +151,15 @@ pub(crate) async fn switch_agent(rt: &mut SessionRuntime, id: &str) -> Result<St
 
     let previous_id = rt.session.agent_id.clone();
     let previous_tools = rt.session.allowed_tools.clone();
-    let previous_skills = rt.session.skills.clone();
     let previous_updated = rt.session.updated_at;
 
     rt.session.agent_id = Some(agent.id.clone());
     rt.session.allowed_tools = agent.allow_tools.clone();
-    rt.session.skills = Some(agent.skills.clone());
     rt.session.updated_at = virlen_core::telemetry::now_ms();
 
     if let Err(e) = rt.db.repo.upsert_session(&rt.session).await {
         rt.session.agent_id = previous_id;
         rt.session.allowed_tools = previous_tools;
-        rt.session.skills = previous_skills;
         rt.session.updated_at = previous_updated;
         return Err(format!("Agent 已切换，但落库失败（已回滚内存）: {}", e));
     }
@@ -201,16 +171,10 @@ pub(crate) async fn switch_agent(rt: &mut SessionRuntime, id: &str) -> Result<St
     } else {
         "工具已关闭（--no-tools）".to_string()
     };
-    let skills = if agent.skills.is_empty() {
-        "无技能".to_string()
-    } else {
-        format!("{} 个技能", agent.skills.len())
-    };
     Ok(format!(
-        "Agent 已切换: {}（{}，{}）",
+        "Agent 已切换: {}（{}）",
         agent.summary(),
-        tools,
-        skills
+        tools
     ))
 }
 
@@ -236,7 +200,6 @@ pub(crate) fn apply_session_agent(rt: &mut SessionRuntime) {
         if rt.session.agent_id.is_none() {
             rt.session.agent_id = Some(a.id.clone());
             rt.session.allowed_tools = a.allow_tools.clone();
-            rt.session.skills = Some(a.skills.clone());
         }
     }
     rt.resources.apply_agent(agent.as_ref());

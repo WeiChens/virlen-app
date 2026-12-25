@@ -1,6 +1,6 @@
 /**
  * agent-edit-modal — Agent 编辑 / 添加弹窗。多 Tab 表单：基础信息 / 身份设定 / 性格设定 /
- * 模型与工作目录 / 工具选择 / 技能选择。
+ * 模型与工作目录 / 工具选择。
  *
  * 校验在提交时统一做（`validate`），失败会**切到出错字段所在的 Tab 并把焦点移进去**（该 Tab
  * 同时打红点）；关闭时有未保存修改会二次确认。此前只有 Toast 一闪，用户得自己猜哪里错了。
@@ -14,7 +14,6 @@ import { settingsState } from '@/ui/store'
 import { mcpStore } from '@/ui/store/mcpStore'
 import type { McpConflict } from '@/domain/mcp'
 import Select from '@/ui/components/shared/Select'
-import { listRegisteredSkills } from '@/skill'
 import { t, tpl } from '@/ui/i18n'
 import './agent-edit-modal.scss'
 import { toolRegistry } from '@/domain/tools'
@@ -67,7 +66,6 @@ const TAB_NAMES = [
   '性格设定',
   '模型设置',
   '工具选择',
-  '技能选择',
 ]
 
 /** 「模型设置」Tab 的下标 */
@@ -96,7 +94,6 @@ interface FormValues {
   modelId: string
   projectRulesFile: string
   allowTools: string[]
-  skills: string[]
   temperature: number
   topP: number
 }
@@ -114,7 +111,6 @@ function initialValues(agent: Agent | null): FormValues {
       projectRulesFile: DEFAULT_PROJECT_RULES_FILE,
       // 新建时工具在初始化 effect 里异步补齐（默认全选），基线快照会跟着刷新
       allowTools: [],
-      skills: [],
       temperature: 0.7,
       topP: 1.0,
     }
@@ -129,7 +125,6 @@ function initialValues(agent: Agent | null): FormValues {
     // 老数据没有该字段 → 显示默认值，保存后落库
     projectRulesFile: agent.projectRulesFile ?? DEFAULT_PROJECT_RULES_FILE,
     allowTools: [...agent.allowTools],
-    skills: [...(agent.skills || [])],
     temperature: agent.defaultParams?.temperature ?? 0.7,
     topP: agent.defaultParams?.topP ?? 1.0,
   }
@@ -155,11 +150,9 @@ export default function AgentEditModal({
   const [fieldErrors, setFieldErrors] = useState<
     Partial<Record<FormField, string>>
   >({})
-  /** 工具 / 技能列表的过滤关键词（27 个工具 + N 个技能只能靠滚，加个检索降负荷） */
+  /** 工具列表的过滤关键词（27 个工具只能靠滚，加个检索降负荷） */
   const [toolQuery, setToolQuery] = useState('')
-  const [skillQuery, setSkillQuery] = useState('')
   const [allowTools, setAllowTools] = useState<string[]>([])
-  const [skills, setSkills] = useState<string[]>([])
   const [temperature, setTemperature] = useState(0.7)
   const [topP, setTopP] = useState(1.0)
   const [saving, setSaving] = useState(false)
@@ -187,7 +180,6 @@ export default function AgentEditModal({
     modelId,
     projectRulesFile,
     allowTools,
-    skills,
     temperature,
     topP,
   }
@@ -259,7 +251,6 @@ export default function AgentEditModal({
     setModelId(init.modelId)
     setProjectRulesFile(init.projectRulesFile)
     setAllowTools(init.allowTools)
-    setSkills(init.skills)
     setTemperature(init.temperature)
     setTopP(init.topP)
     // 存量脏配置（手改过 localStorage）原样展示 + 直接报错，逼用户改掉才能保存
@@ -273,7 +264,6 @@ export default function AgentEditModal({
     setSaving(false)
     setReady(false)
     setToolQuery('')
-    setSkillQuery('')
     initialRef.current = JSON.stringify(init)
     if (agent) {
       setReady(true)
@@ -345,8 +335,8 @@ export default function AgentEditModal({
   }
 
   /**
-   * 关闭前拦截未保存的修改：六个 Tab 的表单一次丢弃本就是高代价操作，而此前点「取消」/ ESC / ✕
-   * 是**静默丢弃** —— 身份、性格、27 个工具、技能选完了，一个手滑全没且无挽回入口。
+   * 关闭前拦截未保存的修改：五个 Tab 的表单一次丢弃本就是高代价操作，而此前点「取消」/ ESC / ✕
+   * 是**静默丢弃** —— 身份、性格、27 个工具选完了，一个手滑全没且无挽回入口。
    */
   async function handleClose() {
     if (saving) return
@@ -397,7 +387,6 @@ export default function AgentEditModal({
       // 白名单**原样落库**，不按当前工具列表裁剪：MCP 服务器离线 / 暂未发布的工具
       // 此刻本来就不在列表里，保存时裁掉等于永久丢勾选。幽灵只由用户点「清理」移除。
       allowTools,
-      skills,
       defaultParams: {
         temperature,
         topP,
@@ -477,40 +466,6 @@ export default function AgentEditModal({
       }),
     [filteredTools],
   )
-
-  const allSkills = useMemo(
-    () => listRegisteredSkills(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visible],
-  )
-
-  /** 技能过滤（名称 / 描述，大小写不敏感） */
-  const filteredSkills = useMemo(() => {
-    const q = skillQuery.trim().toLowerCase()
-    if (!q) return allSkills
-    return allSkills.filter((s) =>
-      `${s.meta.name} ${s.meta.description}`.toLowerCase().includes(q),
-    )
-  }, [allSkills, skillQuery])
-
-  function toggleSkill(skillName: string) {
-    setSkills((prev) =>
-      prev.includes(skillName)
-        ? prev.filter((s) => s !== skillName)
-        : [...prev, skillName],
-    )
-  }
-
-  function toggleAllSkills() {
-    const names = filteredSkills.map((s) => s.meta.name)
-    if (names.length === 0) return
-    const allSelected = names.every((n) => skills.includes(n))
-    setSkills((prev) =>
-      allSelected
-        ? prev.filter((n) => !names.includes(n))
-        : Array.from(new Set([...prev, ...names])),
-    )
-  }
 
   /**
    * 应用身份 / 性格预设模板：非空且与预设不同时先确认 —— 原实现点一下就整体冲掉，已写的段落
@@ -1062,83 +1017,6 @@ export default function AgentEditModal({
                       )
                     })}
                   </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 5 && (
-          <div className="aem-form aem-tool-panel">
-            <div className="form-group tool-panel">
-              <div className="tool-select-bar">
-                <div className="tool-select-header">
-                  <div>
-                    <label>{t('已注册的技能')}</label>
-                    <span className="form-hint">
-                      {t('已选')} {skills.length} / {allSkills.length}
-                      {t('个技能')}
-                      {skillQuery.trim() && (
-                        <em className="tool-match-hint">
-                          {tpl('（匹配 $__count__ 项）', {
-                            count: filteredSkills.length,
-                          })}
-                        </em>
-                      )}
-                    </span>
-                  </div>
-                  {filteredSkills.length > 0 && (
-                    <button
-                      className="toggle-all-btn"
-                      title={t('仅作用于当前筛选结果')}
-                      onClick={toggleAllSkills}>
-                      {filteredSkills.every((s) =>
-                        skills.includes(s.meta.name),
-                      )
-                        ? t('取消全选')
-                        : t('全选')}
-                    </button>
-                  )}
-                </div>
-
-                <input
-                  className="list-filter"
-                  type="text"
-                  value={skillQuery}
-                  onChange={(e) => setSkillQuery(e.target.value)}
-                  placeholder={t('搜索技能（名称 / 描述）')}
-                  aria-label={t('搜索技能（名称 / 描述）')}
-                  autoComplete="off"
-                />
-              </div>
-
-              <div className="tool-panel-scroll">
-                <div className="tool-grid">
-                  {filteredSkills.map((s) => (
-                    <div className="tool-item" key={s.meta.name}>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={skills.includes(s.meta.name)}
-                          onChange={() => toggleSkill(s.meta.name)}
-                        />
-                        <span className="tool-name">{s.meta.name}</span>
-                        <div className="tool-desc" title={s.meta.description}>
-                          {s.meta.description}
-                        </div>
-                      </label>
-                    </div>
-                  ))}
-                </div>
-                {allSkills.length === 0 && (
-                  <div className="no-skills-hint">
-                    <span className="form-hint">
-                      {t('暂未注册任何技能。请在设置页面导入技能 ZIP 包后刷新。')}
-                    </span>
-                  </div>
-                )}
-                {allSkills.length > 0 && filteredSkills.length === 0 && (
-                  <span className="form-hint">{t('没有匹配的技能')}</span>
                 )}
               </div>
             </div>

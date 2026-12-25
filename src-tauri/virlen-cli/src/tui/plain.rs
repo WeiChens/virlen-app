@@ -646,7 +646,7 @@ async fn print_session_list(rt: &SessionRuntime, out: &mut dyn Write) {
     let _ = out.flush();
 }
 
-/// `/status` 里 Agent 那一行：`名字 (id) · 工具 N 个 · 技能 M 个`；没有 Agent 时说明「不限制」
+/// `/status` 里 Agent 那一行：`名字 (id) · 工具 N 个`；没有 Agent 时说明「不限制」
 fn agent_line(rt: &SessionRuntime) -> String {
     let Some(a) = current_agent(rt) else {
         return "（未指定：不注入角色段，工具不限制）".to_string();
@@ -655,12 +655,7 @@ fn agent_line(rt: &SessionRuntime) -> String {
         None => "工具不限制".to_string(),
         Some(list) => format!("工具 {} 个", list.len()),
     };
-    let skills = if a.skills.is_empty() {
-        "无技能".to_string()
-    } else {
-        format!("技能 {} 个", a.skills.len())
-    };
-    format!("{} ({}) · {} · {}", a.display_name(), a.id, tools, skills)
+    format!("{} ({}) · {}", a.display_name(), a.id, tools)
 }
 
 /// `/agent` 的清单（顺序输出模式；TUI 用面板）
@@ -689,19 +684,13 @@ fn print_agent_list(rt: &SessionRuntime, out: &mut dyn Write) {
             None => "工具不限制".to_string(),
             Some(list) => format!("{} 个工具", list.len()),
         };
-        let skills = if a.skills.is_empty() {
-            "无技能".to_string()
-        } else {
-            format!("{} 个技能", a.skills.len())
-        };
         let _ = writeln!(
             out,
-            "  {} {}  [{}]  {} · {}",
+            "  {} {}  [{}]  {}",
             mark,
             a.display_name(),
             a.id,
-            tools,
-            skills
+            tools
         );
     }
     let _ = writeln!(out, "切换: /agent <agentid>");
@@ -727,7 +716,7 @@ pub(crate) fn status_text(rt: &SessionRuntime, context_tokens: Option<i64>) -> S
          \x20 - 不显示费用（价目表在前端 TS）\n\
          \x20 - 上下文占用优先取供应商回报的真实用量；**压缩后的占用是本地粗估**\n\
          \x20   （桌面端用 DeepSeek tokenizer 精确计数）\n\
-         \x20 - 技能启用状态 / 路径黑白名单仍在桌面端 localStorage，CLI 读不到\n\
+         \x20 - 路径黑白名单仍在桌面端 localStorage，CLI 读不到\n\
          \x20 - Gemini 等需前端 JS 桥的 Provider 不支持（装配期已拒绝；压缩同理）",
         s.id,
         if s.title.trim().is_empty() {

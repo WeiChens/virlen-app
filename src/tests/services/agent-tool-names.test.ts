@@ -27,7 +27,6 @@ function agent(id: string, allowTools: string[], updatedAt = 1): Agent {
     projectRulesFile: 'AGENTS.md',
     defaultModel: { providerConfigId: 'p1', modelId: 'm1' },
     allowTools,
-    skills: [],
     createdAt: 1,
     updatedAt,
   } as Agent

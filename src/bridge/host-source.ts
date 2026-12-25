@@ -680,7 +680,7 @@ export function createDesktopHostSource(deps: DesktopHostSourceDeps): DesktopHos
 
     /**
      * Agent 候选集：只给 id / name / 默认模型，不含 systemPrompt、
-     * allowTools、skills、params。真正组装仍在 createSession 里。
+     * allowTools、params。真正组装仍在 createSession 里。
      */
     listAgents(): AgentOptionDTO[] {
       acl.assert('session.agent')

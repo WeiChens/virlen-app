@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use virlen_core::agent::host::HostEnv;
+use virlen_core::agent::native_tools::skill_metas;
 use virlen_core::agent::prompts::assemble::{compose_system_prompt, PromptParts, SkillMeta};
 use virlen_core::agent::tool_defs;
 use virlen_core::security::SandboxIgnoreRule;
@@ -128,7 +129,13 @@ impl Resources {
             .collect();
         servers.sort();
         servers.dedup();
-        let skills = enabled_skills(agent, self.security.skills_dir.as_deref());
+        // 技能对每个 Agent 全局可见（不按 Agent 过滤）
+        let skills = self
+            .security
+            .skills_dir
+            .as_deref()
+            .map(skill_metas)
+            .unwrap_or_default();
         // 项目规则文件名三态（与桌面端 `resolveProjectRulesFile` 同口径）：
         // 没有 Agent / 字段缺失 → 默认 `AGENTS.md`；显式空串 → 不注入。
         let rules_file = match agent.map(|a| a.project_rules_file.as_deref()) {
@@ -587,7 +594,7 @@ pub(crate) fn mcp_server_names(defs: &[ToolDefinition]) -> Vec<String> {
 /// **基础规范 → 环境 → 项目规则 → 记忆 → 角色 / 身份 / 性格 → 技能 → MCP 说明书 → 追加指令**。
 ///
 /// `rules_file`：Agent 指定的项目规则文件名（默认 `AGENTS.md`）。
-/// `skills`：该 Agent 启用的技能元信息（空 = 不注入技能段）。
+/// `skills`：全部已安装技能元信息（空 = 不注入技能段）。
 /// `mcp_servers`：本次**真的下发了工具**的 MCP 服务器名（`None` = 不过滤）。
 ///
 /// ⚠️ 已知差异（`prompts/assemble.rs` 文件头也写了）：CLI 把项目规则**原文**塞进

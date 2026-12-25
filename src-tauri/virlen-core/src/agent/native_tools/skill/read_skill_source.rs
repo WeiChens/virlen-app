@@ -2,8 +2,7 @@
 //! 绝对路径，AI 可据此用 `read_file` 读其他文件。
 //!
 //! `content` 固定英文，`uiData: { skillPath, tree, md }` 为语言无关的结构化数据。语义：必须给
-//! `name`；`ctx.skills` 非空时才校验「是否已启用」（空 = 不限制）；未注册 → 报错；结果分段先过滤
-//! 空串再拼接（避免多出空行）。
+//! `name`（大小写不敏感）；未安装 → 报错；结果分段先过滤空串再拼接（避免多出空行）。
 
 use super::common::{read_file_tree, render_file_tree, scan_skills};
 use crate::agent::native_tools::summary::{ToolCallFacts, ToolDigest, input_str, ui_str};
@@ -56,15 +55,6 @@ pub(crate) async fn read_skill_source_tool(
         return Ok(error_result(
             "Error: please provide a skill name (the \"name\" parameter).".to_string(),
         ));
-    }
-
-    // 检查当前 agent 是否有此技能（`ctx.skills` 为空时不限制 —— 与 TS 一致）
-    let agent_skills: &[String] = ctx.skills.unwrap_or(&[]);
-    if !agent_skills.is_empty() && !agent_skills.iter().any(|s| s == skill_name) {
-        return Ok(error_result(format!(
-            "Error: the current agent does not have the \"{}\" skill enabled. Use list_skills to see enabled skills.",
-            skill_name
-        )));
     }
 
     let not_registered = || {
@@ -165,7 +155,7 @@ mod tests {
         root.to_string_lossy().replace('\\', "/")
     }
 
-    async fn run(skills_dir: &str, enabled: Option<&[String]>, args: Value) -> NativeToolOutcome {
+    async fn run(skills_dir: &str, args: Value) -> NativeToolOutcome {
         let mut sec = test_security_bare("/tmp/virlen_ws");
         sec.skills_dir = Some(skills_dir.to_string());
         let sink = TestEventSink::new();
@@ -180,7 +170,6 @@ mod tests {
             security: &sec,
             repo: noop_repo(),
             memory: crate::agent::native_tools::noop_memory(),
-            skills: enabled,
             host: crate::host::default_host().as_ref(),
             settings: crate::agent::native_tools::noop_settings(),
         };
@@ -208,7 +197,7 @@ mod tests {
     #[tokio::test]
     async fn requires_name() {
         let dir = fixture("noname");
-        let outcome = run(&dir, None, json!({})).await;
+        let outcome = run(&dir, json!({})).await;
         assert_eq!(
             content_of(&outcome),
             "Error: please provide a skill name (the \"name\" parameter)."
@@ -217,21 +206,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_disabled_skill_when_agent_has_skills() {
-        let dir = fixture("disabled");
-        let enabled = vec!["other".to_string()];
-        let outcome = run(&dir, Some(&enabled), json!({ "name": "demo" })).await;
-        assert_eq!(
-            content_of(&outcome),
-            "Error: the current agent does not have the \"demo\" skill enabled. Use list_skills to see enabled skills."
-        );
-        std::fs::remove_dir_all(Path::new(&dir)).ok();
-    }
-
-    #[tokio::test]
     async fn rejects_unregistered_skill() {
         let dir = fixture("ghost");
-        let outcome = run(&dir, None, json!({ "name": "ghost" })).await;
+        let outcome = run(&dir, json!({ "name": "ghost" })).await;
         assert_eq!(
             content_of(&outcome),
             "Error: skill \"ghost\" is not registered. Import it in Settings first."
@@ -242,7 +219,7 @@ mod tests {
     #[tokio::test]
     async fn returns_tree_and_md_with_structured_ui_data() {
         let dir = fixture("ok");
-        let outcome = run(&dir, None, json!({ "name": "demo" })).await;
+        let outcome = run(&dir, json!({ "name": "demo" })).await;
 
         let text = content_of(&outcome);
         // TS 的 `.filter(Boolean)` 把空行也过滤掉了 → 各段紧邻
@@ -263,20 +240,11 @@ mod tests {
         std::fs::remove_dir_all(Path::new(&dir)).ok();
     }
 
-    /// `ctx.skills` 为空串数组时不限制（与 TS `agentSkills.length > 0` 的判断一致）
-    #[tokio::test]
-    async fn empty_agent_skills_does_not_restrict() {
-        let dir = fixture("open");
-        let outcome = run(&dir, Some(&[]), json!({ "name": "demo" })).await;
-        assert!(content_of(&outcome).starts_with("**Skill path**: `"));
-        std::fs::remove_dir_all(Path::new(&dir)).ok();
-    }
-
     /// 名称大小写不敏感（与 TS `getRegisteredSkill` 的 lowercase + trim 查表一致）
     #[tokio::test]
     async fn lookup_is_case_insensitive() {
         let dir = fixture("case");
-        let outcome = run(&dir, None, json!({ "name": "  DEMO  " })).await;
+        let outcome = run(&dir, json!({ "name": "  DEMO  " })).await;
         assert!(content_of(&outcome).starts_with("**Skill path**: `"));
         std::fs::remove_dir_all(Path::new(&dir)).ok();
     }

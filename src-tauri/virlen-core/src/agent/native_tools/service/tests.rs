@@ -70,7 +70,6 @@ impl TestEnv {
             bridge: &self.bridge,
             security,
             repo: noop_repo(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: noop_settings(),
             memory: noop_memory(),

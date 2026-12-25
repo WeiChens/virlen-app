@@ -310,7 +310,7 @@ pub struct WorkspaceSwitchResult {
 /// 逻辑全在 core（`agent::workspace::switch_session_workspace`）：校验 / 规范化 / 改写系统提示词里
 /// 那一行 / 落库失败回滚内存。这里只做「从库里取会话 → 交给 core → 把新提示词回给界面」：
 /// 读库里的会话而不是收前端传的 Session 对象，是因为前端那份只包含它改过的字段，
-/// 拿它反推整行会把库里的其它字段（skills / params / 手动改提示词的标记）写丢。
+/// 拿它反推整行会把库里的其它字段（allowedTools / params / 手动改提示词的标记）写丢。
 #[tauri::command]
 pub async fn cmd_switch_session_workspace(
     state: tauri::State<'_, Arc<dyn SessionRepo>>,

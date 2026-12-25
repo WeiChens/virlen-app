@@ -234,7 +234,6 @@ export interface Agent {
     modelId: string
   }
   allowTools: string[]
-  skills: string[]
   defaultParams?: Partial<SessionParams>
   createdAt: number
   updatedAt: number
@@ -272,7 +271,6 @@ export interface Session {
   workspace?: string
   agentId?: string
   allowedTools?: string[]
-  skills?: string[]
   systemPromptManuallyEdited?: boolean
   /** 自动继续配置（会话级：开关 / 最多继续次数 / 结束条件提示词，按会话隔离） */
   autoContinue?: AutoContinueSettings

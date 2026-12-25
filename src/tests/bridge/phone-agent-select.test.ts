@@ -8,7 +8,7 @@
  *
  * 本文件盯住电脑侧的三件事（协议包与手机端各有自己的用例）：
  * 1. `host.agent.list` 是**白名单投影**：只给 id / name / 默认模型 / 默认工作目录 ——
- *    不得漏出 personality / identity / allowTools / skills（§7-⑥ 同一条纪律）；
+ *    不得漏出 personality / identity / allowTools（§7-⑥ 同一条纪律）；
  * 2. `host.session.create` 的 `agentId` 走**独立校验**：未知 id → `E_BAD_REQUEST`；
  *    未授权（链路能力集里没有 `session.agent`）→ `E_DENIED`；两种情况都**不会**碰 chat-service；
  * 3. 合法 id → 真的把那个 Agent 对象交给 `chat-service.createSession`（接线不断）；
@@ -63,7 +63,6 @@ function makeAgent(id: string, name: string, extra: Partial<Agent> = {}): Agent 
     identity: 'SECRET-IDENTITY',
     defaultModel: { providerConfigId: 'p-openai', modelId: 'gpt-4o' },
     allowTools: ['read_file', 'write_file'],
-    skills: ['SECRET-SKILL'],
     createdAt: now,
     updatedAt: now,
     ...extra,

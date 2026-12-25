@@ -276,7 +276,6 @@ function persistedSignature(session: Session): string {
     session.workspace ?? null,
     session.agentId ?? null,
     session.allowedTools ?? null,
-    session.skills ?? null,
     session.systemPromptManuallyEdited ?? false,
     // 会话级自动继续配置（开关 / 最多继续次数 / 结束条件提示词）：变了也要落库
     session.autoContinue ?? null,

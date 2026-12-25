@@ -1,7 +1,7 @@
 //! `agent` 子命令的单测
 //!
 //! 交互部分喂脚本跑（`Prompter` 的 `tty = false`）：`AgentEnv` 手工造一个小环境
-//! （2 个工具 / 1 个技能 / 1 个供应商），这样脚本短、断言清楚，且**不碰网络、不读库**。
+//! （2 个工具 / 1 个供应商），这样脚本短、断言清楚，且**不碰网络、不读库**。
 
 use super::*;
 use serde_json::json;
@@ -144,7 +144,6 @@ fn test_env() -> AgentEnv {
             ("read_file".into(), "Read a file".into()),
             ("write_file".into(), "Write a file".into()),
         ],
-        skills: vec!["reviewer".into(), "planner".into()],
         providers: vec![ProviderOption {
             id: "p1".into(),
             label: "我的供应商  [p1]".into(),
@@ -163,17 +162,16 @@ fn existing_agent() -> Value {
         "projectRulesFile": "AGENTS.md",
         "defaultModel": { "providerConfigId": "p1", "modelId": "m2" },
         "allowTools": ["read_file"],
-        "skills": ["reviewer"],
         "defaultParams": { "temperature": 0.5, "topP": 0.9 },
         "createdAt": 1,
         "updatedAt": 1
     })
 }
 
-/// 编辑流程共消费 12 行输入
-/// （名称 / 描述 / 身份 / 性格 / 规则文件 / 供应商 / 模型 / 工具 / 技能 / 温度 / topP / 确认）
+/// 编辑流程共消费 11 行输入
+/// （名称 / 描述 / 身份 / 性格 / 规则文件 / 供应商 / 模型 / 工具 / 温度 / topP / 确认）
 fn edit_script() -> Vec<&'static str> {
-    vec!["", "", "", "", "", "", "", "", "", "", "", "y"]
+    vec!["", "", "", "", "", "", "", "", "", "", "y"]
 }
 
 #[tokio::test]
@@ -198,12 +196,11 @@ async fn edit_wizard_collects_existing_values_as_defaults() {
     assert_eq!(draft.provider_config_id, "p1");
     assert_eq!(draft.model_id, "m2");
     assert_eq!(draft.allow_tools, vec!["read_file"]);
-    assert_eq!(draft.skills, vec!["reviewer"]);
     assert_eq!(draft.temperature, 0.5);
     assert_eq!(draft.top_p, 0.9);
 
     assert!(printed.contains("第 1 步：名称"), "{}", printed);
-    assert!(printed.contains("第 9 步：确认写入"), "{}", printed);
+    assert!(printed.contains("第 8 步：确认写入"), "{}", printed);
     assert!(printed.contains("默认使用哪个模型？"), "{}", printed);
 }
 
@@ -236,7 +233,6 @@ async fn add_wizard_requires_name_and_selects_all_tools_by_default() {
         "",     // 供应商：第 1 个
         "",     // 模型：第 1 个
         "",     // 工具：默认全选
-        "",     // 技能：默认（无）
         "",     // 温度：0.7
         "",     // topP：1
         "y",    // 确认
@@ -259,7 +255,6 @@ async fn add_wizard_requires_name_and_selects_all_tools_by_default() {
         vec!["read_file", "write_file"],
         "新增时默认全选所有工具"
     );
-    assert!(draft.skills.is_empty());
     assert_eq!(draft.temperature, 0.7);
     assert_eq!(draft.top_p, 1.0);
 
@@ -274,8 +269,7 @@ async fn wizard_survives_without_any_provider() {
     let script = vec![
         "A", "D", "", "", // 名称/描述/身份/性格
         "",  // 规则文件
-        "",      // 工具
-        "",      // 技能
+        "",  // 工具
         "", "",  // 温度 / topP
         "y",
     ];
@@ -290,24 +284,4 @@ async fn wizard_survives_without_any_provider() {
     assert!(draft.provider_config_id.is_empty());
     assert!(draft.model_id.is_empty());
     assert!(printed.contains("没有启用中的供应商"), "{}", printed);
-}
-
-/// 没有技能目录时不该占一个空步（步号自然跳过），且已有 skills 不该被抹掉
-#[tokio::test]
-async fn skills_step_is_skipped_when_none_available() {
-    let mut env = test_env();
-    env.skills.clear();
-    // 技能那步被跳过 → 只需 10 个空行 + 最后的 y（共 11 行）
-    let script = vec!["", "", "", "", "", "", "", "", "", "", "y"];
-
-    let mut input = cursor(&script);
-    let mut out: Vec<u8> = Vec::new();
-    let draft = collect(&mut input, &mut out, false, &env, "a1", Some(&existing_agent()))
-        .await
-        .expect("向导应走完");
-    let printed = String::from_utf8_lossy(&out).to_string();
-
-    assert_eq!(draft.skills, vec!["reviewer"], "已有技能应原样保留");
-    assert!(printed.contains("跳过"), "{}", printed);
-    assert!(printed.contains("第 8 步：确认写入"), "{}", printed);
 }

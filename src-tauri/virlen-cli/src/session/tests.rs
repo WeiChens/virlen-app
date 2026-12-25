@@ -52,7 +52,6 @@ fn session(id: &str, title: &str, updated: i64) -> Session {
         workspace: Some("E:/proj".to_string()),
         agent_id: None,
         allowed_tools: None,
-        skills: None,
         system_prompt_manually_edited: None,
         auto_continue: Default::default(),
     }

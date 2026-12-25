@@ -48,12 +48,13 @@ export async function assembleAgentPrompt(
   // 计入「被使用」（hits 是 top20 的排序输入）；fire-and-forget，不阻塞建会话
   touchMemories(memorySection.ids)
 
-  // 技能信息：只注入「该 Agent 已启用」的那些（skillMetaPreload 关闭时不注入）
+  // 技能信息：技能对每个 Agent 全局可见，这里只受「预加载技能元数据」开关控制
   let skills: SkillMetaLike[] = []
-  if (settingsState.value.skillMetaPreload && agent.skills?.length > 0) {
-    skills = listRegisteredSkills()
-      .filter((s) => agent.skills!.includes(s.meta.name))
-      .map((s) => ({ name: s.meta.name, description: s.meta.description }))
+  if (settingsState.value.skillMetaPreload) {
+    skills = listRegisteredSkills().map((s) => ({
+      name: s.meta.name,
+      description: s.meta.description,
+    }))
   }
 
   // MCP 服务器说明书：只收「已就绪 + 开了 injectInstructions + **该 Agent 白名单里确实有它的工具**」
@@ -115,7 +116,6 @@ async function _buildDefaultAgent(): Promise<Agent> {
       modelId: '',
     },
     allowTools: allTools,
-    skills: [],
     defaultParams: {},
     createdAt: Date.now(),
     updatedAt: Date.now(),

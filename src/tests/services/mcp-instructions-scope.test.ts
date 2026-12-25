@@ -85,7 +85,6 @@ function agentWith(allowTools: string[] | undefined): Agent {
     defaultModel: { providerConfigId: '', modelId: '' },
     // `undefined` 是「没有白名单 = 全部工具」的老数据形态（类型上是 string[])
     allowTools: allowTools as string[],
-    skills: [],
     defaultParams: {},
     createdAt: 0,
     updatedAt: 0,

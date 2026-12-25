@@ -42,7 +42,6 @@ pub(crate) fn test_session(id: &str, title: &str, updated_at: i64) -> Session {
         workspace: Some("/ws".into()),
         agent_id: None,
         allowed_tools: Some(vec!["read_file".into()]),
-        skills: None,
         system_prompt_manually_edited: Some(true),
         auto_continue: Default::default(),
     }

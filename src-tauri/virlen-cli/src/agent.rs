@@ -7,8 +7,8 @@
 //! virlen-cli agent list [--json]      等同 `list-agent`（同一份实现）
 //! ```
 //!
-//! 枚举源都取自权威处（不另抄）：工具名取 `tool_defs::list_tool_definitions()`、技能名取 `<data_dir>/skills`
-//! 子目录、供应商 + 模型取 `app_settings.providers`（只取 `enabled`）。
+//! 枚举源都取自权威处（不另抄）：工具名取 `tool_defs::list_tool_definitions()`、
+//! 供应商 + 模型取 `app_settings.providers`（只取 `enabled`）。
 //!
 //! 校验对齐桌面端：`name` / `description` 必填；`projectRulesFile` 空 = 不注入，非空须是工作目录内相对
 //! 路径（与 `project-rules.ts::normalizeProjectRulesPath` 同一批规则 —— 规则文件全文逐字进提示词）。
@@ -46,7 +46,7 @@ virlen-cli agent —— 交互式管理 Agent 配置（与桌面端同一份 app
 
 用法:
   virlen-cli agent add                交互向导：逐步录入姓名 / 描述 / 身份 / 性格 /
-                                      规则文件 / 默认模型 / 工具 / 技能 / 参数
+                                      规则文件 / 默认模型 / 工具 / 参数
   virlen-cli agent edit [<id>]        交互向导（不给 id 时从列表里选）；现有值作默认
   virlen-cli agent rm <id> [--yes]    删除（需确认；默认 Agent '__default__' 不可删）
   virlen-cli agent list [--json]      列出全部 Agent（同 list-agent）
@@ -171,8 +171,8 @@ pub(crate) async fn run(
             };
             let settings: &dyn SettingsRepo = db.settings.as_ref();
             match other {
-                AgentCmd::Add => run_add(host, settings, out, err).await,
-                AgentCmd::Edit { id } => run_edit(host, settings, id, out, err).await,
+                AgentCmd::Add => run_add(settings, out, err).await,
+                AgentCmd::Edit { id } => run_edit(settings, id, out, err).await,
                 AgentCmd::Rm { id, yes } => run_rm(&db, &id, yes, out, err).await,
                 AgentCmd::Help | AgentCmd::List { .. } => unreachable!("已在上面的分支返回"),
             }
@@ -194,19 +194,16 @@ struct ProviderOption {
 struct AgentEnv {
     /// `(工具名, 描述)` —— 名字与描述都来自 core 的权威定义（机制 C）
     tools: Vec<(String, String)>,
-    skills: Vec<String>,
     providers: Vec<ProviderOption>,
 }
 
 impl AgentEnv {
-    async fn load(host: &Arc<dyn HostEnv>, settings: &dyn SettingsRepo) -> Result<Self, String> {
+    async fn load(settings: &dyn SettingsRepo) -> Result<Self, String> {
         // 工具：权威源在 core（机制 C），平台变体由它自己决定
         let tools: Vec<(String, String)> = tool_defs::list_tool_definitions()
             .into_iter()
             .map(|t| (t.name, t.description))
             .collect();
-
-        let skills = available_skills(host.as_ref());
 
         let all = settings
             .get_all()
@@ -233,27 +230,8 @@ impl AgentEnv {
             _ => Vec::new(),
         };
 
-        Ok(Self {
-            tools,
-            skills,
-            providers,
-        })
+        Ok(Self { tools, providers })
     }
-}
-
-/// `<data_dir>/skills` 的子目录名（升序）。目录不存在 → 空（与「还没装技能」同义）
-fn available_skills(host: &dyn HostEnv) -> Vec<String> {
-    let dir = host.data_dir().join("skills");
-    let mut names: Vec<String> = match std::fs::read_dir(&dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    names.sort();
-    names
 }
 
 // ==================== add / edit ====================
@@ -270,13 +248,11 @@ struct AgentDraft {
     provider_config_id: String,
     model_id: String,
     allow_tools: Vec<String>,
-    skills: Vec<String>,
     temperature: f64,
     top_p: f64,
 }
 
 async fn run_add(
-    host: &Arc<dyn HostEnv>,
     settings: &dyn SettingsRepo,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -288,7 +264,7 @@ async fn run_add(
         );
         return EXIT_USAGE;
     }
-    let env = match AgentEnv::load(host, settings).await {
+    let env = match AgentEnv::load(settings).await {
         Ok(e) => e,
         Err(e) => {
             let _ = writeln!(err, "错误: {}", e);
@@ -317,7 +293,6 @@ async fn run_add(
 }
 
 async fn run_edit(
-    host: &Arc<dyn HostEnv>,
     settings: &dyn SettingsRepo,
     id: Option<String>,
     out: &mut dyn Write,
@@ -357,7 +332,7 @@ async fn run_edit(
         );
         return EXIT_USAGE;
     }
-    let env = match AgentEnv::load(host, settings).await {
+    let env = match AgentEnv::load(settings).await {
         Ok(e) => e,
         Err(e) => {
             let _ = writeln!(err, "错误: {}", e);
@@ -530,28 +505,7 @@ async fn collect(
     let picked = p.multi("勾选工具：", &tool_labels, &tool_default)?;
     let allow_tools: Vec<String> = picked.iter().map(|i| env.tools[*i].0.clone()).collect();
 
-    // ── 7. 技能（没有技能目录就跳过，不占一个空步） ──
-    let mut skills: Vec<String> = existing.map(|e| get_strs(e, "skills")).unwrap_or_default();
-    if env.skills.is_empty() {
-        p.say("  （没发现技能：技能目录 <data_dir>/skills 为空或不存在，跳过）");
-    } else {
-        step!("技能");
-        let skill_default: Vec<usize> = env
-            .skills
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| skills.contains(s))
-            .map(|(i, _)| i)
-            .collect();
-        let picked = p.multi(
-            "勾选这个 Agent 默认启用的技能（留空 = 不启用）：",
-            &env.skills,
-            &skill_default,
-        )?;
-        skills = picked.iter().map(|i| env.skills[*i].clone()).collect();
-    }
-
-    // ── 8. 默认参数 ──
+    // ── 7. 默认参数 ──
     step!("默认参数");
     let temp_default = existing
         .and_then(|e| e.get("defaultParams"))
@@ -574,7 +528,7 @@ async fn collect(
         validate_top_p,
     )?)?;
 
-    // ── 9. 回显 + 确认 ──
+    // ── 8. 回显 + 确认 ──
     step!("确认写入");
     p.say(&format!("  id          : {}", id));
     p.say(&format!("  名称        : {}", name));
@@ -609,14 +563,6 @@ async fn collect(
             format!("{} 个：{}", allow_tools.len(), allow_tools.join(", "))
         }
     ));
-    p.say(&format!(
-        "  技能        : {}",
-        if skills.is_empty() {
-            "（无）".to_string()
-        } else {
-            skills.join(", ")
-        }
-    ));
     p.say(&format!("  温度 / topP : {} / {}", temperature, top_p));
     if !p.confirm("写入配置？", true)? {
         return Err("已取消，未写入任何内容".to_string());
@@ -632,7 +578,6 @@ async fn collect(
         provider_config_id,
         model_id,
         allow_tools,
-        skills,
         temperature,
         top_p,
     })
@@ -662,7 +607,6 @@ async fn finish_write(
         }),
     );
     patch.insert("allowTools".into(), json!(draft.allow_tools));
-    patch.insert("skills".into(), json!(draft.skills));
     patch.insert(
         "defaultParams".into(),
         json!({ "temperature": draft.temperature, "topP": draft.top_p }),
@@ -687,9 +631,8 @@ async fn finish_write(
             );
             let _ = writeln!(
                 out,
-                "  工具 {} 个  技能 {} 个  模型 {}/{}",
+                "  工具 {} 个  模型 {}/{}",
                 draft.allow_tools.len(),
-                draft.skills.len(),
                 draft.provider_config_id,
                 draft.model_id
             );

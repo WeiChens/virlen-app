@@ -172,7 +172,6 @@ async fn readonly_mode_rejects_sandbox_bypass() {
         security: &sec,
         repo: crate::agent::native_tools::noop_repo(),
         memory: crate::agent::native_tools::noop_memory(),
-        skills: None,
         host: crate::host::default_host().as_ref(),
         settings: crate::agent::native_tools::noop_settings(),
     };
@@ -310,7 +309,6 @@ async fn test_execute_command_terminal_confirm_roundtrip() {
         security: &sec,
         repo: crate::agent::native_tools::noop_repo(),
         memory: crate::agent::native_tools::noop_memory(),
-        skills: None,
         host: crate::host::default_host().as_ref(),
         settings: crate::agent::native_tools::noop_settings(),
     };
@@ -391,7 +389,6 @@ async fn test_execute_command_terminal_confirm_cancelled() {
         security: &sec,
         repo: crate::agent::native_tools::noop_repo(),
         memory: crate::agent::native_tools::noop_memory(),
-        skills: None,
         host: crate::host::default_host().as_ref(),
         settings: crate::agent::native_tools::noop_settings(),
     };
@@ -472,7 +469,6 @@ async fn test_execute_command_rule_hit_forces_bypass() {
         security: &sec,
         repo: crate::agent::native_tools::noop_repo(),
         memory: crate::agent::native_tools::noop_memory(),
-        skills: None,
         host: crate::host::default_host().as_ref(),
         settings: crate::agent::native_tools::noop_settings(),
     };
@@ -538,7 +534,6 @@ async fn test_execute_command_rule_does_not_override_deny() {
             security: &sec,
             repo: crate::agent::native_tools::noop_repo(),
             memory: crate::agent::native_tools::noop_memory(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: crate::agent::native_tools::noop_settings(),
         };

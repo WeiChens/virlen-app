@@ -31,9 +31,6 @@ pub(crate) struct AgentLite {
     pub(crate) description: String,
     #[serde(default)]
     pub(crate) default_model: AgentDefaultModel,
-    /// 启用的技能名
-    #[serde(default)]
-    pub(crate) skills: Vec<String>,
     /// 工具白名单（空 = 全部可用，取决于会话侧过滤）
     #[serde(default)]
     pub(crate) allow_tools: Vec<String>,

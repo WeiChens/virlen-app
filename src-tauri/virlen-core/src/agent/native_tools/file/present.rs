@@ -393,7 +393,6 @@ mod tests {
             security: &sec,
             repo: noop_repo(),
             memory: noop_memory(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: noop_settings(),
         };
@@ -639,7 +638,6 @@ mod tests {
             security: &sec,
             repo: noop_repo(),
             memory: noop_memory(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: noop_settings(),
         };
@@ -683,7 +681,6 @@ mod tests {
             security: &sec,
             repo: noop_repo(),
             memory: noop_memory(),
-            skills: None,
             host: crate::host::default_host().as_ref(),
             settings: noop_settings(),
         };

@@ -44,7 +44,7 @@ pub struct PromptParts<'a> {
     pub agent_description: &'a str,
     pub identity: Option<&'a str>,
     pub personality: Option<&'a str>,
-    /// 已按 Agent 白名单过滤后的技能；空切片表示不注入
+    /// 全部已安装的技能（技能对每个 Agent 全局可见）；空切片表示不注入
     pub skills: &'a [SkillMeta<'a>],
     /// MCP 服务器说明书（`mcp::instructions()` 的产物，已带归属前缀 + 总量截断）；
     /// `None`/空串表示不注入。放在最后：它是**外部**服务器提供的背景，优先级最低。
