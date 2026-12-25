@@ -25,7 +25,10 @@
 //! ⚠️ 动焦点的代码必须带闸，否则会把别人的焦点抢走：只在**我们的窗口就是前台窗口**时
 //! （`GetForegroundWindow() == 顶层 HWND`）且键盘焦点不在任何子窗口里才动手。
 
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+/// ⚠️ `AtomicIsize` 只给 Windows 用的两个 HWND 静态变量：不按平台收窄的话 Linux 上报 `unused_imports`
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tauri::{Manager, Window, WindowEvent};
