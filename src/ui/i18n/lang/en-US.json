@@ -1997,6 +1997,7 @@
   "文件过大，仅显示前 $__chars__ 个字符": "File too large; showing the first $__chars__ characters",
   "当前环境不支持 Git 功能": "Git features are not available in this environment",
   "当前工作目录不是 Git 仓库": "The current workspace is not a Git repository",
+  "$__dir__ 的 $__op__ 操作失败，切回该工作目录查看详情": "$__op__ failed in $__dir__ — switch back to that workspace for details",
   "已暂存的更改": "Staged Changes",
   "仓库：$__path__": "Repository: $__path__",
   "提交记录": "Commit History",

@@ -82,6 +82,36 @@ function errorText(e: unknown): string {
   return raw.trim() || t('操作失败')
 }
 
+/** 目录名（toast 等短提示用：只取最后一段，不把整条路径摊在提示里） */
+function dirLabel(dir: string): string {
+  const trimmed = dir.replace(/[\\/]+$/, '')
+  const parts = trimmed.split(/[\\/]/)
+  return parts[parts.length - 1] || trimmed || dir
+}
+
+/**
+ * 探测结论 = 这个目录当前没有可用仓库（不是仓库 / 探测失败 / 环境不支持）：
+ * 统一清掉一切从仓库派生出来的缓存（快照 / 统计 / 分支 / 远程 / 贮藏 / 输出…）。
+ * 草稿、错误、错误弹窗是用户自己的东西，不在这里清。
+ */
+function markUnavailable(state: GitDirState, reason: string): void {
+  runInAction(() => {
+    state.probed = true
+    state.repo = null
+    state.unavailable = reason
+    state.snapshot = null
+    state.stats = null
+    state.branches = []
+    state.remotes = []
+    state.stashes = []
+    state.lastDropped = null
+    state.unpublished = null
+    state.pick = null
+    state.hookOutput = null
+    state.syncOutput = null
+  })
+}
+
 /**
  * 统一收口：置 busy → 跑 → 清 busy → 失败落 error（+ 持久弹窗）。
  *
@@ -117,12 +147,25 @@ async function run<T>(
       return null
     }
     const text = errorText(e)
+    const isActive = gitStore.active === state
     runInAction(() => {
       state.error = text
-      // ⚠️ 不用 toast：git 的报错是多行 stderr，几秒就消失的提示读不完也复制不了
+      // 报错正文不进 toast：git 的报错是多行 stderr，几秒就消失的提示读不完也复制不了
+      //（持久弹窗负责展示正文；它按当前目录桶渲染，归属这个目录）
       state.errorBox = { op: label, text }
     })
     track('git.op', { op: label, ok: false, ms: Date.now() - started })
+    if (!isActive) {
+      // 失败发生在用户当前没在看的目录：持久弹窗此刻不会显示（它只读当前桶），
+      // 不能连一句提示都没有 —— toast 报出目录与操作，切回去可看完整 stderr
+      showToast(
+        tpl('$__dir__ 的 $__op__ 操作失败，切回该工作目录查看详情', {
+          dir: dirLabel(state.dir),
+          op: label,
+        }),
+        4000,
+      )
+    }
     // 失败后立刻回读：列表过期是写操作失败的头号原因（面板拿着旧快照，git 说 did not match）
     void refreshStatusFor(state)
     return null
@@ -155,10 +198,7 @@ export async function syncWorkspace(dir: string | null): Promise<void> {
   if (!dir) return
   const state = gitStore.active
   if (!isGitEnvAvailable()) {
-    runInAction(() => {
-      state.probed = true
-      state.unavailable = t('当前环境不支持 Git 功能')
-    })
+    markUnavailable(state, t('当前环境不支持 Git 功能'))
     return
   }
   await probe(state)
@@ -173,22 +213,22 @@ async function probe(state: GitDirState): Promise<void> {
   })
   try {
     const info = await repoInfo(dir)
+    if (!info) {
+      // 不是仓库 / 没装 git：入口自然不出现（见 GitEntry 显隐口径），同时清掉这个桶里
+      // 上次探测留下的仓库派生缓存（外部删掉 .git 后不该还挂着旧分支 / 旧挑选状态）
+      markUnavailable(state, t('当前工作目录不是 Git 仓库'))
+      return
+    }
     runInAction(() => {
       state.probed = true
       state.repo = info
-      // 不是仓库 / 没装 git / 出错：`repo` 为 null，入口自然不出现（见 GitEntry 显隐口径）
-      state.unavailable = info ? null : t('当前工作目录不是 Git 仓库')
-      if (!info) state.snapshot = null
+      state.unavailable = null
     })
-    if (info) await refreshStatusFor(state)
-    if (info) await refreshRemotesFor(state)
+    await refreshStatusFor(state)
+    await refreshRemotesFor(state)
   } catch (e) {
     // 这里最可能是「未检测到 git」
-    runInAction(() => {
-      state.probed = true
-      state.repo = null
-      state.unavailable = errorText(e)
-    })
+    markUnavailable(state, errorText(e))
   } finally {
     runInAction(() => {
       state.loading = false
@@ -241,7 +281,7 @@ async function refreshStatusFor(state: GitDirState): Promise<void> {
     })
     // 附带读取只在「面板开着 + 此刻正看着这个目录」时做：切到别的目录后，
     // 后台那次状态回读不该替别人决定要不要花 numstat / rev-list
-    if (gitStore.open && gitStore.dir === dir) {
+    if (gitStore.open && gitStore.active === state) {
       // 行数统计只在面板打开时才有用（徽标只数文件）：它比 status 贵，关着不跑
       void refreshStatsFor(state)
       // 「未发布提交数」同理：只给头部那颗发布按钮上的数字用，且只在没有上游时才取
@@ -276,7 +316,7 @@ export async function refreshStats(): Promise<void> {
 async function refreshStatsFor(state: GitDirState): Promise<void> {
   const dir = state.dir
   if (!dir || !state.repo) return
-  if (!gitStore.open || gitStore.dir !== dir) {
+  if (!gitStore.open || gitStore.active !== state) {
     // 面板关掉 = 行数再没有展示位置，清掉旧值（面板开着但已切到别的目录时不清：
     // 那是这个目录的缓存，切回来还能先摆着）
     if (!gitStore.open) {
@@ -325,7 +365,7 @@ export async function refreshUnpublished(): Promise<void> {
 async function refreshUnpublishedFor(state: GitDirState): Promise<void> {
   const dir = state.dir
   const head = state.snapshot?.head
-  if (!dir || !state.repo || !gitStore.open || gitStore.dir !== dir || !head?.branch || !head.oid || head.upstream) {
+  if (!dir || !state.repo || !gitStore.open || gitStore.active !== state || !head?.branch || !head.oid || head.upstream) {
     runInAction(() => {
       state.unpublished = null
     })
@@ -336,7 +376,7 @@ async function refreshUnpublishedFor(state: GitDirState): Promise<void> {
   try {
     const count = await invokeUnpublished(dir)
     const now = state.snapshot?.head
-    if (gitStore.dir !== dir || now?.branch !== branch || now?.oid !== oid) return
+    if (gitStore.active !== state || now?.branch !== branch || now?.oid !== oid) return
     runInAction(() => {
       state.unpublished = count
     })
@@ -390,8 +430,8 @@ export function setPanelOpen(open: boolean): void {
   runInAction(() => {
     gitStore.open = open
     // 「未发布提交数」只给面板头部那颗按钮看：收起来就没有展示位置，
-    // 留着旧数字只会在下次打开时先闪一下（开面板会重新取）
-    if (!open) gitStore.unpublished = null
+    // 留着旧数字只会在下次打开时先闪一下（开面板会重新取）—— 所有目录桶一起清
+    if (!open) gitStore.clearUnpublished()
   })
   // ⚠️ 收起气泡**不中断**任何进行中的 git 调用：用户点完提交 / 推送后随手点空白处是常态，
   //    那次操作必须跑完（结果落在 store 与 toast 上，不需要面板在场）。中断只走显式
@@ -925,6 +965,9 @@ async function syncAction(
 ): Promise<boolean> {
   const dir = state.dir
   if (!dir || !state.repo) return false
+  // 同一目录已有写操作在跑：直接拒绝，**不能**先覆盖在途同步的 `syncTaskId` ——
+  // 那会让旧那次失败被 `stale()` 当成「自己叫停的」静默吞掉，`cancelSync()` 也停不掉它。
+  if (state.busy) return false
   const taskId = newTaskId(`git_${label}`)
   state.syncTaskId = taskId
   let result: GitSyncResult | null = null

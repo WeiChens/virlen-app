@@ -854,6 +854,54 @@ it('「修改上一次提交」在更多菜单里：提交走 amend，并回填�
   expect(commit).toHaveBeenCalledWith('上一条提交\n\n正文', true)
 })
 
+/**
+ * amend 回填的跨目录隔离：在 A 点开 amend（详情在途）后切到 B，回填不能写进 B 的草稿，
+ * 也不能幽灵写回 A（切走时面板按 key 重挂，amend 状态已经丢了）。
+ */
+it('切目录后 amend 回填不写新目录的草稿，也不幽灵写回原目录', async () => {
+  setStore([stagedEntry('a.txt')])
+  type CommitDetail = Awaited<ReturnType<typeof loadCommitDetail>>
+  let resolveDetail!: (value: CommitDetail) => void
+  const pending = new Promise<CommitDetail>((resolve) => {
+    resolveDetail = resolve
+  })
+  vi.mocked(loadCommitDetail).mockReturnValue(pending)
+  mount()
+
+  await openMoreMenu()
+  await clickMoreItem('修改上一次提交')
+  expect(loadCommitDetail).toHaveBeenCalledWith('abc123')
+
+  // 详情还没回来就切到另一个工作目录：门面指向 B 的桶
+  act(() => {
+    runInAction(() => {
+      gitStore.dir = '/tmp/other'
+    })
+  })
+  await act(async () => {
+    resolveDetail({
+      oid: 'abc123',
+      short_oid: 'abc123',
+      author_name: 'tester',
+      author_email: 't@example.com',
+      author_time: '2026-10-16T10:00:00+08:00',
+      message: 'A 的上一条提交',
+      parents: [],
+      files: [],
+    })
+    await pending
+  })
+
+  expect(gitStore.commitDraft).toBe('')
+  // 切回 A：草稿仍为空（切走时 amend 状态已随面板重挂丢失，回填不再有意义）
+  act(() => {
+    runInAction(() => {
+      gitStore.dir = '/tmp/repo'
+    })
+  })
+  expect(gitStore.commitDraft).toBe('')
+})
+
 /** amend 模式让提交区在暂存区为空时也出现 —— 只改提交信息不该被迫先暂存点东西 */
 it('暂存区为空时 amend 模式仍给提交区', async () => {
   setStore([unstagedEntry('a.txt')])

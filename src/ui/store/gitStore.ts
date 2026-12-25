@@ -14,7 +14,7 @@
  * ⚠️ **不缓存 diff 正文**（差异视图自己按需取、用完即弃）：把文件正文留在 store 里，
  * 只会让「面板关掉之后还抱着一堆文本」和「切了分支却还在显示旧内容」这两个问题同时出现。
  */
-import { computed, makeObservable, observable } from 'mobx'
+import { computed, makeObservable, observable, runInAction } from 'mobx'
 import type {
   GitBranchInfo,
   GitPickState,
@@ -142,12 +142,55 @@ export class GitDirState {
   }
 }
 
+/** 失活目录桶保留仓库派生缓存的个数上限（超出后释放最久未用的，草稿与错误仍保留） */
+export const MAX_CACHED_DIR_BUCKETS = 20
+
+/**
+ * 释放一个桶里的**仓库派生缓存**（快照 / 统计 / 分支 / 远程 / 贮藏 / 输出…）。
+ * 只保留用户自己写下的东西（提交草稿、错误与错误弹窗）与桶本身；下次切回重新探测。
+ * 调用方需已在 action 内。
+ */
+function releaseRepoCache(bucket: GitDirState): void {
+  // 已经是释放过的空壳：不重复赋值（避免无意义地触发 observable）
+  if (
+    !bucket.probed &&
+    bucket.repo === null &&
+    bucket.unavailable === null &&
+    bucket.snapshot === null &&
+    bucket.stats === null &&
+    bucket.branches.length === 0 &&
+    bucket.remotes.length === 0 &&
+    bucket.stashes.length === 0 &&
+    bucket.lastDropped === null &&
+    bucket.unpublished === null &&
+    bucket.pick === null &&
+    bucket.hookOutput === null &&
+    bucket.syncOutput === null
+  ) {
+    return
+  }
+  bucket.probed = false
+  bucket.repo = null
+  bucket.unavailable = null
+  bucket.snapshot = null
+  bucket.stats = null
+  bucket.branches = []
+  bucket.remotes = []
+  bucket.stashes = []
+  bucket.lastDropped = null
+  bucket.unpublished = null
+  bucket.pick = null
+  bucket.hookOutput = null
+  bucket.syncOutput = null
+}
+
 class GitStore {
   /** 当前激活的工作目录（= 面板此刻绑定的那个） */
   private _dir: string | null = null
   /**
    * 每个工作目录一份状态桶（键 = 原样传入的 dir；`null` 也占一格，给「还没定目录」兜底）。
    * 切走不删：切回来先摆缓存、再后台对齐 —— 这正是「状态隔离」而不是「状态清空」。
+   * 失活桶的仓库派生缓存有 LRU 上限（见 `trimRepoCache`），草稿与错误永远留着。
    */
   private readonly buckets = new Map<string | null, GitDirState>()
   /** 面板是否打开 —— 全局一份的界面开关（刷新时机由它决定：关闭时不做任何 IO） */
@@ -189,8 +232,48 @@ class GitStore {
   /** 切换工作目录：目录没变不动；第一次见到的目录建一个空桶（已有桶原样保留，切回来接着用） */
   set dir(next: string | null) {
     if (this._dir === next) return
-    this._dir = next
-    if (!this.buckets.has(next)) this.buckets.set(next, new GitDirState(next ?? ''))
+    runInAction(() => {
+      this._dir = next
+      const existing = this.buckets.get(next)
+      if (existing) {
+        // 标记为最近使用：Map 的插入序就是 LRU 淘汰的顺序
+        this.buckets.delete(next)
+        this.buckets.set(next, existing)
+        return
+      }
+      this.buckets.set(next, new GitDirState(next ?? ''))
+      this.trimRepoCache()
+    })
+  }
+
+  /**
+   * 失活目录桶超过上限时，释放最久未用那批桶的**仓库派生缓存**（快照 / 统计 / 分支 / 贮藏…）。
+   * 草稿、错误、错误弹窗是用户数据，留着不动；正在跑操作（busy / 有任务）的桶跳过。
+   * 释放后的桶 `probed=false`：切回去重新探测，和第一次进入该目录同一条路径。
+   */
+  private trimRepoCache(): void {
+    const idle = [...this.buckets.entries()].filter(
+      ([key, bucket]) =>
+        key !== null &&
+        key !== this._dir &&
+        bucket.busy === null &&
+        !bucket.loading &&
+        bucket.statusTaskId === null &&
+        bucket.statsTaskId === null &&
+        bucket.syncTaskId === null,
+    )
+    const excess = idle.length - MAX_CACHED_DIR_BUCKETS
+    for (let i = 0; i < excess; i++) releaseRepoCache(idle[i][1])
+  }
+
+  /**
+   * 清掉**所有**目录桶里的「未发布提交数」（面板收起就没有展示位置：不止当前目录，
+   * 其它目录的缓存也不该留着旧数字，否则切过去在刷新回来前会先闪一下）。
+   */
+  clearUnpublished(): void {
+    runInAction(() => {
+      for (const bucket of this.buckets.values()) bucket.unpublished = null
+    })
   }
 
   /** 当前激活目录的状态桶 —— service 层在异步调用开头捕获它，后续都写回这一桶 */

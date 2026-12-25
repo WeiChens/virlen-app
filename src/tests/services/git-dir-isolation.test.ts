@@ -75,12 +75,14 @@ vi.mock('@/ui/i18n', () => ({
   tpl: (s: string) => s,
 }))
 
-const { gitStore } = await import('@/ui/store/gitStore')
+const { showToast } = await import('@/ui/components/shared/Toast')
+const { gitStore, MAX_CACHED_DIR_BUCKETS } = await import('@/ui/store/gitStore')
 const {
   cancelSync,
   commit,
   fetchRemote,
   refreshStatus,
+  setPanelOpen,
   stage,
   syncWorkspace,
 } = await import('@/services/git-service')
@@ -336,4 +338,169 @@ it('cancelSync 只停当前目录的同步：A 的 fetch 不受影响', async ()
   expect(await runA).toBe(true)
   expect(gitStore.busy).toBeNull()
   expect(gitStore.syncOutput).toBe('Done')
+})
+
+it('后台目录的操作失败：错误落原目录并给 toast 提示，不写当前目录', async () => {
+  seed('/iso/6/a', snap('a1', [staged('a.txt')]))
+  seed('/iso/6/b', snap('b1'))
+  runInAction(() => {
+    gitStore.dir = '/iso/6/a'
+  })
+  const pending = deferred<{ summary: string; stderr: string }>()
+  ipc.commit.mockReturnValueOnce(pending.promise)
+  ipc.status.mockResolvedValue(snap('a2'))
+  vi.mocked(showToast).mockClear()
+
+  const committing = commit('A 提交')
+  runInAction(() => {
+    gitStore.dir = '/iso/6/b'
+  })
+  pending.reject(new Error('fatal: pre-commit hook failed'))
+  expect(await committing).toBe(false)
+
+  // B 自己的错误状态不被污染
+  expect(gitStore.error).toBeNull()
+  expect(gitStore.errorBox).toBeNull()
+  // 不能完全静默：toast 报出目录与操作（i18n mock 原样返回 key）
+  expect(showToast).toHaveBeenCalledWith(
+    '$__dir__ 的 $__op__ 操作失败，切回该工作目录查看详情',
+    expect.any(Number),
+  )
+  // 错误本体留在 A：切回去能看到持久弹窗
+  runInAction(() => {
+    gitStore.dir = '/iso/6/a'
+  })
+  expect(gitStore.errorBox).toEqual({
+    op: 'commit',
+    text: 'fatal: pre-commit hook failed',
+  })
+  expect(gitStore.error).toBe('fatal: pre-commit hook failed')
+})
+
+it('探测为「不是仓库」时清掉旧仓库派生缓存，草稿与错误弹窗保留', async () => {
+  seed('/iso/7/a', snap('a1', [staged('a.txt')]))
+  seed('/iso/7/b', snap('b1'))
+  runInAction(() => {
+    gitStore.dir = '/iso/7/a'
+    gitStore.stats = { staged: [], worktree: [] }
+    gitStore.remotes = [{ name: 'origin', url: 'git@x:y', push_url: null, kind: 'ssh' }]
+    gitStore.unpublished = 2
+    gitStore.pick = { kind: 'cherry-pick', oid: 'x' }
+    gitStore.hookOutput = 'pre-commit output'
+    gitStore.commitDraft = 'A 草稿'
+    gitStore.errorBox = { op: 'commit', text: '旧错误' }
+  })
+  ipc.status.mockResolvedValue(snap('x'))
+  ipc.repoInfo.mockImplementation(async (dir: string) =>
+    dir === '/iso/7/a' ? null : repo(dir),
+  )
+
+  await syncWorkspace('/iso/7/b')
+  await syncWorkspace('/iso/7/a')
+
+  expect(gitStore.probed).toBe(true)
+  expect(gitStore.repo).toBeNull()
+  expect(gitStore.unavailable).toBe('当前工作目录不是 Git 仓库')
+  expect(gitStore.snapshot).toBeNull()
+  expect(gitStore.stats).toBeNull()
+  expect(gitStore.remotes).toEqual([])
+  expect(gitStore.unpublished).toBeNull()
+  expect(gitStore.pick).toBeNull()
+  expect(gitStore.hookOutput).toBeNull()
+  // 用户数据不被探测结果清掉
+  expect(gitStore.commitDraft).toBe('A 草稿')
+  expect(gitStore.errorBox).toEqual({ op: 'commit', text: '旧错误' })
+})
+
+it('探测抛错时同样清掉旧快照 / 派生缓存（catch 分支不漏）', async () => {
+  seed('/iso/8/a', snap('a1'))
+  seed('/iso/8/b', snap('b1'))
+  ipc.status.mockResolvedValue(snap('x'))
+  let mode: 'repo' | 'throw' = 'repo'
+  ipc.repoInfo.mockImplementation(async (dir: string) => {
+    if (mode === 'throw') throw new Error('git 未检测到')
+    return repo(dir)
+  })
+
+  await syncWorkspace('/iso/8/a')
+  mode = 'throw'
+  await syncWorkspace('/iso/8/b')
+  await syncWorkspace('/iso/8/a')
+
+  expect(gitStore.probed).toBe(true)
+  expect(gitStore.repo).toBeNull()
+  expect(gitStore.unavailable).toBe('git 未检测到')
+  expect(gitStore.snapshot).toBeNull()
+})
+
+it('收起面板清掉所有目录桶的 unpublished（不只是当前目录）', () => {
+  seed('/iso/9/a', snap('a1'))
+  seed('/iso/9/b', snap('b1'))
+  runInAction(() => {
+    gitStore.dir = '/iso/9/a'
+    gitStore.unpublished = 2
+    gitStore.dir = '/iso/9/b'
+    gitStore.unpublished = 3
+  })
+
+  setPanelOpen(false)
+
+  runInAction(() => {
+    gitStore.dir = '/iso/9/a'
+  })
+  expect(gitStore.unpublished).toBeNull()
+  runInAction(() => {
+    gitStore.dir = '/iso/9/b'
+  })
+  expect(gitStore.unpublished).toBeNull()
+})
+
+it('失活目录桶缓存有上限：超出的老目录释放派生缓存，草稿保留', () => {
+  const last = MAX_CACHED_DIR_BUCKETS + 1
+  for (let i = 0; i <= last; i++) {
+    seed(`/iso/10/d${i}`, snap(`s${i}`))
+    runInAction(() => {
+      gitStore.commitDraft = `草稿 ${i}`
+    })
+  }
+
+  // 最老的目录：仓库派生缓存已释放，切回去会重新探测；草稿仍在
+  runInAction(() => {
+    gitStore.dir = '/iso/10/d0'
+  })
+  expect(gitStore.probed).toBe(false)
+  expect(gitStore.repo).toBeNull()
+  expect(gitStore.snapshot).toBeNull()
+  expect(gitStore.commitDraft).toBe('草稿 0')
+
+  // 最近的目录缓存原样保留
+  runInAction(() => {
+    gitStore.dir = `/iso/10/d${last}`
+  })
+  expect(gitStore.probed).toBe(true)
+  expect(gitStore.snapshot?.head.oid).toBe(`s${last}`)
+  expect(gitStore.commitDraft).toBe(`草稿 ${last}`)
+})
+
+it('网络操作在途时再次发起：不覆盖在途任务 id，首次真失败不被当成已取消', async () => {
+  seed('/iso/11/a', snap('a1'))
+  runInAction(() => {
+    gitStore.dir = '/iso/11/a'
+  })
+  ipc.status.mockResolvedValue(snap('a1'))
+  const first = deferred<GitSyncResult>()
+  ipc.fetchRemote.mockReturnValueOnce(first.promise)
+
+  const running = fetchRemote('origin')
+  expect(await fetchRemote('origin')).toBe(false)
+  expect(ipc.fetchRemote).toHaveBeenCalledTimes(1)
+  expect(ipc.stopTask).not.toHaveBeenCalled()
+
+  first.reject(new Error('fatal: could not read from remote'))
+  expect(await running).toBe(false)
+  // 在途那次的 syncTaskId 没被覆盖 → stale() 为 false → 真失败照常落持久弹窗
+  expect(gitStore.errorBox).toEqual({
+    op: 'fetch',
+    text: 'fatal: could not read from remote',
+  })
 })

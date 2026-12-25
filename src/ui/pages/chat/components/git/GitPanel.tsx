@@ -145,6 +145,17 @@ export const GitPanel = observer(function GitPanel({
   const anchorRef = useRef<string | null>(null)
   /** 「修改上一次提交」：开着时提交走 `--amend`（改信息 / 把暂存内容并入上一条） */
   const [amend, setAmend] = useState(false)
+  /** 最新的 amend 开关（`toggleAmend` 的 await 回来时确认用户没有又把它关掉） */
+  const amendRef = useRef(amend)
+  amendRef.current = amend
+  /** 组件是否仍挂载：切目录时面板按 `key` 重挂，await 之后不能再写 store */
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
   /** 变更列表当前 tab（`sections` 的 key）：一次只看一段 */
   const [tab, setTab] = useState<GitSectionKey>('unstaged')
   /** 头部「更多」菜单：三个远程动作 / 合并浮层 / 贮藏浮层 / 撤销上次提交 / 修改上一次提交 ——
@@ -307,11 +318,15 @@ export const GitPanel = observer(function GitPanel({
     setAmend(next)
     const oid = head?.oid
     if (!next || !oid || gitStore.commitDraft.trim()) return
+    // ⚠️ await 前捕获状态桶：期间切到别的工作目录时门面已指向别人的桶，直接写 `gitStore.*`
+    //    会把这条提交信息写进新目录的草稿；而且面板会按 key 重挂（amend 状态已丢），回填不再有意义
+    const state = gitStore.active
     try {
       const detail = await loadCommitDetail(oid)
+      if (!aliveRef.current || gitStore.active !== state || !amendRef.current) return
       runInAction(() => {
         // 期间用户可能已经开始写：只在仍为空时回填
-        if (!gitStore.commitDraft.trim()) gitStore.commitDraft = detail.message
+        if (!state.commitDraft.trim()) state.commitDraft = detail.message
       })
     } catch {
       // 回填只是便利，取不到不必打断提交
