@@ -49,6 +49,9 @@ const RETRY_DELAYS_MS: [u64; 4] = [20, 80, 180, 450];
 
 /// 主 webview 的子窗口句柄（0 = 还没记到）。
 /// 为什么要自己记：`tauri::Webview` 不暴露 HWND，而 `SetFocus` 只能给子窗口。
+/// ⚠️ 同 `MAIN_TOP_HWND`：只有 Windows 的 `init` / `apply_focus` 用它，
+///    不加的话 Linux 上（CI 的 clippy 跑在 ubuntu）就是 `dead_code` + `-D warnings`。
+#[cfg(target_os = "windows")]
 static MAIN_WEBVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// 主窗口的顶层 HWND（0 = 还没记到）。盯梢线程每拍都要用，不能每拍去查 Tauri 的窗口表。
@@ -218,6 +221,8 @@ fn refocus_once(app: &tauri::AppHandle) -> Attempt {
 /// `WM_SETFOCUS` 时已经会把焦点交给子窗口（`create_container_hwnd` 里的默认窗口过程），
 /// 这里只需 `SetFocus` 那一步。
 fn apply_focus(app: &tauri::AppHandle) {
+    // ⚠️ 只有 Windows 分支会用到 `child`：不加 `cfg` 的话 Linux 的 clippy 报 `unused_variables`
+    #[cfg(target_os = "windows")]
     let child = MAIN_WEBVIEW_HWND.load(Ordering::Relaxed);
     // ⚠️ `SetFocus` 只能由窗口所属线程调用（跨线程静默失败）→ 必须回主线程
     let _ = app.run_on_main_thread(move || {
