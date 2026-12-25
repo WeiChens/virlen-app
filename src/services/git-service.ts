@@ -1,8 +1,12 @@
-﻿/**
+/**
  * 「源代码管理」面板的编排层：探测 / 刷新时机 / 操作串行 / 确认与提示 / 埋点。
  * 数据经 @/infrastructure/git，口径判定用 @/domain/git 的纯函数。
  *
- * 写操作一次只允许一个（busy 非空即拒）；读操作不进 busy。
+ * **状态按工作目录隔离**：每个函数开头捕获目标目录的状态桶（`gitStore.active`），
+ * 之后所有读写与任务对账都落在那个桶上。切到别的目录时，进行中的操作不受影响，
+ * 也不会把 busy / 错误 / 快照写到当前目录头上。
+ *
+ * 写操作每个目录同时只允许一个（`state.busy` 非空即拒）；读操作不进 busy。
  * 刷新时机：探测 / 打开面板 / 操作后 / 窗口激活 / 会话活动后（防抖 2s）/ 用户手点。
  * 埋点只报动作 / 条数 / 结果，不报路径、分支名、提交信息。
  */
@@ -61,7 +65,7 @@ import {
   type GitPickState,
   type GitSyncResult,
 } from '@/domain/git'
-import { gitStore } from '@/ui/store/gitStore'
+import { gitStore, type GitDirState } from '@/ui/store/gitStore'
 import { MessageBox as MessagePrompt } from '@/ui/components/shared/MessageBox'
 import { showToast } from '@/ui/components/shared/Toast'
 import { t, tpl } from '@/ui/i18n'
@@ -72,22 +76,20 @@ function newTaskId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`
 }
 
-/** 进行中的 status 的任务 id —— 起新的之前先把它停掉 */
-let statusTaskId: string | null = null
-/** 进行中的行数统计的任务 id（同理：新的一次先停掉旧的） */
-let statsTaskId: string | null = null
-
-/** 进行中的网络操作任务 id：被 `cancelSync` / 新的同步取代而停止（关面板不停） */
-let syncTaskId: string | null = null
-
 /** 错误 → 一行文案（Rust 侧已拼好 stderr） */
 function errorText(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e)
   return raw.trim() || t('操作失败')
 }
 
-/** 统一收口：置 busy → 跑 → 清 busy → 失败落 error（+ 持久弹窗） */
+/**
+ * 统一收口：置 busy → 跑 → 清 busy → 失败落 error（+ 持久弹窗）。
+ *
+ * `state` = 这次操作所属目录的状态桶：调用方在开头捕获它，异步回来时即使用户已经切到
+ * 别的目录，busy / error / errorBox 也只会写回原目录的桶（见 `GitDirState`）。
+ */
 async function run<T>(
+  state: GitDirState,
   label: string,
   fn: () => Promise<T>,
   opts: {
@@ -99,11 +101,11 @@ async function run<T>(
     stale?: () => boolean
   } = {},
 ): Promise<T | null> {
-  if (gitStore.busy) return null
+  if (state.busy) return null
   const started = Date.now()
   runInAction(() => {
-    gitStore.busy = label
-    gitStore.error = null
+    state.busy = label
+    state.error = null
   })
   try {
     const result = await fn()
@@ -116,26 +118,29 @@ async function run<T>(
     }
     const text = errorText(e)
     runInAction(() => {
-      gitStore.error = text
+      state.error = text
       // ⚠️ 不用 toast：git 的报错是多行 stderr，几秒就消失的提示读不完也复制不了
-      gitStore.errorBox = { op: label, text }
+      state.errorBox = { op: label, text }
     })
     track('git.op', { op: label, ok: false, ms: Date.now() - started })
     // 失败后立刻回读：列表过期是写操作失败的头号原因（面板拿着旧快照，git 说 did not match）
-    void refreshStatus()
+    void refreshStatusFor(state)
     return null
   } finally {
     runInAction(() => {
-      gitStore.busy = null
+      state.busy = null
     })
   }
 }
 
-/** 快照落地（写操作与刷新共用） */
-function acceptSnapshot(snapshot: Awaited<ReturnType<typeof fetchStatus>>): void {
+/** 快照落地（写操作与刷新共用；只动该目录自己的桶） */
+function acceptSnapshot(
+  state: GitDirState,
+  snapshot: Awaited<ReturnType<typeof fetchStatus>>,
+): void {
   runInAction(() => {
-    gitStore.snapshot = snapshot
-    gitStore.error = null
+    state.snapshot = snapshot
+    state.error = null
   })
 }
 
@@ -143,64 +148,50 @@ function acceptSnapshot(snapshot: Awaited<ReturnType<typeof fetchStatus>>): void
 
 /** 切换工作目录（会话切换 / 选目录时调）；目录没变则不重复探测。 */
 export async function syncWorkspace(dir: string | null): Promise<void> {
-  if (gitStore.dir === dir && gitStore.probed) return
-  runInAction(() => {
-    gitStore.dir = dir
-    gitStore.probed = false
-    gitStore.repo = null
-    gitStore.unavailable = null
-    gitStore.snapshot = null
-    gitStore.branches = []
-    gitStore.unpublished = null
-    gitStore.remotes = []
-    gitStore.stashes = []
-    gitStore.lastDropped = null
-    gitStore.syncOutput = null
-    gitStore.stats = null
-    // 换仓库了：上一个仓库的「挑选中 / 还原中」不能跟过来（下一次 refreshStatus 会重取）
-    gitStore.pick = null
-    gitStore.error = null
-    gitStore.errorBox = null
-  })
+  if (gitStore.dir === dir && gitStore.active.probed) return
+  // 切到目标目录自己的桶：之前看过的目录带着缓存（快照 / 草稿 / 输出）原样回来，
+  // 新目录是空桶（probed=false → 入口先不出现），随后由 probe 对齐
+  gitStore.dir = dir
   if (!dir) return
+  const state = gitStore.active
   if (!isGitEnvAvailable()) {
     runInAction(() => {
-      gitStore.probed = true
-      gitStore.unavailable = t('当前环境不支持 Git 功能')
+      state.probed = true
+      state.unavailable = t('当前环境不支持 Git 功能')
     })
     return
   }
-  await probe()
+  await probe(state)
 }
 
 /** 探测仓库 + 首次加载（探测失败 = 不是仓库 / 没装 git，都落成不可用原因） */
-async function probe(): Promise<void> {
-  const dir = gitStore.dir
+async function probe(state: GitDirState): Promise<void> {
+  const dir = state.dir
   if (!dir) return
   runInAction(() => {
-    gitStore.loading = true
+    state.loading = true
   })
   try {
     const info = await repoInfo(dir)
     runInAction(() => {
-      gitStore.probed = true
-      gitStore.repo = info
+      state.probed = true
+      state.repo = info
       // 不是仓库 / 没装 git / 出错：`repo` 为 null，入口自然不出现（见 GitEntry 显隐口径）
-      gitStore.unavailable = info ? null : t('当前工作目录不是 Git 仓库')
-      if (!info) gitStore.snapshot = null
+      state.unavailable = info ? null : t('当前工作目录不是 Git 仓库')
+      if (!info) state.snapshot = null
     })
-    if (info) await refreshStatus()
-    if (info) await refreshRemotes()
+    if (info) await refreshStatusFor(state)
+    if (info) await refreshRemotesFor(state)
   } catch (e) {
     // 这里最可能是「未检测到 git」
     runInAction(() => {
-      gitStore.probed = true
-      gitStore.repo = null
-      gitStore.unavailable = errorText(e)
+      state.probed = true
+      state.repo = null
+      state.unavailable = errorText(e)
     })
   } finally {
     runInAction(() => {
-      gitStore.loading = false
+      state.loading = false
     })
   }
 }
@@ -212,52 +203,62 @@ async function probe(): Promise<void> {
  * 用户在终端里 `git init` 后由 [`reprobeIfMissing`] 自动接上。
  */
 export async function initRepo(): Promise<boolean> {
-  const dir = gitStore.dir
+  const state = gitStore.active
+  const dir = state.dir
   if (!dir) return false
-  const info = await run('init', () => invokeInitRepo(dir))
+  const info = await run(state, 'init', () => invokeInitRepo(dir))
   if (!info) return false
   runInAction(() => {
-    gitStore.repo = info
-    gitStore.unavailable = null
-    gitStore.probed = true
+    state.repo = info
+    state.unavailable = null
+    state.probed = true
   })
   showToast(t('已初始化仓库'))
-  await refreshStatus()
-  await refreshBranches()
+  await refreshStatusFor(state)
+  await refreshBranchesFor(state)
   return true
 }
 
-/** 只刷状态（分支列表单独刷 —— 大多数操作不会改分支） */
+/** 只刷当前目录的状态（分支列表单独刷 —— 大多数操作不会改分支） */
 export async function refreshStatus(): Promise<void> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return
-  if (statusTaskId) stopTask(statusTaskId)
+  await refreshStatusFor(gitStore.active)
+}
+
+/** 刷指定目录桶的状态（带 taskId 对账：同一目录的下一次刷新会取代上一次） */
+async function refreshStatusFor(state: GitDirState): Promise<void> {
+  const dir = state.dir
+  if (!dir || !state.repo) return
+  if (state.statusTaskId) stopTask(state.statusTaskId)
   const taskId = newTaskId('git_status')
-  statusTaskId = taskId
+  state.statusTaskId = taskId
   try {
     const snapshot = await fetchStatus(dir, taskId)
-    if (taskId !== statusTaskId) return // 已被更新的一次刷新取代，丢弃本次结果
+    if (taskId !== state.statusTaskId) return // 已被更新的一次刷新取代，丢弃本次结果
     runInAction(() => {
       // 只落快照，**不清 error**：状态回读是读操作，不该把「上一次写操作为什么失败」抹掉
       //（`run()` 失败后会立刻回读一次，清掉就等于弹窗之外再也找不到原因）
-      gitStore.snapshot = snapshot
+      state.snapshot = snapshot
     })
-    // 行数统计只在面板打开时才有用（徽标只数文件）：它比 status 贵，关着不跑
-    if (gitStore.open) void refreshStats()
-    // 「未发布提交数」同理：只给头部那颗发布按钮上的数字用，且只在没有上游时才取
-    if (gitStore.open) void refreshUnpublished()
-    // 挑选 / 还原的进行中状态跟着快照一起刷：任意一次刷新之后，面板顶部的
-    // 「继续 / 中止」都不会拄着上一次动作的旧结论（代价是两条 rev-parse）
-    if (gitStore.open) void loadPickState()
+    // 附带读取只在「面板开着 + 此刻正看着这个目录」时做：切到别的目录后，
+    // 后台那次状态回读不该替别人决定要不要花 numstat / rev-list
+    if (gitStore.open && gitStore.dir === dir) {
+      // 行数统计只在面板打开时才有用（徽标只数文件）：它比 status 贵，关着不跑
+      void refreshStatsFor(state)
+      // 「未发布提交数」同理：只给头部那颗发布按钮上的数字用，且只在没有上游时才取
+      void refreshUnpublishedFor(state)
+      // 挑选 / 还原的进行中状态跟着快照一起刷：任意一次刷新之后，面板顶部的
+      // 「继续 / 中止」都不会拄着上一次动作的旧结论（代价是两条 rev-parse）
+      void loadPickStateFor(state)
+    }
   } catch (e) {
     // 被新的一次刷新取代 / 面板关掉：旧那次是被我们 `stopTask` 取消的（Rust 回
     // 「git 操作已取消」），**不是错误**。成功路径有同一条对账，失败路径同样不能漏
-    if (taskId !== statusTaskId) return
+    if (taskId !== state.statusTaskId) return
     runInAction(() => {
-      gitStore.error = errorText(e)
+      state.error = errorText(e)
     })
   } finally {
-    if (taskId === statusTaskId) statusTaskId = null
+    if (taskId === state.statusTaskId) state.statusTaskId = null
   }
 }
 
@@ -269,31 +270,39 @@ export async function refreshStatus(): Promise<void> {
  * 它把面板打断（错误落在 `error` 上，与其它旁路读取一致）。
  */
 export async function refreshStats(): Promise<void> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return
-  if (!gitStore.open) {
-    runInAction(() => {
-      gitStore.stats = null
-    })
+  await refreshStatsFor(gitStore.active)
+}
+
+async function refreshStatsFor(state: GitDirState): Promise<void> {
+  const dir = state.dir
+  if (!dir || !state.repo) return
+  if (!gitStore.open || gitStore.dir !== dir) {
+    // 面板关掉 = 行数再没有展示位置，清掉旧值（面板开着但已切到别的目录时不清：
+    // 那是这个目录的缓存，切回来还能先摆着）
+    if (!gitStore.open) {
+      runInAction(() => {
+        state.stats = null
+      })
+    }
     return
   }
-  if (statsTaskId) stopTask(statsTaskId)
+  if (state.statsTaskId) stopTask(state.statsTaskId)
   const taskId = newTaskId('git_numstat')
-  statsTaskId = taskId
+  state.statsTaskId = taskId
   try {
     const report = await invokeNumstat(dir, taskId)
-    if (taskId !== statsTaskId) return // 已被更新的一次取代，丢弃本次结果
+    if (taskId !== state.statsTaskId) return // 已被更新的一次取代，丢弃本次结果
     runInAction(() => {
-      gitStore.stats = report
+      state.stats = report
     })
   } catch (e) {
     // 同 `refreshStatus`：被取代 / 面板关掉后的取消不算失败
-    if (taskId !== statsTaskId) return
+    if (taskId !== state.statsTaskId) return
     runInAction(() => {
-      gitStore.error = errorText(e)
+      state.error = errorText(e)
     })
   } finally {
-    if (taskId === statsTaskId) statsTaskId = null
+    if (taskId === state.statsTaskId) state.statsTaskId = null
   }
 }
 
@@ -310,11 +319,15 @@ export async function refreshStats(): Promise<void> {
  *    不能让旧数字留在 store 里等下一次误显。
  */
 export async function refreshUnpublished(): Promise<void> {
-  const dir = gitStore.dir
-  const head = gitStore.snapshot?.head
-  if (!dir || !gitStore.repo || !gitStore.open || !head?.branch || !head.oid || head.upstream) {
+  await refreshUnpublishedFor(gitStore.active)
+}
+
+async function refreshUnpublishedFor(state: GitDirState): Promise<void> {
+  const dir = state.dir
+  const head = state.snapshot?.head
+  if (!dir || !state.repo || !gitStore.open || gitStore.dir !== dir || !head?.branch || !head.oid || head.upstream) {
     runInAction(() => {
-      gitStore.unpublished = null
+      state.unpublished = null
     })
     return
   }
@@ -322,38 +335,46 @@ export async function refreshUnpublished(): Promise<void> {
   const oid = head.oid
   try {
     const count = await invokeUnpublished(dir)
-    const now = gitStore.snapshot?.head
+    const now = state.snapshot?.head
     if (gitStore.dir !== dir || now?.branch !== branch || now?.oid !== oid) return
     runInAction(() => {
-      gitStore.unpublished = count
+      state.unpublished = count
     })
   } catch {
     runInAction(() => {
-      gitStore.unpublished = null
+      state.unpublished = null
     })
   }
 }
 
-/** 刷新分支列表（打开分支浮层时调） */
+/** 刷新当前目录的分支列表（打开分支浮层时调） */
 export async function refreshBranches(): Promise<void> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return
+  await refreshBranchesFor(gitStore.active)
+}
+
+async function refreshBranchesFor(state: GitDirState): Promise<void> {
+  const dir = state.dir
+  if (!dir || !state.repo) return
   try {
     const list = await fetchBranches(dir)
     runInAction(() => {
-      gitStore.branches = list
+      state.branches = list
     })
   } catch (e) {
     runInAction(() => {
-      gitStore.error = errorText(e)
+      state.error = errorText(e)
     })
   }
 }
 
-/** 刷新远程列表。旁路读取：失败当「没有远程」，不打断面板 */
+/** 刷新当前目录的远程列表。旁路读取：失败当「没有远程」，不打断面板 */
 export async function refreshRemotes(): Promise<void> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return
+  await refreshRemotesFor(gitStore.active)
+}
+
+async function refreshRemotesFor(state: GitDirState): Promise<void> {
+  const dir = state.dir
+  if (!dir || !state.repo) return
   let list: Awaited<ReturnType<typeof fetchRemotes>> = []
   try {
     list = await fetchRemotes(dir)
@@ -361,7 +382,7 @@ export async function refreshRemotes(): Promise<void> {
     list = []
   }
   runInAction(() => {
-    gitStore.remotes = list
+    state.remotes = list
   })
 }
 
@@ -378,24 +399,21 @@ export function setPanelOpen(open: boolean): void {
 }
 
 /**
- * 取消进行中的网络操作。只是发起中断：命令壳会等子进程真正退出后才报「已取消」。
+ * 取消当前目录进行中的网络操作。只是发起中断：命令壳会等子进程真正退出后才报「已取消」。
  * 同步入口现在是「更多」里的三个直达菜单项，没有取消按钮 —— 保留给服务层与用例。
  */
 export function cancelSync(): void {
-  if (!syncTaskId) return
-  stopTask(syncTaskId)
-  syncTaskId = null
+  const state = gitStore.active
+  if (!state.syncTaskId) return
+  stopTask(state.syncTaskId)
+  state.syncTaskId = null
 }
 
 /** 两次窗口激活刷新的最小间隔（ms），频繁切窗时别反复叫醒 git */
 const FOCUS_REFRESH_MIN_INTERVAL_MS = 1500
 
-/** 上一次窗口激活刷新的时刻 */
-let lastFocusRefreshAt = 0
-
 /** 「还不是仓库」时重新探测的最小间隔：用户在终端里 `git init` 之后入口要能自己出现 */
 const REPROBE_MIN_INTERVAL_MS = 5000
-let lastReprobeAt = 0
 
 /**
  * 重新探测「现在是不是仓库了」。
@@ -405,10 +423,12 @@ let lastReprobeAt = 0
  * 代价是没装 git / 一直不是仓库时也会反复问一次 —— 5s 节流把这笔开销压在一次次 `rev-parse`。
  */
 async function reprobeIfMissing(): Promise<void> {
+  const state = gitStore.active
+  if (!state.dir) return
   const now = Date.now()
-  if (now - lastReprobeAt < REPROBE_MIN_INTERVAL_MS) return
-  lastReprobeAt = now
-  await probe()
+  if (now - state.lastReprobeAt < REPROBE_MIN_INTERVAL_MS) return
+  state.lastReprobeAt = now
+  await probe(state)
 }
 
 /**
@@ -416,15 +436,16 @@ async function reprobeIfMissing(): Promise<void> {
  * 不要求面板打开（标题栏徽标关着也显示）。
  */
 export async function refreshOnFocus(): Promise<void> {
-  if (!gitStore.dir) return
+  const state = gitStore.active
+  if (!state.dir) return
   const now = Date.now()
-  if (now - lastFocusRefreshAt < FOCUS_REFRESH_MIN_INTERVAL_MS) return
-  lastFocusRefreshAt = now
-  if (!gitStore.repo) {
+  if (now - state.lastFocusRefreshAt < FOCUS_REFRESH_MIN_INTERVAL_MS) return
+  state.lastFocusRefreshAt = now
+  if (!state.repo) {
     await reprobeIfMissing()
     return
   }
-  await refreshStatus()
+  await refreshStatusFor(state)
 }
 
 // ==================== 会话活动触发的自动刷新 ====================
@@ -450,37 +471,40 @@ export function notifyWorkspaceActivity(dir: string | null): void {
   activityTimer = setTimeout(() => {
     activityTimer = null
     if (gitStore.dir !== dir || !isWindowActive()) return
+    const state = gitStore.active
     // AI 可能刚在这个目录里 `git init` 了：没有仓库时改成重新探测，否则入口永远不会出现
-    if (!gitStore.repo) {
+    if (!state.repo) {
       void reprobeIfMissing()
       return
     }
-    void refreshStatus()
+    void refreshStatusFor(state)
   }, ACTIVITY_DEBOUNCE_MS)
 }
 
 // ==================== 写操作 ====================
 
 export async function stage(paths: string[]): Promise<boolean> {
-  const dir = gitStore.dir
+  const state = gitStore.active
+  const dir = state.dir
   if (!dir || paths.length === 0) return false
-  const snapshot = await run('stage', () => invokeStage(dir, paths))
+  const snapshot = await run(state, 'stage', () => invokeStage(dir, paths))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   // index 变了：行数按**段**存放（staged / worktree），不重取的话行内会去旧的那一段里找
   // ——找不到就不画数字（实测反馈：全部取消暂存后切回「更改」，+N −M 全没了）
-  void refreshStats()
+  void refreshStatsFor(state)
   return true
 }
 
 export async function unstage(paths: string[]): Promise<boolean> {
-  const dir = gitStore.dir
+  const state = gitStore.active
+  const dir = state.dir
   if (!dir || paths.length === 0) return false
-  const snapshot = await run('unstage', () => invokeUnstage(dir, paths))
+  const snapshot = await run(state, 'unstage', () => invokeUnstage(dir, paths))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   // 同上：文件从 staged 段跳到 worktree 段，统计必须重取
-  void refreshStats()
+  void refreshStatsFor(state)
   return true
 }
 
@@ -488,7 +512,8 @@ export async function unstage(paths: string[]): Promise<boolean> {
  * 丢弃改动 —— 界面上唯一会丢数据的入口，必须二次确认（已跟踪不可恢复，未跟踪进回收站）。
  */
 export async function discard(paths: string[]): Promise<boolean> {
-  const dir = gitStore.dir
+  const state = gitStore.active
+  const dir = state.dir
   if (!dir || paths.length === 0) return false
   const ok = await MessagePrompt.propt(
     t('丢弃这些文件的改动？'),
@@ -499,11 +524,11 @@ export async function discard(paths: string[]): Promise<boolean> {
     { confirmText: t('丢弃'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const snapshot = await run('discard', () => invokeDiscard(dir, paths))
+  const snapshot = await run(state, 'discard', () => invokeDiscard(dir, paths))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   // 工作区文件被改写 / 删掉了：行内数字必须跟着重取（否则还挂着丢弃前的 +N −M）
-  void refreshStats()
+  void refreshStatsFor(state)
   return true
 }
 
@@ -511,14 +536,15 @@ export async function discard(paths: string[]): Promise<boolean> {
  * 提交。amend 时走 --amend（不要求暂存区非空）；否则暂存区空时先问「全部暂存并提交」。
  */
 export async function commit(message: string, amend = false): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   if (!message.trim()) {
     showToast(t('提交信息不能为空'))
     return false
   }
 
-  const snapshotEntries = gitStore.snapshot?.entries ?? []
+  const snapshotEntries = state.snapshot?.entries ?? []
   const stagedCount = snapshotEntries.filter(
     (e) => e.kind !== 'untracked' && e.x !== '.' && e.x !== '?',
   ).length
@@ -536,7 +562,7 @@ export async function commit(message: string, amend = false): Promise<boolean> {
     }
     // 快照被截断时「全部暂存」只涵盖前 5000 条 —— 必须当场说清，不能让人以为提了全部
     const truncatedHint =
-      gitStore.snapshot?.truncated === true
+      state.snapshot?.truncated === true
         ? `\n${t('变更过多，仅显示前 5000 条（请先处理未跟踪目录或补 .gitignore）')}`
         : ''
     const ok = await MessagePrompt.propt(
@@ -547,19 +573,19 @@ export async function commit(message: string, amend = false): Promise<boolean> {
       { confirmText: t('全部暂存并提交'), cancelText: t('取消') },
     )
     if (!ok) return false
-    const staged = await run('stage_all', () => invokeStage(dir, all))
+    const staged = await run(state, 'stage_all', () => invokeStage(dir, all))
     if (!staged) return false
-    acceptSnapshot(staged)
+    acceptSnapshot(state, staged)
   }
 
-  const result = await run(amend ? 'commit_amend' : 'commit', () =>
+  const result = await run(state, amend ? 'commit_amend' : 'commit', () =>
     amend ? invokeCommitAmend(dir, message) : invokeCommit(dir, message),
   )
   if (!result) return false
   runInAction(() => {
-    gitStore.commitDraft = ''
+    state.commitDraft = ''
     // hooks / 警告只在 stderr：丢掉它等于把「hook 动过什么」藏起来
-    gitStore.hookOutput = result.stderr.trim() ? result.stderr.trim() : null
+    state.hookOutput = result.stderr.trim() ? result.stderr.trim() : null
   })
   showToast(
     amend
@@ -568,26 +594,27 @@ export async function commit(message: string, amend = false): Promise<boolean> {
         ? tpl('已提交：$__summary__', { summary: result.summary })
         : t('已提交'),
   )
-  await refreshStatus()
+  await refreshStatusFor(state)
   return true
 }
 
 /** 撤销最后一次提交（reset --soft）：改动留在暂存区，但仍然二确（改写了提交历史）。 */
 export async function undoLastCommit(): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const ok = await MessagePrompt.propt(
     t('撤销上次提交？'),
     t('这条提交会被撤掉，它的改动全部保留在暂存区（不会丢代码）。'),
     { confirmText: t('撤销'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const snapshot = await run('commit_undo', () => invokeUndoLastCommit(dir))
+  const snapshot = await run(state, 'commit_undo', () => invokeUndoLastCommit(dir))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   // 撤掉的改动全进了暂存区：统计的段归属整体换了，不重取就看不到数字
-  void refreshStats()
-  await refreshBranches()
+  void refreshStatsFor(state)
+  await refreshBranchesFor(state)
   showToast(t('已撤销上次提交，改动保留在暂存区'))
   return true
 }
@@ -601,14 +628,15 @@ export async function switchBranch(
   startPoint: string | null = null,
   detach = false,
 ): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const snapshot = await run('branch_switch', () =>
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const snapshot = await run(state, 'branch_switch', () =>
     invokeSwitchBranch(dir, name, create, startPoint, detach),
   )
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
-  await refreshBranches()
+  acceptSnapshot(state, snapshot)
+  await refreshBranchesFor(state)
   showToast(
     create
       ? tpl('已创建并切换到 $__name__', { name })
@@ -621,8 +649,9 @@ export async function switchBranch(
 
 /** 删除本地分支；不一定自动改成 -D（用户要知道自己在丢什么） */
 export async function removeBranch(name: string, force = false): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const ok = await MessagePrompt.propt(
     force ? t('强制删除分支？') : t('删除分支？'),
     force
@@ -631,10 +660,10 @@ export async function removeBranch(name: string, force = false): Promise<boolean
     { confirmText: t('删除'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const list = await run('branch_delete', () => invokeDeleteBranch(dir, name, force))
+  const list = await run(state, 'branch_delete', () => invokeDeleteBranch(dir, name, force))
   if (!list) return false
   runInAction(() => {
-    gitStore.branches = list
+    state.branches = list
   })
   showToast(tpl('已删除分支 $__name__', { name }))
   return true
@@ -644,23 +673,24 @@ export async function removeBranch(name: string, force = false): Promise<boolean
  * 重命名分支。额外刷状态：改的是当前分支时 snapshot.head.branch 也变了。
  */
 export async function renameBranch(from: string, to: string): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const name = to.trim()
   if (!name || name === from) return false
-  const list = await run('branch_rename', () => invokeRenameBranch(dir, from, name))
+  const list = await run(state, 'branch_rename', () => invokeRenameBranch(dir, from, name))
   if (!list) return false
   runInAction(() => {
-    gitStore.branches = list
+    state.branches = list
   })
-  await refreshStatus()
+  await refreshStatusFor(state)
   showToast(tpl('已重命名为 $__name__', { name }))
   return true
 }
 
 /** 分支名合法性（输入时即时校验，权威判定在 Rust） */
 export function checkRefFormat(name: string): Promise<boolean> {
-  const dir = gitStore.dir
+  const dir = gitStore.active.dir
   if (!dir) return Promise.resolve(false)
   return invokeCheckRefFormat(dir, name).catch(() => false)
 }
@@ -669,9 +699,9 @@ export function checkRefFormat(name: string): Promise<boolean> {
 
 /** 是否处于「合并中」（有未解决的冲突）。读操作：不进 busy */
 export async function loadMergeState(): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  return invokeMergeState(dir).catch(() => false)
+  const state = gitStore.active
+  if (!state.dir || !state.repo) return false
+  return invokeMergeState(state.dir).catch(() => false)
 }
 
 /**
@@ -682,14 +712,15 @@ export async function loadMergeState(): Promise<boolean> {
  * 同时 `refreshStatus` 把它们列进面板的「冲突」段。
  */
 export async function mergeBranch(name: string, noFf = false): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const result = await run('merge', () => invokeMerge(dir, name, noFf))
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const result = await run(state, 'merge', () => invokeMerge(dir, name, noFf))
   // 成功或冲突：两种都可能有新提交 / 新冲突落进快照 —— 失败路径的 `run()` 已自己回读过状态
   if (!result) return false
-  acceptSnapshot(result.snapshot)
+  acceptSnapshot(state, result.snapshot)
   // 合并会改写工作区（冲突时还多出标记）：行数统计必须重取，否则行内还挂着合并前的 +N −M
-  void refreshStats()
+  void refreshStatsFor(state)
   showToast(
     result.up_to_date
       ? tpl('$__name__ 已经在当前分支里了，无需合并', { name })
@@ -697,24 +728,25 @@ export async function mergeBranch(name: string, noFf = false): Promise<boolean> 
         ? tpl('已快进合并 $__name__', { name })
         : tpl('已合并 $__name__（生成了合并提交）', { name }),
   )
-  await refreshBranches()
+  await refreshBranchesFor(state)
   return true
 }
 
 /** 中止进行中的合并（回到合并前）。⚠️ 会丢掉冲突解决到一半的编辑 → 二次确认 */
 export async function abortMerge(): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const ok = await MessagePrompt.propt(
     t('中止这次合并？'),
     t('工作区会回到合并之前：合并带入的改动与冲突标记都会被撤掉。'),
     { confirmText: t('中止合并'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const snapshot = await run('merge_abort', () => invokeMergeAbort(dir))
+  const snapshot = await run(state, 'merge_abort', () => invokeMergeAbort(dir))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
-  void refreshStats()
+  acceptSnapshot(state, snapshot)
+  void refreshStatsFor(state)
   showToast(t('已中止合并'))
   return true
 }
@@ -728,28 +760,33 @@ export async function abortMerge(): Promise<boolean> {
  * 造成的漂移在下一次刷新时对齐（与合并中同一口径，不另起一套轮询）。
  */
 export async function loadPickState(): Promise<GitPickState | null> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return null
-  const state = await invokePickState(dir).catch((): null => null)
+  return loadPickStateFor(gitStore.active)
+}
+
+async function loadPickStateFor(state: GitDirState): Promise<GitPickState | null> {
+  const dir = state.dir
+  if (!dir || !state.repo) return null
+  const pickState = await invokePickState(dir).catch((): null => null)
   runInAction(() => {
-    gitStore.pick = state
+    state.pick = pickState
   })
-  return state
+  return pickState
 }
 
 /**
  * 把当前分支重置到某笔提交（`reset --soft`：**改动全留在暂存区**）。
  *
- * 先预览再动手：不在 HEAD 祖先链上的提交**不给做** —— 那是「把当前分支挪到一段无关历史」，
- * 只能在终端里显式操作。这一步拦在界面上（而非靠 git 报错）才能说清「为什么不能」。
+ * 先预览再动手：不在 HEAD 祖先链上的提交**不给做** —— 那是「把当前分支挪到一段无关历史」，只能在终端里显式操作。
+ * 这一步拦在界面上（而非靠 git 报错）才能说清「为什么不能」。
  */
 export async function resetToCommit(
   oid: string,
   subject: string,
 ): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const preview = await run('reset_preview', () =>
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const preview = await run(state, 'reset_preview', () =>
     invokeResetPreview(dir, oid),
   )
   if (!preview) return false
@@ -778,12 +815,12 @@ export async function resetToCommit(
     { confirmText: t('重置'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const snapshot = await run('reset_soft', () => invokeResetSoft(dir, oid))
+  const snapshot = await run(state, 'reset_soft', () => invokeResetSoft(dir, oid))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   // 工作区被改写（撤掉的提交带来的改动进了暂存区）→ 行数统计必须重取
-  void refreshStats()
-  void refreshBranches()
+  void refreshStatsFor(state)
+  void refreshBranchesFor(state)
   showToast(tpl('已重置到「$__subject__」，改动保留在暂存区', { subject }))
   return true
 }
@@ -799,8 +836,9 @@ export async function pickCommit(
   oid: string,
   subject: string,
 ): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const isPick = kind === 'cherry-pick'
   const ok = await MessagePrompt.propt(
     isPick ? t('挑选这条提交到当前分支？') : t('还原这条提交？'),
@@ -814,13 +852,13 @@ export async function pickCommit(
     { confirmText: isPick ? t('挑选') : t('还原'), cancelText: t('取消') },
   )
   if (!ok) return false
-  const result = await run('pick', () => invokePick(dir, kind, oid))
+  const result = await run(state, 'pick', () => invokePick(dir, kind, oid))
   // 冲突时 `run()` 失败分支会自己回读一次状态（→ refreshStatus → loadPickState），
   // 面板顶部的「继续 / 中止」就是这么出现的；这里不重复发一次 IPC
   if (!result) return false
-  acceptSnapshot(result.snapshot)
-  void refreshStats()
-  void refreshBranches()
+  acceptSnapshot(state, result.snapshot)
+  void refreshStatsFor(state)
+  void refreshBranchesFor(state)
   showToast(
     isPick
       ? tpl('已挑选「$__subject__」', { subject })
@@ -831,37 +869,39 @@ export async function pickCommit(
 
 /** 继续进行中的挑选 / 还原（冲突已解决并**暂存**，否则 git 会拒并原样带回原因） */
 export async function resumePick(kind: GitPickKind): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const snapshot = await run('pick_resume', () => invokePickResume(dir, kind))
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const snapshot = await run(state, 'pick_resume', () => invokePickResume(dir, kind))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   runInAction(() => {
-    gitStore.pick = null
+    state.pick = null
   })
-  void refreshStats()
-  void refreshBranches()
+  void refreshStatsFor(state)
+  void refreshBranchesFor(state)
   showToast(kind === 'cherry-pick' ? t('已继续挑选') : t('已继续还原'))
   return true
 }
 
 /** 中止进行中的挑选 / 还原。⚠️ 会丢掉冲突解决到一半的编辑 → 二确 */
 export async function abortPick(kind: GitPickKind): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const ok = await MessagePrompt.propt(
     kind === 'cherry-pick' ? t('中止这次挑选？') : t('中止这次还原？'),
     t('工作区会回到动作之前：已解决的冲突与带入的改动都会被撤掉。'),
     { confirmText: t('中止'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const snapshot = await run('pick_abort', () => invokePickAbort(dir, kind))
+  const snapshot = await run(state, 'pick_abort', () => invokePickAbort(dir, kind))
   if (!snapshot) return false
-  acceptSnapshot(snapshot)
+  acceptSnapshot(state, snapshot)
   runInAction(() => {
-    gitStore.pick = null
+    state.pick = null
   })
-  void refreshStats()
+  void refreshStatsFor(state)
   showToast(kind === 'cherry-pick' ? t('已中止挑选') : t('已中止还原'))
   return true
 }
@@ -873,35 +913,38 @@ export async function abortPick(kind: GitPickKind): Promise<boolean> {
  * remote 由调用方显式给出（两边都猜会出现「界面说 origin、实际跑了别的」）；传 `null` = 交给
  * Rust `pick`（origin → 唯一一个 → 都不是就报错，多个远程不猜）。
  * 失败一律走持久错误窗：调用方是「更多」菜单，点完菜单就收了，没有原位可以读多行 stderr。
+ *
+ * `state` 由调用方给出：`syncNow` 连跑拉取 + 推送时，两步必须都落在同一目录（期间切走也一样）。
  */
 async function syncAction(
+  state: GitDirState,
   label: string,
   call: (dir: string, remote: string | null, taskId: string) => Promise<GitSyncResult>,
   remote: string | null,
   success: (result: GitSyncResult) => string,
 ): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
+  const dir = state.dir
+  if (!dir || !state.repo) return false
   const taskId = newTaskId(`git_${label}`)
-  syncTaskId = taskId
+  state.syncTaskId = taskId
   let result: GitSyncResult | null = null
   try {
-    result = await run(label, () => call(dir, remote, taskId), {
+    result = await run(state, label, () => call(dir, remote, taskId), {
       // `cancelSync()` 会把 `syncTaskId` 置空，再次发起会换成新 id：
       // 两种都说明「这一次的失败是我自己叫停的」
-      stale: () => syncTaskId !== taskId,
+      stale: () => state.syncTaskId !== taskId,
     })
   } finally {
-    if (syncTaskId === taskId) syncTaskId = null
+    if (state.syncTaskId === taskId) state.syncTaskId = null
   }
   if (!result) return false
   const output = result.output.trim()
   runInAction(() => {
-    gitStore.syncOutput = output || null
+    state.syncOutput = output || null
   })
   showToast(success(result))
-  await refreshStatus()
-  await refreshBranches()
+  await refreshStatusFor(state)
+  await refreshBranchesFor(state)
   return true
 }
 
@@ -913,19 +956,19 @@ const pushDone = (r: GitSyncResult): string =>
 
 /** fetch：只更新远程跟踪分支，不动工作区 */
 export function fetchRemote(remote: string | null = null): Promise<boolean> {
-  return syncAction('fetch', invokeFetch, remote, (r) =>
+  return syncAction(gitStore.active, 'fetch', invokeFetch, remote, (r) =>
     tpl('已从 $__remote__ 获取更新', { remote: r.remote }),
   )
 }
 
 /** pull --ff-only：快进不了就失败，不生成 merge 提交 */
 export function pullRemote(remote: string | null = null): Promise<boolean> {
-  return syncAction('pull', invokePull, remote, pullDone)
+  return syncAction(gitStore.active, 'pull', invokePull, remote, pullDone)
 }
 
 /** push（无上游时 Rust 侧自动 -u）；不做强推也不二次确认 */
 export function pushRemote(remote: string | null = null): Promise<boolean> {
-  return syncAction('push', invokePush, remote, pushDone)
+  return syncAction(gitStore.active, 'push', invokePush, remote, pushDone)
 }
 
 /**
@@ -940,10 +983,11 @@ export function pushRemote(remote: string | null = null): Promise<boolean> {
  * 成功后 `syncAction` 会回读状态 —— 上游建立起来，那颗按钮自己就消失了。
  */
 export async function publishBranch(): Promise<boolean> {
-  const head = gitStore.snapshot?.head
+  const state = gitStore.active
+  const head = state.snapshot?.head
   if (!head?.branch || !head.oid || head.upstream) return false
   const branch = head.branch
-  return syncAction('publish', invokePush, null, (r) =>
+  return syncAction(state, 'publish', invokePush, null, (r) =>
     tpl('已发布分支 $__branch__ 到 $__remote__', {
       branch: r.branch ?? branch,
       remote: r.remote,
@@ -955,9 +999,9 @@ export async function publishBranch(): Promise<boolean> {
  * 从 upstream（`origin/main`）反推远程名。
  * ⚠️ 远程名本身允许含 `/`，所以先按已加载的远程列表取**最长前缀**，取不到才退回第一段。
  */
-function remoteOf(upstream: string | null): string | null {
+function remoteOf(state: GitDirState, upstream: string | null): string | null {
   if (!upstream) return null
-  const names = gitStore.remotes
+  const names = state.remotes
     .map((r) => r.name)
     .sort((a, b) => b.length - a.length)
   const hit = names.find((n) => upstream.startsWith(`${n}/`))
@@ -974,19 +1018,20 @@ function remoteOf(upstream: string | null): string | null {
  * 后面的动作是建立在前面成功的前提上的。
  */
 export async function syncNow(): Promise<boolean> {
-  const head = gitStore.snapshot?.head
+  const state = gitStore.active
+  const head = state.snapshot?.head
   if (!head?.branch) return false
-  const remote = remoteOf(head.upstream)
+  const remote = remoteOf(state, head.upstream)
   if (
     head.behind > 0 &&
-    !(await syncAction('pull', invokePull, remote, pullDone))
+    !(await syncAction(state, 'pull', invokePull, remote, pullDone))
   )
     return false
   // 拉取后 ahead 可能变了（快进带进来的提交本来就在远程上）→ 以新快照为准
-  const after = gitStore.snapshot?.head
+  const after = state.snapshot?.head
   if (
     (after?.ahead ?? 0) > 0 &&
-    !(await syncAction('push', invokePush, remote, pushDone))
+    !(await syncAction(state, 'push', invokePush, remote, pushDone))
   )
     return false
   return true
@@ -996,9 +1041,9 @@ export async function syncNow(): Promise<boolean> {
  * 测试远程连接（ls-remote）。不进 busy、不写 store：诊断失败由调用方原地显示。
  */
 export async function testRemote(remote: string | null = null): Promise<void> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) throw new Error(t('当前工作目录不是 Git 仓库'))
-  await invokeTestRemote(dir, remote, newTaskId('git_remote_test'))
+  const state = gitStore.active
+  if (!state.dir || !state.repo) throw new Error(t('当前工作目录不是 Git 仓库'))
+  await invokeTestRemote(state.dir, remote, newTaskId('git_remote_test'))
 }
 
 // ==================== 提交记录 ====================
@@ -1019,7 +1064,7 @@ export async function loadCommits(
   skip: number,
   scope: GitLogScope = 'head',
 ): Promise<GitCommitLogEntry[]> {
-  const dir = gitStore.dir
+  const dir = gitStore.active.dir
   if (!dir) throw new Error(t('当前工作目录不是 Git 仓库'))
   const limit = scope === 'all' ? GRAPH_PAGE_SIZE : LOG_PAGE_SIZE
   return invokeLog(dir, skip, limit, scope, newTaskId(`git_log_${scope}`))
@@ -1035,7 +1080,7 @@ export async function loadDiffSides(
   scope: GitDiffScope,
   origPath: string | null,
 ): Promise<GitDiffSides> {
-  const dir = gitStore.dir
+  const dir = gitStore.active.dir
   if (!dir) throw new Error(t('当前工作目录不是 Git 仓库'))
   return invokeDiffSides(dir, path, scope, origPath, newTaskId('git_diff'))
 }
@@ -1046,7 +1091,7 @@ export async function loadDiffSides(
  * 取提交详情。与差异正文同一取舍：不缓存、不进 busy，失败抛出。
  */
 export async function loadCommitDetail(oid: string): Promise<GitCommitDetail> {
-  const dir = gitStore.dir
+  const dir = gitStore.active.dir
   if (!dir) throw new Error(t('当前工作目录不是 Git 仓库'))
   return invokeCommitDetail(dir, oid)
 }
@@ -1057,25 +1102,29 @@ export async function loadCommitFileSides(
   path: string,
   origPath: string | null,
 ): Promise<GitDiffSides> {
-  const dir = gitStore.dir
+  const dir = gitStore.active.dir
   if (!dir) throw new Error(t('当前工作目录不是 Git 仓库'))
   return invokeCommitFileSides(dir, oid, path, origPath, newTaskId('git_commit_diff'))
 }
 
 // ==================== 贮藏（stash） ====================
 
-/** 取贮藏列表（浮层打开时调）。失败落 error、不弹窗 —— 打开浮层就弹错误窗太吵 */
+/** 取当前目录的贮藏列表（浮层打开时调）。失败落 error、不弹窗 —— 打开浮层就弹错误窗太吵 */
 export async function refreshStashes(): Promise<void> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return
+  await refreshStashesFor(gitStore.active)
+}
+
+async function refreshStashesFor(state: GitDirState): Promise<void> {
+  const dir = state.dir
+  if (!dir || !state.repo) return
   try {
     const list = await fetchStashes(dir)
     runInAction(() => {
-      gitStore.stashes = list
+      state.stashes = list
     })
   } catch (e) {
     runInAction(() => {
-      gitStore.error = errorText(e)
+      state.error = errorText(e)
     })
   }
 }
@@ -1096,18 +1145,19 @@ export async function createStash(
   keepIndex: boolean,
   paths: string[] = [],
 ): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const result = await run('stash_push', () =>
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const result = await run(state, 'stash_push', () =>
     invokeStashPush(dir, message, includeUntracked, keepIndex, paths),
   )
   if (!result) return false
   runInAction(() => {
-    gitStore.snapshot = result.snapshot
-    gitStore.stashes = result.stashes
+    state.snapshot = result.snapshot
+    state.stashes = result.stashes
   })
   // 工作区变了：行数统计（`+N −M`）跟着重取（面板关着时 `refreshStats` 自己会跳过）
-  void refreshStats()
+  void refreshStatsFor(state)
   showToast(paths.length > 0 ? t('已贮藏选中的文件') : t('已贮藏当前更改'))
   return true
 }
@@ -1120,23 +1170,24 @@ export async function createStash(
  * 「什么都没变」，接着去提交，就把冲突标记一起提交了。
  */
 export async function applyStash(oid: string, pop: boolean): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const result = await run(pop ? 'stash_pop' : 'stash_apply', () =>
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const result = await run(state, pop ? 'stash_pop' : 'stash_apply', () =>
     invokeStashApply(dir, oid, false, pop),
   )
   if (!result) {
     // `run()` 已经刷过一次状态；再读一次，按「有没有冲突」决定要不要补那句话
-    await refreshStatus()
-    const conflicts = (gitStore.snapshot?.entries ?? []).filter(
+    await refreshStatusFor(state)
+    const conflicts = (state.snapshot?.entries ?? []).filter(
       (entry) => entry.kind === 'unmerged',
     ).length
     if (conflicts > 0) {
       runInAction(() => {
-        if (!gitStore.errorBox) return
-        gitStore.errorBox = {
-          ...gitStore.errorBox,
-          text: `${gitStore.errorBox.text}\n\n${t(
+        if (!state.errorBox) return
+        state.errorBox = {
+          ...state.errorBox,
+          text: `${state.errorBox.text}\n\n${t(
             '工作区已留下冲突标记：在编辑器里解决后暂存，或丢弃这些文件再重试。',
           )}`,
         }
@@ -1145,22 +1196,23 @@ export async function applyStash(oid: string, pop: boolean): Promise<boolean> {
     return false
   }
   runInAction(() => {
-    gitStore.snapshot = result.snapshot
-    gitStore.stashes = result.stashes
+    state.snapshot = result.snapshot
+    state.stashes = result.stashes
     // pop 把这条删了：它不再是「可撤销的删除」（再撤销等于凭空多出一条）
-    if (pop && gitStore.lastDropped?.oid === oid) gitStore.lastDropped = null
+    if (pop && state.lastDropped?.oid === oid) state.lastDropped = null
   })
   // 应用后工作区多了一批改动：行数统计必须重取（否则行内不显示 +N −M，看着像「没改动」）
-  void refreshStats()
+  void refreshStatsFor(state)
   showToast(pop ? t('已应用并删除贮藏') : t('已应用贮藏（条目保留）'))
   return true
 }
 
 /** 删除贮藏（⚠️ 破坏性：二次确认；删掉的条目在本会话内可撤销） */
 export async function dropStash(oid: string): Promise<boolean> {
-  const dir = gitStore.dir
-  if (!dir || !gitStore.repo) return false
-  const entry = gitStore.stashes.find((item) => item.oid === oid)
+  const state = gitStore.active
+  const dir = state.dir
+  if (!dir || !state.repo) return false
+  const entry = state.stashes.find((item) => item.oid === oid)
   const summary = entry
     ? stashSummary(entry, t('（无贮藏信息）'))
     : oid.slice(0, 7)
@@ -1170,11 +1222,11 @@ export async function dropStash(oid: string): Promise<boolean> {
     { confirmText: t('删除'), cancelText: t('取消'), danger: true },
   )
   if (!ok) return false
-  const result = await run('stash_drop', () => invokeStashDrop(dir, oid))
+  const result = await run(state, 'stash_drop', () => invokeStashDrop(dir, oid))
   if (!result) return false
   runInAction(() => {
-    gitStore.stashes = result.stashes
-    gitStore.lastDropped = { oid: result.oid, message: result.message }
+    state.stashes = result.stashes
+    state.lastDropped = { oid: result.oid, message: result.message }
   })
   showToast(t('已删除贮藏'))
   return true
@@ -1182,16 +1234,17 @@ export async function dropStash(oid: string): Promise<boolean> {
 
 /** 撤销删除：`stash store` 把同一个 oid 放回列表顶部 */
 export async function undoDropStash(): Promise<void> {
-  const dir = gitStore.dir
-  const dropped = gitStore.lastDropped
-  if (!dir || !gitStore.repo || !dropped) return
-  const list = await run('stash_restore', () =>
+  const state = gitStore.active
+  const dir = state.dir
+  const dropped = state.lastDropped
+  if (!dir || !state.repo || !dropped) return
+  const list = await run(state, 'stash_restore', () =>
     invokeStashRestore(dir, dropped.oid, dropped.message),
   )
   if (!list) return
   runInAction(() => {
-    gitStore.stashes = list
-    gitStore.lastDropped = null
+    state.stashes = list
+    state.lastDropped = null
   })
   showToast(t('已恢复删除的贮藏'))
 }

@@ -1,13 +1,20 @@
 /**
  * gitStore — 「源代码管理」面板的**唯一状态源**（mobx observable）。
  *
+ * 状态**按工作目录隔离**：每个 dir 一份 [`GitDirState`]，`gitStore` 只是「当前激活目录」的
+ * 门面（属性读写都转给该目录自己的桶）。这么分之后：
+ * - 在 A 目录里提交中（`busy`），切到 B 目录看不到 A 的「执行中」，B 也能照常开自己的操作；
+ * - A 那次操作跑完只落 A 的桶（快照 / 错误 / 输出），不会覆盖 B 正在看的东西；
+ * - 切回 A 时上一份状态还在（缓存），再由 `syncWorkspace` 在后台重新对齐一次；
+ * - 隔离按**工作目录**，不是按会话：同一个目录的多个会话共用一份。
+ *
+ * 只有 `open`（面板开没开）是全局界面开关 —— 面板只挂在当前页，不按目录存多份。
+ *
  * 只放界面要渲染的东西：仓库信息、快照、分支、进行中的操作、错误。
  * ⚠️ **不缓存 diff 正文**（差异视图自己按需取、用完即弃）：把文件正文留在 store 里，
  * 只会让「面板关掉之后还抱着一堆文本」和「切了分支却还在显示旧内容」这两个问题同时出现。
- *
- * 方案：`docs/git-management-plan.md`。
  */
-import { makeObservable, observable } from 'mobx'
+import { computed, makeObservable, observable } from 'mobx'
 import type {
   GitBranchInfo,
   GitPickState,
@@ -18,14 +25,14 @@ import type {
   GitStatusSnapshot,
 } from '@/domain/git'
 
-class GitStore {
+/** 一个工作目录的 git 状态桶（`gitStore` 的属性只是它的转发门面） */
+export class GitDirState {
   /**
-   * 面板绑定的**工作目录**（= 当前会话工作目录）；`null` = 还没定。
-   *
+   * 这个桶对应的目录（`null` 槽位用空串占位；各处判定一律看 `!dir`）。
    * ⚠️ 它可以是仓库的**任意子目录**：路径基准（cwd = 仓库根、路径 = 仓库根相对）由 Rust 侧
    * `repo::root_of` 统一，前端不做任何路径拼接（见 `docs/agents/14-git-management.md` §11.53 ⑫）。
    */
-  dir: string | null = null
+  readonly dir: string
   /** 是否已对当前 dir 探测过 —— 区分「还没探」与「探过、不是 Git 仓库」 */
   probed = false
   repo: GitRepoInfo | null = null
@@ -72,9 +79,7 @@ class GitStore {
    * 几秒就消失的提示既读不完、也不能复制，用户还没看清就没了。
    */
   errorBox: { op: string; text: string } | null = null
-  /** 面板是否打开 —— 刷新时机由它决定（关闭时不做任何 IO） */
-  open = false
-  /** 提交信息草稿（面板重开后仍在：写一半切走不该丢） */
+  /** 提交信息草稿（面板重开后仍在：写一半切走不该丢；不同目录各写各的） */
   commitDraft = ''
   /**
    * 最近一次提交里 git 的 stderr（hooks 的输出 / 警告）—— 非空才展示「提交输出」块。
@@ -83,7 +88,6 @@ class GitStore {
    * 只留最近一份：下一条提交覆盖它，用户手动关掉也清空。
    */
   hookOutput: string | null = null
-
   /**
    * 最近一次**网络操作**（fetch / pull / push）的 git 输出 —— 非空才展示。
    *
@@ -91,7 +95,6 @@ class GitStore {
    * 「推了一下，提交输出块现在装的是 push 的进度」这种错位。
    */
   syncOutput: string | null = null
-
   /**
    * 未了结的 cherry-pick / revert（`null` = 没有）—— 面板顶部据此给「继续 / 中止」两条出路。
    *
@@ -102,9 +105,21 @@ class GitStore {
    */
   pick: GitPickState | null = null
 
-  constructor() {
+  // ---- 以下是编排层的对账状态（不是 observable：界面不读，只是任务 id / 节流时刻） ----
+  /** 进行中的 status 任务 id —— 同一目录起新的一次前先把它停掉（不同目录互不打断） */
+  statusTaskId: string | null = null
+  /** 进行中的行数统计任务 id（同理：新的一次先停掉旧的） */
+  statsTaskId: string | null = null
+  /** 进行中的网络操作任务 id：被 `cancelSync` / 新的同步取代而停止（关面板不停） */
+  syncTaskId: string | null = null
+  /** 上一次窗口激活刷新的时刻（节流按目录各自记：切换目录本身不该被上一目录的节流挡住） */
+  lastFocusRefreshAt = 0
+  /** 「还不是仓库」时上一次重新探测的时刻（同理，按目录各自记） */
+  lastReprobeAt = 0
+
+  constructor(dir: string) {
+    this.dir = dir
     makeObservable(this, {
-      dir: observable,
       probed: observable,
       repo: observable,
       unavailable: observable,
@@ -119,12 +134,215 @@ class GitStore {
       busy: observable,
       error: observable,
       errorBox: observable,
-      open: observable,
       commitDraft: observable,
       hookOutput: observable,
       syncOutput: observable,
       pick: observable,
     })
+  }
+}
+
+class GitStore {
+  /** 当前激活的工作目录（= 面板此刻绑定的那个） */
+  private _dir: string | null = null
+  /**
+   * 每个工作目录一份状态桶（键 = 原样传入的 dir；`null` 也占一格，给「还没定目录」兜底）。
+   * 切走不删：切回来先摆缓存、再后台对齐 —— 这正是「状态隔离」而不是「状态清空」。
+   */
+  private readonly buckets = new Map<string | null, GitDirState>()
+  /** 面板是否打开 —— 全局一份的界面开关（刷新时机由它决定：关闭时不做任何 IO） */
+  open = false
+
+  constructor() {
+    this.buckets.set(null, new GitDirState(''))
+    makeObservable<GitStore, '_dir'>(this, {
+      _dir: observable,
+      open: observable,
+      dir: computed,
+      active: computed,
+      probed: computed,
+      repo: computed,
+      unavailable: computed,
+      snapshot: computed,
+      stats: computed,
+      branches: computed,
+      unpublished: computed,
+      remotes: computed,
+      stashes: computed,
+      lastDropped: computed,
+      loading: computed,
+      busy: computed,
+      error: computed,
+      errorBox: computed,
+      commitDraft: computed,
+      hookOutput: computed,
+      syncOutput: computed,
+      pick: computed,
+    })
+  }
+
+  /** 当前激活的工作目录；`null` = 还没定 */
+  get dir(): string | null {
+    return this._dir
+  }
+
+  /** 切换工作目录：目录没变不动；第一次见到的目录建一个空桶（已有桶原样保留，切回来接着用） */
+  set dir(next: string | null) {
+    if (this._dir === next) return
+    this._dir = next
+    if (!this.buckets.has(next)) this.buckets.set(next, new GitDirState(next ?? ''))
+  }
+
+  /** 当前激活目录的状态桶 —— service 层在异步调用开头捕获它，后续都写回这一桶 */
+  get active(): GitDirState {
+    // `dir` 的 setter 与构造函数保证每个 `_dir` 都在表里（兜底回 null 槽位，永不 undefined）
+    return this.buckets.get(this._dir) ?? (this.buckets.get(null) as GitDirState)
+  }
+
+  // ---- 以下属性按「当前目录」转发到它自己的桶（写法保持既有调用方零改动） ----
+
+  get probed(): boolean {
+    return this.active.probed
+  }
+
+  set probed(v: boolean) {
+    this.active.probed = v
+  }
+
+  get repo(): GitRepoInfo | null {
+    return this.active.repo
+  }
+
+  set repo(v: GitRepoInfo | null) {
+    this.active.repo = v
+  }
+
+  get unavailable(): string | null {
+    return this.active.unavailable
+  }
+
+  set unavailable(v: string | null) {
+    this.active.unavailable = v
+  }
+
+  get snapshot(): GitStatusSnapshot | null {
+    return this.active.snapshot
+  }
+
+  set snapshot(v: GitStatusSnapshot | null) {
+    this.active.snapshot = v
+  }
+
+  get stats(): GitStatReport | null {
+    return this.active.stats
+  }
+
+  set stats(v: GitStatReport | null) {
+    this.active.stats = v
+  }
+
+  get branches(): GitBranchInfo[] {
+    return this.active.branches
+  }
+
+  set branches(v: GitBranchInfo[]) {
+    this.active.branches = v
+  }
+
+  get unpublished(): number | null {
+    return this.active.unpublished
+  }
+
+  set unpublished(v: number | null) {
+    this.active.unpublished = v
+  }
+
+  get remotes(): GitRemoteInfo[] {
+    return this.active.remotes
+  }
+
+  set remotes(v: GitRemoteInfo[]) {
+    this.active.remotes = v
+  }
+
+  get stashes(): GitStashEntry[] {
+    return this.active.stashes
+  }
+
+  set stashes(v: GitStashEntry[]) {
+    this.active.stashes = v
+  }
+
+  get lastDropped(): { oid: string; message: string } | null {
+    return this.active.lastDropped
+  }
+
+  set lastDropped(v: { oid: string; message: string } | null) {
+    this.active.lastDropped = v
+  }
+
+  get loading(): boolean {
+    return this.active.loading
+  }
+
+  set loading(v: boolean) {
+    this.active.loading = v
+  }
+
+  get busy(): string | null {
+    return this.active.busy
+  }
+
+  set busy(v: string | null) {
+    this.active.busy = v
+  }
+
+  get error(): string | null {
+    return this.active.error
+  }
+
+  set error(v: string | null) {
+    this.active.error = v
+  }
+
+  get errorBox(): { op: string; text: string } | null {
+    return this.active.errorBox
+  }
+
+  set errorBox(v: { op: string; text: string } | null) {
+    this.active.errorBox = v
+  }
+
+  get commitDraft(): string {
+    return this.active.commitDraft
+  }
+
+  set commitDraft(v: string) {
+    this.active.commitDraft = v
+  }
+
+  get hookOutput(): string | null {
+    return this.active.hookOutput
+  }
+
+  set hookOutput(v: string | null) {
+    this.active.hookOutput = v
+  }
+
+  get syncOutput(): string | null {
+    return this.active.syncOutput
+  }
+
+  set syncOutput(v: string | null) {
+    this.active.syncOutput = v
+  }
+
+  get pick(): GitPickState | null {
+    return this.active.pick
+  }
+
+  set pick(v: GitPickState | null) {
+    this.active.pick = v
   }
 }
 

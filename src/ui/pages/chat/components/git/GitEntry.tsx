@@ -160,7 +160,11 @@ export const GitEntry = observer(function GitEntry({
       </button>
       {open && (
         <div className="git-popover" ref={popover.ref} style={popover.frameStyle}>
+          {/* `key` = 当前工作目录：切目录时整块面板重挂 —— 选中集 / 当前 tab / 开着的小浮层
+              （分支 / 合并 / 贮藏 / 差异…）都是按目录的口径，不能从上一个仓库带过来；
+              提交草稿这类该留的已经存在 store 的目录桶里，重挂不受影响 */}
           <GitPanel
+            key={gitStore.dir ?? ''}
             onClose={() => setOpen(false)}
             onAttachPaths={onAttachPaths}
             bodyStyle={popover.bodyStyle}
