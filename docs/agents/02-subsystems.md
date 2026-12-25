@@ -98,7 +98,7 @@ Rust 只使用前端组装好的 `session.systemPrompt`（为空时回退 `"你�
 
 | 闸 | 位置 | 要点 |
 |---|---|---|
-| **路径校验** | `domain/security/index.ts` + `services/security-service.ts` + `utils/pathCanonicealize.ts`；Rust 镜像 `native_tools/common.rs` | 优先级 **黑名单 > 白名单 > 工作目录**；写模式（`mode='w'`）仅允许白名单 + 工作目录，**两侧规则必须等价** |
+| **路径校验** | `domain/security/index.ts` + `services/security-service.ts` + `utils/pathCanonicealize.ts`；Rust 镜像 `native_tools/common.rs` | 优先级 **黑名单 > 白名单 > 工作目录**；写模式（`mode='w'`）仅允许白名单 + 工作目录，**两侧规则必须等价**。⚠️ 例外：用户本人在侧边栏文件面板的读 / 写 / 监听不走这套（`workspace-file-service.ts::resolvePanelPath`，见 §11.150） |
 | **权限三态** | `domain/permission/index.ts` + `settings.permissions`；Rust 镜像 `native_tools/execute/common/classify.rs` | 命令按 `safe/install/dangerous` 映射，脚本走 `script.execute`，沙盒脱壳走 `sandbox.*.execute`；`deny` 永远优先；脱壳与命令权限**取更严格者**（默认 `ask`） |
 | **跨平台沙盒** | `infrastructure/sandbox/*` + `src-tauri/virlen-core/src/sandbox/` | Windows：Job Object + 受限令牌 + ACL；Linux：Landlock（默认拒写）；macOS：`sandbox/macos/mod.rs`。**禁止绕过沙盒直接 spawn**。可写根 = workspace + 白名单 + **平台临时目录**（`sandbox::temp_write_roots`，仅默认模式 / 写隔离；Windows `%TEMP%`、Linux `$TMPDIR`\|`/tmp` + `/var/tmp`、macOS 由 Seatbelt profile 放行 `/private/tmp` + `/var/folders`；`readonly` 下 Windows/Linux 不授予任何写根，macOS 仍保留临时目录）、**cwd 落在某临时目录内时该目录不授予**（否则等于开放工作目录的父级）。此外**不自动豁免**包管理器缓存（`~/.npm` / pnpm store / `~/.cargo`…）——该「环境探测 + ACL 授予」机制已**整体移除**（实测不好用），要放行区外写入请命中下方「忽略沙盒命令」规则 |
 | **工具风暴防护** | `agent/storm_breaker.rs` | 滑窗（window 6 / threshold 3）检测重复 `(toolName, args)`，命中即中断循环 |

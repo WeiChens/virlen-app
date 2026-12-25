@@ -2,8 +2,9 @@
  * 工作目录文件面板的数据层：**读取（文本 / 媒体 / 文档预览 / 3D 模型）/ 保存文本**。
  *
  * 四条口径：
- * 1. **读写都要过安全校验**：与侧边栏其它文件操作同一套 `securityService.resolveSafePath`，
- *    黑名单目录里的文件在这里就被拒（面板只负责把原因显示出来）；
+ * 1. **用户本人的文件操作不做安全校验**（2026-12-25 用户定，§11.150）：黑白名单 + 工作目录限制是给 AI
+ *    工具用的；侧边栏打开的文件是用户本人在看 / 在改，读 / 写 / 监听都只做「绝对路径原样、相对
+ *    路径按工作目录展开」（`resolvePanelPath`），不再走 `securityService.resolveSafePath`；
  * 2. **文本走 Rust**：`read_file_with_hash` 带编码嗅探（UTF-8 / GBK / UTF-16…），
  *    前端的 `TextDecoder` 做不到；媒体走 plugin-fs 读字节，再交给 `<img>` / `<audio>` / `<video>`；
  * 3. **保存前比对磁盘 hash**：面板里的内容可能是几分钟前读的，期间编辑器 / AI / 终端都可能改过它 ——
@@ -17,7 +18,7 @@
  *   （Markdown / 每张表的网格）—— 与 `parse_document` 同一份抽取（铁律 1）。
  *
  * 3D 模型（glb / gltf / obj …）走字节：解析全在前端 three 里（`workspace-file/model-loaders.ts`），
- * 这一层只负责过安全校验 + 体积上限，不预读也不解释格式。
+ * 这一层只负责读字节 + 体积上限，不预读也不解释格式。
  */
 import { invoke } from '@tauri-apps/api/core'
 import * as tauriFs from '@tauri-apps/plugin-fs'
@@ -108,7 +109,7 @@ export interface LoadedModelFile {
   bytes: Uint8Array
   byteSize: number
   /**
-   * 磁盘上的**绝对路径**（已过安全校验）：`model-view` 拿它去同目录找模型引用的贴图
+   * 磁盘上的**绝对路径**（解析后的面板路径）：`model-view` 拿它去同目录找模型引用的贴图
    * （`workspace-file/model-textures.ts`）—— 面板只拿到一个文件的字节，贴图往往是旁边的另一个文件。
    */
   path: string
@@ -178,12 +179,40 @@ function messageOf(error: unknown): string {
   return String(error)
 }
 
+/**
+ * 面板自己的路径解析：**不做黑白名单 / 工作目录校验**（2026-12-25 用户定，§11.150）。
+ *
+ * 黑白名单 + 工作目录限制是给 AI 工具用的；侧边栏打开的文件是用户本人的查看 / 编辑，
+ * 不该被那套限制拦住 —— 绝对路径原样用，相对路径按会话工作目录展开（与 `resolveSafePath`
+ * 的拼接口径一致，只是不查权限）。
+ */
+async function resolvePanelPath(inputPath: string, sessionId?: string): Promise<string> {
+  if (
+    inputPath &&
+    (inputPath.startsWith('/') ||
+      inputPath.startsWith('\\') ||
+      /^[A-Za-z]:/.test(inputPath))
+  ) {
+    return inputPath
+  }
+  const workspace = await securityService.getWorkspace(sessionId)
+  if (!workspace) {
+    throw new Error('workspace 是必填参数')
+  }
+  if (!inputPath) return workspace
+  return (
+    workspace +
+    (workspace.endsWith('/') || workspace.endsWith('\\') ? '' : '/') +
+    inputPath.replace(/\\/g, '/')
+  )
+}
+
 /** 按扩展名判定打开方式，并读回内容（文本 → 字符串，媒体 → 字节） */
 export async function loadWorkspaceFile(
   path: string,
   sessionId?: string,
 ): Promise<LoadedWorkspaceFile> {
-  const fullPath = await securityService.resolveSafePath(path, 'r', sessionId)
+  const fullPath = await resolvePanelPath(path, sessionId)
   const stat = await invoke<PathStat | null>('stat_path', { path: fullPath })
 
   if (!stat?.exists) {
@@ -255,8 +284,7 @@ export async function loadWorkspaceFile(
 /**
  * 拖放进来的路径里哪些能当文件标签打开（目录 / 已不存在的路径挑出来）。
  *
- * 只问 `stat_path`（一条一次），**不做安全校验**：真正的读 / 写在 `loadWorkspaceFile`
- * 与保存那条路上，被黑名单拦下的文件应当带着原因显示在面板里，而不是在这里静默消失。
+ * 只问 `stat_path`（一条一次）：目录 / 已不存在的路径在这里挑出来交给调用方提示，不静默消失。
  * 问不到（非 Tauri 环境 / 路径怪）时按文件处理：交给面板去说「文件不存在」。
  */
 export async function splitDroppedPaths(
@@ -284,7 +312,7 @@ interface PreviewErrorDto {
   limit?: number | null
 }
 
-/** 安全校验之后的绝对路径 → 文档预览（形状见 [`DocumentPreview`]） */
+/** 解析后的绝对路径 → 文档预览（形状见 [`DocumentPreview`]） */
 async function loadDocumentPreview(fullPath: string): Promise<DocumentPreview> {
   try {
     return await invoke<DocumentPreview>('cmd_preview_document', { path: fullPath })
@@ -336,7 +364,7 @@ export async function watchWorkspaceFile(
   onChange: () => void,
   sessionId?: string,
 ): Promise<() => void> {
-  const fullPath = await securityService.resolveSafePath(path, 'r', sessionId)
+  const fullPath = await resolvePanelPath(path, sessionId)
   const target = pathKey(fullPath)
   const dir = parentDirOf(fullPath)
 
@@ -367,7 +395,7 @@ export async function saveWorkspaceText(
   baselineHash: string,
   sessionId?: string,
 ): Promise<{ hash10: string; lineCount: number; byteSize: number }> {
-  const fullPath = await securityService.resolveSafePath(path, 'w', sessionId)
+  const fullPath = await resolvePanelPath(path, sessionId)
 
   let currentHash: string
   try {

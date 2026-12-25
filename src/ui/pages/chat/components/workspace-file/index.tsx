@@ -111,7 +111,7 @@ interface Props {
   onClose: () => void
   /**
    * markdown 预览里的本地文件链接（`[下一个](next.md)`）：宿主开一个新标签。
-   * 传的是**解析后的绝对路径**（相对链接已按当前文件所在目录拼接、已过安全校验）。
+   * 传的是**解析后的绝对路径**（相对链接已按当前文件所在目录拼接；不做黑白名单 / 工作目录校验，§11.150）。
    */
   onOpenLinkedFile?: (absolutePath: string) => void
   /** 脏标记变化（宿主据此在「切文件 / 切会话」前确认） */
@@ -543,8 +543,9 @@ function WorkspaceFilePanel({
 
   /**
    * markdown 预览里的本地文件链接：按**当前文件所在目录**拼接相对路径
-   * （`next.md` / `./docs/b.md` / `../a.md`），再走安全校验 + 存在性检查；
-   * 都过了才交给宿主开新标签，否则 toast 说明原因（不静默没反应）。
+   * （`next.md` / `./docs/b.md` / `../a.md`），查一下存在性；存在才交给宿主开新标签，
+   * 否则 toast 说明原因（不静默没反应）。不做黑白名单 / 工作目录校验（用户本人点开文件，
+   * 同文件面板口径，见 §11.150）。
    * 绝对路径（Windows 盘符 / `\`）直接用，相对拼接只对相对路径生效。
    */
   const handleLocalLink = useCallback(
@@ -566,19 +567,19 @@ function WorkspaceFilePanel({
         ? decoded.replace(/\\/g, '/')
         : `${parentDir(path)}/${decoded.replace(/\\/g, '/')}`
       try {
-        const absolute = await securityService.resolveSafePath(joined, 'r', sessionId)
-        const stat = await invoke<PathStat>('stat_path', { path: absolute })
+        // 不做黑白名单 / 工作目录校验（用户本人点开的文件，同面板口径，见 §11.150）
+        const stat = await invoke<PathStat>('stat_path', { path: joined })
         if (!stat?.exists) {
           showToast(tpl('链接指向的文件不存在：$__path__', { path: decoded }), 3000)
           return
         }
-        onOpenLinkedFile?.(absolute)
+        onOpenLinkedFile?.(joined)
       } catch {
-        // 校验被拒（黑名单 / 工作区外）与不存在同一句：不给目录结构泄露的线索
+        // 查不到（路径怪 / 盘不在）与不存在同一句
         showToast(tpl('链接指向的文件不存在：$__path__', { path: decoded }), 3000)
       }
     },
-    [path, sessionId, onOpenLinkedFile],
+    [path, onOpenLinkedFile],
   )
 
   const textFile = state.status === 'ready' && state.file.kind === 'text' ? state.file : null

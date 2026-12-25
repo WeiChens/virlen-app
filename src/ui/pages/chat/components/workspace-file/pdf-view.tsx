@@ -27,7 +27,7 @@ import { t, tpl } from '@/ui/i18n'
 import LoadingIcon from './loading-icon'
 
 interface Props {
-  /** PDF 原始字节（调用方已读过安全校验；这里会**拷贝**一份交给 pdfjs，见下） */
+  /** PDF 原始字节（调用方已读盘；这里会**拷贝**一份交给 pdfjs，见下） */
   bytes: Uint8Array
   /** 文件名（无障碍标签） */
   name: string

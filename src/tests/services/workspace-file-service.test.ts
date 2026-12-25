@@ -7,12 +7,13 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { invokeMock, readFileMock, writeTextFileMock, resolveSafePathMock } =
+const { invokeMock, readFileMock, writeTextFileMock, resolveSafePathMock, getWorkspaceMock } =
   vi.hoisted(() => ({
     invokeMock: vi.fn(),
     readFileMock: vi.fn(),
     writeTextFileMock: vi.fn(),
     resolveSafePathMock: vi.fn(),
+    getWorkspaceMock: vi.fn(),
   }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
@@ -21,7 +22,10 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   writeTextFile: writeTextFileMock,
 }))
 vi.mock('@/services/security-service', () => ({
-  securityService: { resolveSafePath: resolveSafePathMock },
+  securityService: {
+    resolveSafePath: resolveSafePathMock,
+    getWorkspace: getWorkspaceMock,
+  },
 }))
 
 import {
@@ -57,12 +61,14 @@ beforeEach(() => {
   readFileMock.mockReset()
   writeTextFileMock.mockReset()
   resolveSafePathMock.mockReset()
+  getWorkspaceMock.mockReset()
+  getWorkspaceMock.mockResolvedValue('E:/repo')
   // 原样返回：用例要验的正是「哪种路径怎么读」，不能让 mock 把扩展名换掉
   resolveSafePathMock.mockImplementation((path: string) => Promise.resolve(path))
 })
 
 describe('读取', () => {
-  it('文本：先 stat 再经 Rust 读（带编码嗅探），并把路径交给安全校验', async () => {
+  it('文本：先 stat 再经 Rust 读（带编码嗅探），不走安全校验（用户本人操作）', async () => {
     statSize(12)
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === 'stat_path') {
@@ -74,7 +80,7 @@ describe('读取', () => {
 
     const file = await loadWorkspaceFile('E:/repo/a.txt', 's1')
 
-    expect(resolveSafePathMock).toHaveBeenCalledWith('E:/repo/a.txt', 'r', 's1')
+    expect(resolveSafePathMock).not.toHaveBeenCalled()
     expect(file).toEqual({
       kind: 'text',
       content: 'hello',
@@ -83,6 +89,36 @@ describe('读取', () => {
       lineCount: 1,
     })
     expect(readFileMock).not.toHaveBeenCalled()
+  })
+
+  it('用户本人的编辑不受黑白名单 / 工作目录限制：安全校验被拒也照常读 / 写（§11.150）', async () => {
+    resolveSafePathMock.mockRejectedValue(
+      new Error('路径不在白名单或工作目录内，且写权限仅允许白名单与工作目录'),
+    )
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'stat_path') {
+        return Promise.resolve({ exists: true, is_file: true, size: 5 })
+      }
+      if (cmd === 'read_file_with_hash') return Promise.resolve(textRead('hello', 'base123456'))
+      throw new Error(`unexpected invoke: ${cmd}`)
+    })
+    writeTextFileMock.mockResolvedValue(undefined)
+
+    const loaded = await loadWorkspaceFile('D:/outside/a.txt', 's1')
+    expect(loaded).toMatchObject({ kind: 'text', content: 'hello' })
+
+    await saveWorkspaceText('D:/outside/a.txt', 'new', 'base123456', 's1')
+    expect(writeTextFileMock).toHaveBeenCalledWith('D:/outside/a.txt', 'new')
+    expect(resolveSafePathMock).not.toHaveBeenCalled()
+  })
+
+  it('相对路径按会话工作目录展开（只拼接，不查权限）', async () => {
+    statSize(2048)
+    const file = await loadWorkspaceFile('docs/a.zip', 's1')
+    expect(file).toEqual({ kind: 'other', byteSize: 2048 })
+    expect(getWorkspaceMock).toHaveBeenCalledWith('s1')
+    expect(invokeMock).toHaveBeenCalledWith('stat_path', { path: 'E:/repo/docs/a.zip' })
+    expect(resolveSafePathMock).not.toHaveBeenCalled()
   })
 
   it('文本超过上限：直接拒，不把文件读进来', async () => {
@@ -181,7 +217,7 @@ describe('保存', () => {
 
     const result = await saveWorkspaceText('E:/repo/a.txt', 'new', 'base123456', 's1')
 
-    expect(resolveSafePathMock).toHaveBeenCalledWith('E:/repo/a.txt', 'w', 's1')
+    expect(resolveSafePathMock).not.toHaveBeenCalled()
     expect(writeTextFileMock).toHaveBeenCalledWith('E:/repo/a.txt', 'new')
     expect(result.hash10).toHaveLength(10)
     expect(result.lineCount).toBe(1)

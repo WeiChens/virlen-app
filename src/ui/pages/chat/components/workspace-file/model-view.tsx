@@ -4,7 +4,7 @@
  * 十条口径：
  * 1. **three 只在打开模型时才下载**：本组件静态 import 的只有纯数据（`model-presets`），
  *    场景管理器与加载器都是 `import()` —— 否则一个 600KB 的库会进主包（pdfjs 同一手法）。
- * 2. **字节由面板给**（`workspace-file-service` 已过安全校验与体积上限）：这里不读盘、不造 URL。
+ * 2. **字节由面板给**（`workspace-file-service` 已过体积上限）：这里不读盘、不造 URL。
  *    **例外是贴图**：模型引用的同目录贴图由 `model-loaders` 按 `path` 去读（`model-textures.ts`）。
  * 3. **失败给两层信息**：一句人话（`t('无法解析这个模型')` / 外部资源 / 不支持的格式）
  *    + 库抛的原文（排查用，不抢注意力），并留一个「在系统程序中打开」的出口。
@@ -85,7 +85,7 @@ import MeshTwistIcon from './mesh-twist-icon'
 import LoadingIcon from './loading-icon'
 
 interface Props {
-  /** 模型原始字节（调用方已读过安全校验与体积上限） */
+  /** 模型原始字节（调用方已读盘并过体积上限） */
   bytes: Uint8Array
   /** 文件名（判定扩展名 / 截图默认名都用它） */
   name: string

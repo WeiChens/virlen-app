@@ -142,3 +142,10 @@ Review 补（同日）：① **测试已断言新结束条件真的进了裁决�
 - **次数输入改设置页同款「带单位数值输入」**（2026-12-25 用户定）：`.auto-continue-row` > `.auto-continue-row-label` + `.setting-control` > `.unit-input`（`<input type=number>` + `.unit` = `t('次')`）；原专用类 `.auto-continue-number` 已删。设置页 `.unit-input` 样式限定在 `.general-settings / .chat-settings / .code-display-settings` 作用域内，弹窗 portal 到 body 命中不了，故 `.auto-continue-dialog` 下补了一份等价样式（`setting-control { flex-shrink: 0 }` + `unit-input` / `input` / `.unit`，去原生 spinner 箭头，`focus-within` 主色描边）。`en-US.json` 已有 `"次": "times"`，未新增键。
 - 文案：`en-US.json` 把「自动继续选项」换成「自动继续配置」`Auto continue settings`（旧 split 的 aria-label / title 一并换）。
 - 守卫：`tests/ui/auto-continue-menu.test.tsx`（文案按钮直接开关、不弹窗；齿轮开弹窗；弹窗宽 560 / textarea 10 行 / 次数输入为 `.auto-continue-row .setting-control .unit-input` + 单位「次」；✕ 关；**点遮罩不关**；Esc 关并提交草稿；弹窗精简——无 `.auto-continue-desc` / `.auto-continue-warn` / `.auto-continue-hint`；无会话可设；失效 id 禁用；会话隔离；停止点重判）。
+
+**11.150 侧边栏文件面板的读 / 写 / 监听不再过黑白名单 + 工作目录（2026-12-25 用户定）** —— 现象 / 需求：侧边栏打开的文件在编辑器里改完保存，被「路径不在白名单或工作目录内，且写权限仅允许白名单与工作目录」/ 黑名单拒住 —— 那套限制是给 AI 工具的（Rust `native_tools`），侧边栏打开的文件是用户本人编辑，不做限制。口径：
+- **`services/workspace-file-service.ts`**：新增内部 `resolvePanelPath(inputPath, sessionId)` —— 绝对路径原样、相对路径按会话工作目录展开（与 `resolveSafePath` 拼接口径一致，仍用 `securityService.getWorkspace`），**不查黑白名单 / 白名单 / 工作目录**；`loadWorkspaceFile` / `watchWorkspaceFile` / `saveWorkspaceText` 三处原 `securityService.resolveSafePath(path, 'r' | 'w', …)` 全换成它（读、监听也一起放开：否则黑名单目录里的文件根本打不开）。
+- **`workspace-file/index.tsx::handleLocalLink`**：Markdown 预览点本地链接也不再 `resolveSafePath(joined, 'r')` 校验，直接 `stat_path` 判存在（useCallback 依赖去掉 `sessionId`）。
+- 保留：保存前 hash 冲突检测（§前文）不变；`securityService.getWorkspace`（相对路径拼工作目录）不变。
+- ⚠️ 铁律 6 的例外：只放开「用户本人」的侧边栏文件面板（`workspace-file`）；AI 工具（Rust `resolve_safe_path` / `is_path_allowed`）、手机端 bridge（`file-source.ts`）、文件树写操作（`file-transfer-service.ts` 的新建 / 重命名 / 删除 / 复制粘贴 / 拖拽移动）仍走原安全校验，**本次未改**。
+- 守卫：`tests/services/workspace-file-service.test.ts`（读 / 保存都不调用 `resolveSafePath`；`resolveSafePathMock` 抛「不在白名单或工作目录内」时仍能读 / 写；相对路径按工作目录展开）。
