@@ -328,6 +328,16 @@ class EditFileMessage implements IToolCallMessage {
       const filePath = uiData?.fullPath || path
       const edits = uiData.edits
       const multi = edits.length > 1
+      /**
+       * 「编辑器打开」要跳到哪一行：全部改动里**最小**的 `oldStartLine`（第一处改动）。
+       * 老数据可能没有行号字段 → 不传 `line`（模板里补 0，退化成「只打开文件」）。
+       */
+      const openLine = (() => {
+        const nos = edits
+          .map((e) => e.oldStartLine)
+          .filter((n): n is number => typeof n === 'number' && n > 0)
+        return nos.length > 0 ? Math.min(...nos) : undefined
+      })()
 
       // 同一文件内的多处编辑：合并成一个 diff 展示
       const diffRows: SideBySideRow[] = multi
@@ -373,6 +383,7 @@ class EditFileMessage implements IToolCallMessage {
                 onClick() {
                   editorService.openFile({
                     filePath,
+                    line: openLine,
                   })
                 },
               },
@@ -433,6 +444,7 @@ class EditFileMessage implements IToolCallMessage {
                 onClick() {
                   editorService.openFile({
                     filePath,
+                    line: uiData.oldStartLine,
                   })
                 },
               },
